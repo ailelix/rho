@@ -5,7 +5,7 @@ import {
   type ModelRuntime, type SessionShutdownEvent, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
 import { clockExtension, compactRoleExtension } from "./extensions.ts";
@@ -81,6 +81,8 @@ export async function closeSession(session: ClosableSession): Promise<void> {
 
 export interface OpenAgentOptions {
   agentDir: string;
+  /** The .env beside config.toml, named in "no credentials" errors. */
+  envFile: string;
   workspace: string;
   sessionDir: string;
   timezone: string;
@@ -94,9 +96,9 @@ export interface OpenAgentOptions {
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
 
-function resolveModel(runtime: ModelRuntime, ref: ModelRef, agentDir: string) {
+function resolveModel(runtime: ModelRuntime, ref: ModelRef, envFile: string) {
   const fail = (reason: string) =>
-    new NoModelError(`No usable model for ${refString(ref)}: ${reason}. Run rho setup or set the provider's API key in ${dirname(agentDir)}/.env.`);
+    new NoModelError(`No usable model for ${refString(ref)}: ${reason}. Run rho setup or set the provider's API key in ${envFile}.`);
   let model;
   try {
     model = findModel(runtime, ref);
@@ -107,8 +109,18 @@ function resolveModel(runtime: ModelRuntime, ref: ModelRef, agentDir: string) {
   return model;
 }
 
+/** Why a session could not use ref (an unknown model or a provider without credentials), or undefined when it can. */
+export function modelProblem(runtime: ModelRuntime, ref: ModelRef, envFile: string): string | undefined {
+  try {
+    resolveModel(runtime, ref, envFile);
+    return undefined;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
 export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
-  const model = resolveModel(o.runtime, o.model, o.agentDir);
+  const model = resolveModel(o.runtime, o.model, o.envFile);
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: o.workspace,
@@ -168,7 +180,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     async steer(text, images) { await session.steer(text, images); },
     abort: () => session.abort(),
     async setModel(ref) {
-      await session.setModel(resolveModel(o.runtime, ref, o.agentDir));
+      await session.setModel(resolveModel(o.runtime, ref, o.envFile));
       if (ref.level) session.setThinkingLevel(ref.level);
     },
     contextTokens: () => session.getContextUsage()?.tokens ?? null,

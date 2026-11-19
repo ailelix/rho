@@ -21,6 +21,8 @@ export interface RouterOptions {
   /** Describes images as text for agents whose model cannot see them. */
   describeImages?(images: ImageContent[]): Promise<string>;
   agentSeesImages?(agent: Agent): boolean;
+  /** Why a `/model` argument cannot be used (error text), or undefined when it can; checked even with no agent open. */
+  checkModel?(ref: string): string | undefined;
   now?(): number;
   /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
   after?(fn: () => void, ms: number): () => void;
@@ -368,6 +370,8 @@ export class Router implements Gateway, RouterApi {
         return `Model reset to ${refString(primary)}`;
       }
       const ref = parseModelRef(arg);
+      const problem = this.o.checkModel?.(arg);
+      if (problem) return problem;
       await s.agent?.setModel(ref);
       this.o.store.setModelOverride(key, arg);
       return `Model for this session: ${arg}`;

@@ -8,6 +8,7 @@ import { createModelRuntime } from "../src/models/runtime.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 import { log } from "../src/log.ts";
 import { serve, startGateway, visionDescriber, type ServeIo } from "../src/serve.ts";
+import type { Gateway } from "../src/gateway/platform.ts";
 
 let home: string;
 /** Where data would land if serve read paths from process.env instead of io.env: it must stay empty. */
@@ -78,7 +79,7 @@ test("an unknown model in a non-default role names the role", async () => {
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
-const fakePlatform = (start: () => Promise<void>): ServeIo["createPlatform"] => () => ({
+const fakePlatform = (start: (gateway: Gateway) => Promise<void>): ServeIo["createPlatform"] => () => ({
   name: "discord", start, stop: async () => {}, messageTools: () => [],
 });
 
@@ -131,6 +132,26 @@ test("with no [general] dirs, data and work go under io.env's HOME, not the proc
     expect(r.error).toBeUndefined();
     expect(existsSync(join(home, ".local", "share", "rho", "data", "rho.db"))).toBe(true);
     expect(existsSync(join(home, ".local", "share", "rho", "workspace", "inbox"))).toBe(true);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("/model is checked against the catalog and credentials before any agent is open", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
+  let gateway: Gateway | undefined;
+  try {
+    const replies: string[] = [];
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async (g) => { gateway = g; }) });
+      const out = { reply: async (t: string) => { replies.push(t); }, typing: async () => {}, progress: async () => {}, finishProgress: async () => {}, ack: async () => {}, attach: async () => {} };
+      const place = { platform: "discord", key: "dm-1", title: "DM" };
+      await gateway!.message(place, out, "/model openrouter/nope");
+      await gateway!.message(place, out, "/model anthropic/claude-haiku-5-5");
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(replies[0]).toMatch(/^No usable model for openrouter\/nope: unknown model/);
+    expect(replies[1]).toBe(`No usable model for anthropic/claude-haiku-5-5: no credentials for provider anthropic. Run rho setup or set the provider's API key in ${join(home, ".env")}.`);
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
-import { closeSession, NoModelError, openAgent, type RunMessage } from "../src/engine/agent.ts";
+import { closeSession, modelProblem, NoModelError, openAgent, type RunMessage } from "../src/engine/agent.ts";
 import { createModelRuntime } from "../src/models/runtime.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
@@ -48,7 +48,7 @@ async function fauxAgent(o: {
   });
   const model = parseModelRef(o.model ?? "faux/m");
   const agent = await openAgent({
-    agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC",
+    agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC", envFile: join(home, ".env"),
     runtime, model, compactModel: model, ephemeral: true,
   });
   return { agent, runtime };
@@ -61,11 +61,20 @@ test("openAgent refuses a model with no credentials", async () => {
   const runtime = await createModelRuntime(agentDir);
   const model = parseModelRef("anthropic/claude-haiku-5-5");
   const p = openAgent({
-    agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC",
+    agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC", envFile: "/etc/rho-cfg/.env",
     runtime, model, compactModel: model, ephemeral: true,
   });
   await expect(p).rejects.toBeInstanceOf(NoModelError);
   await expect(p).rejects.toThrow("rho setup");
+  await expect(p).rejects.toThrow("set the provider's API key in /etc/rho-cfg/.env.");
+});
+
+test("modelProblem names an unknown model or missing credentials, and passes a usable model", async () => {
+  const { runtime } = await fauxAgent({ reply: () => fauxAssistantMessage("x") });
+  expect(modelProblem(runtime, parseModelRef("openrouter/nope"), "/c/.env")).toMatch(/^No usable model for openrouter\/nope: unknown model/);
+  expect(modelProblem(runtime, parseModelRef("anthropic/claude-haiku-5-5"), "/c/.env"))
+    .toBe("No usable model for anthropic/claude-haiku-5-5: no credentials for provider anthropic. Run rho setup or set the provider's API key in /c/.env.");
+  expect(modelProblem(runtime, parseModelRef("faux/m"), "/c/.env")).toBeUndefined();
 });
 
 describe("closeSession", () => {

@@ -3,7 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
-import { NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
+import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { CommandRegistry, v1Commands } from "./gateway/commands.ts";
 import type { Platform } from "./gateway/platform.ts";
@@ -77,7 +77,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
 
   const describeImages = visionDescriber(runtime, visionRole.primary);
 
-  const common = { agentDir, workspace, sessionDir, timezone: cfg.timezone, runtime, compactModel: compactRole.primary };
+  const envFile = join(cfg.paths.configDir, ".env");
+  const common = { agentDir, envFile, workspace, sessionDir, timezone: cfg.timezone, runtime, compactModel: compactRole.primary };
   const probe = await openAgent({ ...common, ephemeral: true, model: defaultRole.primary });
   await probe.dispose();
 
@@ -101,6 +102,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     agentSeesImages: (agent) => {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
     },
+    checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
     open: (place, sessionFile, modelOverride, out) =>
       openAgent({
         ...common,

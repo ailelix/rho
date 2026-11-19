@@ -367,6 +367,19 @@ describe("Router", () => {
     expect(h.store.get(storeKey(place))?.modelOverride).toBeNull();
   });
 
+  test("/model with no open agent checks the model before storing it", async () => {
+    const checked: string[] = [];
+    const h = setup({ opts: { checkModel: (ref) => { checked.push(ref); return ref === "q/bad" ? "No usable model for q/bad: unknown model q/bad" : undefined; } } });
+    const out = recorder();
+    await h.router.message(place, out, "/model q/bad");
+    expect(h.store.get(storeKey(place))?.modelOverride ?? null).toBeNull();
+    await h.router.message(place, out, "/model q/good");
+    expect(out.replies).toEqual(["No usable model for q/bad: unknown model q/bad", "Model for this session: q/good"]);
+    expect(checked).toEqual(["q/bad", "q/good"]);
+    expect(h.store.get(storeKey(place))?.modelOverride).toBe("q/good");
+    expect(h.opened).toEqual([]);
+  });
+
   test("/model returns errors instead of throwing", async () => {
     const h = setup();
     const a = h.next();
