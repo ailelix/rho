@@ -10,7 +10,7 @@ import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
-import { placeId, type Platform } from "./gateway/platform.ts";
+import { placeId, type Outgoing, type Place, type Platform } from "./gateway/platform.ts";
 import { TUI_PLACE } from "./tui/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
@@ -62,7 +62,8 @@ export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: 
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
   const { dataDir, workDir } = cfg.paths;
-  if (!cfg.discord && !io.noPlatforms) throw new ConfigError("no platform configured");
+  // serve is the gateway for Discord; the private `rho tui` engine supplies its own platform instead.
+  if (!cfg.discord && !io.createPlatform) throw new ConfigError("no platform configured");
 
   // A bad rules.toml stops serve here, before anything is opened or connected.
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
@@ -125,17 +126,20 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   for (const c of approvalCommands()) commands.register(c);
   commands.register(helpCommand(commands));
 
-  const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace: (k: string) => !store.get(k)?.sessionFile };
-  if (!cfg.discord && !io.createPlatform) throw new ConfigError("no platform configured");
-  const platform: Platform = io.createPlatform
+  const isNewPlace = (k: string) => !store.get(k)?.sessionFile;
+  const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace };
+  const discord: Platform = io.createPlatform
     ? io.createPlatform(platformArgs)
-    : new DiscordPlatform(cfg.discord!, cfg.runs, commands, inbox, platformArgs.isNewPlace);
+    : new DiscordPlatform(cfg.discord!, cfg.runs, commands, inbox, isNewPlace);
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
   const titles = new TitleStore(db);
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
     title: () => titles.get(placeId(TUI_PLACE), store.get(placeId(TUI_PLACE))?.sessionFile ?? null),
   });
+  /** The tools the agent gets in a place depend on the platform it lives on. */
+  const toolsFor = (place: Place, out: Outgoing) =>
+    (place.platform === "tui" && tui ? tui : discord).messageTools(place, out);
 
   const titleRole = roles.get("title");
   const router = new Router({
@@ -158,22 +162,22 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
         sessionDir: sessionDirFor(place.platform),
         model: modelOverride ? parseModelRef(modelOverride) : defaultRole.primary,
         sessionFile,
-        customTools: platform.messageTools(place, out),
+        customTools: toolsFor(place, out),
         approval: { check: (call, o) => approvals.check(placeId(place), call, o) },
       }),
   });
 
+  // The TUI is bound first and only warns: a terminal that cannot be reached must not stop Discord.
   await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
-
   try {
-    await platform.start(router);
+    await discord.start(router);
   } catch (e) {
     await router.shutdown().catch(() => {});
-    await platform.stop().catch(() => {});
+    await discord.stop().catch(() => {});
     await tui?.stop().catch(() => {});
     db.close();
     await runtime.settleCredentialWrites().catch(() => {});
-    throw new StartupError(`${platform.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
+    throw new StartupError(`${discord.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
   }
   const sweep = setInterval(() => { router.sweepIdle().catch((e) => log.error(`idle sweep failed: ${e}`, "serve")); }, 60_000);
   log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");
@@ -181,7 +185,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   return async () => {
     clearInterval(sweep);
     await router.shutdown();
-    await platform.stop();
+    await discord.stop();
     await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
     db.close();
     // An OAuth refresh may already have spent its single-use refresh token; exiting before the new one is saved loses the login.
