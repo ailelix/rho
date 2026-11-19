@@ -1,0 +1,123 @@
+/**
+ * The `rho tui` line protocol: newline-delimited JSON, one frame per line, both directions.
+ * Parsing is total and strict — an unknown type, a wrong field type or an oversized line is an error,
+ * never a coercion — because the other end of a socket is untrusted input.
+ */
+import type { ApprovalChoice, ApprovalView } from "../gateway/platform.ts";
+
+export const PROTOCOL_VERSION = 1;
+/** A line longer than this is refused before it is parsed. */
+export const MAX_LINE = 1024 * 1024;
+
+export type ClientFrame =
+  | { t: "hello"; v: number }
+  | { t: "message"; text: string; images?: { mime: string; data: string }[] }
+  | { t: "approval"; id: string; choice: ApprovalChoice }
+  | { t: "bye" };
+
+export type ServerFrame =
+  | { t: "hello"; v: number; ok: true }
+  | { t: "refused"; why: string }
+  | { t: "reply"; text: string }
+  | { t: "progress"; line: string }
+  | { t: "finishProgress"; ok: boolean }
+  | { t: "ack"; kind: "steered" | "queued" }
+  | { t: "approval"; view: ApprovalView }
+  | { t: "settle"; id: string; outcome: string }
+  | { t: "attach"; path: string; caption?: string };
+
+export interface FrameError { error: string }
+
+const CHOICES: readonly ApprovalChoice[] = ["once", "session", "always", "deny"];
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): v is string => typeof v === "string";
+const bool = (v: unknown): v is boolean => typeof v === "boolean";
+const err = (m: string): FrameError => ({ error: m });
+
+function isChoice(v: unknown): v is ApprovalChoice {
+  return typeof v === "string" && (CHOICES as readonly string[]).includes(v);
+}
+
+/** An image is only checked for shape; its size is the server's business. */
+function isImages(v: unknown): v is { mime: string; data: string }[] {
+  return Array.isArray(v) && v.every((i) => isObject(i) && str(i.mime) && str(i.data));
+}
+
+/** The prompt view as it crosses the socket: the same fields the gateway uses, all checked. */
+function isView(v: unknown): v is ApprovalView {
+  if (!isObject(v)) return false;
+  if (!str(v.id) || !str(v.tool) || !str(v.detail)) return false;
+  if (!Array.isArray(v.reasons) || !v.reasons.every(str)) return false;
+  if (!Array.isArray(v.alwaysRules) || !v.alwaysRules.every(str)) return false;
+  if (!Array.isArray(v.choices) || !v.choices.every(isChoice)) return false;
+  return v.escalated === undefined || str(v.escalated);
+}
+
+const decode = (line: string): unknown | FrameError => {
+  if (line.length > MAX_LINE) return err(`line too long: ${line.length} > ${MAX_LINE}`);
+  try {
+    return JSON.parse(line);
+  } catch (e) {
+    return err(`not JSON: ${(e as Error).message}`);
+  }
+};
+
+export function parseClientFrame(line: string): ClientFrame | FrameError {
+  const doc = decode(line);
+  if (isFrameError(doc)) return doc;
+  if (!isObject(doc)) return err("not an object");
+  switch (doc.t) {
+    case "hello":
+      return typeof doc.v === "number" && Number.isInteger(doc.v) ? { t: "hello", v: doc.v } : err("hello.v must be an integer");
+    case "message":
+      if (!str(doc.text)) return err("message.text must be a string");
+      if (doc.images !== undefined && !isImages(doc.images)) return err("message.images must be [{mime,data}]");
+      return doc.images === undefined ? { t: "message", text: doc.text } : { t: "message", text: doc.text, images: doc.images };
+    case "approval":
+      if (!str(doc.id)) return err("approval.id must be a string");
+      if (!isChoice(doc.choice)) return err(`approval.choice must be one of ${CHOICES.join(", ")}`);
+      return { t: "approval", id: doc.id, choice: doc.choice };
+    case "bye":
+      return { t: "bye" };
+    default:
+      return err(`unknown frame type ${JSON.stringify(doc.t)}`);
+  }
+}
+
+export function parseServerFrame(line: string): ServerFrame | FrameError {
+  const doc = decode(line);
+  if (isFrameError(doc)) return doc;
+  if (!isObject(doc)) return err("not an object");
+  switch (doc.t) {
+    case "hello":
+      return doc.ok === true && typeof doc.v === "number" ? { t: "hello", v: doc.v, ok: true } : err("hello must be {v, ok: true}");
+    case "refused":
+      return str(doc.why) ? { t: "refused", why: doc.why } : err("refused.why must be a string");
+    case "reply":
+      return str(doc.text) ? { t: "reply", text: doc.text } : err("reply.text must be a string");
+    case "progress":
+      return str(doc.line) ? { t: "progress", line: doc.line } : err("progress.line must be a string");
+    case "finishProgress":
+      return bool(doc.ok) ? { t: "finishProgress", ok: doc.ok } : err("finishProgress.ok must be a boolean");
+    case "ack":
+      return doc.kind === "steered" || doc.kind === "queued" ? { t: "ack", kind: doc.kind } : err('ack.kind must be "steered" or "queued"');
+    case "approval":
+      return isView(doc.view) ? { t: "approval", view: doc.view } : err("approval.view is not a valid prompt");
+    case "settle":
+      return str(doc.id) && str(doc.outcome) ? { t: "settle", id: doc.id, outcome: doc.outcome } : err("settle needs an id and an outcome");
+    case "attach":
+      if (!str(doc.path)) return err("attach.path must be a string");
+      if (doc.caption !== undefined && !str(doc.caption)) return err("attach.caption must be a string");
+      return doc.caption === undefined ? { t: "attach", path: doc.path } : { t: "attach", path: doc.path, caption: doc.caption };
+    default:
+      return err(`unknown frame type ${JSON.stringify(doc.t)}`);
+  }
+}
+
+/** One frame as one line; the JSON is compact, so a payload can never contain a raw newline. */
+export function encode(frame: ClientFrame | ServerFrame): string {
+  return `${JSON.stringify(frame)}\n`;
+}
+
+export const isFrameError = (v: unknown): v is FrameError => isObject(v) && typeof v.error === "string";
