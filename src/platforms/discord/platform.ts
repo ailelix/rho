@@ -18,6 +18,9 @@ import { planReply, type LongReply } from "./split.ts";
 const NO_PING = { parse: [] as never[] };
 const IMAGE_LIMIT = 20 * 1024 * 1024;
 const NO_TEXT_OPTION = new Set(["new", "stop", "compact", "help"]);
+const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
+/** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
+const RUN_COMMANDS = new Set(["steer", "queue"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -132,7 +135,9 @@ export class DiscordPlatform implements Platform {
     if (!m.channel.isSendable()) return;
 
     let text = stripBotMention(m.content, botId);
+    const typed = text;
     const images: ImageContent[] = [];
+    let saved = 0;
     for (const a of m.attachments.values()) {
       try {
         const isImage = a.contentType?.startsWith("image/") && a.size <= IMAGE_LIMIT;
@@ -145,6 +150,7 @@ export class DiscordPlatform implements Platform {
           await mkdir(this.inbox, { recursive: true });
           const path = join(this.inbox, inboxName(new Date(), a.name));
           await writeFile(path, bytes);
+          saved++;
           text += `\n[Attachment saved: ${path}]`;
         }
       } catch (e) {
@@ -153,8 +159,11 @@ export class DiscordPlatform implements Platform {
       }
     }
 
+    // A bare mention or a sticker leaves nothing to act on.
+    if (!typed && !images.length && !saved) return;
+
     const key = placeKey(meta);
-    if (m.channel.isThread() && this.isNewPlace(key)) {
+    if (m.channel.isThread() && this.isNewPlace(key) && !this.commands.match(text)) {
       const starter = await m.channel.fetchStarterMessage().catch(() => null);
       if (starter?.content) text = `[Thread started from: "${starter.content}"]\n\n${text}`;
     }
@@ -180,9 +189,13 @@ export class DiscordPlatform implements Platform {
     const meta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
     const base = this.channelOutgoing(channel);
 
-    // The first reply fills the deferred interaction; the token can expire during a long run,
-    // so a failed edit falls back to a normal channel message.
+    // The first reply or ack fills the deferred interaction; later replies go to the channel. The token can
+    // expire during a long run, so a failed edit falls back to a normal channel message.
     let answered = false;
+    const confirm = async (content: string) => {
+      answered = true;
+      await i.editReply({ content, allowedMentions: NO_PING }).catch((e) => log.warn(`editReply failed: ${errMsg(e)}`, "discord"));
+    };
     const out: Outgoing = {
       ...base,
       reply: async (t) => {
@@ -199,9 +212,14 @@ export class DiscordPlatform implements Platform {
         }
         await base.reply(t);
       },
+      // There is no message to react to: the ack is the interaction's answer.
+      ack: async (kind) => { if (!answered) await confirm(ACK_TEXT[kind]); },
     };
     const title = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
     await this.gateway.message(placeOf(placeKey(meta), title), out, text);
-    if (!answered) await i.deleteReply().catch(() => undefined);
+    if (answered) return;
+    // /steer or /queue on an idle place started a run; its reply comes later, in the channel.
+    if (RUN_COMMANDS.has(this.commands.match(text)?.command.name ?? "")) await confirm(ACK_TEXT.queued);
+    else await i.deleteReply().catch(() => undefined);
   }
 }

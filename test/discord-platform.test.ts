@@ -1,0 +1,136 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { CommandRegistry, v1Commands } from "../src/gateway/commands.ts";
+import type { Gateway, Outgoing, Place } from "../src/gateway/platform.ts";
+import { log } from "../src/log.ts";
+import { DiscordPlatform } from "../src/platforms/discord/platform.ts";
+
+// The platform's discord.js handlers, driven with fake messages, channels and interactions (no connection).
+const OWNER = "1";
+const BOT = "99";
+const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" as const };
+
+function fakeChannel(o: { dm?: boolean; thread?: boolean; starter?: string } = {}) {
+  const sent: string[] = [];
+  const channel = {
+    id: "10",
+    parentId: o.thread ? "5" : null,
+    name: "general",
+    isDMBased: () => !!o.dm,
+    isThread: () => !!o.thread,
+    isSendable: () => true,
+    fetchStarterMessage: async () => (o.starter === undefined ? null : { content: o.starter }),
+    send: async (m: { content?: string }) => {
+      sent.push(m.content ?? "");
+      return { edit: async () => {}, delete: async () => {} };
+    },
+    sendTyping: async () => {},
+  };
+  return { channel, sent };
+}
+
+type Received = { place: Place; out: Outgoing; text: string; images?: unknown };
+
+function platform(onMessage: (r: Received) => Promise<void> = async () => {}, isNewPlace = () => true) {
+  const commands = new CommandRegistry();
+  for (const c of v1Commands()) commands.register(c);
+  const p = new DiscordPlatform({ tokenEnv: "T", token: "t", ownerId: OWNER, channels: ["10"] }, runs, commands, "/nonexistent/inbox", isNewPlace);
+  const received: Received[] = [];
+  const gateway: Gateway = { message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); } };
+  const internals = p as unknown as { client: unknown; gateway: Gateway; onMessage(m: unknown): Promise<void>; onInteraction(i: unknown): Promise<void> };
+  internals.client = { user: { id: BOT }, channels: { fetch: async () => null } };
+  internals.gateway = gateway;
+  return { internals, received };
+}
+
+const message = (channel: unknown, content: string) => ({
+  author: { id: OWNER, bot: false },
+  mentions: { has: (id: string) => content.includes(`<@${id}>`) },
+  channel,
+  content,
+  attachments: new Map(),
+  react: async () => {},
+});
+
+function interaction(channel: unknown, commandName: string, arg?: string) {
+  const calls: string[] = [];
+  let deleted = false;
+  const i = {
+    user: { id: OWNER },
+    channel,
+    channelId: "10",
+    commandName,
+    options: { getString: () => arg ?? null },
+    reply: async () => { calls.push("reply"); },
+    deferReply: async () => { calls.push("defer"); },
+    editReply: async (m: { content: string }) => {
+      if (deleted) throw new Error("Unknown Message");
+      calls.push(`edit:${m.content}`);
+    },
+    deleteReply: async () => { deleted = true; calls.push("delete"); },
+  };
+  return { i, calls };
+}
+
+let warnings: string[];
+const realWarn = log.warn;
+beforeEach(() => { warnings = []; log.warn = (m: string) => { warnings.push(m); }; });
+afterEach(() => { log.warn = realWarn; });
+
+describe("messages", () => {
+  test("a message with nothing to act on (a bare mention, a sticker) is ignored", async () => {
+    const { internals, received } = platform();
+    const { channel } = fakeChannel();
+    await internals.onMessage(message(channel, `<@${BOT}>`));
+    await internals.onMessage(message(channel, ""));
+    expect(received).toEqual([]);
+    await internals.onMessage(message(channel, `<@${BOT}> hi`));
+    expect(received.map((r) => r.text)).toEqual(["hi"]);
+  });
+
+  test("the first message of a new thread gets the starter message; a typed command stays a command", async () => {
+    const { internals, received } = platform();
+    const { channel } = fakeChannel({ thread: true, starter: "original post" });
+    await internals.onMessage(message(channel, "/new"));
+    await internals.onMessage(message(channel, "what about this?"));
+    expect(received.map((r) => r.text)).toEqual(["/new", '[Thread started from: "original post"]\n\nwhat about this?']);
+  });
+});
+
+describe("slash commands", () => {
+  test("/queue on an idle place confirms at once; the run's reply goes to the channel without a warning", async () => {
+    const { internals, received } = platform();
+    const { channel, sent } = fakeChannel({ dm: true });
+    const { i, calls } = interaction(channel, "queue", "later");
+    await internals.onInteraction(i);
+    expect(received.map((r) => r.text)).toEqual(["/queue later"]);
+    await received[0]!.out.reply("the run's reply");
+    expect(calls).toEqual(["defer", "edit:⏳ Queued."]);
+    expect(sent).toEqual(["the run's reply"]);
+    expect(warnings).toEqual([]);
+  });
+
+  test("/queue and /steer on a busy place confirm with the ack text", async () => {
+    const queued = platform(async (r) => { await r.out.ack("queued"); });
+    const q = interaction(fakeChannel({ dm: true }).channel, "q", "later");
+    await queued.internals.onInteraction(q.i);
+    expect(q.calls).toEqual(["defer", "edit:⏳ Queued."]);
+
+    const steered = platform(async (r) => { await r.out.ack("steered"); });
+    const s = interaction(fakeChannel({ dm: true }).channel, "steer", "left");
+    await steered.internals.onInteraction(s.i);
+    expect(s.calls).toEqual(["defer", "edit:↪️ Steered."]);
+    expect(warnings).toEqual([]);
+  });
+
+  test("a command's text reply fills the deferred reply; a command with no reply deletes it", async () => {
+    const replying = platform(async (r) => { await r.out.reply("Started a fresh session."); });
+    const n = interaction(fakeChannel({ dm: true }).channel, "new");
+    await replying.internals.onInteraction(n.i);
+    expect(n.calls).toEqual(["defer", "edit:Started a fresh session."]);
+
+    const silent = platform();
+    const h = interaction(fakeChannel({ dm: true }).channel, "help");
+    await silent.internals.onInteraction(h.i);
+    expect(h.calls).toEqual(["defer", "delete"]);
+  });
+});
