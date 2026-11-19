@@ -1,3 +1,5 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, loadConfig, resolveHome } from "./config/load.ts";
@@ -7,11 +9,14 @@ import { CommandRegistry, v1Commands } from "./gateway/commands.ts";
 import type { Platform } from "./gateway/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
-import { parseModelRef } from "./models/ref.ts";
+import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { openDb, PlaceStore } from "./store/db.ts";
+
+/** A startup failure that is not a config problem (for example a platform refusing to connect). */
+export class StartupError extends Error {}
 
 export interface ServeIo {
   env: Record<string, string | undefined>;
@@ -30,6 +35,17 @@ const defaultIo = (): ServeIo => ({
   signals: true,
 });
 
+/** The vision role's image describer; a text-only vision model only disables image description (with a warning), it does not block startup. */
+export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: ImageContent[]) => Promise<string> {
+  try {
+    return makeImageDescriber(runtime, ref);
+  } catch (e) {
+    if (!(e instanceof ConfigError) || !/cannot see images/.test(e.message)) throw e;
+    log.warn(`${e.message}; image description disabled`, "serve");
+    return () => Promise.reject(new Error("no image-capable vision model"));
+  }
+}
+
 /** Builds and starts the gateway; throws ConfigError / NoModelError on startup problems. Returns a stop function. */
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const home = resolveHome(io.env);
@@ -47,13 +63,18 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   await writeModelsJson(agentDir, cfg.providers, cfg.models);
   const runtime = await createModelRuntime(agentDir);
   const roles = resolveRoles(cfg.roles);
-  for (const [, r] of roles) if (r) for (const ref of [r.primary, ...r.fallback]) findModel(runtime, ref);
+  for (const [name, r] of roles) {
+    if (!r) continue;
+    for (const ref of [r.primary, ...r.fallback]) {
+      try { findModel(runtime, ref); } catch (e) { throw new ConfigError(`roles.${name}: ${(e as Error).message}`); }
+    }
+  }
   const defaultRole = roles.get("default");
   const compactRole = roles.get("compact");
   const visionRole = roles.get("vision");
   if (!defaultRole || !compactRole || !visionRole) throw new ConfigError("roles.default is required");
 
-  const describeImages = makeImageDescriber(runtime, visionRole.primary);
+  const describeImages = visionDescriber(runtime, visionRole.primary);
 
   const common = { agentDir, workspace, sessionDir, timezone: cfg.timezone, runtime, compactModel: compactRole.primary };
   const probe = await openAgent({ ...common, ephemeral: true, model: defaultRole.primary });
@@ -88,7 +109,14 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
       }),
   });
 
-  await platform.start(router);
+  try {
+    await platform.start(router);
+  } catch (e) {
+    await router.shutdown().catch(() => {});
+    await platform.stop().catch(() => {});
+    db.close();
+    throw new StartupError(`${platform.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
+  }
   const sweep = setInterval(() => router.sweepIdle(), 60_000);
   log.info(`rho serving from ${home}`, "serve");
 
@@ -106,7 +134,7 @@ export async function serve(opts: { logLevel?: string }, io: ServeIo = defaultIo
   try {
     stop = await startGateway(io);
   } catch (e) {
-    if (e instanceof ConfigError || e instanceof NoModelError) {
+    if (e instanceof ConfigError || e instanceof NoModelError || e instanceof StartupError) {
       io.stderr(`rho: ${e.message}`);
       return io.exit(1);
     }

@@ -2,12 +2,17 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { serve, type ServeIo } from "../src/serve.ts";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import { createModelRuntime } from "../src/models/runtime.ts";
+import { parseModelRef } from "../src/models/ref.ts";
+import { log } from "../src/log.ts";
+import { serve, startGateway, visionDescriber, type ServeIo } from "../src/serve.ts";
 
 let home: string;
 const saved = { TZ: process.env.TZ, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
-beforeEach(() => { process.env.RHO_TEST_TOKEN = "t"; home = mkdtempSync(join(tmpdir(), "rho-serve-")); });
+beforeEach(() => { log.setLevel("warn"); process.env.RHO_TEST_TOKEN = "t"; home = mkdtempSync(join(tmpdir(), "rho-serve-")); });
 afterEach(() => {
+  log.setLevel("info");
   delete process.env.RHO_TEST_TOKEN;
   rmSync(home, { recursive: true, force: true });
   for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -15,11 +20,23 @@ afterEach(() => {
 
 class Exit extends Error { constructor(readonly code: number) { super(`exit ${code}`); } }
 
-async function run(toml: string): Promise<{ code: number; err: string[] }> {
+/** Runs fn with process.stderr captured (log.warn writes there). */
+async function captureStderr<T>(fn: () => Promise<T>): Promise<{ value: T | undefined; error?: unknown; text: string }> {
+  const chunks: string[] = [];
+  const orig = process.stderr.write.bind(process.stderr);
+  (process.stderr as any).write = (s: string) => (chunks.push(String(s)), true);
+  try { return { value: await fn(), text: chunks.join("") }; }
+  catch (error) { return { value: undefined, error, text: chunks.join("") }; }
+  finally { (process.stderr as any).write = orig; }
+}
+
+async function run(toml: string, extra: Partial<ServeIo> = {}): Promise<{ code: number; err: string[] }> {
   writeFileSync(join(home, "rho.toml"), toml);
   const err: string[] = [];
-  const io: ServeIo = { env: { HOME: home, RHO_HOME: home }, exit: (c) => { throw new Exit(c); }, stderr: (l) => err.push(l) };
-  try { await serve({}, io); } catch (e) { if (e instanceof Exit) return { code: e.code, err }; throw e; }
+  const io: ServeIo = { env: { HOME: home, RHO_HOME: home }, exit: (c) => { throw new Exit(c); }, stderr: (l) => err.push(l), ...extra };
+  const { error } = await captureStderr(() => serve({}, io));
+  if (error instanceof Exit) return { code: error.code, err };
+  if (error) throw error;
   throw new Error("serve returned without exiting");
 }
 
@@ -33,4 +50,51 @@ test("a missing [discord] section exits 1 with 'rho: no platform configured'", a
   const r = await run(`[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
   expect(r.code).toBe(1);
   expect(r.err).toEqual(["rho: no platform configured"]);
+});
+
+const TEXT_ONLY = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free";
+const base = (roles: string) => `[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[roles]\n${roles}\n`;
+
+test("an unknown model in a non-default role names the role", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  try {
+    const r = await run(base(`default = "${TEXT_ONLY}"\nsmol = "openrouter/nope"`));
+    expect(r.code).toBe(1);
+    expect(r.err.join("\n")).toMatch(/roles\.smol: .*unknown model/);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+const fakePlatform = (start: () => Promise<void>): ServeIo["createPlatform"] => () => ({
+  name: "discord", start, stop: async () => {}, messageTools: () => [],
+});
+
+test("a text-only default with vision unset starts, with a warning", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "rho.toml"), base(`default = "${TEXT_ONLY}"`));
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: { HOME: home, RHO_HOME: home }, exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatform: fakePlatform(async () => {}),
+      });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(r.text).toContain(`vision role model ${TEXT_ONLY} cannot see images; image description disabled`);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("the disabled describer rejects so the router can note it", async () => {
+  const rt = await createModelRuntime(join(home, "agent"));
+  const describe = (await captureStderr(async () => visionDescriber(rt, parseModelRef(TEXT_ONLY)))).value!;
+  await expect(describe([{ type: "image", data: "a", mimeType: "image/png" } as ImageContent])).rejects.toThrow("no image-capable vision model");
+});
+
+test("a platform start failure exits 1 with its message", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  try {
+    const r = await run(base(`default = "${TEXT_ONLY}"`), { createPlatform: fakePlatform(async () => { throw new Error("An invalid token was provided."); }) });
+    expect(r.code).toBe(1);
+    expect(r.err).toEqual(["rho: discord failed to start: An invalid token was provided."]);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
 });
