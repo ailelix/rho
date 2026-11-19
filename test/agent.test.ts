@@ -1,14 +1,62 @@
-import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NoModelError, openAgent } from "../src/engine/agent.ts";
+import { createFauxCore, fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
+import { NoModelError, openAgent, type RunMessage } from "../src/engine/agent.ts";
 import { createModelRuntime } from "../src/models/runtime.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
+// pi reads its agent dir (MCP config and logs, crash logs) from the environment and falls back to HOME:
+// point all of it into a sandbox so these tests never touch the real home or XDG dirs.
+const ENV = ["HOME", "PI_CODING_AGENT_DIR", "RHO_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
+const saved: Record<string, string | undefined> = {};
+let sandbox: string;
+beforeAll(() => {
+  sandbox = mkdtempSync(join(tmpdir(), "rho-agent-"));
+  for (const k of ENV) { saved[k] = process.env[k]; process.env[k] = join(sandbox, k.toLowerCase()); }
+});
+afterAll(() => {
+  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  rmSync(sandbox, { recursive: true, force: true });
+});
+
+const textOf = (m: RunMessage | undefined) =>
+  Array.isArray(m?.content) ? m.content.filter((c) => c.type === "text").map((c) => c.text).join("") : "";
+const isSummaryRequest = (ctx: unknown) => JSON.stringify(ctx).includes("context summarization assistant");
+
+/** A real pi session on a faux provider: `reply` answers each model call. */
+async function fauxAgent(o: {
+  reply: (ctx: unknown, options: { reasoning?: string } | undefined) => AssistantMessage;
+  reasoning?: boolean;
+  contextWindow?: number;
+  settings?: object;
+  model?: string;
+}) {
+  const home = mkdtempSync(join(sandbox, "a-"));
+  const agentDir = join(home, "agent");
+  mkdirSync(agentDir, { recursive: true });
+  if (o.settings) writeFileSync(join(agentDir, "settings.json"), JSON.stringify(o.settings));
+  const runtime = await createModelRuntime(agentDir);
+  const core = createFauxCore({
+    provider: "faux", api: "faux-api",
+    models: [{ id: "m", reasoning: o.reasoning ?? false, contextWindow: o.contextWindow ?? 128_000, maxTokens: 4000 }],
+  });
+  core.setResponses(Array.from({ length: 50 }, () => (ctx, options) => o.reply(ctx, options)));
+  runtime.registerProvider("faux", {
+    api: "faux-api", apiKey: "x", baseUrl: "http://faux.invalid", streamSimple: core.streamSimple, models: core.models,
+  });
+  const model = parseModelRef(o.model ?? "faux/m");
+  const agent = await openAgent({
+    agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC",
+    runtime, model, compactModel: model, ephemeral: true,
+  });
+  return { agent, runtime };
+}
+
 // Run with PI_OFFLINE=1 and an env without provider keys.
 test("openAgent refuses a model with no credentials", async () => {
-  const home = mkdtempSync(join(tmpdir(), "rho-agent-"));
+  const home = mkdtempSync(join(sandbox, "nokey-"));
   const agentDir = join(home, "agent");
   const runtime = await createModelRuntime(agentDir);
   const model = parseModelRef("anthropic/claude-haiku-5-5");
@@ -18,4 +66,28 @@ test("openAgent refuses a model with no credentials", async () => {
   });
   await expect(p).rejects.toBeInstanceOf(NoModelError);
   await expect(p).rejects.toThrow("rho setup");
+});
+
+describe("Agent on a real pi session", () => {
+  test("prompt returns the call's assistant messages even when pi compacts during the run", async () => {
+    let n = 0;
+    let summaries = 0;
+    const big = "x ".repeat(16_000);
+    const { agent } = await fauxAgent({
+      contextWindow: 30_000,
+      settings: { compaction: { keepRecentTokens: 1500 } },
+      reply: (ctx) => {
+        if (isSummaryRequest(ctx)) { summaries++; return fauxAssistantMessage("SUMMARY"); }
+        return fauxAssistantMessage(`REPLY ${++n}`);
+      },
+    });
+    const replies: string[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const { assistantMessages } = await agent.prompt(`message ${i} ${big}`);
+      replies.push(textOf(assistantMessages.at(-1)));
+    }
+    await agent.dispose();
+    expect(summaries).toBeGreaterThan(0);
+    expect(replies).toEqual(["REPLY 1", "REPLY 2", "REPLY 3", "REPLY 4"]);
+  });
 });

@@ -1,6 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync } from "node:fs";
-import type { Agent } from "../engine/agent.ts";
+import type { Agent, RunMessage } from "../engine/agent.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
@@ -163,8 +163,10 @@ export class Router implements Gateway, RouterApi {
         onToolStart: (tool: string, args: unknown) => { lastTool = tool; lastArgs = args; },
       };
       let turnBase = 0;
+      // The run's assistant messages, as pi reported them; never a slice of the context, which pi may compact mid-run.
+      const said: RunMessage[] = [];
       const promptOnce = async (t: string, imgs?: ImageContent[]) => {
-        await agent.prompt(t, imgs, {
+        const r = await agent.prompt(t, imgs, {
           ...events,
           onTurnEnd: (n) => {
             turns = turnBase + n;
@@ -177,6 +179,7 @@ export class Router implements Gateway, RouterApi {
             }
           },
         });
+        said.push(...r.assistantMessages);
         turnBase = turns;
       };
       if (runs.maxMinutes > 0) {
@@ -186,19 +189,18 @@ export class Router implements Gateway, RouterApi {
         }, runs.maxMinutes * 60_000);
       }
 
-      const before = agent.messages.length;
       let reply: Reply = { kind: "aborted" };
       let usedFallback = false;
       if (!s.stopRequested) {
         await promptOnce(text, images);
-        reply = replyFromMessages(agent.messages.slice(before));
+        reply = replyFromMessages(said);
         const chain = this.o.defaultRole.fallback;
         for (let i = 0; reply.kind === "error" && !limitNote && i < chain.length; i++) {
           if (s.stopRequested) { reply = { kind: "aborted" }; break; }
           await agent.setModel(chain[i]!);
           usedFallback = true;
           await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
-          reply = replyFromMessages(agent.messages.slice(before));
+          reply = replyFromMessages(said);
         }
       }
       if (usedFallback) {
@@ -211,7 +213,7 @@ export class Router implements Gateway, RouterApi {
       let rendered: string;
       if (limitNote) {
         // pi ends an aborted run with an empty aborted message; show the last message that has text.
-        const msgs = agent.messages.slice(before).map((m) => ({ ...m, stopReason: undefined }));
+        const msgs = said.map((m) => ({ ...m, stopReason: undefined }));
         let partial: Reply = { kind: "empty" };
         for (let i = msgs.length - 1; i >= 0; i--) {
           const r = replyFromMessages([msgs[i]!]);

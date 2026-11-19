@@ -202,7 +202,7 @@ describe("Router", () => {
     a.script((ag, _t, ev) => {
       ev?.onTurnEnd?.(1);
       ev?.onTurnEnd?.(2);
-      ag.messages.push({ role: "assistant", content: [], stopReason: "error", errorMessage: "429" });
+      ag.emit({ role: "assistant", content: [], stopReason: "error", errorMessage: "429" });
     }).turns(1);
     const out = recorder();
     await h.router.message(place, out, "go");
@@ -413,6 +413,52 @@ describe("Router", () => {
     expect(out.replies).toEqual(["so far\n\n⏹️ Stopped: reached 2 turns."]);
   });
 
+  describe("pi compacting during a run (the context gets shorter)", () => {
+    test("the reply is still the run's assistant text", async () => {
+      const h = setup();
+      const a = h.next();
+      a.replyWith("one").compactsThenReplies("two");
+      const out = recorder();
+      await h.router.message(place, out, "1");
+      await h.router.whenIdle(place);
+      await h.router.message(place, out, "2");
+      await h.router.whenIdle(place);
+      expect(a.messages.length).toBe(2);
+      expect(out.replies).toEqual(["one", "two"]);
+    });
+
+    test("a limit stop still shows the run's earlier text", async () => {
+      const h = setup({ runs: { maxTurns: 2 } });
+      const a = h.next();
+      a.script((ag, _t, ev) => {
+        ag.emit({ role: "assistant", content: [{ type: "text", text: "so far" }], stopReason: "toolUse" });
+        ag.compactContext();
+        for (let i = 1; i <= 5 && !ag.aborted; i++) ev?.onTurnEnd?.(i);
+        ag.emit({ role: "assistant", content: [], stopReason: "aborted" });
+      });
+      const out = recorder();
+      await h.router.message(place, out, "go");
+      await h.router.whenIdle(place);
+      expect(out.replies).toEqual(["so far\n\n⏹️ Stopped: reached 2 turns."]);
+    });
+
+    test("a failed primary still falls back", async () => {
+      const h = setup({ fallback: true });
+      const a = h.next();
+      a.replyWith("first").script((ag) => {
+        ag.compactContext();
+        ag.emit({ role: "assistant", content: [], stopReason: "error", errorMessage: "429" });
+      }).replyWith("rescued");
+      const out = recorder();
+      await h.router.message(place, out, "1");
+      await h.router.whenIdle(place);
+      await h.router.message(place, out, "2");
+      await h.router.whenIdle(place);
+      expect(a.models).toEqual(["p/b", "p/a"]);
+      expect(out.replies).toEqual(["first", "rescued"]);
+    });
+  });
+
   test("/stop while open() is pending stops the run before it prompts", async () => {
     const h = setup();
     const a = h.next();
@@ -432,7 +478,7 @@ describe("Router", () => {
     const h = setup({ fallback: true });
     const a = h.next();
     a.script(async (ag) => {
-      ag.messages.push({ role: "assistant", content: [], stopReason: "error", errorMessage: "429" });
+      ag.emit({ role: "assistant", content: [], stopReason: "error", errorMessage: "429" });
       await h.router.stop(place);
     });
     const out = recorder();
@@ -462,7 +508,7 @@ describe("Router", () => {
     const h = setup({ fallback: true });
     const a = h.next();
     let seen = "";
-    a.failWith("429").replyWith("ok").script((ag) => { seen = ag.modelRef; ag.messages.push({ role: "assistant", content: [{ type: "text", text: "second" }], stopReason: "stop" }); });
+    a.failWith("429").replyWith("ok").script((ag) => { seen = ag.modelRef; ag.emit({ role: "assistant", content: [{ type: "text", text: "second" }], stopReason: "stop" }); });
     const out = recorder();
     await h.router.message(place, out, "one");
     await h.router.whenIdle(place);

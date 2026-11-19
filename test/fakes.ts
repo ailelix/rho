@@ -5,7 +5,7 @@ import type { Outgoing } from "../src/gateway/platform.ts";
 import type { ModelRef } from "../src/models/ref.ts";
 import { openDb, PlaceStore } from "../src/store/db.ts";
 
-type Msg = Agent["messages"][number];
+type Msg = { role: string; content?: unknown; stopReason?: string; errorMessage?: string };
 type Script = (agent: FakeAgent, text: string, events?: RunEvents) => Promise<void> | void;
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
@@ -15,6 +15,7 @@ const assistant = (text: string, stopReason = "stop"): Msg => ({ role: "assistan
 export class FakeAgent implements Agent {
   sessionFile: string | undefined = "/virtual/session.jsonl";
   isStreaming = false;
+  /** The context. Like pi's, a script may rewrite it (see compactsThenReplies); emit() adds to it. */
   readonly messages: Msg[] = [];
   modelRef = "fake/model";
   tokens: number | null = null;
@@ -29,11 +30,24 @@ export class FakeAgent implements Agent {
   private readonly scripts: Script[] = [];
   private onAbort: (() => void) | undefined;
   private abortRequested = false;
+  private run: Msg[] | undefined;
+
+  /** Appends a message to the context; an assistant message also counts as this run's, as with pi's message_end. */
+  emit(m: Msg): void {
+    this.messages.push(m);
+    if (m.role === "assistant") this.run?.push(m);
+  }
 
   script(s: Script): this { this.scripts.push(s); return this; }
-  replyWith(text: string): this { return this.script((a) => { a.messages.push(assistant(text)); }); }
-  failWith(msg: string): this { return this.script((a) => { a.messages.push({ role: "assistant", content: [], stopReason: "error", errorMessage: msg }); }); }
+  replyWith(text: string): this { return this.script((a) => { a.emit(assistant(text)); }); }
+  failWith(msg: string): this { return this.script((a) => { a.emit({ role: "assistant", content: [], stopReason: "error", errorMessage: msg }); }); }
   addsNothing(): this { return this.script(() => {}); }
+
+  /** Like pi compacting inside prompt(): the context becomes a summary, shorter than before the run. */
+  compactContext(): void {
+    this.messages.splice(0, this.messages.length, { role: "compactionSummary", content: "summary" });
+  }
+  compactsThenReplies(text: string): this { return this.script((a) => { a.compactContext(); a.emit(assistant(text)); }); }
 
   /** Keeps the next prompt streaming until released (or aborted). */
   hold(): { release(text: string): void } {
@@ -43,7 +57,7 @@ export class FakeAgent implements Agent {
       a.onAbort = () => release(null);
       const text = await gate;
       a.onAbort = undefined;
-      a.messages.push(text === null ? assistant("", "aborted") : assistant(text));
+      a.emit(text === null ? assistant("", "aborted") : assistant(text));
     });
     return { release: (text) => release(text) };
   }
@@ -54,26 +68,30 @@ export class FakeAgent implements Agent {
    */
   turns(n: number, tool = "bash", args: unknown = {}, text = "done"): this {
     return this.script((a, _t, events) => {
-      a.messages.push(assistant(text));
+      a.emit(assistant(text));
       for (let i = 1; i <= n && !a.abortRequested; i++) {
         events?.onToolStart?.(tool, args);
         events?.onTurnEnd?.(i);
       }
-      if (a.abortRequested) a.messages.push(assistant("", "aborted"));
+      if (a.abortRequested) a.emit(assistant("", "aborted"));
     });
   }
 
-  async prompt(text: string, _images?: ImageContent[], events?: RunEvents): Promise<void> {
+  async prompt(text: string, _images?: ImageContent[], events?: RunEvents) {
     this.prompts.push(text);
     this.abortRequested = false;
     this.isStreaming = true;
+    const run: Msg[] = [];
+    this.run = run;
     this.messages.push({ role: "user", content: text });
     try {
-      const s = this.scripts.shift() ?? ((a) => { a.messages.push(assistant("ok")); });
+      const s = this.scripts.shift() ?? ((a) => { a.emit(assistant("ok")); });
       await s(this, text, events);
     } finally {
       this.isStreaming = false;
+      this.run = undefined;
     }
+    return { assistantMessages: run };
   }
   async steer(text: string): Promise<void> { this.steered.push(text); }
   async abort(): Promise<void> { this.aborted++; this.abortRequested = true; this.onAbort?.(); }

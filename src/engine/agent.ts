@@ -16,12 +16,23 @@ export interface RunEvents {
   onToolStart?(tool: string, args: unknown): void;
 }
 
+/** What the gateway reads from a message: its role, its content, and how an assistant message ended. */
+export interface RunMessage { role: string; content?: unknown; stopReason?: string; errorMessage?: string }
+
+/**
+ * What one prompt() call produced. pi may compact inside prompt() and replace the context with a
+ * summary plus its tail, so an index into the context taken before the call is meaningless after it.
+ */
+export interface RunMessages {
+  /** This call's assistant messages, in order, from pi's message_end events. */
+  assistantMessages: RunMessage[];
+}
+
 export interface Agent {
   readonly sessionFile: string | undefined;
   readonly isStreaming: boolean;
-  readonly messages: readonly { role: string; content?: unknown; stopReason?: string; errorMessage?: string }[];
   readonly modelRef: string;
-  prompt(text: string, images?: ImageContent[], events?: RunEvents): Promise<void>;
+  prompt(text: string, images?: ImageContent[], events?: RunEvents): Promise<RunMessages>;
   steer(text: string, images?: ImageContent[]): Promise<void>;
   abort(): Promise<void>;
   setModel(ref: ModelRef): Promise<void>;
@@ -101,19 +112,21 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   return {
     get sessionFile() { return session.sessionFile; },
     get isStreaming() { return session.isStreaming; },
-    get messages() { return session.messages as unknown as Agent["messages"]; },
     get modelRef() { return session.model ? `${session.model.provider}/${session.model.id}` : refString(o.model); },
     async prompt(text, images, events) {
       let turn = 0;
+      const assistantMessages: RunMessage[] = [];
       const unsubscribe = session.subscribe((ev) => {
         if (ev.type === "turn_end") events?.onTurnEnd?.(++turn);
         else if (ev.type === "tool_execution_start") events?.onToolStart?.(ev.toolName, ev.args);
+        else if (ev.type === "message_end" && ev.message.role === "assistant") assistantMessages.push(ev.message as RunMessage);
       });
       try {
         await session.prompt(text, images ? { images } : undefined);
       } finally {
         unsubscribe();
       }
+      return { assistantMessages };
     },
     async steer(text, images) { await session.steer(text, images); },
     abort: () => session.abort(),
