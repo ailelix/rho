@@ -1,0 +1,295 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
+import { existsSync } from "node:fs";
+import type { Agent } from "../engine/agent.ts";
+import type { RhoConfig } from "../config/load.ts";
+import { log as defaultLog } from "../log.ts";
+import { parseModelRef, type ModelRef } from "../models/ref.ts";
+import type { ResolvedRole } from "../models/roles.ts";
+import type { PlaceStore } from "../store/db.ts";
+import type { CommandRegistry, RouterApi } from "./commands.ts";
+import type { Gateway, Outgoing, Place } from "./platform.ts";
+import { progressLine } from "./progress.ts";
+import { renderReply, replyFromMessages } from "./reply.ts";
+
+export interface RouterOptions {
+  store: PlaceStore;
+  open(place: Place, sessionFile: string | undefined, modelOverride: string | null, out: Outgoing): Promise<Agent>;
+  defaultRole: ResolvedRole;
+  runs: RhoConfig["runs"];
+  sessions: RhoConfig["sessions"];
+  commands: CommandRegistry;
+  /** Wired up in Task 10 (image description for models that cannot see images). */
+  describeImages?(images: ImageContent[]): Promise<string>;
+  agentSeesImages?(agent: Agent): boolean;
+  now?(): number;
+  /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
+  after?(fn: () => void, ms: number): () => void;
+  log?: typeof defaultLog;
+}
+
+interface PlaceState {
+  place: Place;
+  agent: Agent | undefined;
+  chain: Promise<void>;
+  pending: number;
+  running: boolean;
+  out: Outgoing | undefined;
+  lastActive: number;
+}
+
+const TYPING_MS = 8000;
+const RESTART_NOTICE = "rho is restarting; this run was interrupted.";
+const keyOf = (p: Place) => `${p.platform}:${p.key}`;
+const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export class Router implements Gateway, RouterApi {
+  private readonly places = new Map<string, PlaceState>();
+  private readonly now: () => number;
+  private readonly after: (fn: () => void, ms: number) => () => void;
+  private readonly log: typeof defaultLog;
+  private shuttingDown = false;
+
+  constructor(private readonly o: RouterOptions) {
+    this.now = o.now ?? Date.now;
+    this.after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
+    this.log = o.log ?? defaultLog;
+  }
+
+  private state(place: Place): PlaceState {
+    const k = keyOf(place);
+    let s = this.places.get(k);
+    if (!s) {
+      s = { place, agent: undefined, chain: Promise.resolve(), pending: 0, running: false, out: undefined, lastActive: this.now() };
+      this.places.set(k, s);
+    }
+    return s;
+  }
+
+  async message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
+    const m = this.o.commands.match(text);
+    if (m) {
+      try {
+        const r = await m.command.run({ place, out, args: m.args, router: this });
+        if (r) await out.reply(r);
+      } catch (e) {
+        await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
+      }
+      return;
+    }
+    const s = this.state(place);
+    s.lastActive = this.now();
+    if (s.agent?.isStreaming) {
+      if (this.o.runs.busyInput === "steer") {
+        await s.agent.steer(text, images);
+        await out.ack("steered");
+        return;
+      }
+      this.enqueue(s, out, text, images);
+      await out.ack("queued");
+      return;
+    }
+    this.enqueue(s, out, text, images);
+  }
+
+  private enqueue(s: PlaceState, out: Outgoing, text: string, images?: ImageContent[]): void {
+    s.pending++;
+    s.chain = s.chain.then(() => this.run(s, out, text, images)).finally(() => { s.pending--; });
+  }
+
+  async whenIdle(place: Place): Promise<void> {
+    const s = this.places.get(keyOf(place));
+    if (!s) return;
+    for (;;) {
+      const c = s.chain;
+      await c;
+      if (s.chain === c) return;
+    }
+  }
+
+  private async run(s: PlaceState, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
+    if (this.shuttingDown) return;
+    s.running = true;
+    s.out = out;
+    const { runs, sessions, store } = this.o;
+    const typing = () => { out.typing().catch(() => {}); };
+    typing();
+    const typingTimer = setInterval(typing, TYPING_MS);
+    let cancelLimit: (() => void) | undefined;
+    let ok = false;
+    try {
+      const rec = store.get(keyOf(s.place));
+      if (!s.agent) {
+        const file = rec?.sessionFile && existsSync(rec.sessionFile) ? rec.sessionFile : undefined;
+        s.agent = await this.o.open(s.place, file, rec?.modelOverride ?? null, out);
+      }
+      const agent = s.agent;
+
+      let limitNote: string | undefined;
+      let turns = 0;
+      let lastTool = "";
+      let lastArgs: unknown;
+      const events = {
+        onToolStart: (tool: string, args: unknown) => { lastTool = tool; lastArgs = args; },
+      };
+      let turnBase = 0;
+      const promptOnce = async (t: string, imgs?: ImageContent[]) => {
+        await agent.prompt(t, imgs, {
+          ...events,
+          onTurnEnd: (n) => {
+            turns = turnBase + n;
+            if (runs.maxTurns > 0 && turns >= runs.maxTurns && !limitNote) {
+              limitNote = `⏹️ Stopped: reached ${runs.maxTurns} turns.`;
+              void agent.abort();
+            }
+            if (runs.progressEvery > 0 && turns % runs.progressEvery === 0) {
+              out.progress(progressLine(turns, runs.maxTurns, lastTool, lastArgs)).catch(() => {});
+            }
+          },
+        });
+        turnBase = turns;
+      };
+      if (runs.maxMinutes > 0) {
+        cancelLimit = this.after(() => {
+          limitNote ??= `⏹️ Stopped: reached ${runs.maxMinutes} minutes.`;
+          void agent.abort();
+        }, runs.maxMinutes * 60_000);
+      }
+
+      const before = agent.messages.length;
+      await promptOnce(text, images);
+      let reply = replyFromMessages(agent.messages.slice(before));
+      const chain = this.o.defaultRole.fallback;
+      for (let i = 0; reply.kind === "error" && !limitNote && i < chain.length; i++) {
+        await agent.setModel(chain[i]!);
+        await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
+        reply = replyFromMessages(agent.messages.slice(before));
+      }
+
+      let rendered: string;
+      if (limitNote) {
+        const partial = replyFromMessages(agent.messages.slice(before).map((m) => ({ ...m, stopReason: undefined })));
+        rendered = renderReply(partial, limitNote);
+      } else {
+        rendered = renderReply(reply);
+      }
+      ok = reply.kind === "text" && !limitNote;
+      if (!this.shuttingDown) await out.reply(rendered);
+      cancelLimit?.();
+      cancelLimit = undefined;
+      await out.finishProgress(ok).catch(() => {});
+      if (agent.sessionFile) store.setSession(keyOf(s.place), agent.sessionFile);
+      const tokens = agent.contextTokens();
+      if (sessions.compactAtTokens > 0 && tokens !== null && tokens > sessions.compactAtTokens) {
+        await agent.compact().catch((e) => this.log.warn(`compact failed: ${errMsg(e)}`, keyOf(s.place)));
+      }
+    } catch (e) {
+      this.log.error(`run failed: ${errMsg(e)}`, keyOf(s.place));
+      try {
+        await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
+        await out.finishProgress(false);
+      } catch (e2) {
+        this.log.error(`could not report run failure: ${errMsg(e2)}`, keyOf(s.place));
+      }
+    } finally {
+      clearInterval(typingTimer);
+      cancelLimit?.();
+      s.running = false;
+      s.lastActive = this.now();
+    }
+  }
+
+  sweepIdle(): void {
+    const minutes = this.o.sessions.idleDisposeMinutes;
+    if (minutes <= 0) return;
+    for (const s of this.places.values()) {
+      if (!s.agent || s.pending > 0 || s.running) continue;
+      if (this.now() - s.lastActive > minutes * 60_000) {
+        s.agent.dispose();
+        s.agent = undefined;
+      }
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    const states = [...this.places.values()];
+    await Promise.all(states.filter((s) => s.running && s.out).map((s) => s.out!.reply(RESTART_NOTICE).catch(() => {})));
+    await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
+    await Promise.all(states.map((s) => s.chain));
+    for (const s of states) {
+      s.agent?.dispose();
+      s.agent = undefined;
+    }
+  }
+
+  // --- RouterApi ---
+
+  async newSession(place: Place): Promise<void> {
+    const s = this.state(place);
+    await this.stop(place);
+    await this.whenIdle(place);
+    s.agent?.dispose();
+    s.agent = undefined;
+    this.o.store.setSession(keyOf(place), null);
+    this.o.store.setModelOverride(keyOf(place), null);
+  }
+
+  async stop(place: Place): Promise<boolean> {
+    const s = this.places.get(keyOf(place));
+    if (!s || !(s.running || s.agent?.isStreaming)) return false;
+    await s.agent?.abort();
+    return true;
+  }
+
+  async steer(place: Place, out: Outgoing, text: string): Promise<void> {
+    const s = this.state(place);
+    if (s.agent?.isStreaming) {
+      await s.agent.steer(text);
+      await out.ack("steered");
+      return;
+    }
+    this.enqueue(s, out, text);
+  }
+
+  async queue(place: Place, out: Outgoing, text: string): Promise<void> {
+    const s = this.state(place);
+    const busy = s.pending > 0;
+    this.enqueue(s, out, text);
+    if (busy) await out.ack("queued");
+  }
+
+  async compact(place: Place): Promise<"compacted" | "nothing"> {
+    const agent = this.places.get(keyOf(place))?.agent;
+    if (!agent) return "nothing";
+    try {
+      await agent.compact();
+      return "compacted";
+    } catch {
+      return "nothing";
+    }
+  }
+
+  async model(place: Place, arg: string): Promise<string> {
+    const key = keyOf(place);
+    const s = this.state(place);
+    const primary = this.o.defaultRole.primary;
+    try {
+      if (!arg) {
+        const override = this.o.store.get(key)?.modelOverride;
+        return override ? `Model: ${override} (session override)` : `Model: ${s.agent?.modelRef ?? refString(primary)}`;
+      }
+      if (arg === "reset") {
+        await s.agent?.setModel(primary);
+        this.o.store.setModelOverride(key, null);
+        return `Model reset to ${refString(primary)}`;
+      }
+      const ref = parseModelRef(arg);
+      await s.agent?.setModel(ref);
+      this.o.store.setModelOverride(key, arg);
+      return `Model for this session: ${arg}`;
+    } catch (e) {
+      return errMsg(e);
+    }
+  }
+}
