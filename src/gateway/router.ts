@@ -6,7 +6,8 @@ import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
-import type { PlaceStore } from "../store/db.ts";
+import type { PlaceStore, TitleStore } from "../store/db.ts";
+import type { Titler } from "../tui/title.ts";
 import { plainApprovalAnswer, type CommandRegistry, type RouterApi } from "./commands.ts";
 import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
@@ -25,6 +26,10 @@ export interface RouterOptions {
   agentSeesImages?(agent: Agent): boolean;
   /** Why a `/model` argument cannot be used (error text), or undefined when it can; checked even with no agent open. */
   checkModel?(ref: string): string | undefined;
+  /** Names the run's session once, after its first successful run; never delays the reply. */
+  titler?: Titler;
+  /** The stored title per place and session file. */
+  titles?: TitleStore;
   now?(): number;
   /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
   after?(fn: () => void, ms: number): () => void;
@@ -292,6 +297,7 @@ export class Router implements Gateway, RouterApi {
       cancelLimit = undefined;
       await out.finishProgress(ok).catch(sendFailed("progress finish"));
       if (agent.sessionFile) store.setSession(placeId(s.place), agent.sessionFile);
+      if (ok && reply.kind === "text" && agent.sessionFile) this.nameSession(s, agent.sessionFile, text, reply.text);
       const tokens = agent.contextTokens();
       if (sessions.compactAtTokens > 0 && tokens !== null && tokens > sessions.compactAtTokens) {
         await agent.compact().catch((e) => this.log.warn(`compact failed: ${errMsg(e)}`, placeId(s.place)));
@@ -313,6 +319,23 @@ export class Router implements Gateway, RouterApi {
       s.lastActive = this.now();
       this.log.info(`run end: ${turns} turns, ${outcome}, ${this.now() - started} ms`, ctx);
     }
+  }
+
+  /**
+   * Asks the title role for the session's name, once per session file. It runs on the place's chain, so it
+   * never delays the reply and never overlaps the next run, and any failure only logs.
+   */
+  private nameSession(s: PlaceState, sessionFile: string, ownerText: string, reply: string): void {
+    const { titler, titles } = this.o;
+    if (!titler || !titles) return;
+    const key = placeId(s.place);
+    if (titles.get(key, sessionFile) !== undefined) return;
+    s.chain = s.chain.then(async () => {
+      const title = await titler.title({ ownerText, reply });
+      if (title === undefined) return;
+      titles.set(key, sessionFile, title);
+      this.log.info(`session title: ${title}`, key);
+    }).catch((e) => this.log.warn(`could not name the session: ${errMsg(e)}`, key));
   }
 
   /** Closes agents idle for longer than idle_dispose_minutes; their places reopen the session on the next message. */

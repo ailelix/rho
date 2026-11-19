@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GrantStore, openDb, PlaceStore } from "../src/store/db";
+import { GrantStore, openDb, PlaceStore, TitleStore } from "../src/store/db";
 
 let dir: string;
 let path: string;
@@ -36,7 +36,7 @@ test("/new forgets session and override", () => {
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
   db.close();
 });
 
@@ -46,9 +46,24 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
+});
+
+test("titles: keyed by place and session file, replaced in place", () => {
+  const db = openDb(path);
+  const t = new TitleStore(db);
+  expect(t.get("tui:tui", "/s/a.jsonl")).toBeUndefined();
+  t.set("tui:tui", "/s/a.jsonl", "Fixing the build");
+  t.set("tui:tui", "/s/a.jsonl", "Tidying the repo");
+  expect(t.get("tui:tui", "/s/a.jsonl")).toBe("Tidying the repo");
+  expect(t.get("tui:tui", "/s/b.jsonl")).toBeUndefined();
+  t.set("tui:tui", null, "no session yet");
+  expect(t.get("tui:tui", null)).toBe("no session yet");
+  expect(t.get("discord:dm-1", "/s/a.jsonl")).toBeUndefined();
+  db.close();
+  expect(new TitleStore(openDb(path)).get("tui:tui", "/s/a.jsonl")).toBe("Tidying the repo");
 });
 
 test("grants: add is idempotent; list and clear are per session file", () => {

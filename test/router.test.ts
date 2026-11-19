@@ -7,6 +7,7 @@ import type { ApprovalChoice } from "../src/gateway/platform.ts";
 import { approvalCommands, CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
 import type { Place } from "../src/gateway/platform.ts";
 import { Router, type RouterOptions } from "../src/gateway/router.ts";
+import { openDb, TitleStore } from "../src/store/db.ts";
 import { FakeAgent, memStore, recorder } from "./fakes.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -894,6 +895,50 @@ describe("Router", () => {
       expect(got[0]!.images).toBeUndefined();
       expect(out.replies).toEqual(["ok"]);
     });
+  });
+});
+
+describe("session titles", () => {
+  const key = storeKey(place);
+  function store() {
+    const db = openDb(":memory:");
+    return { titles: new TitleStore(db), db };
+  }
+  test("asks once, stores the title for the session, and a second run does not ask again", async () => {
+    const { titles } = store();
+    const asked: { ownerText: string; reply: string }[] = [];
+    const h = setup({ opts: { titles, titler: { title: async (i) => { asked.push(i); return "Tidy the repo"; } } } });
+    h.next().replyWith("done");
+    await h.router.message(place, recorder(), "clean this up");
+    await h.router.whenIdle(place);
+    expect(asked).toEqual([{ ownerText: "clean this up", reply: "done" }]);
+    expect(titles.get(key, "/virtual/session.jsonl")).toBe("Tidy the repo");
+    h.next().replyWith("done again");
+    await h.router.message(place, recorder(), "and again");
+    await h.router.whenIdle(place);
+    expect(asked).toHaveLength(1);
+  });
+
+  test("a failing titler changes neither the reply nor the stored session", async () => {
+    const { titles } = store();
+    const h = setup({ opts: { titles, titler: { title: async () => { throw new Error("no titler"); } } } });
+    h.next().replyWith("the answer");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["the answer"]);
+    expect(titles.get(key, "/virtual/session.jsonl")).toBeUndefined();
+    expect(h.store.get(key)?.sessionFile).toBe("/virtual/session.jsonl");
+  });
+
+  test("an error run and an aborted run are not named", async () => {
+    const { titles } = store();
+    let asked = 0;
+    const h = setup({ opts: { titles, titler: { title: async () => { asked++; return "x"; } } } });
+    h.next().failWith("429");
+    await h.router.message(place, recorder(), "go");
+    await h.router.whenIdle(place);
+    expect(asked).toBe(0);
   });
 });
 

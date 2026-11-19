@@ -17,7 +17,8 @@ import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
-import { GrantStore, openDb, PlaceStore } from "./store/db.ts";
+import { GrantStore, openDb, PlaceStore, TitleStore } from "./store/db.ts";
+import { RoleTitler } from "./tui/title.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -118,8 +119,11 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     ? io.createPlatform(platformArgs)
     : new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, platformArgs.isNewPlace);
 
+  const titleRole = roles.get("title");
   const router = new Router({
     store,
+    titles: new TitleStore(db),
+    ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
     defaultRole,
     runs: cfg.runs,
     sessions: cfg.sessions,

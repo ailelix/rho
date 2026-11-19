@@ -69,3 +69,24 @@ export class GrantStore {
     this.db.query("DELETE FROM grants WHERE session_file = ?").run(sessionFile);
   }
 }
+
+/**
+ * The short title the title role gave a session. Keyed by place and session file, so a session keeps its
+ * title across restarts and /new starts without one; an unset session file is its own key.
+ */
+export class TitleStore {
+  constructor(private readonly db: Database) {}
+
+  get(place: string, sessionFile: string | null): string | undefined {
+    const r = this.db
+      .query("SELECT title FROM titles WHERE place = ? AND session_file = ?")
+      .get(place, sessionFile ?? "") as { title: string } | null;
+    return r?.title;
+  }
+
+  set(place: string, sessionFile: string | null, title: string): void {
+    this.db
+      .query("INSERT INTO titles(place, session_file, title) VALUES(?, ?, ?) ON CONFLICT(place, session_file) DO UPDATE SET title = excluded.title")
+      .run(place, sessionFile ?? "", title);
+  }
+}
