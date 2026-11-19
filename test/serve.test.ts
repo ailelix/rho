@@ -9,14 +9,27 @@ import { log } from "../src/log.ts";
 import { serve, startGateway, visionDescriber, type ServeIo } from "../src/serve.ts";
 
 let home: string;
-const saved = { TZ: process.env.TZ, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
-beforeEach(() => { log.setLevel("warn"); process.env.RHO_TEST_TOKEN = "t"; home = mkdtempSync(join(tmpdir(), "rho-serve-")); });
+/** Where data would land if serve read paths from process.env instead of io.env: it must stay empty. */
+let decoy: string;
+const ENV = ["TZ", "PI_CODING_AGENT_DIR", "RHO_CODING_AGENT_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] as const;
+const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+beforeEach(() => {
+  log.setLevel("warn");
+  home = mkdtempSync(join(tmpdir(), "rho-serve-"));
+  decoy = join(home, "decoy");
+  process.env.XDG_DATA_HOME = join(decoy, "data");
+  process.env.XDG_CONFIG_HOME = join(decoy, "config");
+});
 afterEach(() => {
   log.setLevel("info");
-  delete process.env.RHO_TEST_TOKEN;
+  const leaked = existsSync(decoy);
   rmSync(home, { recursive: true, force: true });
   for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  expect(leaked).toBe(false);
 });
+
+/** The serve environment: a temp HOME and config, nothing from the real one. */
+const testEnv = () => ({ HOME: home, RHO_CONFIG: join(home, "config.toml"), RHO_TEST_TOKEN: "t" });
 
 class Exit extends Error { constructor(readonly code: number) { super(`exit ${code}`); } }
 
@@ -33,7 +46,7 @@ async function captureStderr<T>(fn: () => Promise<T>): Promise<{ value: T | unde
 async function run(toml: string, extra: Partial<ServeIo> = {}): Promise<{ code: number; err: string[] }> {
   writeFileSync(join(home, "config.toml"), toml);
   const err: string[] = [];
-  const io: ServeIo = { env: { HOME: home, RHO_CONFIG: join(home, "config.toml") }, exit: (c) => { throw new Exit(c); }, stderr: (l) => err.push(l), ...extra };
+  const io: ServeIo = { env: testEnv(), exit: (c) => { throw new Exit(c); }, stderr: (l) => err.push(l), ...extra };
   const { error } = await captureStderr(() => serve({}, io));
   if (error instanceof Exit) return { code: error.code, err };
   if (error) throw error;
@@ -74,7 +87,7 @@ test("a text-only default with vision unset starts, with a warning", async () =>
   try {
     const r = await captureStderr(async () => {
       const stop = await startGateway({
-        env: { HOME: home, RHO_CONFIG: join(home, "config.toml") }, exit: () => { throw new Error("exit"); }, stderr: () => {},
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
         createPlatform: fakePlatform(async () => {}),
       });
       await stop();
@@ -91,7 +104,7 @@ test("rho.db goes under data_dir and the inbox under work_dir", async () => {
   try {
     const r = await captureStderr(async () => {
       const stop = await startGateway({
-        env: { HOME: home, RHO_CONFIG: join(home, "config.toml") }, exit: () => { throw new Error("exit"); }, stderr: () => {},
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
         createPlatform: fakePlatform(async () => {}),
       });
       await stop();
@@ -100,6 +113,20 @@ test("rho.db goes under data_dir and the inbox under work_dir", async () => {
     expect(existsSync(join(data, "rho.db"))).toBe(true);
     expect(existsSync(join(data, "agent"))).toBe(true);
     expect(existsSync(join(work, "inbox"))).toBe(true);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("with no [general] dirs, data and work go under io.env's HOME, not the process's", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(existsSync(join(home, ".local", "share", "rho", "data", "rho.db"))).toBe(true);
+    expect(existsSync(join(home, ".local", "share", "rho", "workspace", "inbox"))).toBe(true);
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 

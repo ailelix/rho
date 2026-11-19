@@ -15,7 +15,7 @@ export function buildProgram(): Command {
   program
     .command("serve")
     .description("run the rho gateway")
-    .addHelpText("after", "\nConfig: the first config.toml found in $RHO_CONFIG, next to the rho executable, or $XDG_CONFIG_HOME/rho (default ~/.config/rho). Secrets are read from the .env beside it.")
+    .addHelpText("after", "\nConfig: $RHO_CONFIG when set; otherwise the first config.toml found next to the rho executable or in $XDG_CONFIG_HOME/rho (default ~/.config/rho). Secrets are read from the .env beside it.")
     .addOption(new Option("--log-level <level>", "log level").choices(["debug", "info", "warn", "error"]).default("info"))
     .action(async (opts) => {
       await serve({ logLevel: opts.logLevel });

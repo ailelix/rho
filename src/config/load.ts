@@ -22,13 +22,16 @@ export class ConfigError extends Error {}
 type Env = Record<string, string | undefined>;
 type Table = Record<string, unknown>;
 
-/** The first config.toml found: RHO_CONFIG, next to the executable, then XDG. */
+/** RHO_CONFIG when set (it must exist); otherwise the first config.toml found next to the executable, then in XDG. */
 export function findConfigFile(env: Env, execPath: string, exists: (p: string) => boolean = existsSync): string {
+  if (env.RHO_CONFIG) {
+    if (!exists(env.RHO_CONFIG)) throw new ConfigError(`RHO_CONFIG=${env.RHO_CONFIG} does not exist`);
+    return env.RHO_CONFIG;
+  }
   const candidates = [
-    env.RHO_CONFIG,
     join(dirname(execPath), "config.toml"),
     join(env.XDG_CONFIG_HOME || join(env.HOME ?? "", ".config"), "rho", "config.toml"),
-  ].filter((p): p is string => !!p);
+  ];
   const found = candidates.find((p) => exists(p));
   if (!found) throw new ConfigError(`no config.toml found; tried ${candidates.join(", ")} (run rho setup)`);
   return found;
@@ -195,21 +198,26 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
   };
 }
 
-function loadDotenv(path: string): void {
+function loadDotenv(path: string, env: Env): void {
   if (!existsSync(path)) return;
   for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
     let value = m[2]!;
-    const q = value[0];
-    if ((q === '"' || q === "'") && value.length >= 2 && value.endsWith(q)) value = value.slice(1, -1);
+    // A quoted value ends at its closing quote; anything after it may only be a comment.
+    const quoted = /^(["'])(.*?)\1\s*(?:#.*)?$/.exec(value);
+    if (quoted) value = quoted[2]!;
     else value = value.replace(/\s+#.*$/, "");
-    if (process.env[m[1]!] === undefined) process.env[m[1]!] = value;
+    if (env[m[1]!] === undefined) env[m[1]!] = value;
   }
 }
 
-export function loadConfig(configFile: string): RhoConfig {
-  loadDotenv(join(dirname(configFile), ".env"));
+/**
+ * Loads `<configDir>/.env` into env (never overwriting a set variable), then parses config.toml with env.
+ * pi reads provider keys from process.env, so serve passes process.env; tests pass their own.
+ */
+export function loadConfig(configFile: string, env: Env = process.env): RhoConfig {
+  loadDotenv(join(dirname(configFile), ".env"), env);
   if (!existsSync(configFile)) throw new ConfigError(`${configFile} not found (run rho setup)`);
-  return parseConfig(readFileSync(configFile, "utf8"), process.env, configFile);
+  return parseConfig(readFileSync(configFile, "utf8"), env, configFile);
 }

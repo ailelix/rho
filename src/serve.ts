@@ -19,6 +19,7 @@ import { openDb, PlaceStore } from "./store/db.ts";
 export class StartupError extends Error {}
 
 export interface ServeIo {
+  /** The environment config lookup, .env loading and config parsing use; process.env outside tests. */
   env: Record<string, string | undefined>;
   exit(code: number): never;
   stderr(line: string): void;
@@ -48,7 +49,7 @@ export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: 
 
 /** Builds and starts the gateway; throws ConfigError / NoModelError on startup problems. Returns a stop function. */
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
-  const cfg = loadConfig(findConfigFile(io.env, process.execPath));
+  const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
   const { dataDir, workDir } = cfg.paths;
   if (!cfg.discord) throw new ConfigError("no platform configured");
 

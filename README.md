@@ -13,11 +13,10 @@ bun run build        # writes the executable to dist/
 
 ## Set up the config
 
-rho reads `config.toml` from the first of these that exists:
+rho reads `config.toml` from the file named by the `RHO_CONFIG` environment variable when it is set (it must exist; use it with `bun run`, where the executable is Bun). Otherwise it uses the first of these that exists:
 
-1. the file named by the `RHO_CONFIG` environment variable (use it with `bun run`, where the executable is Bun);
-2. `config.toml` next to the `rho` executable;
-3. `$XDG_CONFIG_HOME/rho/config.toml` (default `~/.config/rho/config.toml`).
+1. `config.toml` next to the `rho` executable;
+2. `$XDG_CONFIG_HOME/rho/config.toml` (default `~/.config/rho/config.toml`).
 
 Start from `example.toml` and set `discord.owner_id` and your roles. Secrets go in `.env` in the same directory as the config file, for example `DISCORD_BOT_TOKEN=...` and your model provider's key (`OPENROUTER_API_KEY=...`, etc.).
 

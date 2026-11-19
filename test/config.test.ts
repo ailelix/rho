@@ -80,10 +80,16 @@ describe("config", () => {
     expect(findConfigFile({ HOME: "/u" }, "/bin/rho", (p) => p === "/u/.config/rho/config.toml")).toBe("/u/.config/rho/config.toml");
   });
 
-  test("findConfigFile with nothing found lists all three paths", () => {
-    const run = () => findConfigFile({ RHO_CONFIG: "/r/c.toml", HOME: "/u" }, "/bin/rho", () => false);
+  test("findConfigFile with nothing found lists the paths it tried", () => {
+    const run = () => findConfigFile({ HOME: "/u" }, "/bin/rho", () => false);
     expect(run).toThrow(ConfigError);
-    expect(run).toThrow(/\/r\/c\.toml.*\/bin\/config\.toml.*\/u\/\.config\/rho\/config\.toml/s);
+    expect(run).toThrow(/\/bin\/config\.toml.*\/u\/\.config\/rho\/config\.toml/s);
+  });
+
+  test("a set but missing RHO_CONFIG is an error, not a fall-through", () => {
+    const run = () => findConfigFile({ RHO_CONFIG: "/r/c.toml", HOME: "/u" }, "/bin/rho", (p) => p !== "/r/c.toml");
+    expect(run).toThrow(ConfigError);
+    expect(run).toThrow("RHO_CONFIG=/r/c.toml does not exist");
   });
 
   test("loadConfig reads config.toml and .env without overwriting process.env", () => {
@@ -97,6 +103,26 @@ describe("config", () => {
     expect(process.env.RHO_T_KEEP).toBe("old");
     expect(process.env.RHO_T_X).toBe("plain");
     expect(c.paths.configDir).toBe(home);
+  });
+
+  test("loadConfig loads .env into the env it is given and parses with it", () => {
+    const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
+    writeFileSync(join(home, "config.toml"), `${base}[discord]\ntoken_env = "TOK"\nowner_id = "1"\n`);
+    writeFileSync(join(home, ".env"), `TOK=fromfile\n`);
+    const env: Record<string, string | undefined> = { HOME: "/u" };
+    const c = loadConfig(join(home, "config.toml"), env);
+    expect(c.discord?.token).toBe("fromfile");
+    expect(env.TOK).toBe("fromfile");
+    expect(c.paths.dataDir).toBe("/u/.local/share/rho/data");
+  });
+
+  test(".env: a quoted value keeps its content and drops a trailing comment", () => {
+    const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
+    writeFileSync(join(home, "config.toml"), base);
+    writeFileSync(join(home, ".env"), `A="x" # c\nB='y z'   # c\nC=plain # c\nD="has # inside"\nE="unterminated # c\n`);
+    const env: Record<string, string | undefined> = { HOME: "/u" };
+    loadConfig(join(home, "config.toml"), env);
+    expect([env.A, env.B, env.C, env.D, env.E]).toEqual(["x", "y z", "plain", "has # inside", '"unterminated']);
   });
 
   test("loadConfig without the file is a ConfigError", () => {
