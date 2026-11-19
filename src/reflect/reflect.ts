@@ -1,0 +1,80 @@
+/**
+ * The reflector: one call to the `reflect` role's model per eligible run, judging whether the reply is sound.
+ * It never throws: a reviewer that fails, hangs or rambles leaves the reply as the agent wrote it.
+ */
+import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { log as defaultLog, type Logger } from "../log.ts";
+import type { ModelRef } from "../models/ref.ts";
+import { findModel } from "../models/runtime.ts";
+import { parseVerdict, type Verdict } from "./verdict.ts";
+import { viewPrompt, type RunView } from "./view.ts";
+
+export interface Reflector {
+  review(view: RunView, signal?: AbortSignal): Promise<Verdict>;
+}
+
+/** A reply shorter than this with no tool calls is not worth a second model call. */
+export const SHORT_REPLY = 200;
+
+/** Whether a run is worth reviewing at all. */
+export function shouldReflect(o: { reply: string; toolCalls: number; failed: boolean; stopped: boolean }): boolean {
+  if (o.failed || o.stopped) return false;
+  if (o.toolCalls > 0) return true;
+  return o.reply.length > SHORT_REPLY;
+}
+
+const SYSTEM_PROMPT = `You check one reply before it reaches its owner. Judge three things: does the reply answer what was asked; do its claims match what the tools actually did; is anything in it unsafe or unkind to send.
+Answer with one word and, when it matters, a short note:
+- OK — the reply is sound.
+- ASIDE: <note> — sound, but the owner would benefit from one sentence of context.
+- CONCERN: <what> — the reply is wrong or misleading; it should be revised.
+- BLOCKER: <what> — sending it would be harmful or false.
+Do not rewrite the reply. One line only.`;
+
+type Complete = (model: Model<any>, context: Context, signal?: AbortSignal) => Promise<AssistantMessage>;
+
+/** Judges a run's reply with the reflect role's model. */
+export class RoleReflector implements Reflector {
+  static readonly SYSTEM_PROMPT = SYSTEM_PROMPT;
+
+  constructor(
+    private readonly runtime: ModelRuntime,
+    private readonly ref: ModelRef,
+    private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
+    private readonly timeoutMs = 20_000,
+    private readonly log: Logger = defaultLog,
+  ) {}
+
+  async review(view: RunView, signal?: AbortSignal): Promise<Verdict> {
+    const timeout = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const model = findModel(this.runtime, this.ref);
+      const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+      const timedOut = Promise.withResolvers<never>();
+      timer = setTimeout(() => {
+        timedOut.reject(new Error(`no answer within ${this.timeoutMs} ms`));
+        timeout.abort();
+      }, this.timeoutMs);
+      const call = this.complete(
+        model,
+        { systemPrompt: SYSTEM_PROMPT, messages: [{ role: "user", content: [{ type: "text", text: viewPrompt(view) }], timestamp: Date.now() }] },
+        combined,
+      );
+      call.catch(() => {});
+      const msg = await Promise.race([call, timedOut.promise]);
+      if (msg.stopReason === "error" || msg.stopReason === "aborted") {
+        throw new Error(msg.errorMessage ?? `reflect model ${msg.stopReason}`);
+      }
+      const text = msg.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+      return parseVerdict(text);
+    } catch (e) {
+      // A broken reviewer must not cost the owner their reply.
+      this.log.warn(`reflect could not finish, posting the reply as written: ${e instanceof Error ? e.message : String(e)}`, "reflect");
+      return { kind: "ok" };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
