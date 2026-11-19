@@ -1,0 +1,46 @@
+timezone = "Asia/Shanghai"
+
+[discord]
+token_env = "DISCORD_BOT_TOKEN"
+owner_id  = "123456789012345678"
+channels  = []                 # guild channels answered without an @mention
+
+[runs]
+max_turns        = 200         # 0 = unlimited
+max_minutes      = 20          # 0 = unlimited
+progress_every   = 10          # turns between progress updates
+cleanup_progress = false       # delete the progress message after a successful reply
+busy_input       = "steer"     # steer | queue
+
+[sessions]
+idle_dispose_minutes = 30
+compact_at_tokens    = 120000
+
+[roles]
+default  = "openai/gpt-6.1-sol"
+smol     = "openai/gpt-6-luna"
+plan     = "anthropic/claude-fable-5-2"
+vision   = "@default"
+compact  = "@smol"
+title    = "@smol"
+memory   = "@smol"
+cron     = "@default"
+reflect  = "anthropic/claude-opus-5-5"
+approval = "@smol"
+
+# [roles.research]
+# model    = "anthropic/claude-opus-5-5:high"
+# fallback = ["openrouter/anthropic/claude-opus-5-5:high", "@default"]
+
+# [models."local/qwen3:32b"]
+# context_window = 32_768
+# vision         = false
+
+# [providers.openrouter]               # a known provider: change its endpoint (e.g. a self-hosted relay)
+# base_url    = "https://relay.example.com/api/v1"
+# api_key_env = "OPENROUTER_API_KEY"   # optional; defaults to the variable pi uses for this provider
+
+# [providers.myllm]                    # an unknown id: a new provider
+# base_url    = "https://llm.example.com/v1"
+# api         = "openai-completions"   # openai-completions | openai-responses | anthropic-messages | google-generative-ai
+# api_key_env = "MYLLM_API_KEY"
