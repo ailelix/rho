@@ -246,3 +246,31 @@ describe("a tick that is merely late", () => {
     expect(store.history({ entryId: e.id })[0]!.status).toBe("skipped");
   });
 });
+
+describe("a firing whose previous run is still going", () => {
+  test("is recorded as skipped for that reason, not as a missed downtime", async () => {
+    // An every-minute entry with a task that is still running when the next firing arrives.
+    const e = store.add({
+      kind: "task", body: "slow", schedule: { kind: "cron", expr: "* * * * *" }, place: "discord:dm-1",
+      preGrants: [], paused: false, timeoutSeconds: 10, now: new Date("2026-11-20T08:59:00Z"), timeZone: TZ,
+    });
+    store.update(e.id, { nextAt: new Date("2026-11-20T09:00:00Z") });
+    let clock = new Date("2026-11-20T09:00:00Z");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const s = new Scheduler({
+      store, target, dataDir: dir, workspace: dir, timeZone: TZ, log: quiet, everyMs: 1000,
+      now: () => clock,
+      runTask: async () => { await gate; return "done"; },
+    });
+    await s.tick();                        // claims 09:00 and starts the run
+    await new Promise((r) => setTimeout(r, 20));
+    clock = new Date("2026-11-20T09:01:00Z");
+    await s.tick();                        // the next firing arrives while the first still runs
+    await new Promise((r) => setTimeout(r, 20));
+    const statuses = store.history({ entryId: e.id }).map((t) => `${t.status}:${t.output}`);
+    expect(statuses.some((x) => x.startsWith("skipped:the previous run was still going"))).toBe(true);
+    expect(statuses.some((x) => x.includes("missed while rho was not running"))).toBe(false);
+    release();
+  });
+});

@@ -90,15 +90,28 @@ export class Scheduler {
   async tick(): Promise<void> {
     const now = this.now();
     for (const entry of this.o.store.due(now)) {
-      if (this.running.has(entry.id)) continue;
       const at = entry.nextAt!;
       if (!isDue(at, now)) continue;
-      // "Missed while rho was down" means a whole scheduled time has gone by, not merely that this tick is
-      // late: a slow model call or a busy loop must never turn a due entry into a silent skip.
+      /**
+       * "Missed while rho was down" means a whole scheduled time has gone by. This is decided before the
+       * in-flight check, so an entry whose previous run is still going is claimed and run late rather than
+       * being claimed later against a stale time and mislabelled a skip.
+       */
       const late = entry.schedule.kind === "cron" && (() => {
         const next = nextAfter(entry.schedule, this.o.timeZone, at);
         return next !== undefined && next.getTime() <= now.getTime();
       })();
+      /**
+       * A firing whose previous run is still going is claimed and recorded as skipped *now*, with its real
+       * reason, rather than left unclaimed: leaving it would have the next tick claim a stale time and label
+       * it "missed while rho was not running", which would be a lie.
+       */
+      if (this.running.has(entry.id)) {
+        const t = this.o.store.claim(entry, at, now, this.o.timeZone);
+        this.o.store.finish(t.id, { status: "skipped", output: "the previous run was still going" });
+        this.log.info(`cron entry ${entry.id}: this firing was skipped because the previous run was still going`, "cron");
+        continue;
+      }
       const trigger = this.o.store.claim(entry, at, now, this.o.timeZone);
       if (late) {
         // A repeating entry whose time passed while rho was down: record the skip and move on.

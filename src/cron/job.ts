@@ -28,6 +28,7 @@ export function resolveScript(script: string, dataDir: string): string {
   const p = resolve(base, script);
   // A relative name may not climb out of the scripts directory.
   const rel = relative(base, p);
+  // An escape attempt is kept as the scripts dir, which then reads "not a file": the message names the directory.
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? resolve(base) : p;
 }
 

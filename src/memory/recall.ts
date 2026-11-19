@@ -3,7 +3,7 @@
  * substrings, so a two-character Chinese word is found — no tokenizer to miss it — and an English word is
  * matched case-insensitively. A query's regex metacharacters are literal, because nothing is compiled.
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { openSync, readSync, closeSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Hit { sessionFile: string; at: Date; role: "owner" | "rho"; snippet: string; score: number }
@@ -35,6 +35,31 @@ function textOf(content: unknown): string {
 const roleOf = (r: string): "owner" | "rho" | undefined =>
   r === "user" ? "owner" : r === "assistant" ? "rho" : undefined;
 
+/** A file's modification time in ms, or 0 when it cannot be read. */
+function mtimeOf(f: string): number {
+  try {
+    return statSync(f).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** How much of one session file recall reads: a session is text, and a 10 MB one is not worth scanning whole. */
+export const MAX_FILE_BYTES = 4 * 1024 * 1024;
+
+/** Reads at most MAX_FILE_BYTES of a file, so a huge session cannot stall the event loop for long. */
+function readBounded(file: string): string {
+  const fd = openSync(file, "r");
+  try {
+    const size = Math.min(statSync(file).size, MAX_FILE_BYTES);
+    const buf = Buffer.allocUnsafe(size);
+    const n = readSync(fd, buf, 0, size, 0);
+    return buf.subarray(0, n).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Every session file under the root, newest name first (pi names them by timestamp). */
 function sessionFiles(root: string, sessionsDir: string): string[] {
   const dir = join(root, sessionsDir);
@@ -53,7 +78,7 @@ function sessionFiles(root: string, sessionsDir: string): string[] {
     }
   };
   walk(dir);
-  return out.sort().reverse();
+  return out;
 }
 
 /** A directory's entries; a directory that vanished between calls throws and is treated as empty above. */
@@ -82,10 +107,15 @@ export function recall(query: string, o: RecallOptions): Hit[] {
   const hits: Hit[] = [];
   let spent = 0;
 
-  for (const file of sessionFiles(o.root, o.sessionsDir ?? "sessions")) {
+  // Newest first by the file's own time, not by its path: a platform directory does not order against another.
+  const files = sessionFiles(o.root, o.sessionsDir ?? "sessions")
+    .map((f) => ({ f, m: mtimeOf(f) }))
+    .sort((a, b) => b.m - a.m)
+    .map((x) => x.f);
+  for (const file of files) {
     let body: string;
     try {
-      body = readFileSync(file, "utf8");
+      body = readBounded(file);
     } catch {
       continue;
     }

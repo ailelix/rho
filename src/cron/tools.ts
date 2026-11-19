@@ -70,6 +70,8 @@ export interface CronToolContext {
   store: CronStore;
   timeZone: string;
   now(): Date;
+  /** The job timeout a new entry gets, from `[cron] job_timeout_seconds`. */
+  timeoutSeconds: number;
   /** The place the agent is talking in; an entry is always created for it. */
   ownPlace(): Place;
   scheduler: { nudge(): void };
@@ -96,7 +98,7 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
           place: placeId(c.ownPlace()),
           preGrants: args.pre_grants ?? [],
           paused: false,
-          timeoutSeconds: 300,
+          timeoutSeconds: c.timeoutSeconds,
           now: c.now(),
           timeZone: c.timeZone,
         });
@@ -159,6 +161,8 @@ export interface CronCommandContext {
   store: CronStore;
   timeZone: string;
   now(): Date;
+  /** The job timeout a new entry gets, from `[cron] job_timeout_seconds`. */
+  timeoutSeconds: number;
   scheduler: { nudge(): void };
 }
 
@@ -209,15 +213,16 @@ function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): strin
   if (!schedule) return "I could not read that time. Use a cron expression or \"YYYY-MM-DD HH:MM\".";
   const body = words.slice(at).join(" ");
   if (!body) return "A cron entry needs something to do.";
-  // A bare phrase like "remember the milk" is a reminder: a job that echoes its text.
+  // `add` always makes a task: a bare sentence is something for rho to do, not a script path. A job is made by
+  // the cron_add tool (which names the script) or by an entry the agent creates with a path.
   const entry = c.store.add({
-    kind: isCronText(words.slice(0, 5).join(" ")) ? "task" : "job",
+    kind: "task",
     body,
     schedule,
     place: placeId(ctx.place),
     preGrants: [],
     paused: false,
-    timeoutSeconds: 300,
+    timeoutSeconds: c.timeoutSeconds,
     now: c.now(),
     timeZone: c.timeZone,
   });
@@ -225,4 +230,3 @@ function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): strin
   return `Created ${entry.id.slice(0, 8)}: ${describeEntry(entry)}`;
 }
 
-const isCronText = (s: string): boolean => /^\S+(\s+\S+){4}$/.test(s.trim());

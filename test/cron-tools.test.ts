@@ -26,7 +26,7 @@ beforeEach(() => {
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const ctx = () => ({
-  store, timeZone: TZ, now: () => NOW, ownPlace: () => place, scheduler: { nudge: () => { nudges++; } },
+  store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, ownPlace: () => place, scheduler: { nudge: () => { nudges++; } },
 });
 
 /** The engine passes more arguments than these tools use; the tests call them the way the engine does. */
@@ -122,7 +122,7 @@ describe("cron_control", () => {
 
 describe("/cron", () => {
   const run = (args: string) => {
-    const cmd = cronCommand({ store, timeZone: TZ, now: () => NOW, scheduler: { nudge: () => { nudges++; } } });
+    const cmd = cronCommand({ store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, scheduler: { nudge: () => { nudges++; } } });
     return cmd.run({ place, out: {} as never, args, router: {} as never });
   };
 
@@ -152,10 +152,13 @@ describe("/cron", () => {
     expect(e!.place).toBe("discord:dm-1");
   });
 
-  test("add with a wall time", async () => {
+  test("add with a wall time makes a task, not a job with a sentence for a script", async () => {
     const r = await run("add 2026-11-20 09:00 remember the milk");
     expect(r).toContain("Created");
-    expect(store.list()[0]!.schedule).toEqual({ kind: "once", at: new Date("2026-11-20T09:00:00Z") });
+    const [e] = store.list();
+    expect(e!.schedule).toEqual({ kind: "once", at: new Date("2026-11-20T09:00:00Z") });
+    expect(e!.kind).toBe("task");
+    expect(e!.body).toBe("remember the milk");
   });
 
   test("a bad time or an empty body is refused", async () => {
@@ -191,7 +194,7 @@ describe("the command is not in v1Commands", () => {
     const reg = new CommandRegistry();
     for (const c of v1Commands()) reg.register(c);
     expect(reg.match("/cron")).toBeNull();
-    reg.register(cronCommand({ store, timeZone: TZ, now: () => NOW, scheduler: { nudge: () => {} } }));
+    reg.register(cronCommand({ store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, scheduler: { nudge: () => {} } }));
     expect(reg.match("/cron")?.command.name).toBe("cron");
   });
 });

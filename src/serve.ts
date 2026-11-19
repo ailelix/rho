@@ -152,6 +152,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cronCtx = {
     store: cronStore,
     timeZone: cfg.timezone,
+    timeoutSeconds: cfg.cron.jobTimeoutSeconds,
     now: () => new Date(),
     scheduler: { nudge: () => cronScheduler.current?.nudge() },
   };
