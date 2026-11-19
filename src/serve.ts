@@ -1,19 +1,23 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { RoleDecider } from "./approval/decider.ts";
+import { RuleFile } from "./approval/rules.ts";
+import { Approvals } from "./approval/service.ts";
 import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
-import { CommandRegistry, helpCommand, v1Commands } from "./gateway/commands.ts";
-import type { Platform } from "./gateway/platform.ts";
+import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
+import { placeId, type Platform } from "./gateway/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
-import { openDb, PlaceStore } from "./store/db.ts";
+import { GrantStore, openDb, PlaceStore } from "./store/db.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -53,6 +57,11 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const { dataDir, workDir } = cfg.paths;
   if (!cfg.discord) throw new ConfigError("no platform configured");
 
+  // A bad rules.toml stops serve here, before anything is opened or connected.
+  const rulesFile = join(cfg.paths.configDir, "rules.toml");
+  const ruleFile = new RuleFile(rulesFile);
+  ruleFile.load();
+
   const agentDir = join(dataDir, "agent");
   const sessionDir = join(dataDir, "sessions", "discord");
   const workspace = workDir;
@@ -88,8 +97,20 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
 
   const db = openDb(join(dataDir, "rho.db"));
   const store = new PlaceStore(db);
+  const approvals = new Approvals({
+    config: cfg.approval,
+    ruleFile,
+    grants: new GrantStore(db),
+    decider: new RoleDecider(runtime, roles.get("approval")!.primary),
+    workspace,
+    home: io.env.HOME ?? homedir(),
+    protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
+    rhoPid: process.pid,
+  });
+  log.info(`approval mode ${cfg.approval.mode}`, "serve");
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  for (const c of approvalCommands()) commands.register(c);
   commands.register(helpCommand(commands));
 
   const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace: (k: string) => !store.get(k)?.sessionFile };
@@ -103,6 +124,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
+    approvals,
     describeImages,
     agentSeesImages: (agent) => {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
@@ -114,6 +136,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
         model: modelOverride ? parseModelRef(modelOverride) : defaultRole.primary,
         sessionFile,
         customTools: platform.messageTools(place, out),
+        approval: { check: (call, o) => approvals.check(placeId(place), call, o) },
       }),
   });
 

@@ -182,3 +182,43 @@ test("a platform start failure exits 1 with its message", async () => {
     expect(r.err).toEqual(["rho: discord failed to start: An invalid token was provided."]);
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
+
+test("a bad rules.toml beside the config exits 1 with 'rho: rules.toml: ...' before the platform starts", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "rules.toml"), "allow = [\n");
+  let created = false;
+  try {
+    const r = await run(base(`default = "${TEXT_ONLY}"`), { createPlatform: () => { created = true; return fakePlatform(async () => {})!({} as never); } });
+    expect(r.code).toBe(1);
+    expect(r.err.join("\n")).toMatch(/^rho: rules\.toml: /);
+    expect(created).toBe(false);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("approval.mode = \"yolo\" exits 1", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  try {
+    const r = await run(`${base(`default = "${TEXT_ONLY}"`)}[approval]\nmode = "yolo"\n`);
+    expect(r.code).toBe(1);
+    expect(r.err).toEqual([`rho: approval.mode must be "ask" or "auto"`]);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("a good config registers 10 command names (aliases included), approval and deny included", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
+  let names: string[] = [];
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatform: (a) => { names = a.commands.list().flatMap((c) => [c.name, ...c.aliases]); return fakePlatform(async () => {})!(a); },
+      });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(names).toHaveLength(10);
+    expect(names).toContain("approval");
+    expect(names).toContain("deny");
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});

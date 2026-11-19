@@ -49,9 +49,50 @@ Only the account in `discord.owner_id` is heard. In DMs every message is handled
 rho serve                   # add --log-level debug for more output
 ```
 
+## Approval
+
+rho asks you before the agent does something risky. `[approval] mode` in `config.toml` sets who decides:
+
+- `ask` (default): rho asks you.
+- `auto`: the `approval` role (falls back to `default`) decides; `policy` is extra text it is given. It can approve, deny or escalate to you.
+
+What needs approval:
+
+- a `write` or `edit` outside the workspace;
+- a shell command that matches a dangerous pattern: recursive deletion, `chmod 777`, `mkfs`/`dd`, writes into `/etc` or `~/.ssh`, `curl | sh`, killing processes or services, SQL `DROP`/`TRUNCATE`, container rm and prune, and similar;
+- an MCP tool that is not read-only, unless its server is in `trusted_mcp`;
+- a tool rho does not know.
+
+Everything else runs without asking.
+
+### Rules
+
+Rules are written `Tool(pattern*)`, for example `Bash(git status*)`, `Write(/home/me/notes/**)`, `mcp__server__tool`. `allow`, `ask` and `deny` lists go in `[approval]`; precedence is deny, then ask, then allow. A shell command is split into parts and each part is matched on its own.
+
+```toml
+[approval]
+mode = "ask"
+timeout_seconds = 300
+allow = ["Bash(git push*)"]
+deny = ["Bash(rm -rf ~*)"]
+```
+
+"Always allow" saves a rule in `rules.toml` next to `config.toml`. rho rewrites that file whole, so comments in it are lost (keep commented rules in `config.toml`). It is re-read when it changes; a bad hand edit keeps the last good rules and logs a warning, a bad file at startup stops `rho serve`, and rho will not save to it while it is invalid.
+
+### Hard limits
+
+- Never run, whatever the mode or rules: `rm -rf` on `/` or `~`, fork bombs, `mkfs` or `dd` on disks, and anything your `deny` rules match.
+- Always ask, with only "Allow once" and "Deny" offered: writing `config.toml`, `.env` or `rules.toml`, writing `~/.ssh`, killing rho, and anything your `ask` rules match.
+
+### On Discord
+
+A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. You can also answer with `/approval [once|session|always]`, `/deny`, or a plain yes or no (`yes`, `ok`, `好`, `no`, `不行`, ...). Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
+
+Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
+
 ## Commands (v1)
 
-`/new`, `/stop`, `/queue` (`/q`), `/steer`, `/compact`, `/model`, `/help`. Run `/help` for the exact list. `/model <provider/model>` overrides the model for a place; `/model reset` reverts.
+`/new`, `/stop`, `/queue` (`/q`), `/steer`, `/compact`, `/model`, `/approval`, `/deny`, `/help`. Run `/help` for the exact list. `/model <provider/model>` overrides the model for a place; `/model reset` reverts.
 
 ## Security
 
