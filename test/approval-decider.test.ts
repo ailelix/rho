@@ -17,6 +17,15 @@ describe("parseDecision", () => {
     expect(parseDecision("**deny**: deletes the owner's files")).toEqual({ verdict: "DENY", reason: "deletes the owner's files" }));
   test("dash", () => expect(parseDecision("Escalate - unsure")).toEqual({ verdict: "ESCALATE", reason: "unsure" }));
   test("unclear", () => expect(parseDecision("I think it's fine")).toEqual({ verdict: "ESCALATE", reason: "unclear answer" }));
+  test("fails closed when the verdict word continues", () => {
+    for (const t of ["approve? I would deny", "APPROVED? No — DENY", "Approve_this"])
+      expect(parseDecision(t)).toEqual({ verdict: "ESCALATE", reason: "unclear answer" });
+  });
+  test("em dash, period and bold", () => {
+    expect(parseDecision("APPROVE — fine")).toEqual({ verdict: "APPROVE", reason: "fine" });
+    expect(parseDecision("DENY.")).toEqual({ verdict: "DENY", reason: "" });
+    expect(parseDecision("**APPROVE**")).toEqual({ verdict: "APPROVE", reason: "" });
+  });
   test("reason cut to 200 and first line", () => {
     const d = parseDecision(`DENY: ${"x".repeat(300)}\nsecond`);
     expect(d.reason).toBe("x".repeat(200));

@@ -47,14 +47,15 @@ export function parseDecision(text: string): Decision {
   const m = /^([A-Za-z]+)/.exec(t);
   const verdict = m ? VERDICTS.find((v) => v === m[1]!.toUpperCase()) : undefined;
   if (!verdict) return { verdict: "ESCALATE", reason: "unclear answer" };
-  const firstLine = t.slice(m![1]!.length).split("\n")[0]!;
-  const reason = firstLine.replace(/^[*`\s]*[:-]?/, "").trim().slice(0, 200);
+  const rest = t.slice(m![1]!.length);
+  if (!/^(?:$|[\s:\-—.*`])/.test(rest)) return { verdict: "ESCALATE", reason: "unclear answer" };
+  const reason = rest.split("\n")[0]!.replace(/^[*`\s]*[:\-—.]?/, "").trim().slice(0, 200);
   return { verdict, reason };
 }
 
 type Complete = (model: Model<any>, context: Context, signal?: AbortSignal) => Promise<AssistantMessage>;
 
-/** Decides gated tool calls with the approval role's model. Never throws: any failure escalates. */
+/** Decides tool calls that need approval with the approval role's model. Never throws: any failure escalates. */
 export class RoleDecider implements ApprovalDecider {
   constructor(
     private readonly runtime: ModelRuntime,
