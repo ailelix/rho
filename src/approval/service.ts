@@ -191,7 +191,9 @@ export class Approvals implements ApprovalControl {
             outcome = allow("allowed for this session"); line = "✅ Allowed for this session."; break;
           case "always":
             this.o.ruleFile.append(view.alwaysRules);
-            outcome = allow("always allowed"); line = `✅ Always allowed; saved to rules.toml: ${view.alwaysRules.join(", ")}`; break;
+            outcome = allow("always allowed");
+            // A compound command can save many rules; the prompt caps its own text, and so does this.
+            line = `✅ Always allowed; saved to rules.toml: ${view.alwaysRules.join(", ").slice(0, 400)}`; break;
           case "deny": outcome = deny("the owner denied it", "denied by the owner"); line = "🚫 Denied."; break;
           case "timeout":
             outcome = deny(`no answer within ${this.o.config.timeoutSeconds} seconds`, "timed out"); line = "⌛ Timed out; not run"; break;
