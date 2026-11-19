@@ -77,7 +77,10 @@ function App(o: AppOptions) {
     }
   };
   onMount(() => {
+    // The frames received before the screen existed, then every one after it. Without the subscription a
+    // reply and an approval prompt never reach the screen.
     for (const f of o.frames) onFrame(f);
+    o.view.subscribe(onFrame);
   });
 
   useKeyboard((k) => {

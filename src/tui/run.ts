@@ -24,6 +24,11 @@ export interface TuiView {
   quit(): void;
   /** The registry's command names, for the editor's Tab completion. */
   readonly commandNames: string[];
+  /**
+   * Receives every frame from now on. The renderer draws `frames` already received and then subscribes:
+   * without this, everything after the mount (replies, approvals, progress) never reaches the screen.
+   */
+  subscribe(fn: (f: ServerFrame) => void): void;
 }
 
 export interface RunTuiOptions {
@@ -106,6 +111,7 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
         answer: (id, choice) => client.send({ t: "approval", id, choice }),
         quit: () => { void client.close(); },
         commandNames: o.commandNames ?? [],
+        subscribe: (fn) => listeners.add(fn),
       }, frames);
     } finally {
       await client.close();
@@ -121,11 +127,13 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
     stderr(`rho tui: no serve running (${why}); starting a private engine`);
   }
 
-  await runPrivate(o, frames, emit);
+  await runPrivate(o, frames, emit, listeners);
 }
 
 /** In-process: one gateway, one place, rendered straight from the Router's Outgoing. */
-async function runPrivate(o: RunTuiOptions, frames: ServerFrame[], emit: (f: ServerFrame) => void): Promise<void> {
+async function runPrivate(
+  o: RunTuiOptions, frames: ServerFrame[], emit: (f: ServerFrame) => void, listeners: Set<(f: ServerFrame) => void>,
+): Promise<void> {
   const env = o.env ?? process.env;
   const cfg = loadConfig(findConfigFile(env, process.execPath), env);
   let gateway: Gateway | undefined;
@@ -158,6 +166,7 @@ async function runPrivate(o: RunTuiOptions, frames: ServerFrame[], emit: (f: Ser
       answer: (id, choice) => { void gateway!.answerApproval(id, choice); },
       quit: () => {},
       commandNames: o.commandNames ?? [],
+      subscribe: (fn) => listeners.add(fn),
     };
     await o.render(view, frames);
   } finally {
