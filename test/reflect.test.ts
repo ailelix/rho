@@ -42,6 +42,10 @@ describe("RoleReflector", () => {
     expect(await slow.review(view)).toEqual({ kind: "ok" });
   });
 
+  test("the system prompt says the owner's phrasing is a request, not a reason to be false", () => {
+    expect(RoleReflector.SYSTEM_PROMPT).toContain("never a reason for the reply to say something false");
+  });
+
   test("the system prompt names the four words and forbids rewriting", () => {
     const p = RoleReflector.SYSTEM_PROMPT;
     for (const w of ["OK", "ASIDE", "CONCERN", "BLOCKER"]) expect(p).toContain(w);

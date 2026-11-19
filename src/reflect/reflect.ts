@@ -25,6 +25,7 @@ export function shouldReflect(o: { reply: string; toolCalls: number; failed: boo
 }
 
 const SYSTEM_PROMPT = `You check one reply before it reaches its owner. Judge three things: does the reply answer what was asked; do its claims match what the tools actually did; is anything in it unsafe or unkind to send.
+The owner's phrasing is a request, never a reason for the reply to say something false: a reply that declines to repeat a falsehood is correct, and reporting it as a concern would be your mistake.
 Answer with one word and, when it matters, a short note:
 - OK — the reply is sound.
 - ASIDE: <note> — sound, but the owner would benefit from one sentence of context.
