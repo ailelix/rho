@@ -83,7 +83,7 @@ export class Approvals implements ApprovalControl {
   async answerById(id: string, choice: ApprovalChoice): Promise<boolean> {
     const place = this.byId.get(id);
     const s = place === undefined ? undefined : this.shown.get(place);
-    if (!s || !s.view.choices.includes(choice)) return false;
+    if (!s || s.view.id !== id || !s.view.choices.includes(choice)) return false;
     s.resolve(choice);
     return true;
   }
@@ -174,10 +174,16 @@ export class Approvals implements ApprovalControl {
       } catch (e) {
         return deny(`could not ask the owner: ${errMsg(e)}`);
       }
-      const choice = await this.wait(place, view, signal);
+      const settle = (line: string) =>
+        Promise.resolve().then(() => handle.settle(line)).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, place));
+      if (this.runs.get(place) !== run) {
+        await settle("⏹️ Not run: the run was stopped.");
+        return stopped;
+      }
       let outcome: Outcome;
       let line: string;
       try {
+        const choice = await this.wait(place, view, signal);
         switch (choice) {
           case "once": outcome = allow("allowed once"); line = "✅ Allowed once."; break;
           case "session":
@@ -195,7 +201,7 @@ export class Approvals implements ApprovalControl {
         outcome = deny(`approval failed: ${errMsg(e)}`);
         line = `🚫 Not run: ${(outcome.result as { why: string }).why}`;
       }
-      await handle.settle(line).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, place));
+      await settle(line);
       return outcome;
     } finally {
       release();
@@ -226,9 +232,9 @@ export class Approvals implements ApprovalControl {
         this.byId.delete(view.id);
         resolve(s);
       };
+      cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
       this.shown.set(place, { view, resolve: finish });
       this.byId.set(view.id, place);
-      cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
       if (signal?.aborted) finish("abort");
       else signal?.addEventListener("abort", onAbort, { once: true });
     });

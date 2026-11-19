@@ -345,6 +345,37 @@ describe("auto mode", () => {
 });
 
 describe("fail closed", () => {
+  test("endRun while the send is in flight stops the prompt", async () => {
+    const { svc, out } = setup();
+    let finish!: () => void;
+    const gate = new Promise<void>((r) => { finish = r; });
+    const inner = out.approval.bind(out);
+    out.approval = async (v) => { const h = await inner(v); await gate; return h; };
+    const p = svc.check(P, rmrf, {});
+    await tick();
+    svc.endRun(P);
+    finish();
+    expect(await p).toEqual({ allow: false, why: "the run was stopped", endRun: false });
+    expect(svc.pending(P)).toBe(false);
+    expect(await svc.answer(P, "once")).toBe("nothing");
+    expect(out.settled).toEqual(["⏹️ Not run: the run was stopped."]);
+  });
+  test("a throwing timer denies, leaves nothing pending and settles", async () => {
+    const { svc, out } = setup();
+    (svc as unknown as { after: () => never }).after = () => { throw new Error("no timers"); };
+    const r = await svc.check(P, rmrf, {});
+    expect(r).toEqual({ allow: false, why: "approval failed: no timers", endRun: false });
+    expect(svc.pending(P)).toBe(false);
+    expect(out.settled).toHaveLength(1);
+  });
+  test("a settle that throws synchronously does not change the decision", async () => {
+    const { svc, out } = setup();
+    out.approval = async () => ({ settle: () => { throw new Error("edit failed"); } }) as never;
+    const p = svc.check(P, rmrf, {});
+    await tick();
+    await svc.answer(P, "once");
+    expect(await p).toEqual({ allow: true });
+  });
   test("a throwing decider", async () => {
     const { svc, decider } = setup("auto");
     decider.next = new Error("boom");
