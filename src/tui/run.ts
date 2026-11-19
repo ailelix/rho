@@ -9,7 +9,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Gateway, Outgoing, Place, Platform } from "../gateway/platform.ts";
 import { loadConfig, findConfigFile } from "../config/load.ts";
 import { log } from "../log.ts";
-import { startGateway, type ServeIo } from "../serve.ts";
+import { startGateway, StartupError, type ServeIo } from "../serve.ts";
 import { sendFileTool } from "../platforms/discord/send-file.ts";
 import { connectTui } from "./client.ts";
 import { outgoingOver } from "./server.ts";
@@ -109,7 +109,13 @@ async function runPrivate(o: RunTuiOptions, frames: ServerFrame[], emit: (f: Ser
       onGateway: (g) => { gateway = g; },
     }),
   };
-  const stop = await (o.startGateway ?? startGateway)(io);
+  let stop: () => Promise<void>;
+  try {
+    stop = await (o.startGateway ?? startGateway)(io);
+  } catch (e) {
+    // A private engine that cannot start is a startup error, reported once, not a stack trace.
+    throw new StartupError(e instanceof Error ? e.message : String(e));
+  }
   try {
     if (!gateway) throw new Error("the private engine did not start");
     const out = outgoingOver(emit);

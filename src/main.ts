@@ -34,11 +34,17 @@ export function buildProgram(): Command {
       const registry = new CommandRegistry();
       for (const c of [...v1Commands(), ...approvalCommands()]) registry.register(c);
       registry.register(helpCommand(registry));
-      await runTui({
-        logLevel: opts.logLevel,
-        commandNames: registry.list().map((c) => c.name),
-        render: (view, frames) => runApp({ view, frames }),
-      });
+      try {
+        await runTui({
+          logLevel: opts.logLevel,
+          commandNames: registry.list().map((c) => c.name),
+          render: (view, frames) => runApp({ view, frames }),
+        });
+      } catch (e) {
+        // A config or startup problem in rho tui prints one line, like serve does.
+        process.stderr.write(`rho: ${e instanceof Error ? e.message : String(e)}\n`);
+        process.exit(1);
+      }
     });
 
   tab(program as any, { completionCommandName: "completion" } as any);
