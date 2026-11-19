@@ -35,7 +35,13 @@ describe("approvalText", () => {
   test("fence in detail stays balanced", () => {
     const t = approvalText(view({ detail: "echo ```hi```" }));
     expect(fences(t)).toBe(2);
-    expect(t).toContain("`​``hi`​``");
+    expect(t).toContain("`​`​`hi`​`​`");
+  });
+  test.each([3, 4, 5])("%d consecutive backticks cannot close the block", (n) => {
+    const t = approvalText(view({ detail: `x ${"`".repeat(n)}y` }));
+    expect(fences(t)).toBe(2);
+    const inner = t.split("\n```\n")[1]!.split("\n```\n")[0]!;
+    expect(inner).not.toContain("```");
   });
   test("outcome", () => {
     expect(approvalText(view(), "✅ Allowed once.").endsWith("\n\n✅ Allowed once.")).toBe(true);

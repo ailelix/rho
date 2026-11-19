@@ -26,7 +26,7 @@ export function approvalText(view: ApprovalView, outcome?: string): string {
   const end = outcome ? `\n\n${outcome}` : "";
   // head + "\n```\n" + detail + "\n```\n" + tail + end
   const budget = LIMIT - (head.length + 5 + 5 + tail.length + end.length);
-  let detail = view.detail.replaceAll("```", "`​``");
+  let detail = view.detail.replace(/`(?=`)/g, "`​");
   if (detail.length > budget) detail = `${detail.slice(0, Math.max(0, budget - 1))}…`;
   return `${head}\n\`\`\`\n${detail}\n\`\`\`\n${tail}${end}`;
 }
