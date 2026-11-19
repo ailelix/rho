@@ -35,3 +35,16 @@ test("only the tui app imports OpenTUI, and main.ts reaches it lazily", () => {
   const main = readFileSync(join("src", "main.ts"), "utf8");
   expect(main).not.toMatch(/^\s*import[^;]*@opentui/m);
 });
+
+test("rho setup is registered, with a non-interactive --yes", () => {
+  const setup = buildProgram().commands.find((c) => c.name() === "setup");
+  expect(setup).toBeDefined();
+  expect(setup!.options.map((o) => o.long)).toContain("--yes");
+  expect(setup!.description()).toContain("set up rho");
+});
+
+test("only src/setup/clack.ts imports @clack/prompts", () => {
+  const files = [...new Bun.Glob("src/**/*.{ts,tsx}").scanSync(".")];
+  const importing = files.filter((f) => /@clack\/prompts/.test(readFileSync(f, "utf8")));
+  expect(importing).toEqual([join("src", "setup", "clack.ts")]);
+});

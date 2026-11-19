@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseConfig } from "../src/config/load.ts";
 import {
   defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
 } from "../src/setup/write.ts";
@@ -79,6 +80,12 @@ describe("validateConfig", () => {
   const env = { HOME: "/home/o", OPENROUTER_API_KEY: "k", DISCORD_BOT_TOKEN: "t" };
   test("accepts the wizard's own output", () => {
     expect(() => validateConfig(renderConfig(undefined, answers), env, join(dir, "config.toml"))).not.toThrow();
+  });
+  test("a bot token that is not set yet does not stop the wizard's own output", () => {
+    const noToken = { HOME: "/home/o", OPENROUTER_API_KEY: "k" };
+    expect(() => validateConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml"))).not.toThrow();
+    // serve still refuses: the stand-in is only the wizard's.
+    expect(() => parseConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml"))).toThrow(/is not set/);
   });
   test("rejects a role cycle and an unknown role", () => {
     expect(() => validateConfig("[roles]\ndefault = \"@smol\"\nsmol = \"@default\"\n", env, join(dir, "c.toml")))

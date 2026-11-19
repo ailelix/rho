@@ -22,6 +22,22 @@ export function buildProgram(): Command {
     });
 
   program
+    .command("setup")
+    .description("set up rho: provider, models, Discord, time zone, approval, MCP")
+    .addHelpText("after", "\nWrites config.toml and .env only; it writes nothing when cancelled. A hand-edited config is equally valid.")
+    .addOption(new Option("--yes", "take every default and write without asking"))
+    .action(async (opts) => {
+      // clack prints to the terminal, so it is loaded only here, like OpenTUI.
+      const [{ setup }, { clackPrompts }] = await Promise.all([import("./setup/wizard.ts"), import("./setup/clack.ts")]);
+      const prompts = clackPrompts();
+      const code = await setup(
+        { env: process.env, prompts, stderr: (l) => process.stderr.write(`${l}\n`) },
+        { interactive: !opts.yes },
+      );
+      if (code !== 0) process.exit(code);
+    });
+
+  program
     .command("tui")
     .description("terminal UI (a client of a running serve)")
     .addHelpText("after", "\nConnects to a running `rho serve` over <data_dir>/rho.sock; with none running it starts a private engine for this terminal.")

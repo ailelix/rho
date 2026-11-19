@@ -81,6 +81,15 @@ describe("collect, without a terminal (--yes)", () => {
     expect(c!.config).toContain("max_turns = 3");
   });
 
+  test("a bot token that is not set yet does not stop the wizard; it asks for one", async () => {
+    writeConfig(BASE());
+    const noToken: Record<string, string | undefined> = { ...env(), DISCORD_BOT_TOKEN: undefined };
+    const { p } = prompts(["900000000000000009", "", "DISCORD_BOT_TOKEN", "s3cret", "UTC", "ask", ""]);
+    const c = await collect({ ...io(p), env: noToken, execPath: join(dir, "rho") });
+    expect(c).toBeDefined();
+    expect(c!.env).toContain("DISCORD_BOT_TOKEN=s3cret");
+  });
+
   test("a config that does not parse is refused, and nothing is written", async () => {
     writeConfig("allow = [");
     const code = await setup(io(prompts([]).p), { interactive: false });
