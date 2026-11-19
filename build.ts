@@ -1,0 +1,20 @@
+import { readFileSync, writeFileSync } from "node:fs";
+
+const target = process.env.TARGET ?? "bun-linux-x64";
+const out = `dist/rho-${target.replace("bun-", "")}`;
+
+// Embed the root package version into pkg/package.json (pi reads name/version from it).
+const version = JSON.parse(readFileSync("package.json", "utf8")).version;
+const pkg = JSON.parse(readFileSync("pkg/package.json", "utf8"));
+pkg.version = version;
+writeFileSync("pkg/package.json", JSON.stringify(pkg) + "\n");
+
+const r = await Bun.build({
+  entrypoints: ["./src/main.ts", "./src/extensions/codemode/worker.ts", "./src/utils/image-resize-worker.ts"],
+  root: ".",
+  target: "bun",
+  naming: { asset: "[dir]/[name].[ext]" },
+  compile: { target: target as any, outfile: out, autoloadDotenv: false, autoloadBunfig: false } as any,
+});
+if (!r.success) { for (const l of r.logs) console.error(l); process.exit(1); }
+for (const o of r.outputs) console.log(o.path, o.size ?? "");

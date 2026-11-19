@@ -1,0 +1,24 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = join(import.meta.dir, "..", "node_modules", "@earendil-works", "pi-coding-agent");
+let failed = false;
+function check(name: string, ok: boolean): void {
+  console.log(`${ok ? "OK  " : "FAIL"} ${name}`);
+  if (!ok) failed = true;
+}
+const read = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : "");
+const has = (rel: string, needle: string) => read(rel).includes(needle);
+
+for (const f of ["dist/bun/restore-sandbox-env.js", "dist/bun/runtime-setup.js", "dist/utils/image-resize-worker.js"]) {
+  check(`${f} exists`, existsSync(join(root, f)));
+}
+check("config.js exports setEmbeddedQuickJSWasmPath", has("dist/config.js", "export function setEmbeddedQuickJSWasmPath"));
+check('config.js hard-codes "./src/extensions/codemode/worker.ts"', has("dist/config.js", '"./src/extensions/codemode/worker.ts"'));
+check("config.js reads process.env.PI_PACKAGE_DIR", has("dist/config.js", "process.env.PI_PACKAGE_DIR"));
+check('image-resize.js hard-codes "./src/utils/image-resize-worker.ts"', has("dist/utils/image-resize.js", '"./src/utils/image-resize-worker.ts"'));
+let version = "";
+try { version = JSON.parse(read("package.json")).version; } catch {}
+check(`pi-coding-agent version is 1.5.2 (found ${version || "none"})`, version === "1.5.2");
+
+process.exit(failed ? 1 : 0);
