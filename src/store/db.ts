@@ -11,6 +11,16 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE places(key TEXT PRIMARY KEY, session_file TEXT, model_override TEXT)`,
   `CREATE TABLE grants(session_file TEXT NOT NULL, rule TEXT NOT NULL, PRIMARY KEY(session_file, rule))`,
   `CREATE TABLE titles(place TEXT NOT NULL, session_file TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, PRIMARY KEY(place, session_file))`,
+  `CREATE TABLE cron_entries(
+     id TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL,
+     schedule_kind TEXT NOT NULL, schedule_value TEXT NOT NULL,
+     place TEXT NOT NULL, pre_grants TEXT NOT NULL DEFAULT '[]',
+     paused INTEGER NOT NULL DEFAULT 0, next_at INTEGER, timeout_seconds INTEGER NOT NULL,
+     created_at INTEGER NOT NULL)`,
+  `CREATE TABLE cron_triggers(
+     id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
+     output TEXT NOT NULL DEFAULT '', message_ids TEXT NOT NULL DEFAULT '[]')`,
+  `CREATE INDEX cron_triggers_entry ON cron_triggers(entry_id, at DESC)`,
 ];
 
 export function openDb(path: string): Database {

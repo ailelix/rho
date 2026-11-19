@@ -36,7 +36,7 @@ test("/new forgets session and override", () => {
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
   db.close();
 });
 
@@ -46,7 +46,7 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
 });
