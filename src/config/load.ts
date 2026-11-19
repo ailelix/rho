@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 
 export type RoleSpec = { model: string; fallback: string[] };
 export interface ProviderConfig { baseUrl?: string; apiKeyEnv?: string; api?: string; headers?: Record<string, string> }
 export interface ModelOverride { contextWindow?: number; vision?: boolean }
+export interface RhoPaths { configFile: string; configDir: string; dataDir: string; workDir: string }
 export interface RhoConfig {
-  home: string;
+  paths: RhoPaths;
   timezone: string;
   discord?: { tokenEnv: string; token: string; ownerId: string; channels: string[] };
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; cleanupProgress: boolean; busyInput: "steer" | "queue" };
@@ -21,13 +22,23 @@ export class ConfigError extends Error {}
 type Env = Record<string, string | undefined>;
 type Table = Record<string, unknown>;
 
-export function resolveHome(env: Env): string {
+/** The first config.toml found: RHO_CONFIG, next to the executable, then XDG. */
+export function findConfigFile(env: Env, execPath: string, exists: (p: string) => boolean = existsSync): string {
+  const candidates = [
+    env.RHO_CONFIG,
+    join(dirname(execPath), "config.toml"),
+    join(env.XDG_CONFIG_HOME || join(env.HOME ?? "", ".config"), "rho", "config.toml"),
+  ].filter((p): p is string => !!p);
+  const found = candidates.find((p) => exists(p));
+  if (!found) throw new ConfigError(`no config.toml found; tried ${candidates.join(", ")} (run rho setup)`);
+  return found;
+}
+
+function resolvePath(raw: string, env: Env, configDir: string): string {
   const home = env.HOME ?? "";
-  const raw = env.RHO_HOME;
-  if (!raw) return join(home, ".rho");
   if (raw === "~") return home;
   if (raw.startsWith("~/")) return join(home, raw.slice(2));
-  return raw;
+  return isAbsolute(raw) ? raw : resolve(configDir, raw);
 }
 
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -64,11 +75,11 @@ function bool(v: unknown, key: string, dflt: boolean): boolean {
 
 function parseTimezone(v: unknown): string {
   if (v === undefined) return Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const tz = str(v, "timezone");
+  const tz = str(v, "general.timezone");
   try {
     new Intl.DateTimeFormat("en", { timeZone: tz });
   } catch {
-    throw new ConfigError(`timezone "${tz}" is not a valid IANA time zone`);
+    throw new ConfigError(`general.timezone "${tz}" is not a valid IANA time zone`);
   }
   return tz!;
 }
@@ -138,20 +149,34 @@ function parseProviders(raw: unknown): Record<string, ProviderConfig> {
   return out;
 }
 
-export function parseConfig(toml: string, env: Env, home: string): RhoConfig {
+export function parseConfig(toml: string, env: Env, configFile: string): RhoConfig {
   let doc: Table;
   try {
     doc = parseToml(toml) as Table;
   } catch (e) {
-    throw new ConfigError(`rho.toml is not valid TOML: ${(e as Error).message}`);
+    throw new ConfigError(`config.toml is not valid TOML: ${(e as Error).message}`);
   }
+  if (doc.timezone !== undefined) throw new ConfigError("timezone must be under [general]");
+  const general = table(doc.general, "general");
+  const configDir = dirname(configFile);
+  const xdgData = env.XDG_DATA_HOME || join(env.HOME ?? "", ".local", "share");
+  const dir = (v: unknown, key: string, dflt: string) => {
+    const raw = str(v, `general.${key}`);
+    return raw ? resolvePath(raw, env, configDir) : dflt;
+  };
+  const paths: RhoPaths = {
+    configFile,
+    configDir,
+    dataDir: dir(general.data_dir, "data_dir", join(xdgData, "rho", "data")),
+    workDir: dir(general.work_dir, "work_dir", join(xdgData, "rho", "workspace")),
+  };
   const runs = table(doc.runs, "runs");
   const busy = runs.busy_input ?? "steer";
   if (busy !== "steer" && busy !== "queue") throw new ConfigError('runs.busy_input must be "steer" or "queue"');
   const sessions = table(doc.sessions, "sessions");
   return {
-    home,
-    timezone: parseTimezone(doc.timezone),
+    paths,
+    timezone: parseTimezone(general.timezone),
     discord: parseDiscord(doc.discord, env),
     runs: {
       maxTurns: count(runs.max_turns, "runs.max_turns", 200),
@@ -183,9 +208,8 @@ function loadDotenv(path: string): void {
   }
 }
 
-export function loadConfig(home: string): RhoConfig {
-  loadDotenv(join(home, ".env"));
-  const path = join(home, "rho.toml");
-  if (!existsSync(path)) throw new ConfigError(`${path} not found (run rho setup)`);
-  return parseConfig(readFileSync(path, "utf8"), process.env, home);
+export function loadConfig(configFile: string): RhoConfig {
+  loadDotenv(join(dirname(configFile), ".env"));
+  if (!existsSync(configFile)) throw new ConfigError(`${configFile} not found (run rho setup)`);
+  return parseConfig(readFileSync(configFile, "utf8"), process.env, configFile);
 }

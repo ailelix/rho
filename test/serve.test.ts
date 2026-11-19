@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -31,9 +31,9 @@ async function captureStderr<T>(fn: () => Promise<T>): Promise<{ value: T | unde
 }
 
 async function run(toml: string, extra: Partial<ServeIo> = {}): Promise<{ code: number; err: string[] }> {
-  writeFileSync(join(home, "rho.toml"), toml);
+  writeFileSync(join(home, "config.toml"), toml);
   const err: string[] = [];
-  const io: ServeIo = { env: { HOME: home, RHO_HOME: home }, exit: (c) => { throw new Exit(c); }, stderr: (l) => err.push(l), ...extra };
+  const io: ServeIo = { env: { HOME: home, RHO_CONFIG: join(home, "config.toml") }, exit: (c) => { throw new Exit(c); }, stderr: (l) => err.push(l), ...extra };
   const { error } = await captureStderr(() => serve({}, io));
   if (error instanceof Exit) return { code: error.code, err };
   if (error) throw error;
@@ -70,17 +70,36 @@ const fakePlatform = (start: () => Promise<void>): ServeIo["createPlatform"] => 
 
 test("a text-only default with vision unset starts, with a warning", async () => {
   process.env.OPENROUTER_API_KEY = "k";
-  writeFileSync(join(home, "rho.toml"), base(`default = "${TEXT_ONLY}"`));
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
   try {
     const r = await captureStderr(async () => {
       const stop = await startGateway({
-        env: { HOME: home, RHO_HOME: home }, exit: () => { throw new Error("exit"); }, stderr: () => {},
+        env: { HOME: home, RHO_CONFIG: join(home, "config.toml") }, exit: () => { throw new Error("exit"); }, stderr: () => {},
         createPlatform: fakePlatform(async () => {}),
       });
       await stop();
     });
     expect(r.error).toBeUndefined();
     expect(r.text).toContain(`vision role model ${TEXT_ONLY} cannot see images; image description disabled`);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("rho.db goes under data_dir and the inbox under work_dir", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  const data = join(home, "d"), work = join(home, "w");
+  writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\nwork_dir = "${work}"\n${base(`default = "${TEXT_ONLY}"`)}`);
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: { HOME: home, RHO_CONFIG: join(home, "config.toml") }, exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatform: fakePlatform(async () => {}),
+      });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(existsSync(join(data, "rho.db"))).toBe(true);
+    expect(existsSync(join(data, "agent"))).toBe(true);
+    expect(existsSync(join(work, "inbox"))).toBe(true);
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 

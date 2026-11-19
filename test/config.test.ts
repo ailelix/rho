@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ConfigError, loadConfig, parseConfig, resolveHome } from "../src/config/load.ts";
+import { ConfigError, findConfigFile, loadConfig, parseConfig } from "../src/config/load.ts";
 
-const base = `timezone = "UTC"\n[roles]\ndefault = "a/b"\n`;
-const parse = (toml: string, env: Record<string, string> = {}) => parseConfig(toml, env, "/h");
+const base = `[general]\ntimezone = "UTC"\n[roles]\ndefault = "a/b"\n`;
+const parse = (toml: string, env: Record<string, string> = {}) => parseConfig(toml, { HOME: "/u", ...env }, "/h/config.toml");
 
 describe("config", () => {
   test("applies defaults", () => {
     const c = parse(base);
-    expect(c.home).toBe("/h");
+    expect(c.paths).toEqual({ configFile: "/h/config.toml", configDir: "/h", dataDir: "/u/.local/share/rho/data", workDir: "/u/.local/share/rho/workspace" });
+    expect(c.timezone).toBe("UTC");
     expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" });
     expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
     expect(c.discord).toBeUndefined();
@@ -45,7 +46,7 @@ describe("config", () => {
   });
 
   test("rejects bad values, naming the key", () => {
-    expect(() => parse(`timezone = "Mars/Base"\n[roles]\ndefault = "a/b"`)).toThrow(/timezone/);
+    expect(() => parse(`[general]\ntimezone = "Mars/Base"\n[roles]\ndefault = "a/b"`)).toThrow(/timezone/);
     expect(() => parse(`${base}[runs]\nbusy_input = "x"\n`)).toThrow(/runs\.busy_input/);
     expect(() => parse(`${base}[runs]\nmax_turns = -1\n`)).toThrow(/runs\.max_turns/);
     expect(parse(`${base}[runs]\nmax_turns = 0\n`).runs.maxTurns).toBe(0);
@@ -54,26 +55,51 @@ describe("config", () => {
     expect(() => parse("not = [valid")).toThrow(ConfigError);
   });
 
-  test("resolveHome", () => {
-    expect(resolveHome({ HOME: "/u" })).toBe("/u/.rho");
-    expect(resolveHome({ RHO_HOME: "~/x", HOME: "/u" })).toBe("/u/x");
-    expect(resolveHome({ RHO_HOME: "/a" })).toBe("/a");
+  test("[general] data_dir and work_dir; XDG_DATA_HOME default", () => {
+    const g = parse(`[general]\ndata_dir = "/d"\nwork_dir = "/w"\n[roles]\ndefault = "a/b"\n`).paths;
+    expect([g.dataDir, g.workDir]).toEqual(["/d", "/w"]);
+    const x = parse(base, { XDG_DATA_HOME: "/xdg" }).paths;
+    expect([x.dataDir, x.workDir]).toEqual(["/xdg/rho/data", "/xdg/rho/workspace"]);
   });
 
-  test("loadConfig reads rho.toml and .env without overwriting process.env", () => {
+  test("~ expands to HOME and relative paths resolve against the config dir", () => {
+    const p = parse(`[general]\ndata_dir = "~/x"\nwork_dir = "rel/dir"\n[roles]\ndefault = "a/b"\n`).paths;
+    expect([p.dataDir, p.workDir]).toEqual(["/u/x", "/h/rel/dir"]);
+  });
+
+  test("a top-level timezone is an error pointing at [general]", () => {
+    expect(() => parse(`timezone = "UTC"\n[roles]\ndefault = "a/b"\n`)).toThrow(/timezone must be under \[general\]/);
+  });
+
+  test("findConfigFile order", () => {
+    const all = () => true;
+    const env = { RHO_CONFIG: "/r/c.toml", XDG_CONFIG_HOME: "/xc", HOME: "/u" };
+    expect(findConfigFile(env, "/bin/rho", all)).toBe("/r/c.toml");
+    expect(findConfigFile({ HOME: "/u", XDG_CONFIG_HOME: "/xc" }, "/bin/rho", all)).toBe("/bin/config.toml");
+    expect(findConfigFile({ HOME: "/u", XDG_CONFIG_HOME: "/xc" }, "/bin/rho", (p) => p === "/xc/rho/config.toml")).toBe("/xc/rho/config.toml");
+    expect(findConfigFile({ HOME: "/u" }, "/bin/rho", (p) => p === "/u/.config/rho/config.toml")).toBe("/u/.config/rho/config.toml");
+  });
+
+  test("findConfigFile with nothing found lists all three paths", () => {
+    const run = () => findConfigFile({ RHO_CONFIG: "/r/c.toml", HOME: "/u" }, "/bin/rho", () => false);
+    expect(run).toThrow(ConfigError);
+    expect(run).toThrow(/\/r\/c\.toml.*\/bin\/config\.toml.*\/u\/\.config\/rho\/config\.toml/s);
+  });
+
+  test("loadConfig reads config.toml and .env without overwriting process.env", () => {
     const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
-    writeFileSync(join(home, "rho.toml"), `${base}[discord]\ntoken_env = "RHO_T_TOK"\nowner_id = "1"\n`);
+    writeFileSync(join(home, "config.toml"), `${base}[discord]\ntoken_env = "RHO_T_TOK"\nowner_id = "1"\n`);
     writeFileSync(join(home, ".env"), `# c\nRHO_T_TOK="fromfile"\nRHO_T_KEEP='new'\nexport RHO_T_X=plain\n`);
     process.env.RHO_T_KEEP = "old";
     delete process.env.RHO_T_TOK;
-    const c = loadConfig(home);
+    const c = loadConfig(join(home, "config.toml"));
     expect(c.discord?.token).toBe("fromfile");
     expect(process.env.RHO_T_KEEP).toBe("old");
     expect(process.env.RHO_T_X).toBe("plain");
-    expect(c.home).toBe(home);
+    expect(c.paths.configDir).toBe(home);
   });
 
-  test("loadConfig without rho.toml is a ConfigError", () => {
-    expect(() => loadConfig(mkdtempSync(join(tmpdir(), "rho-cfg-")))).toThrow(/rho\.toml/);
+  test("loadConfig without the file is a ConfigError", () => {
+    expect(() => loadConfig(join(mkdtempSync(join(tmpdir(), "rho-cfg-")), "config.toml"))).toThrow(/config\.toml/);
   });
 });

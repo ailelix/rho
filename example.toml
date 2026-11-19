@@ -1,4 +1,7 @@
+[general]
 timezone = "Asia/Shanghai"
+# data_dir = "~/.local/share/rho/data"
+# work_dir = "~/.local/share/rho/workspace"
 
 [discord]
 token_env = "DISCORD_BOT_TOKEN"

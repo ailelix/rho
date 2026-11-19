@@ -2,7 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigError, loadConfig, resolveHome } from "./config/load.ts";
+import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { NoModelError, openAgent } from "./engine/agent.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { CommandRegistry, v1Commands } from "./gateway/commands.ts";
@@ -48,13 +48,13 @@ export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: 
 
 /** Builds and starts the gateway; throws ConfigError / NoModelError on startup problems. Returns a stop function. */
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
-  const home = resolveHome(io.env);
-  const cfg = loadConfig(home);
+  const cfg = loadConfig(findConfigFile(io.env, process.execPath));
+  const { dataDir, workDir } = cfg.paths;
   if (!cfg.discord) throw new ConfigError("no platform configured");
 
-  const agentDir = join(home, "agent");
-  const sessionDir = join(home, "sessions", "discord");
-  const workspace = join(home, "workspace");
+  const agentDir = join(dataDir, "agent");
+  const sessionDir = join(dataDir, "sessions", "discord");
+  const workspace = workDir;
   const inbox = join(workspace, "inbox");
   for (const d of [agentDir, sessionDir, inbox]) mkdirSync(d, { recursive: true });
   process.env.TZ = cfg.timezone;
@@ -80,7 +80,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const probe = await openAgent({ ...common, ephemeral: true, model: defaultRole.primary });
   probe.dispose();
 
-  const db = openDb(join(home, "rho.db"));
+  const db = openDb(join(dataDir, "rho.db"));
   const store = new PlaceStore(db);
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
@@ -118,7 +118,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     throw new StartupError(`${platform.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
   }
   const sweep = setInterval(() => router.sweepIdle(), 60_000);
-  log.info(`rho serving from ${home}`, "serve");
+  log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");
 
   return async () => {
     clearInterval(sweep);

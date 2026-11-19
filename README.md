@@ -11,14 +11,23 @@ bun install
 bun run build        # writes the executable to dist/
 ```
 
-## Set up `RHO_HOME`
+## Set up the config
 
-rho keeps everything in `RHO_HOME` (default `~/.rho`):
+rho reads `config.toml` from the first of these that exists:
 
-- `rho.toml`: configuration. Start from `example.toml` and set `discord.owner_id` and your roles.
-- `.env`: secrets, for example `DISCORD_BOT_TOKEN=...` and your model provider's key (`OPENROUTER_API_KEY=...`, etc.).
+1. the file named by the `RHO_CONFIG` environment variable (use it with `bun run`, where the executable is Bun);
+2. `config.toml` next to the `rho` executable;
+3. `$XDG_CONFIG_HOME/rho/config.toml` (default `~/.config/rho/config.toml`).
 
-rho creates `agent/`, `sessions/`, `workspace/` and `rho.db` itself.
+Start from `example.toml` and set `discord.owner_id` and your roles. Secrets go in `.env` in the same directory as the config file, for example `DISCORD_BOT_TOKEN=...` and your model provider's key (`OPENROUTER_API_KEY=...`, etc.).
+
+The `[general]` section holds:
+
+- `timezone`: an IANA zone (default: the system's).
+- `data_dir`: where rho keeps `rho.db`, `agent/` and `sessions/` (default `$XDG_DATA_HOME/rho/data`, i.e. `~/.local/share/rho/data`).
+- `work_dir`: the agent's workspace, with received files in `inbox/` (default `$XDG_DATA_HOME/rho/workspace`).
+
+`~` expands to your home directory; relative paths resolve against the config file's directory. rho creates the data and work directories itself.
 
 ## Discord bot
 
