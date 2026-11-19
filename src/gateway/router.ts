@@ -397,6 +397,9 @@ export class Router implements Gateway, RouterApi {
         ownerText, reply, items: transcript, turns, maxChars: cfg.maxChars, withheld: cfg.withheld,
       });
       const verdict = await cfg.reflector.review(view);
+      // A debug line per review, so an operator can see reflect is running at all (the info lines are for
+      // the kinds that change the reply).
+      this.log.debug(`reflect ${verdict.kind}${"note" in verdict ? `: ${verdict.note}` : ""}`, ctx);
       const aside = asideLine(verdict);
       if (verdict.kind !== "concern" && verdict.kind !== "blocker") return { ...(aside ? { aside } : {}) };
       this.log.info(`reflect ${verdict.kind}: ${verdict.note}`, ctx);
