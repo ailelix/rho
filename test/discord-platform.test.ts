@@ -30,13 +30,20 @@ function fakeChannel(o: { dm?: boolean; thread?: boolean; starter?: string } = {
 
 type Received = { place: Place; out: Outgoing; text: string; images?: unknown };
 
-function platform(onMessage: (r: Received) => Promise<void> = async () => {}, isNewPlace = () => true) {
+function platform(
+  onMessage: (r: Received) => Promise<void> = async () => {},
+  isNewPlace = () => true,
+  cron?: { byMessageId(id: string): { output: string } | undefined },
+) {
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
   commands.register(helpCommand(commands));
-  const p = new DiscordPlatform({ tokenEnv: "T", token: "t", ownerId: OWNER, channels: ["10"] }, runs, commands, "/nonexistent/inbox", isNewPlace);
+  const p = new DiscordPlatform({ tokenEnv: "T", token: "t", ownerId: OWNER, channels: ["10"] }, runs, commands, "/nonexistent/inbox", isNewPlace, cron);
   const received: Received[] = [];
-  const gateway: Gateway = { message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); }, answerApproval: async () => false };
+  const gateway: Gateway = {
+    message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); },
+    answerApproval: async () => false,
+  };
   const internals = p as unknown as { client: unknown; gateway: Gateway; onMessage(m: unknown): Promise<void>; onInteraction(i: unknown): Promise<void> };
   internals.client = { user: { id: BOT }, channels: { fetch: async () => null } };
   internals.gateway = gateway;
@@ -142,5 +149,50 @@ describe("slash commands", () => {
     const h = interaction(fakeChannel({ dm: true }).channel, "help");
     await silent.internals.onInteraction(h.i);
     expect(h.calls).toEqual(["defer", "delete"]);
+  });
+});
+
+
+describe("cron output", () => {
+  test("post sends into the place's channel with no pings and returns the ids", async () => {
+    const sent: { content: string; allowedMentions: unknown }[] = [];
+    const { internals } = platform();
+    internals.client = {
+      user: { id: BOT },
+      channels: { fetch: async (id: string) => id === "123" ? {
+        isSendable: () => true,
+        send: async (m: { content: string; allowedMentions: unknown }) => { sent.push(m); return { id: `s-${sent.length}` }; },
+      } : null },
+    };
+    const ids = await (internals as unknown as { post(p: string, t: string): Promise<string[]> }).post("discord:dm-123", "the disk is full");
+    expect(ids).toEqual(["s-1"]);
+    expect(sent[0]!.content).toBe("the disk is full");
+    expect(sent[0]!.allowedMentions).toEqual({ parse: [] });
+  });
+
+  test("posting to a place that is gone returns [] and warns", async () => {
+    const { internals } = platform();
+    const ids = await (internals as unknown as { post(p: string, t: string): Promise<string[]> }).post("discord:dm-999", "x");
+    expect(ids).toEqual([]);
+    expect(warnings.join(" ")).toContain("the channel is gone");
+  });
+
+  test("a reply to a cron message carries that output as context, once", async () => {
+    const outputs: (string | undefined)[] = [];
+    const { internals } = platform(async () => {}, () => true, {
+      byMessageId: (id: string) => (id === "cron-msg" ? { output: "the disk is full" } : undefined),
+    });
+    internals.gateway = {
+      message: async (_p: Place, _o: Outgoing, _t: string, _i?: unknown, quoted?: string) => { outputs.push(quoted); },
+      answerApproval: async () => false,
+    } as unknown as Gateway;
+    const { channel } = fakeChannel({ dm: true });
+    const reply = (messageId: string) => ({
+      ...message(channel, "what does that mean?"),
+      reference: { messageId },
+    });
+    await internals.onMessage(reply("cron-msg"));
+    await internals.onMessage(reply("other-msg"));
+    expect(outputs).toEqual(["the disk is full", undefined]);
   });
 });

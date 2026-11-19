@@ -46,9 +46,14 @@ export interface Platform {
   start(gateway: Gateway): Promise<void>;
   stop(): Promise<void>;
   messageTools(place: Place, out: Outgoing): ToolDefinition[];
+  /**
+   * Posts text into a place by its Router id ("discord:dm-123"), for cron output. Returns the ids of the
+   * messages posted, or [] when the place is gone. Absent on a platform that cannot reach a place unprompted.
+   */
+  post?(place: string, text: string): Promise<string[]>;
 }
 
 export interface Gateway {
-  message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void>;
+  message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void>;
   answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
 }

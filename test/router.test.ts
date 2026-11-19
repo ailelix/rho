@@ -1060,3 +1060,25 @@ describe("Router approvals", () => {
     expect(out.replies).toEqual(["Stopped."]);
   });
 });
+
+describe("quoted cron output", () => {
+  test("a reply carrying cron output puts it first in the run's prompt, once", async () => {
+    const h = setup();
+    h.next().replyWith("it means the disk is nearly full");
+    const out = recorder();
+    await h.router.message(place, out, "what does that mean?", undefined, "the disk is full");
+    await h.router.whenIdle(place);
+    const prompts = h.opened[0]!.prompts;
+    expect(prompts[0]).toContain("[Earlier output from a cron trigger]");
+    expect(prompts[0]).toContain("the disk is full");
+    expect(prompts[0]!.endsWith("what does that mean?")).toBe(true);
+  });
+
+  test("no quoted output leaves the prompt alone", async () => {
+    const h = setup();
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "plain");
+    await h.router.whenIdle(place);
+    expect(h.opened[0]!.prompts[0]).toBe("plain");
+  });
+});

@@ -60,6 +60,8 @@ export class DiscordPlatform implements Platform {
     private readonly commands: CommandRegistry,
     private readonly inbox: string,
     private readonly isNewPlace: (key: string) => boolean,
+    /** The cron triggers, for attributing a reply to one of rho's posted outputs. */
+    private readonly cron?: { byMessageId(id: string): { output: string } | undefined },
   ) {}
 
   async start(gateway: Gateway): Promise<void> {
@@ -83,6 +85,24 @@ export class DiscordPlatform implements Platform {
     await client.login(this.cfg.token);
     await ready;
     log.info(`connected as ${client.user?.tag ?? "?"}`, "discord");
+  }
+
+  /** Posts text into a place by its Router id, for cron; the ids come back so a reply can be attributed. */
+  async post(place: string, text: string): Promise<string[]> {
+    const key = place.slice("discord:".length);
+    const id = /^(?:dm|channel|thread)-(.+)$/.exec(key)?.[1];
+    if (!id) return [];
+    const channel = await this.client?.channels.fetch(id).catch(() => null);
+    if (!channel || !channel.isSendable()) {
+      log.warn(`cron output for ${place}: the channel is gone`, "discord");
+      return [];
+    }
+    const ids: string[] = [];
+    for (const content of planReply(text).messages) {
+      const sent = await channel.send({ content, allowedMentions: NO_PING });
+      ids.push(sent.id);
+    }
+    return ids;
   }
 
   async stop(): Promise<void> {
@@ -185,7 +205,17 @@ export class DiscordPlatform implements Platform {
     }
 
     const title = m.channel.isDMBased() ? "DM" : `${m.channel.isThread() ? "thread" : "#"}${"name" in m.channel ? ` ${m.channel.name}` : ""}`.trim();
-    await this.gateway.message(placeOf(key, title), this.channelOutgoing(m.channel, m), text, images.length ? images : undefined);
+    // A reply to a cron message brings that output back as context, once, for this run only.
+    const quoted = await this.quotedFrom(m);
+    await this.gateway.message(placeOf(key, title), this.channelOutgoing(m.channel, m), text, images.length ? images : undefined, quoted);
+  }
+
+  /** The cron output a reply is answering, when the replied-to message is one rho posted for a trigger. */
+  private async quotedFrom(m: Message): Promise<string | undefined> {
+    const ref = m.reference?.messageId;
+    if (!ref) return undefined;
+    const t = this.cron?.byMessageId(ref);
+    return t?.output.trim() ? t.output : undefined;
   }
 
   private async onButton(i: ButtonInteraction): Promise<void> {

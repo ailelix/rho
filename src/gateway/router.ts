@@ -96,7 +96,7 @@ export class Router implements Gateway, RouterApi {
     return renderReply(reply);
   }
 
-  async message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
+  async message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void> {
     const m = this.o.commands.match(text);
     if (m) {
       this.log.info(`command /${m.command.name}`, placeId(place));
@@ -116,6 +116,8 @@ export class Router implements Gateway, RouterApi {
     }
     const s = this.state(place);
     s.lastActive = this.now();
+    // A reply to a cron output carries that output into this run as quoted context.
+    if (quoted) text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
     if (!s.agent?.isStreaming) {
       this.enqueue(s, out, text, images, s.pending > 0 ? "queue" : "message");
       return;
