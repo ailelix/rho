@@ -45,3 +45,31 @@ test("missing default is a ConfigError", () => {
 test("custom role names are rejected", () => {
   expect(() => resolveRoles({ research: m("a/b"), default: m("a/b") })).toThrow(/roles.research.*unknown role/);
 });
+
+test("unset roles inherit default's fallback", () => {
+  const r = resolveRoles({ default: { model: "a/b", fallback: ["c/d"] } });
+  expect(r.get("title")?.fallback).toEqual([{ provider: "c", model: "d" }]);
+});
+
+test("a role that is @x carries x's fallback", () => {
+  const r = resolveRoles({ default: m("a/b"), smol: { model: "c/d", fallback: ["e/f"] }, compact: m("@smol") });
+  expect(r.get("compact")?.primary).toEqual({ provider: "c", model: "d" });
+  expect(r.get("compact")?.fallback).toEqual(r.get("smol")?.fallback);
+});
+
+test("an @x fallback entry expands to x's primary then x's fallback", () => {
+  const r = resolveRoles({
+    default: m("a/b"),
+    smol: { model: "c/d", fallback: ["e/f"] },
+    cron: { model: "g/h", fallback: ["@smol", "i/j"] },
+  });
+  expect(r.get("cron")?.fallback).toEqual([
+    { provider: "c", model: "d" },
+    { provider: "e", model: "f" },
+    { provider: "i", model: "j" },
+  ]);
+});
+
+test("a bad model ref names the role", () => {
+  expect(() => resolveRoles({ default: m("a/b"), smol: m("gpt-6") })).toThrow(/roles\.smol: .*gpt-6.*provider/);
+});

@@ -22,15 +22,23 @@ export function resolveRoles(roles: Record<string, RoleSpec>): Map<string, Resol
       out = name === "default" ? null : name === "reflect" ? null : resolve("default", [...visiting, name]);
     } else {
       const path = [...visiting, name];
-      const toRef = (s: string): ModelRef => {
-        if (!s.startsWith("@")) return parseModelRef(s);
+      const expand = (s: string): ModelRef[] => {
+        if (!s.startsWith("@")) {
+          try {
+            return [parseModelRef(s)];
+          } catch (e) {
+            if (e instanceof ConfigError) throw new ConfigError(`roles.${name}: ${e.message}`);
+            throw e;
+          }
+        }
         const target = s.slice(1);
         if (!isKnown(target)) throw new ConfigError(`roles.${name} references unknown role ${s}`);
         const r = resolve(target, path);
         if (!r) throw new ConfigError(`roles.${name} references ${s}, which is off`);
-        return r.primary;
+        return [r.primary, ...r.fallback];
       };
-      out = { primary: toRef(spec.model), fallback: spec.fallback.map(toRef) };
+      const [primary, ...inherited] = expand(spec.model);
+      out = { primary: primary!, fallback: [...inherited, ...spec.fallback.flatMap(expand)] };
     }
     done.set(name, out);
     return out;
