@@ -7,7 +7,7 @@ import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import type { PlaceStore } from "../store/db.ts";
 import type { CommandRegistry, RouterApi } from "./commands.ts";
-import type { Gateway, Outgoing, Place } from "./platform.ts";
+import { placeId, type Gateway, type Outgoing, type Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 
@@ -47,7 +47,6 @@ const TYPING_MS = 8000;
 /** What started a run, for the log: a message on an idle place, /steer on an idle place, or input that waited its turn. */
 type Trigger = "message" | "steer" | "queue";
 const RESTART_NOTICE = "rho is restarting; this run was interrupted.";
-const keyOf = (p: Place) => `${p.platform}:${p.key}`;
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -65,7 +64,7 @@ export class Router implements Gateway, RouterApi {
   }
 
   private state(place: Place): PlaceState {
-    const k = keyOf(place);
+    const k = placeId(place);
     let s = this.places.get(k);
     if (!s) {
       s = { place, agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, out: undefined, lastActive: this.now() };
@@ -74,10 +73,12 @@ export class Router implements Gateway, RouterApi {
     return s;
   }
 
+  async answerApproval(): Promise<boolean> { return false; }
+
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
     const m = this.o.commands.match(text);
     if (m) {
-      this.log.info(`command /${m.command.name}`, keyOf(place));
+      this.log.info(`command /${m.command.name}`, placeId(place));
       try {
         const r = await m.command.run({ place, out, args: m.args, router: this });
         if (r) await out.reply(r);
@@ -100,7 +101,7 @@ export class Router implements Gateway, RouterApi {
         const p = await this.prepare(s, agent, text, images);
         // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
         if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
-          this.log.info("steered into the running run", keyOf(place));
+          this.log.info("steered into the running run", placeId(place));
           await out.ack("steered");
           return;
         }
@@ -108,7 +109,7 @@ export class Router implements Gateway, RouterApi {
         ({ text, images } = p);
       }
     }
-    this.log.info(`queued as the next run (${why})`, keyOf(place));
+    this.log.info(`queued as the next run (${why})`, placeId(place));
     this.enqueue(s, out, text, images, "queue");
     await out.ack("queued");
   }
@@ -127,7 +128,7 @@ export class Router implements Gateway, RouterApi {
       await agent.steer(text, images);
       return true;
     } catch (e) {
-      this.log.warn(`steer refused, queueing instead: ${errMsg(e)}`, keyOf(s.place));
+      this.log.warn(`steer refused, queueing instead: ${errMsg(e)}`, placeId(s.place));
       return false;
     }
   }
@@ -140,7 +141,7 @@ export class Router implements Gateway, RouterApi {
     try {
       note = await describeImages(images);
     } catch (e) {
-      this.log.warn(`image description failed: ${errMsg(e)}`, keyOf(s.place));
+      this.log.warn(`image description failed: ${errMsg(e)}`, placeId(s.place));
       note = `[Images could not be described: ${errMsg(e)}]`;
     }
     return { text: text ? `${text}\n\n${note}` : note };
@@ -150,12 +151,12 @@ export class Router implements Gateway, RouterApi {
     s.pending++;
     s.chain = s.chain
       .then(() => this.run(s, out, text, images, trigger))
-      .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, keyOf(s.place)))
+      .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, placeId(s.place)))
       .finally(() => { s.pending--; });
   }
 
   async whenIdle(place: Place): Promise<void> {
-    const s = this.places.get(keyOf(place));
+    const s = this.places.get(placeId(place));
     if (!s) return;
     for (;;) {
       const c = s.chain;
@@ -166,7 +167,7 @@ export class Router implements Gateway, RouterApi {
 
   private async run(s: PlaceState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger): Promise<void> {
     if (this.shuttingDown) return;
-    const ctx = keyOf(s.place);
+    const ctx = placeId(s.place);
     const started = this.now();
     this.log.info(`run start (trigger: ${trigger})`, ctx);
     s.running = true;
@@ -186,7 +187,7 @@ export class Router implements Gateway, RouterApi {
     let turns = 0;
     let outcome = "failed";
     try {
-      const rec = store.get(keyOf(s.place));
+      const rec = store.get(placeId(s.place));
       if (!s.agent) {
         const file = rec?.sessionFile && existsSync(rec.sessionFile) ? rec.sessionFile : undefined;
         s.agent = await this.o.open(s.place, file, rec?.modelOverride ?? null, out);
@@ -242,7 +243,7 @@ export class Router implements Gateway, RouterApi {
             await agent.setModel(next);
           } catch (e) {
             // An unusable fallback (no key, say) is skipped; the notice keeps the last real model error.
-            this.log.warn(`fallback ${refString(next)} skipped: ${errMsg(e)}`, keyOf(s.place));
+            this.log.warn(`fallback ${refString(next)} skipped: ${errMsg(e)}`, placeId(s.place));
             continue;
           }
           usedFallback = true;
@@ -252,9 +253,9 @@ export class Router implements Gateway, RouterApi {
       }
       if (usedFallback) {
         // The fallback is for this run only; later runs start on the session's own model.
-        const override = store.get(keyOf(s.place))?.modelOverride;
+        const override = store.get(placeId(s.place))?.modelOverride;
         await agent.setModel(override ? parseModelRef(override) : this.o.defaultRole.primary)
-          .catch((e) => this.log.warn(`could not restore model: ${errMsg(e)}`, keyOf(s.place)));
+          .catch((e) => this.log.warn(`could not restore model: ${errMsg(e)}`, placeId(s.place)));
       }
 
       let rendered: string;
@@ -278,19 +279,19 @@ export class Router implements Gateway, RouterApi {
       cancelLimit?.();
       cancelLimit = undefined;
       await out.finishProgress(ok).catch(sendFailed("progress finish"));
-      if (agent.sessionFile) store.setSession(keyOf(s.place), agent.sessionFile);
+      if (agent.sessionFile) store.setSession(placeId(s.place), agent.sessionFile);
       const tokens = agent.contextTokens();
       if (sessions.compactAtTokens > 0 && tokens !== null && tokens > sessions.compactAtTokens) {
-        await agent.compact().catch((e) => this.log.warn(`compact failed: ${errMsg(e)}`, keyOf(s.place)));
+        await agent.compact().catch((e) => this.log.warn(`compact failed: ${errMsg(e)}`, placeId(s.place)));
       }
     } catch (e) {
       outcome = "failed";
-      this.log.error(`run failed: ${errMsg(e)}`, keyOf(s.place));
+      this.log.error(`run failed: ${errMsg(e)}`, placeId(s.place));
       try {
         await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
         await out.finishProgress(false);
       } catch (e2) {
-        this.log.error(`could not report run failure: ${errMsg(e2)}`, keyOf(s.place));
+        this.log.error(`could not report run failure: ${errMsg(e2)}`, placeId(s.place));
       }
     } finally {
       clearInterval(typingTimer);
@@ -309,7 +310,7 @@ export class Router implements Gateway, RouterApi {
     for (const s of this.places.values()) {
       if (!s.agent || s.pending > 0 || s.running) continue;
       if (this.now() - s.lastActive > minutes * 60_000) {
-        this.log.info(`closed idle agent (idle over ${minutes} min)`, keyOf(s.place));
+        this.log.info(`closed idle agent (idle over ${minutes} min)`, placeId(s.place));
         closing.push(this.closeAgent(s));
       }
     }
@@ -320,7 +321,7 @@ export class Router implements Gateway, RouterApi {
   private async closeAgent(s: PlaceState): Promise<void> {
     const agent = s.agent;
     s.agent = undefined;
-    await agent?.dispose().catch((e) => this.log.warn(`closing the agent failed: ${errMsg(e)}`, keyOf(s.place)));
+    await agent?.dispose().catch((e) => this.log.warn(`closing the agent failed: ${errMsg(e)}`, placeId(s.place)));
   }
 
   async shutdown(): Promise<void> {
@@ -328,7 +329,7 @@ export class Router implements Gateway, RouterApi {
     const states = [...this.places.values()];
     for (const s of states) if (s.running) s.stopRequested = true;
     await Promise.all(states.filter((s) => s.running && s.out).map((s) =>
-      s.out!.reply(RESTART_NOTICE).catch((e) => this.log.warn(`restart notice failed: ${errMsg(e)}`, keyOf(s.place)))));
+      s.out!.reply(RESTART_NOTICE).catch((e) => this.log.warn(`restart notice failed: ${errMsg(e)}`, placeId(s.place)))));
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
     await Promise.all(states.map((s) => this.closeAgent(s)));
@@ -340,13 +341,13 @@ export class Router implements Gateway, RouterApi {
     const s = this.state(place);
     await this.stop(place);
     await this.whenIdle(place);
-    this.o.store.setSession(keyOf(place), null);
-    this.o.store.setModelOverride(keyOf(place), null);
+    this.o.store.setSession(placeId(place), null);
+    this.o.store.setModelOverride(placeId(place), null);
     await this.closeAgent(s);
   }
 
   async stop(place: Place): Promise<boolean> {
-    const s = this.places.get(keyOf(place));
+    const s = this.places.get(placeId(place));
     if (!s || !(s.running || s.agent?.isStreaming)) return false;
     s.stopRequested = true;
     s.abortRequested = true;
@@ -362,11 +363,11 @@ export class Router implements Gateway, RouterApi {
     }
     const stopping = !this.steerable(s, s.agent);
     if (!stopping && (await this.trySteer(s, s.agent, text))) {
-      this.log.info("steered into the running run", keyOf(place));
+      this.log.info("steered into the running run", placeId(place));
       await out.ack("steered");
       return;
     }
-    this.log.info(`queued as the next run (${stopping ? "the run is being stopped" : "pi refused the steer"})`, keyOf(place));
+    this.log.info(`queued as the next run (${stopping ? "the run is being stopped" : "pi refused the steer"})`, placeId(place));
     this.enqueue(s, out, text, undefined, "queue");
     await out.ack("queued");
   }
@@ -374,13 +375,13 @@ export class Router implements Gateway, RouterApi {
   async queue(place: Place, out: Outgoing, text: string): Promise<void> {
     const s = this.state(place);
     const busy = s.pending > 0;
-    if (busy) this.log.info("queued as the next run (/queue)", keyOf(place));
+    if (busy) this.log.info("queued as the next run (/queue)", placeId(place));
     this.enqueue(s, out, text, undefined, "queue");
     if (busy) await out.ack("queued");
   }
 
   async compact(place: Place): Promise<"compacted" | "nothing"> {
-    const s = this.places.get(keyOf(place));
+    const s = this.places.get(placeId(place));
     if (!s) return "nothing";
     // Always on the place's queue: pi's compact() aborts a running prompt, and pi refuses a prompt during compaction.
     s.pending++;
@@ -396,13 +397,13 @@ export class Router implements Gateway, RouterApi {
       return "compacted";
     } catch (e) {
       if (/nothing to compact|already compacted/i.test(errMsg(e))) return "nothing";
-      this.log.error(`compact failed: ${errMsg(e)}`, keyOf(s.place));
+      this.log.error(`compact failed: ${errMsg(e)}`, placeId(s.place));
       throw e;
     }
   }
 
   async model(place: Place, arg: string): Promise<string> {
-    const key = keyOf(place);
+    const key = placeId(place);
     const s = this.state(place);
     const primary = this.o.defaultRole.primary;
     try {

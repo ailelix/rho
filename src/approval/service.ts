@@ -1,0 +1,236 @@
+/**
+ * The Approvals service: every tool call goes through check(). It evaluates the call, then lets it run,
+ * blocks it, asks the owner through the platform (one prompt at a time per place, with a timeout), or asks
+ * the approval-role decider in auto mode. Any error blocks the call.
+ */
+import type { RhoConfig } from "../config/load.ts";
+import type { ApprovalChoice, ApprovalView, Outgoing } from "../gateway/platform.ts";
+import { log as defaultLog } from "../log.ts";
+import type { GrantStore } from "../store/db.ts";
+import { describeCall, type ToolCall } from "./call.ts";
+import type { ApprovalDecider } from "./decider.ts";
+import { evaluate, type PolicyContext } from "./policy.ts";
+import { parseRule, type Rule, type RuleFile } from "./rules.ts";
+
+export const denialMessage = (why: string): string =>
+  `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.`;
+
+export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
+export interface RunInfo { out: Outgoing | undefined; ownerText: string; attended: boolean; preGrants?: string[] }
+export type AnswerResult = "answered" | "nothing" | "not-offered";
+export interface ApprovalControl {
+  beginRun(place: string, run: RunInfo): void;
+  noteOwnerMessage(place: string, text: string): void;
+  endRun(place: string): void;
+  pending(place: string): boolean;
+  answer(place: string, choice: ApprovalChoice): Promise<AnswerResult>;
+  answerById(id: string, choice: ApprovalChoice): Promise<boolean>;
+  clearSession(sessionFile: string): void;
+}
+export interface ApprovalsOptions {
+  config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
+  workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
+  after?(fn: () => void, ms: number): () => void; log?: typeof defaultLog; newId?(): string;
+}
+
+const MAX_AUTO_DENIALS = 3;
+const NOBODY = "approval is needed and nobody is present to give it";
+
+interface RunState { info: RunInfo; ownerMessages: string[]; denials: number }
+type Signal = ApprovalChoice | "timeout" | "abort";
+interface Shown { view: ApprovalView; resolve(s: Signal): void }
+interface Outcome { result: CheckResult; log: string }
+
+const deny = (why: string, log = `denied (${why})`, endRun = false): Outcome => ({ result: { allow: false, why, endRun }, log });
+const allow = (log: string): Outcome => ({ result: { allow: true }, log });
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export class Approvals implements ApprovalControl {
+  private readonly runs = new Map<string, RunState>();
+  private readonly shown = new Map<string, Shown>();
+  private readonly byId = new Map<string, string>();
+  private readonly tails = new Map<string, Promise<void>>();
+  private readonly configRules: { allow: Rule[]; ask: Rule[]; deny: Rule[] };
+  private readonly after: (fn: () => void, ms: number) => () => void;
+  private readonly log: typeof defaultLog;
+  private readonly newId: () => string;
+
+  constructor(private readonly o: ApprovalsOptions) {
+    this.configRules = { allow: o.config.allow.map(parseRule), ask: o.config.ask.map(parseRule), deny: o.config.deny.map(parseRule) };
+    this.after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
+    this.log = o.log ?? defaultLog;
+    this.newId = o.newId ?? (() => crypto.randomUUID());
+  }
+
+  beginRun(place: string, run: RunInfo): void {
+    this.runs.set(place, { info: run, ownerMessages: [run.ownerText], denials: 0 });
+  }
+  noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
+  endRun(place: string): void {
+    this.runs.delete(place);
+    this.shown.get(place)?.resolve("abort");
+  }
+  pending(place: string): boolean { return this.shown.has(place); }
+  clearSession(sessionFile: string): void { this.o.grants.clear(sessionFile); }
+
+  async answer(place: string, choice: ApprovalChoice): Promise<AnswerResult> {
+    const s = this.shown.get(place);
+    if (!s) return "nothing";
+    if (!s.view.choices.includes(choice)) return "not-offered";
+    s.resolve(choice);
+    return "answered";
+  }
+  async answerById(id: string, choice: ApprovalChoice): Promise<boolean> {
+    const place = this.byId.get(id);
+    const s = place === undefined ? undefined : this.shown.get(place);
+    if (!s || !s.view.choices.includes(choice)) return false;
+    s.resolve(choice);
+    return true;
+  }
+
+  async check(place: string, call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal }): Promise<CheckResult> {
+    let outcome: Outcome;
+    let ran = false;
+    try {
+      const run = this.runs.get(place);
+      const ruleFileRules = this.o.ruleFile.rules();
+      const policy: PolicyContext = {
+        workspace: this.o.workspace, home: this.o.home, protectedFiles: this.o.protectedFiles, rhoPid: this.o.rhoPid,
+        trustedMcp: this.o.config.trustedMcp,
+        rules: {
+          allow: [...this.configRules.allow, ...ruleFileRules.allow],
+          ask: [...this.configRules.ask, ...ruleFileRules.ask],
+          deny: [...this.configRules.deny, ...ruleFileRules.deny],
+        },
+        grants: [...(o.sessionFile ? this.o.grants.list(o.sessionFile) : []), ...(run?.info.preGrants ?? [])].map(parseRule),
+      };
+      const v = evaluate(call, policy);
+      if (v.kind === "run") {
+        ran = true;
+        return { allow: true };
+      }
+      outcome = v.kind === "block" ? deny(v.why) : await this.approve(place, run, call, o, v);
+    } catch (e) {
+      outcome = deny(`approval failed: ${errMsg(e)}`);
+    }
+    if (!ran) this.log.info(`approval ${call.tool}: ${outcome.log}`, place);
+    return outcome.result;
+  }
+
+  private async approve(
+    place: string, run: RunState | undefined, call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal },
+    v: { reasons: string[]; onceOnly: boolean; alwaysRules: string[] },
+  ): Promise<Outcome> {
+    const out = run?.info.attended ? run.info.out : undefined;
+    const base = { tool: call.tool, detail: describeCall(call), reasons: v.reasons };
+    if (!run) return deny(NOBODY);
+    if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
+    if (v.onceOnly) return this.prompt(place, run, out as Outgoing, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
+    const choices: ApprovalChoice[] = o.sessionFile ? ["once", "session", "always", "deny"] : ["once", "always", "deny"];
+    const view = { ...base, alwaysRules: v.alwaysRules, choices };
+    if (this.o.config.mode === "ask") return this.prompt(place, run, out as Outgoing, o, view);
+
+    // auto mode
+    if (run.denials >= MAX_AUTO_DENIALS) return out ? this.prompt(place, run, out, o, view) : deny(NOBODY, undefined, true);
+    const d = await this.o.decider.decide(
+      { ownerMessages: [...run.ownerMessages], tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
+      o.signal,
+    );
+    if (d.verdict === "APPROVE") {
+      run.denials = 0;
+      return allow("approved by the approval model");
+    }
+    if (d.verdict === "DENY") {
+      run.denials++;
+      const why = `the approval model denied it${d.reason ? `: ${d.reason}` : ""}`;
+      return deny(why, "denied by the approval model", run.denials >= MAX_AUTO_DENIALS && !run.info.attended);
+    }
+    if (!out) return deny("the approval model escalated and nobody is present to decide");
+    this.log.info(`approval ${call.tool}: escalated to the owner`, place);
+    return this.prompt(place, run, out, o, { ...view, escalated: d.reason });
+  }
+
+  /** Shows the view and waits for the owner, the timeout or the abort; one prompt at a time per place. */
+  private async prompt(
+    place: string, run: RunState, out: Outgoing, o: { sessionFile?: string; signal?: AbortSignal },
+    fields: Omit<ApprovalView, "id">,
+  ): Promise<Outcome> {
+    const stopped = deny("the run was stopped", "stopped");
+    const signal = o.signal;
+    if (signal?.aborted) return stopped;
+
+    const prev = this.tails.get(place) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => { release = r; });
+    const tail = prev.then(() => mine);
+    this.tails.set(place, tail);
+    void tail.then(() => { if (this.tails.get(place) === tail) this.tails.delete(place); });
+    try {
+      if (!(await this.waitTurn(prev, signal)) || this.runs.get(place) !== run) return stopped;
+      const view: ApprovalView = { id: this.newId(), ...fields };
+      let handle;
+      try {
+        handle = await out.approval(view);
+      } catch (e) {
+        return deny(`could not ask the owner: ${errMsg(e)}`);
+      }
+      const choice = await this.wait(place, view, signal);
+      let outcome: Outcome;
+      let line: string;
+      try {
+        switch (choice) {
+          case "once": outcome = allow("allowed once"); line = "✅ Allowed once."; break;
+          case "session":
+            for (const r of view.alwaysRules) this.o.grants.add(o.sessionFile!, r);
+            outcome = allow("allowed for this session"); line = "✅ Allowed for this session."; break;
+          case "always":
+            this.o.ruleFile.append(view.alwaysRules);
+            outcome = allow("always allowed"); line = `✅ Always allowed; saved to rules.toml: ${view.alwaysRules.join(", ")}`; break;
+          case "deny": outcome = deny("the owner denied it", "denied by the owner"); line = "🚫 Denied."; break;
+          case "timeout":
+            outcome = deny(`no answer within ${this.o.config.timeoutSeconds} seconds`, "timed out"); line = "⌛ Timed out; not run"; break;
+          default: outcome = stopped; line = "⏹️ Not run: the run was stopped.";
+        }
+      } catch (e) {
+        outcome = deny(`approval failed: ${errMsg(e)}`);
+        line = `🚫 Not run: ${(outcome.result as { why: string }).why}`;
+      }
+      await handle.settle(line).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, place));
+      return outcome;
+    } finally {
+      release();
+    }
+  }
+
+  /** Waits for the previous prompt to settle; false when the signal aborts first. */
+  private waitTurn(prev: Promise<void>, signal: AbortSignal | undefined): Promise<boolean> {
+    if (!signal) return prev.then(() => true);
+    return new Promise<boolean>((resolve) => {
+      const onAbort = () => resolve(false);
+      signal.addEventListener("abort", onAbort, { once: true });
+      void prev.then(() => resolve(!signal.aborted)).finally(() => signal.removeEventListener("abort", onAbort));
+    });
+  }
+
+  private wait(place: string, view: ApprovalView, signal: AbortSignal | undefined): Promise<Signal> {
+    return new Promise<Signal>((resolve) => {
+      let done = false;
+      let cancel = () => {};
+      const onAbort = () => finish("abort");
+      const finish = (s: Signal) => {
+        if (done) return;
+        done = true;
+        cancel();
+        signal?.removeEventListener("abort", onAbort);
+        this.shown.delete(place);
+        this.byId.delete(view.id);
+        resolve(s);
+      };
+      this.shown.set(place, { view, resolve: finish });
+      this.byId.set(view.id, place);
+      cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
+      if (signal?.aborted) finish("abort");
+      else signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+}

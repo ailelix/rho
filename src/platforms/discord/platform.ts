@@ -121,6 +121,11 @@ export class DiscordPlatform implements Platform {
       finishProgress: (ok) => progress.finish(ok, this.runs.cleanupProgress),
       ack: async (kind) => { await message?.react(kind === "steered" ? "↪️" : "⏳"); },
       attach: async (path, caption) => { await send({ files: [{ attachment: path }], content: caption }); },
+      approval: async (v) => {
+        const text = `🔐 Approval needed: ${v.tool}\n${v.detail}\nWhy: ${v.reasons.join("; ")}`;
+        const sent = await send({ content: text });
+        return { settle: async (outcome) => { await sent.edit({ content: `${text}\n${outcome}`, allowedMentions: NO_PING }); } };
+      },
     };
   }
 

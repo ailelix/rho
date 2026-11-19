@@ -1,7 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Database } from "bun:sqlite";
 import type { Agent, RunEvents } from "../src/engine/agent.ts";
-import type { Outgoing } from "../src/gateway/platform.ts";
+import type { ApprovalView, Outgoing } from "../src/gateway/platform.ts";
 import type { ModelRef } from "../src/models/ref.ts";
 import { openDb, PlaceStore } from "../src/store/db.ts";
 
@@ -150,6 +150,8 @@ export interface Recorder extends Outgoing {
   acks: string[];
   finished: boolean[];
   typings: number;
+  approvals: ApprovalView[];
+  settled: string[];
   /** Replies block until release() is called. */
   blockReplies(): { release(): void };
 }
@@ -162,12 +164,18 @@ export function recorder(): Recorder {
     acks: [] as string[],
     finished: [] as boolean[],
     typings: 0,
+    approvals: [] as ApprovalView[],
+    settled: [] as string[],
     async reply(text: string) { if (gate) await gate; r.replies.push(text); },
     async typing() { r.typings++; },
     async progress(line: string) { r.progressLines.push(line); },
     async finishProgress(ok: boolean) { r.finished.push(ok); },
     async ack(kind: "steered" | "queued") { r.acks.push(kind); },
     async attach() {},
+    async approval(view: ApprovalView) {
+      r.approvals.push(view);
+      return { settle: async (outcome: string) => { r.settled.push(outcome); } };
+    },
     blockReplies() {
       let open!: () => void;
       gate = new Promise<void>((res) => { open = res; });

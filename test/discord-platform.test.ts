@@ -35,7 +35,7 @@ function platform(onMessage: (r: Received) => Promise<void> = async () => {}, is
   for (const c of v1Commands()) commands.register(c);
   const p = new DiscordPlatform({ tokenEnv: "T", token: "t", ownerId: OWNER, channels: ["10"] }, runs, commands, "/nonexistent/inbox", isNewPlace);
   const received: Received[] = [];
-  const gateway: Gateway = { message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); } };
+  const gateway: Gateway = { message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); }, answerApproval: async () => false };
   const internals = p as unknown as { client: unknown; gateway: Gateway; onMessage(m: unknown): Promise<void>; onInteraction(i: unknown): Promise<void> };
   internals.client = { user: { id: BOT }, channels: { fetch: async () => null } };
   internals.gateway = gateway;

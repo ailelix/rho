@@ -156,7 +156,7 @@ test("/model is checked against the catalog and credentials before any agent is 
     const replies: string[] = [];
     const r = await captureStderr(async () => {
       const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async (g) => { gateway = g; }) });
-      const out = { reply: async (t: string) => { replies.push(t); }, typing: async () => {}, progress: async () => {}, finishProgress: async () => {}, ack: async () => {}, attach: async () => {} };
+      const out = { reply: async (t: string) => { replies.push(t); }, typing: async () => {}, progress: async () => {}, finishProgress: async () => {}, ack: async () => {}, attach: async () => {}, approval: async () => ({ settle: async () => {} }) };
       const place = { platform: "discord", key: "dm-1", title: "DM" };
       await gateway!.message(place, out, "/model openrouter/nope");
       await gateway!.message(place, out, "/model anthropic/claude-haiku-5-5");

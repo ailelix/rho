@@ -9,6 +9,7 @@ export interface PlaceRecord {
 /** Ordered migrations; index + 1 is the PRAGMA user_version after applying. Append only. */
 const MIGRATIONS: string[] = [
   `CREATE TABLE places(key TEXT PRIMARY KEY, session_file TEXT, model_override TEXT)`,
+  `CREATE TABLE grants(session_file TEXT NOT NULL, rule TEXT NOT NULL, PRIMARY KEY(session_file, rule))`,
 ];
 
 export function openDb(path: string): Database {
@@ -48,5 +49,22 @@ export class PlaceStore {
     this.db
       .query("INSERT INTO places(key, model_override) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET model_override = excluded.model_override")
       .run(key, ref);
+  }
+}
+
+export class GrantStore {
+  constructor(private readonly db: Database) {}
+
+  list(sessionFile: string): string[] {
+    const rows = this.db.query("SELECT rule FROM grants WHERE session_file = ? ORDER BY rowid").all(sessionFile) as { rule: string }[];
+    return rows.map((r) => r.rule);
+  }
+
+  add(sessionFile: string, rule: string): void {
+    this.db.query("INSERT OR IGNORE INTO grants(session_file, rule) VALUES(?, ?)").run(sessionFile, rule);
+  }
+
+  clear(sessionFile: string): void {
+    this.db.query("DELETE FROM grants WHERE session_file = ?").run(sessionFile);
   }
 }

@@ -1,8 +1,9 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb, PlaceStore } from "../src/store/db";
+import { GrantStore, openDb, PlaceStore } from "../src/store/db";
 
 let dir: string;
 let path: string;
@@ -35,6 +36,29 @@ test("/new forgets session and override", () => {
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
   db.close();
+});
+
+test("migration 2 runs on a version-1 db", () => {
+  const raw = new Database(path, { create: true });
+  raw.run("CREATE TABLE places(key TEXT PRIMARY KEY, session_file TEXT, model_override TEXT)");
+  raw.run("PRAGMA user_version = 1");
+  raw.close();
+  const db = openDb(path);
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  new GrantStore(db).add("s", "Bash(ls*)");
+  db.close();
+});
+
+test("grants: add is idempotent; list and clear are per session file", () => {
+  const g = new GrantStore(openDb(":memory:"));
+  g.add("a", "Bash(rm -rf*)");
+  g.add("a", "Bash(rm -rf*)");
+  g.add("a", "Write");
+  g.add("b", "Bash(ls*)");
+  expect(g.list("a")).toEqual(["Bash(rm -rf*)", "Write"]);
+  g.clear("a");
+  expect(g.list("a")).toEqual([]);
+  expect(g.list("b")).toEqual(["Bash(ls*)"]);
 });

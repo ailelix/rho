@@ -13,6 +13,22 @@ export interface Place {
   title: string;
 }
 
+export const placeId = (p: Place) => `${p.platform}:${p.key}`;
+
+export type ApprovalChoice = "once" | "session" | "always" | "deny";
+export interface ApprovalView {
+  id: string;
+  tool: string;
+  detail: string;
+  reasons: string[];
+  /** What "Always allow" saves; [] when not offered. */
+  alwaysRules: string[];
+  choices: ApprovalChoice[];
+  /** The approval model's reason when it escalated. */
+  escalated?: string;
+}
+export interface ApprovalHandle { settle(outcome: string): Promise<void> }
+
 export interface Outgoing {
   reply(text: string): Promise<void>;
   typing(): Promise<void>;
@@ -20,6 +36,7 @@ export interface Outgoing {
   finishProgress(ok: boolean): Promise<void>;
   ack(kind: "steered" | "queued"): Promise<void>;
   attach(path: string, caption?: string): Promise<void>;
+  approval(view: ApprovalView): Promise<ApprovalHandle>;
 }
 
 export interface Platform {
@@ -31,4 +48,5 @@ export interface Platform {
 
 export interface Gateway {
   message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void>;
+  answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
 }
