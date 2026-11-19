@@ -15,6 +15,7 @@ import { TUI_PLACE } from "./tui/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
 import { nudgeLine } from "./memory/nudge.ts";
+import { RoleReflector } from "./reflect/reflect.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
@@ -165,8 +166,33 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const toolsFor = (place: Place, out: Outgoing) =>
     (place.platform === "tui" && tui ? tui : discord).messageTools(place, out);
 
+  // Reflect is off unless the role is set: no second model, no extra latency.
+  const reflectRole = roles.get("reflect");
+  const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000) : undefined;
   const titleRole = roles.get("title");
   const router = new Router({
+    ...(reflector
+      ? {
+        reflect: {
+          reflector,
+          maxChars: cfg.reflect.maxChars,
+          withheld: cfg.reflect.withheldResults,
+          revise: async (agent, view, verdict) => {
+            // The Router only calls this for a concern or a blocker.
+            const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
+            const kind = verdict.kind === "blocker" ? "BLOCKER" : "CONCERN";
+            const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the owner asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
+            const r = await agent.prompt(text);
+            const last = [...r.assistantMessages].reverse().find((m) => m.role === "assistant");
+            const content = last?.content;
+            if (typeof content === "string") return content.trim() || undefined;
+            if (!Array.isArray(content)) return undefined;
+            const joined = content.filter((p): p is { type: "text"; text: string } => (p as { type?: string }).type === "text").map((p) => p.text).join("\n").trim();
+            return joined || undefined;
+          },
+        },
+      }
+      : {}),
     store,
     titles,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),

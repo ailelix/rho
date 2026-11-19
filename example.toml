@@ -41,6 +41,11 @@ nudge_every_turns    = 20    # 0 turns the nudge off
 nudge_every_minutes  = 0
 idle_refresh_minutes = 5
 
+[reflect]
+max_chars         = 12000  # the run view's budget; the oldest tool calls are dropped first
+withheld_results  = []     # tool names whose results the reviewer must not see
+timeout_seconds   = 20
+
 [roles]
 default  = "openai/gpt-6.1-sol"
 smol     = "openai/gpt-6-luna"

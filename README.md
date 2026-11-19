@@ -129,6 +129,30 @@ A prompt shows the call, why it needs approval, and four buttons: Allow once, Al
 
 Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
 
+## Reflect
+
+When the `reflect` role is set, a second model reads each run before the reply is posted: the owner's request, the agent's text, and each tool call with the start of its result. It answers one of four things:
+
+- `OK` — post the reply as written;
+- `ASIDE: <note>` — post the reply with a short italic note;
+- `CONCERN: <what>` — the reply is wrong or misleading, so the agent revises it once;
+- `BLOCKER: <what>` — the same, and the log names why.
+
+The revision replaces the posted text in the session, so the next turn sees what you were actually told, and it is not reviewed again.
+
+Reflect is **off unless `reflect` is set** — there is no second model call and no added latency. It also skips runs that do not need it: a short reply with no tool calls, a stopped run, and a failed one.
+
+A broken reviewer never costs you your reply: an error, a timeout, or an answer rho does not understand means the reply is posted as written and the log says so.
+
+```toml
+[reflect]
+max_chars        = 12000
+withheld_results = ["read"]   # a tool whose results the reviewer must not see
+timeout_seconds  = 20
+```
+
+`max_chars` bounds what the reviewer reads: the oldest tool calls are dropped first, and the owner's request and the reply always survive.
+
 ## Memory
 
 rho keeps two small markdown files, which it reads at the start of every session and may edit as it goes:

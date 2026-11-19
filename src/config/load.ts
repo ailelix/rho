@@ -22,6 +22,7 @@ export interface RhoConfig {
   approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; trustedMcp: string[]; allow: string[]; ask: string[]; deny: string[] };
   cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
   memory: { enabled: boolean; memoryBytes: number; userBytes: number; nudgeEveryTurns: number; nudgeEveryMinutes: number; idleRefreshMinutes: number };
+  reflect: { maxChars: number; withheldResults: string[]; timeoutSeconds: number };
 }
 
 type Env = Record<string, string | undefined>;
@@ -169,6 +170,15 @@ function ruleList(v: unknown, key: string): string[] {
   return list;
 }
 
+function parseReflectSection(raw: unknown): RhoConfig["reflect"] {
+  const r = table(raw, "reflect");
+  return {
+    maxChars: count(r.max_chars, "reflect.max_chars", 12000),
+    withheldResults: strList(r.withheld_results, "reflect.withheld_results"),
+    timeoutSeconds: count(r.timeout_seconds, "reflect.timeout_seconds", 20),
+  };
+}
+
 function parseMemorySection(raw: unknown): RhoConfig["memory"] {
   const m = table(raw, "memory");
   return {
@@ -256,6 +266,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     approval: parseApproval(doc.approval),
     cron: parseCronSection(doc.cron),
     memory: parseMemorySection(doc.memory),
+    reflect: parseReflectSection(doc.reflect),
   };
 }
 
