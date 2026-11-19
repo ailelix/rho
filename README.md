@@ -129,6 +129,31 @@ A prompt shows the call, why it needs approval, and four buttons: Allow once, Al
 
 Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
 
+## Memory
+
+rho keeps two small markdown files, which it reads at the start of every session and may edit as it goes:
+
+- `MEMORY.md` — rho's own notes (default cap 8 KiB);
+- `USER.md` — what rho knows about the owner (default cap 4 KiB).
+
+They live in `<data_dir>/agent/`, and you are free to read and edit them; the agent's prompt names their absolute paths so a write lands in the right file. rho condenses a file rather than letting it grow: a write that would push one past its cap is refused, with the cap named, and rho is expected to shorten the file first.
+
+A **snapshot** is what a session sees. It is taken at the session's first run, after a compaction, and after an idle gap longer than `idle_refresh_minutes` — so editing a memory file does not change a session that is already running, which is what makes what rho remembers predictable.
+
+A **nudge** reminds rho, every `nudge_every_turns` turns (default 20), to consider whether anything from the conversation belongs in a memory file.
+
+**Recall** searches past sessions. rho asks it through the `memory_recall` tool; the search is a substring match over session files, so a two-character Chinese word is found, and `memory_status` shows what this session's snapshot holds and how full each file is. Both are read-only, so they need no approval.
+
+```toml
+[memory]
+enabled              = true
+memory_bytes         = 8192
+user_bytes           = 4096
+nudge_every_turns    = 20   # 0 turns the nudge off
+nudge_every_minutes  = 0    # also nudge on time, if set
+idle_refresh_minutes = 5
+```
+
 ## Cron
 
 rho can be told to do something later, or on a schedule:

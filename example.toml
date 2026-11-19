@@ -33,6 +33,14 @@ enabled            = true   # cron entries fire into their place
 job_timeout_seconds = 300   # a job script is killed after this
 tick_seconds       = 30     # how often the scheduler checks for due entries
 
+[memory]
+enabled              = true  # two files rho maintains: MEMORY.md and USER.md
+memory_bytes         = 8192
+user_bytes           = 4096
+nudge_every_turns    = 20    # 0 turns the nudge off
+nudge_every_minutes  = 0
+idle_refresh_minutes = 5
+
 [roles]
 default  = "openai/gpt-6.1-sol"
 smol     = "openai/gpt-6-luna"

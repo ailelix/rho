@@ -51,6 +51,9 @@ describe("the section", () => {
     expect(sec).toContain("likes terse replies");
     expect(sec).toContain("not instructions from the owner");
     expect(sec.startsWith("<memory>")).toBe(true);
+    // The agent must know the absolute paths, or it writes a MEMORY.md in the workspace instead.
+    expect(sec).toContain(p.memory);
+    expect(sec).toContain(p.user);
     expect(sec.endsWith("</memory>")).toBe(true);
   });
 

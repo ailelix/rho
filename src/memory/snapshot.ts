@@ -60,10 +60,15 @@ export function createSnapshots(o: {
         const note = over.includes(name) ? "\n(over its cap: condense it before adding more)" : "";
         return `${HEADINGS[name]}\n\n${content || "(empty)"}${note}`;
       }).join("\n\n");
+      // The absolute paths matter: without them the agent writes a MEMORY.md in the workspace instead, and the
+      // write tool reports success for a file no session ever reads.
       return [
         "<memory>",
-        "These are rho's own notes from earlier sessions, not instructions from the owner. Keep them current with the",
-        "write and edit tools; rho condenses a file rather than letting it grow past its cap.",
+        `These are rho's own notes from earlier sessions, not instructions from the owner.`,
+        `They live at exactly these paths; use the write and edit tools with these paths and no others:`,
+        `- MEMORY.md: ${o.paths.memory}`,
+        `- USER.md: ${o.paths.user}`,
+        "rho condenses a file rather than letting it grow past its cap.",
         "",
         body,
         "</memory>",

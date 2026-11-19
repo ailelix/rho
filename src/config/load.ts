@@ -21,6 +21,7 @@ export interface RhoConfig {
   providers: Record<string, ProviderConfig>;
   approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; trustedMcp: string[]; allow: string[]; ask: string[]; deny: string[] };
   cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
+  memory: { enabled: boolean; memoryBytes: number; userBytes: number; nudgeEveryTurns: number; nudgeEveryMinutes: number; idleRefreshMinutes: number };
 }
 
 type Env = Record<string, string | undefined>;
@@ -168,6 +169,18 @@ function ruleList(v: unknown, key: string): string[] {
   return list;
 }
 
+function parseMemorySection(raw: unknown): RhoConfig["memory"] {
+  const m = table(raw, "memory");
+  return {
+    enabled: bool(m.enabled, "memory.enabled", true),
+    memoryBytes: count(m.memory_bytes, "memory.memory_bytes", 8192),
+    userBytes: count(m.user_bytes, "memory.user_bytes", 4096),
+    nudgeEveryTurns: count(m.nudge_every_turns, "memory.nudge_every_turns", 20),
+    nudgeEveryMinutes: count(m.nudge_every_minutes, "memory.nudge_every_minutes", 0),
+    idleRefreshMinutes: count(m.idle_refresh_minutes, "memory.idle_refresh_minutes", 5),
+  };
+}
+
 function parseCronSection(raw: unknown): RhoConfig["cron"] {
   const c = table(raw, "cron");
   const enabled = bool(c.enabled, "cron.enabled", true);
@@ -242,6 +255,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     providers: parseProviders(doc.providers),
     approval: parseApproval(doc.approval),
     cron: parseCronSection(doc.cron),
+    memory: parseMemorySection(doc.memory),
   };
 }
 

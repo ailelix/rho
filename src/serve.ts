@@ -14,6 +14,7 @@ import { placeId, type ApprovalView, type Outgoing, type Place, type Platform } 
 import { TUI_PLACE } from "./tui/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
+import { nudgeLine } from "./memory/nudge.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
@@ -24,6 +25,9 @@ import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
+import { ensureFiles, memoryPaths } from "./memory/files.ts";
+import { createSnapshots } from "./memory/snapshot.ts";
+import { memoryStatusTool, recallTool } from "./memory/tools.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -129,6 +133,12 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   for (const c of approvalCommands()) commands.register(c);
   // The cron command needs the store and a scheduler; both arrive below, so the command is created there.
 
+  // Memory: two files rho maintains, read once per session and injected as a prompt section.
+  const memPaths = memoryPaths(agentDir);
+  const memLimits = { memoryBytes: cfg.memory.memoryBytes, userBytes: cfg.memory.userBytes };
+  const memSnap = createSnapshots({ paths: memPaths, limits: memLimits });
+  if (cfg.memory.enabled) ensureFiles(memPaths);
+
   const cronStore = new CronStore(db);
   const cronScheduler: { current?: Scheduler } = {};
   const cronCtx = {
@@ -181,8 +191,22 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
           ...(cfg.cron.enabled
             ? [...cronTools({ ...cronCtx, ownPlace: () => place }), cronHistoryTool(cronStore)]
             : []),
+          ...(cfg.memory.enabled
+            ? [recallTool({ root: dataDir }), memoryStatusTool(memSnap, { paths: memPaths, limits: memLimits })]
+            : []),
         ],
         approval: { check: (call, o) => approvals.check(placeId(place), call, o) },
+        ...(cfg.memory.enabled
+          ? {
+            memory: {
+              snap: memSnap,
+              idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
+              ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
+                ? { nudge: () => nudgeLine({ turnsSinceLast: cfg.runs.progressEvery || cfg.memory.nudgeEveryTurns, minutesSinceLast: 0, settings: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }) }
+                : {}),
+            },
+          }
+          : {}),
       }),
   });
 
