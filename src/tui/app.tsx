@@ -164,7 +164,13 @@ function App(o: AppOptions) {
   );
 }
 
-/** Renders until the owner quits; `frames` already received are replayed so a late render misses nothing. */
+/**
+ * Renders until the owner quits; `frames` already received are replayed so a late render misses nothing.
+ * OpenTUI's render() only mounts: it resolves as soon as the tree is up, so this waits for the renderer's
+ * destroy instead. Without that the caller tears its gateway or socket down while the screen is still visible.
+ */
 export async function runApp(o: AppOptions): Promise<void> {
-  await render(() => <App {...o} />, { exitOnCtrlC: false });
+  const done = Promise.withResolvers<void>();
+  await render(() => <App {...o} />, { exitOnCtrlC: false, onDestroy: () => done.resolve() });
+  await done.promise;
 }
