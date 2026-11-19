@@ -19,6 +19,7 @@ import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { GrantStore, openDb, PlaceStore, TitleStore } from "./store/db.ts";
 import { RoleTitler } from "./tui/title.ts";
+import { TuiPlatform } from "./tui/platform.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -118,6 +119,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const platform: Platform = io.createPlatform
     ? io.createPlatform(platformArgs)
     : new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, platformArgs.isNewPlace);
+  // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
+  const tui = new TuiPlatform({ path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace });
 
   const titleRole = roles.get("title");
   const router = new Router({
@@ -144,11 +147,14 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
       }),
   });
 
+  await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
+
   try {
     await platform.start(router);
   } catch (e) {
     await router.shutdown().catch(() => {});
     await platform.stop().catch(() => {});
+    await tui?.stop().catch(() => {});
     db.close();
     await runtime.settleCredentialWrites().catch(() => {});
     throw new StartupError(`${platform.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
@@ -160,6 +166,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     clearInterval(sweep);
     await router.shutdown();
     await platform.stop();
+    await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
     db.close();
     // An OAuth refresh may already have spent its single-use refresh token; exiting before the new one is saved loses the login.
     await runtime.settleCredentialWrites();

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -109,6 +109,42 @@ test("a fallback whose provider has no credentials warns at startup instead of f
     });
     expect(r.error).toBeUndefined();
     expect(r.text).toContain("roles.default: fallback anthropic/claude-haiku-5-5 has no credentials for provider anthropic; it will be skipped");
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("the tui socket is created under data_dir and removed on stop", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  const data = join(home, "d"), work = join(home, "w");
+  writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\nwork_dir = "${work}"\n${base(`default = "${TEXT_ONLY}"`)}`);
+  try {
+    const sock = join(data, "rho.sock");
+    const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+    expect(existsSync(sock)).toBe(true);
+    expect(statSync(sock).mode & 0o777).toBe(0o600);
+    await stop();
+    expect(existsSync(sock)).toBe(false);
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("a socket that cannot be bound only warns; Discord still starts", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  const data = join(home, "d"), work = join(home, "w");
+  writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\nwork_dir = "${work}"\n${base(`default = "${TEXT_ONLY}"`)}`);
+  // A directory where the socket should be: listen fails, and serve must keep going.
+  mkdirSync(data, { recursive: true });
+  mkdirSync(join(data, "rho.sock"), { recursive: true });
+  try {
+    let started = false;
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatform: fakePlatform(async () => { started = true; }),
+      });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(started).toBe(true);
+    expect(r.text).toContain("the tui socket is not available");
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
