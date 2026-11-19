@@ -2,6 +2,7 @@ import type { ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-a
 import { compact } from "@earendil-works/pi-coding-agent";
 import { findModel } from "../models/runtime.ts";
 import type { ModelRef } from "../models/ref.ts";
+import { log } from "../log.ts";
 import { clockSection } from "./prompt.ts";
 
 /** Adds today's date, in the owner's zone, to the system prompt on every run. */
@@ -13,17 +14,22 @@ export function clockExtension(timeZone: string): ExtensionFactory {
   };
 }
 
-/** Summarizes with the `compact` role's model instead of the session's own. */
-export function compactRoleExtension(runtime: ModelRuntime, ref: ModelRef): ExtensionFactory {
+/** Summarizes with the `compact` role's model instead of the session's own. Any failure falls back to pi's default compaction. */
+export function compactRoleExtension(runtime: ModelRuntime, ref: ModelRef, compactFn: typeof compact = compact): ExtensionFactory {
   return (pi) => {
     pi.on("session_before_compact", async (event, ctx) => {
-      const model = findModel(runtime, ref);
-      if (ctx.model && ctx.model.provider === model.provider && ctx.model.id === model.id) return;
-      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-      if (!auth.ok) return;
-      const headers = Object.fromEntries(Object.entries(auth.headers ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
-      const compaction = await compact(event.preparation, model, auth.apiKey, headers, event.customInstructions, event.signal);
-      return { compaction };
+      try {
+        const model = findModel(runtime, ref);
+        if (ctx.model && ctx.model.provider === model.provider && ctx.model.id === model.id) return;
+        const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+        if (!auth.ok) return;
+        const headers = Object.fromEntries(Object.entries(auth.headers ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+        const compaction = await compactFn(event.preparation, model, auth.apiKey, headers, event.customInstructions, event.signal);
+        return { compaction };
+      } catch (e) {
+        if (!event.signal.aborted) log.error(`compaction with ${ref.provider}/${ref.model} failed, using default: ${(e as Error).message}`, "compact");
+        return;
+      }
     });
   };
 }
