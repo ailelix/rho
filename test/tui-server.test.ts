@@ -277,3 +277,23 @@ describe("a client that goes away", () => {
     await g.out()!.reply("nobody is listening");
   });
 });
+
+describe("a client that leaves while an approval is pending", () => {
+  test("the run's pending approval is settled as stopped, not left to its timeout", async () => {
+    const ends: string[] = [];
+    const answers: string[] = [];
+    const gw: Gateway = {
+      message: async () => {},
+      answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; },
+      endRun: (place) => { ends.push(place.key); },
+    };
+    server = await listenTui({ path: sock, gateway: gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    (await c.ready).end();
+    await until(() => ends.length > 0, "endRun to be called");
+    expect(ends).toEqual(["tui"]);
+    expect(answers).toEqual([]);
+  });
+});

@@ -56,4 +56,9 @@ export interface Platform {
 export interface Gateway {
   message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void>;
   answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
+  /**
+   * Settles a place's pending approval as stopped, for a platform whose viewer went away: the run ends rather
+   * than waiting out the approval timeout. Optional; a platform without it simply cannot be interrupted.
+   */
+  endRun?(place: Place): void;
 }

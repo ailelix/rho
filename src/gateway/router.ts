@@ -80,6 +80,11 @@ export class Router implements Gateway, RouterApi {
     return s;
   }
 
+  /** The platform's viewer went away: the run's pending approval settles as stopped. */
+  endRun(place: Place): void {
+    this.o.approvals?.endRun(placeId(place));
+  }
+
   async answerApproval(id: string, choice: ApprovalChoice): Promise<boolean> {
     return (await this.o.approvals?.answerById(id, choice)) ?? false;
   }

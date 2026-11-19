@@ -174,6 +174,8 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         if (p && p.socket === socket) {
           p.closed = true;
           peer = undefined;
+          // The owner is gone: a run waiting on an approval must not sit until its timeout.
+          o.gateway.endRun?.(o.place);
           log.info("tui client disconnected", ctx);
         }
       },
