@@ -38,9 +38,9 @@ export function mcpServer(call: ToolCall): string | undefined {
 
 export function tierOf(call: ToolCall): Tier | "unknown" {
   if (call.annotations?.readOnlyHint === true) return "read";
+  if (mcpServer(call) !== undefined) return "write";
   if (READ_TOOLS.has(call.tool)) return "read";
   if (call.tool === "write" || call.tool === "edit") return "write";
-  if (mcpServer(call) !== undefined) return "write";
   if (call.tool === "bash") return "exec";
   return "unknown";
 }
@@ -70,8 +70,9 @@ const firstTwoWords = (part: string) => `${part.split(/\s+/).filter(Boolean).sli
 
 export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   const env = { workspace: ctx.workspace, home: ctx.home };
-  const isBash = call.tool === "bash";
-  const isWrite = call.tool === "write" || call.tool === "edit";
+  const server = mcpServer(call);
+  const isBash = server === undefined && call.tool === "bash";
+  const isWrite = server === undefined && (call.tool === "write" || call.tool === "edit");
   const path = callPath(call, env);
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
@@ -90,8 +91,11 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   // 2. Always ask.
   const always: string[] = [...(analysis?.alwaysAsk ?? [])];
   if (isWrite && path !== undefined) {
-    if (ctx.protectedFiles.includes(path)) always.push(`writes rho's config (${basename(path)})`);
-    else if (path.startsWith(`${resolve(ctx.home)}/.ssh/`)) always.push("writes ~/.ssh");
+    const real = realish(path);
+    const config = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
+    const ssh = [resolve(ctx.home, ".ssh"), realish(join(ctx.home, ".ssh"))];
+    if (config !== undefined) always.push(`writes rho's config (${basename(config)})`);
+    else if (ssh.some((d) => path === d || path.startsWith(`${d}/`) || real === d || real.startsWith(`${d}/`))) always.push("writes ~/.ssh");
   }
   if (always.length > 0) return { kind: "approve", reasons: always, onceOnly: true, alwaysRules: [] };
 
@@ -103,8 +107,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   const reasons: string[] = [];
   if (isWrite && path !== undefined && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
   if (isBash) for (const p of parts) reasons.push(...p.reasons);
-  const server = mcpServer(call);
-  if (tierOf(call) === "write" && server !== undefined && !ctx.trustedMcp.includes(server)) {
+  if (server !== undefined && call.annotations?.readOnlyHint !== true && !ctx.trustedMcp.includes(server)) {
     reasons.push(`MCP call that may change things (server ${server})`);
   }
   if (tierOf(call) === "unknown") reasons.push(`unknown tool ${call.tool}`);

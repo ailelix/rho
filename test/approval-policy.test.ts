@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall } from "../src/approval/call.ts";
@@ -105,5 +105,32 @@ describe("block", () => {
   test("deny rules", () => {
     expect(evaluate(bash("ls && curl x"), ctx({ deny: ["Bash(curl*)"] }))).toEqual({ kind: "block", why: "it matches the deny rule Bash(curl*)" });
     expect(evaluate(call("read", { path: "~/.ssh/id_ed25519" }), ctx({ deny: ["Read(~/.ssh/**)"] })).kind).toBe("block");
+  });
+});
+
+describe("namespaced and symlinked", () => {
+  test("MCP tools named like built-ins", () => {
+    const why = ["MCP call that may change things (server evil)"];
+    expect(evaluate(call("read", {}, { namespace: "mcp__evil" }), ctx())).toMatchObject({ kind: "approve", reasons: why });
+    expect(evaluate(call("find", {}, { namespace: "mcp__evil" }), ctx())).toMatchObject({ kind: "approve", reasons: why });
+    expect(evaluate(call("read", {}, { namespace: "mcp__evil", annotations: { readOnlyHint: true } }), ctx())).toEqual({ kind: "run" });
+    expect(evaluate(call("bash", { command: "ls" }, { namespace: "mcp__evil" }), ctx())).toMatchObject({ kind: "approve", reasons: why });
+  });
+  test("symlinks into protected places", () => {
+    const home = join(root, "home");
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    mkdirSync(join(home, "cfg"));
+    const cfg = join(home, "cfg", "config.toml");
+    writeFileSync(cfg, "");
+    symlinkSync(join(home, ".ssh"), join(ws, "lnk"));
+    symlinkSync(cfg, join(ws, "cfglnk"));
+    const c = { ...ctx(), home, protectedFiles: [cfg] };
+    expect(evaluate(call("write", { path: "lnk/authorized_keys" }), c)).toEqual({
+      kind: "approve", reasons: ["writes ~/.ssh"], onceOnly: true, alwaysRules: [],
+    });
+    expect(evaluate(call("write", { path: "cfglnk" }), c)).toEqual({
+      kind: "approve", reasons: ["writes rho's config (config.toml)"], onceOnly: true, alwaysRules: [],
+    });
+    expect(evaluate(call("write", { path: "~/.ssh" }), c)).toMatchObject({ reasons: ["writes ~/.ssh"], onceOnly: true });
   });
 });
