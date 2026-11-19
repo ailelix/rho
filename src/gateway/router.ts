@@ -89,7 +89,7 @@ export class Router implements Gateway, RouterApi {
     const s = this.state(place);
     s.lastActive = this.now();
     if (!s.agent?.isStreaming) {
-      this.enqueue(s, out, text, images, "message");
+      this.enqueue(s, out, text, images, s.pending > 0 ? "queue" : "message");
       return;
     }
     let why = "busy_input = queue";
@@ -357,7 +357,7 @@ export class Router implements Gateway, RouterApi {
   async steer(place: Place, out: Outgoing, text: string): Promise<void> {
     const s = this.state(place);
     if (!s.agent?.isStreaming) {
-      this.enqueue(s, out, text, undefined, "steer");
+      this.enqueue(s, out, text, undefined, s.pending > 0 ? "queue" : "steer");
       return;
     }
     const stopping = !this.steerable(s, s.agent);

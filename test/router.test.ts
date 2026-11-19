@@ -746,6 +746,20 @@ describe("Router", () => {
       expect(cap.lines.some((l) => l.m.includes("private"))).toBe(false);
     });
 
+    test("a message that waits for an unfinished run (not streaming yet, or any more) is a queue-triggered run", async () => {
+      const cap = captureLog();
+      const h = setup({ opts: { log: cap.log } });
+      const a = h.next();
+      const out = recorder();
+      const gate = out.blockReplies();
+      await h.router.message(place, out, "a");
+      await waitFor(() => a.prompts.length === 1 && !a.isStreaming);
+      await h.router.message(place, out, "b");
+      gate.release();
+      await h.router.whenIdle(place);
+      expect(cap.lines.filter((l) => l.m.startsWith("run start")).map((l) => l.m)).toEqual(["run start (trigger: message)", "run start (trigger: queue)"]);
+    });
+
     test("queue decisions, limit outcomes, send failures and idle disposal", async () => {
       const cap = captureLog();
       const h = setup({ runs: { busyInput: "queue", maxTurns: 10, progressEvery: 5 }, opts: { log: cap.log } });
