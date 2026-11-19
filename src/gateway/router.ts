@@ -18,7 +18,7 @@ export interface RouterOptions {
   runs: RhoConfig["runs"];
   sessions: RhoConfig["sessions"];
   commands: CommandRegistry;
-  /** Wired up in Task 10 (image description for models that cannot see images). */
+  /** Describes images as text for agents whose model cannot see them. */
   describeImages?(images: ImageContent[]): Promise<string>;
   agentSeesImages?(agent: Agent): boolean;
   now?(): number;
@@ -131,6 +131,17 @@ export class Router implements Gateway, RouterApi {
         s.agent = await this.o.open(s.place, file, rec?.modelOverride ?? null, out);
       }
       const agent = s.agent;
+      if (images?.length && this.o.describeImages && this.o.agentSeesImages && !this.o.agentSeesImages(agent)) {
+        let note: string;
+        try {
+          note = await this.o.describeImages(images);
+        } catch (e) {
+          this.log.warn(`image description failed: ${errMsg(e)}`, keyOf(s.place));
+          note = `[Images could not be described: ${errMsg(e)}]`;
+        }
+        text = text ? `${text}\n\n${note}` : note;
+        images = undefined;
+      }
 
       let limitNote: string | undefined;
       let turns = 0;

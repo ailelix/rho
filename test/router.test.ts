@@ -525,4 +525,47 @@ describe("Router", () => {
     await h.router.whenIdle(place);
     expect(out.replies).toEqual(["ok", "ok"]);
   });
+
+  describe("images", () => {
+    const pic = { type: "image" as const, data: "x", mimeType: "image/png" };
+    function spy(a: FakeAgent) {
+      const got: { text: string; images: unknown }[] = [];
+      const orig = a.prompt.bind(a);
+      a.prompt = (text, images, events) => { got.push({ text, images }); return orig(text, images, events); };
+      return got;
+    }
+
+    test("a blind agent gets the description in the text and no images", async () => {
+      const h = setup({ opts: { agentSeesImages: () => false, describeImages: async () => "[Image 1: a cat]" } });
+      const got = spy(h.next());
+      const out = recorder();
+      await h.router.message(place, out, "what is this?", [pic]);
+      await h.router.whenIdle(place);
+      expect(got).toHaveLength(1);
+      expect(got[0]!.text).toContain("what is this?");
+      expect(got[0]!.text).toContain("[Image 1: a cat]");
+      expect(got[0]!.images).toBeUndefined();
+    });
+
+    test("an agent that sees images gets them untouched", async () => {
+      let described = 0;
+      const h = setup({ opts: { agentSeesImages: () => true, describeImages: async () => { described++; return "x"; } } });
+      const got = spy(h.next());
+      await h.router.message(place, recorder(), "look", [pic]);
+      await h.router.whenIdle(place);
+      expect(described).toBe(0);
+      expect(got[0]).toEqual({ text: "look", images: [pic] });
+    });
+
+    test("a failing description still delivers the message, with a note and no images", async () => {
+      const h = setup({ opts: { agentSeesImages: () => false, describeImages: async () => { throw new Error("vision down"); } } });
+      const got = spy(h.next());
+      const out = recorder();
+      await h.router.message(place, out, "hi", [pic]);
+      await h.router.whenIdle(place);
+      expect(got[0]!.text).toBe("hi\n\n[Images could not be described: vision down]");
+      expect(got[0]!.images).toBeUndefined();
+      expect(out.replies).toEqual(["ok"]);
+    });
+  });
 });
