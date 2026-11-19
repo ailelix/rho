@@ -198,7 +198,7 @@ const PART_PATTERNS: [string, RegExp][] = [
   ["git reset --hard", new RegExp(`\\bgit\\b${NOT_SEP}*?\\breset\\b${NOT_SEP}*?\\s--hard\\b`)],
   [
     "git clean",
-    new RegExp(`\\bgit\\b${NOT_SEP}*?\\bclean\\b${NOT_SEP}*?\\s(?:-[a-zA-Z]*f|--force)\\b`),
+    new RegExp(`\\bgit\\b${NOT_SEP}*?\\bclean\\b${NOT_SEP}*?\\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?=\\s|$)`),
   ],
   ["disk wipe", /\b(?:shred|wipefs)\b/],
 ];
@@ -210,13 +210,17 @@ function hasDeleteWithoutWhere(text: string): boolean {
 }
 
 const DOWNLOADER = /^(?:sudo\s+(?:-\S+\s+)*)?(?:curl|wget)\b/;
+const PROCESS_SUBSTITUTED_DOWNLOAD = new RegExp(
+  `^(?:sudo\\s+(?:-\\S+\\s+)*)?${INTERPRETERS}(?:\\s+-\\S*)*\\s+(?:<\\s*)?<\\(\\s*(?:curl|wget)\\b`,
+);
 const READS_STDIN = new RegExp(`^(?:sudo\\s+(?:-\\S+\\s+)*)?${INTERPRETERS}(?:\\s+-\\S*)*$`);
 
 function partReasons(parts: RawPart[], texts: string[], i: number): string[] {
   const text = texts[i] as string;
   const reasons = PART_PATTERNS.filter(([, re]) => re.test(text)).map(([reason]) => reason);
   if (hasDeleteWithoutWhere(text)) reasons.push("SQL DELETE without WHERE");
-  if (READS_STDIN.test(text)) {
+  if (PROCESS_SUBSTITUTED_DOWNLOAD.test(text)) reasons.push("download piped to a shell");
+  else if (READS_STDIN.test(text)) {
     for (let j = i; j > 0 && /^\|&?$/.test((parts[j] as RawPart).sep); j--) {
       if (DOWNLOADER.test(texts[j - 1] as string)) {
         reasons.push("download piped to a shell");
@@ -231,7 +235,9 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-const unquote = (token: string): string => token.replace(/^["']|["']$/g, "");
+/** An rm operand without quotes, a leading `(`, or a trailing `)`, backtick or `;` left by a substitution or subshell. */
+const normalizeOperand = (token: string): string =>
+  token.replace(/["']/g, "").replace(/^\(+/, "").replace(/[)`;]+$/, "");
 
 /** Whether a recursive `rm` in `text` targets `/`, the home directory, or uses --no-preserve-root. */
 function removesRootOrHome(text: string, home: string): boolean {
@@ -243,7 +249,7 @@ function removesRootOrHome(text: string, home: string): boolean {
     if (!recursive) continue;
     for (const token of tokens) {
       if (token.startsWith("-") && token !== "-") continue;
-      const operand = unquote(token);
+      const operand = normalizeOperand(token);
       const base = operand.replace(/\/\*?$/, "");
       if ((operand.startsWith("/") && base === "") || homes.has(base)) return true;
     }
@@ -291,6 +297,7 @@ function alwaysAskReasons(text: string, env: ShellEnv): string[] {
   const stops = [
     `\\b(?:pkill|killall)\\b${NOT_SEP}*\\brho\\b`,
     `\\bkill\\b${NOT_SEP}*\\s${env.rhoPid}(?!\\w)`,
+    `\\bkill\\b${NOT_SEP}*?(?:\\$\\(|\`)[^)\`]*\\brho\\b`,
     `\\bkill\\b${NOT_SEP}*\\s-1(?=\\s|$|['"])`,
     `\\bsystemctl\\b${NOT_SEP}*\\b(?:stop|kill|restart)\\b${NOT_SEP}*\\brho\\b`,
   ];
