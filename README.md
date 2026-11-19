@@ -28,6 +28,11 @@ The `[general]` section holds:
 
 `~` expands to your home directory; relative paths resolve against the config file's directory. rho creates the data and work directories itself.
 
+### Providers and models
+
+- `[providers.<id>]` with an id pi knows (for example `openrouter`) changes that provider, such as its `base_url`. `[models."<provider>/<model>"]` then only overrides catalog metadata (`context_window`, `vision`).
+- `[providers.<id>]` with a new id adds a provider; it needs `api` and `base_url`. pi knows no models for it, so list every model you want to use under `[models."<provider>/<model>"]`; a model that is not listed there cannot be used in a role.
+
 ## Discord bot
 
 In the Discord developer portal:

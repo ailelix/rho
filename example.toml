@@ -35,7 +35,7 @@ approval = "@smol"
 # model    = "anthropic/claude-opus-5-5:high"
 # fallback = ["openrouter/anthropic/claude-opus-5-5:high", "@default"]
 
-# [models."local/qwen3:32b"]
+# [models."myllm/qwen3:32b"]           # a custom provider's models must all be listed like this
 # context_window = 32_768
 # vision         = false
 
@@ -43,7 +43,7 @@ approval = "@smol"
 # base_url    = "https://relay.example.com/api/v1"
 # api_key_env = "OPENROUTER_API_KEY"   # optional; defaults to the variable pi uses for this provider
 
-# [providers.myllm]                    # an unknown id: a new provider
+# [providers.myllm]                    # an unknown id: a new provider (base_url and api are required)
 # base_url    = "https://llm.example.com/v1"
 # api         = "openai-completions"   # openai-completions | openai-responses | anthropic-messages | google-generative-ai
 # api_key_env = "MYLLM_API_KEY"

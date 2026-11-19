@@ -44,10 +44,37 @@ test("an unknown provider without api is a ConfigError", async () => {
   await expect(writeModelsJson(tmp(), { myllm: { baseUrl: "https://x" } }, {})).rejects.toThrow(/providers\.myllm.*api/);
 });
 
+test("an unknown provider without base_url is a ConfigError (pi needs it for custom models)", async () => {
+  await expect(writeModelsJson(tmp(), { myllm: { api: "openai-completions" } }, {})).rejects.toThrow(/providers\.myllm.*base_url/);
+});
+
 test("an unknown provider with api is accepted and keeps headers", async () => {
   const dir = tmp();
   await writeModelsJson(dir, { myllm: { baseUrl: "https://x", api: "openai-completions", headers: { a: "b" } } }, {});
   expect(readJson(dir).providers.myllm).toEqual({ baseUrl: "https://x", api: "openai-completions", headers: { a: "b" } });
+});
+
+test("a custom provider's [models] entries become its models, so findModel works offline", async () => {
+  const dir = tmp();
+  await writeModelsJson(dir, { myllm: { baseUrl: "http://localhost:11434/v1", api: "openai-completions", apiKeyEnv: "MYLLM_KEY" } }, {
+    "myllm/qwen3:32b": { contextWindow: 32768, vision: false },
+    "myllm/llava": { vision: true },
+  });
+  const p = readJson(dir).providers.myllm;
+  expect(p.models).toEqual([{ id: "qwen3:32b", contextWindow: 32768, input: ["text"] }, { id: "llava", input: ["text", "image"] }]);
+  expect(p.modelOverrides).toBeUndefined();
+  const rt = await createModelRuntime(dir);
+  const m = findModel(rt, parseModelRef("myllm/qwen3:32b"));
+  expect([m.id, m.contextWindow, supportsImages(m)]).toEqual(["qwen3:32b", 32768, false]);
+  expect(supportsImages(findModel(rt, parseModelRef("myllm/llava")))).toBe(true);
+});
+
+test("a known provider keeps modelOverrides even when [providers] changes it", async () => {
+  const dir = tmp();
+  await writeModelsJson(dir, { openrouter: { baseUrl: "https://relay/api/v1" } }, { "openrouter/x/y": { contextWindow: 1000 } });
+  const p = readJson(dir).providers.openrouter;
+  expect(p.modelOverrides).toEqual({ "x/y": { contextWindow: 1000 } });
+  expect(p.models).toBeUndefined();
 });
 
 test("findModel resolves catalog models offline", async () => {

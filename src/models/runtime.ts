@@ -6,7 +6,7 @@ import { ConfigError, type RhoConfig } from "../config/load.ts";
 import type { ModelRef } from "./ref.ts";
 
 type Json = Record<string, unknown>;
-type ProviderOut = Json & { modelOverrides?: Record<string, Json> };
+type ProviderOut = Json & { models?: Json[]; modelOverrides?: Record<string, Json> };
 
 /** Provider ids pi knows by itself (built-in catalog): a runtime that loads no models.json. */
 async function knownProviderIds(agentDir: string): Promise<Set<string>> {
@@ -20,6 +20,7 @@ export async function writeModelsJson(agentDir: string, providers: RhoConfig["pr
 
   for (const [id, p] of Object.entries(providers)) {
     if (!known.has(id) && !p.api) throw new ConfigError(`providers.${id} is not a pi provider, so it needs an api (e.g. "openai-completions")`);
+    if (!known.has(id) && !p.baseUrl) throw new ConfigError(`providers.${id} is not a pi provider, so it needs a base_url`);
     const o: ProviderOut = {};
     if (p.baseUrl !== undefined) o.baseUrl = p.baseUrl;
     if (p.apiKeyEnv !== undefined) o.apiKey = `$${p.apiKeyEnv}`;
@@ -38,9 +39,15 @@ export async function writeModelsJson(agentDir: string, providers: RhoConfig["pr
     }
     const mo: Json = {};
     if (ov.contextWindow !== undefined) mo.contextWindow = ov.contextWindow;
-    if (ov.vision !== undefined) mo.input = ov.vision ? ["text", "image"] : ["text"];
     const p = (out[provider] ??= {});
-    (p.modelOverrides ??= {})[model] = mo;
+    if (known.has(provider)) {
+      // pi applies modelOverrides only to models it already has.
+      if (ov.vision !== undefined) mo.input = ov.vision ? ["text", "image"] : ["text"];
+      (p.modelOverrides ??= {})[model] = mo;
+    } else {
+      // A provider pi does not know has no models of its own: [models] entries are its whole model list.
+      (p.models ??= []).push({ id: model, ...mo, input: ov.vision ? ["text", "image"] : ["text"] });
+    }
   }
 
   const path = join(agentDir, "models.json");
