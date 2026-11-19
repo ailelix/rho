@@ -41,21 +41,43 @@ export const cap = (name: MemoryName, limits: MemoryLimits): number =>
 
 export interface ReadMemory { text: Record<MemoryName, string>; over: MemoryName[]; errors: string[] }
 
-/** Reads both files; a missing or unreadable one is empty. A file over its cap is reported, never truncated. */
+/** How far past its cap a file is read before the rest is ignored: far enough to show what is there, not to hang. */
+export const READ_SLACK = 65_536;
+
+/**
+ * Reads both files; a missing or unreadable one is empty. A file over its cap is reported and only a little past
+ * the cap is read at all: a symlink to a 50 MB file must not land in every system prompt, and the prompt says it
+ * is over the cap rather than showing megabytes.
+ */
 export function readMemory(p: MemoryPaths, limits: MemoryLimits): ReadMemory {
   const text = { memory: "", user: "" } as Record<MemoryName, string>;
   const over: MemoryName[] = [];
   const errors: string[] = [];
   for (const name of MEMORY_NAMES) {
+    const max = cap(name, limits);
     try {
-      text[name] = readFileSync(p[name], "utf8");
+      const full = readFileSync(p[name], "utf8");
+      if (Buffer.byteLength(full, "utf8") > max) {
+        over.push(name);
+        text[name] = cutTo(full, max + READ_SLACK);
+      } else {
+        text[name] = full;
+      }
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") errors.push(`${p[name]}: ${(e as Error).message}`);
       continue;
     }
-    if (Buffer.byteLength(text[name], "utf8") > cap(name, limits)) over.push(name);
   }
   return { text, over, errors };
+}
+
+/** The first `bytes` bytes of a UTF-8 string, without splitting a character. */
+function cutTo(s: string, bytes: number): string {
+  if (Buffer.byteLength(s, "utf8") <= bytes) return s;
+  const buf = Buffer.from(s, "utf8").subarray(0, bytes);
+  const decoded = buf.toString("utf8");
+  // A trailing partial character decodes to U+FFFD; drop it.
+  return decoded.endsWith("\ufffd") ? decoded.slice(0, -1) : decoded;
 }
 
 /** Whether this content may replace the file. The cap is UTF-8 bytes, and the message says what to do. */

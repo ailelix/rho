@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureFiles, memoryPaths, type MemoryLimits } from "../src/memory/files.ts";
@@ -86,5 +86,19 @@ describe("read errors", () => {
     expect(lines.filter((l) => l.includes("could not be read")).length).toBe(1);
     s.refresh("manual");
     expect(lines.filter((l) => l.includes("could not be read")).length).toBe(1);
+  });
+});
+
+describe("an absurdly large file", () => {
+  test("only a little past the cap is shown, never the whole file", () => {
+    // A symlink to 5 MB stands in for the accident (a mistyped path, a log redirected into the file).
+    const huge = join(dir, "huge.txt");
+    writeFileSync(huge, "x".repeat(5_000_000));
+    rmSync(p.memory, { force: true });
+    symlinkSync(huge, p.memory);
+    const sec = snap().section();
+    expect(sec.length).toBeLessThan(300_000);
+    expect(sec).toContain("over its cap");
+    expect(sec).toContain("only the start is shown");
   });
 });

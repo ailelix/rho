@@ -57,7 +57,7 @@ export function createSnapshots(o: {
       const t = current();
       const body = (["memory", "user"] as MemoryName[]).map((name) => {
         const content = t[name].trim();
-        const note = over.includes(name) ? "\n(over its cap: condense it before adding more)" : "";
+        const note = over.includes(name) ? "\n(over its cap: condense it before adding more; only the start is shown)" : "";
         return `${HEADINGS[name]}\n\n${content || "(empty)"}${note}`;
       }).join("\n\n");
       // The absolute paths matter: without them the agent writes a MEMORY.md in the workspace instead, and the
