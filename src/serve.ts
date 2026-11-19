@@ -71,7 +71,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
   const { dataDir, workDir } = cfg.paths;
   // serve is the gateway for Discord; the private `rho tui` engine supplies its own platform instead.
-  if (!cfg.discord && !io.createPlatform) throw new ConfigError("no platform configured");
+  if (!cfg.discord && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
 
   // A bad rules.toml stops serve here, before anything is opened or connected.
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
@@ -153,18 +153,23 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
 
   const isNewPlace = (k: string) => !store.get(k)?.sessionFile;
   const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace };
-  const discord: Platform = io.createPlatform
+  const discord: Platform | undefined = io.createPlatform
     ? io.createPlatform(platformArgs)
-    : new DiscordPlatform(cfg.discord!, cfg.runs, commands, inbox, isNewPlace, cronStore);
+    : cfg.discord
+      ? new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, isNewPlace, cronStore)
+      : undefined;
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
   const titles = new TitleStore(db);
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
     title: () => titles.get(placeId(TUI_PLACE), store.get(placeId(TUI_PLACE))?.sessionFile ?? null),
   });
+  /** The platform a place lives on: the TUI has its own, everything else is Discord's. */
+  const platformFor = (place: Place): Platform | undefined =>
+    place.platform === "tui" ? (tui ?? discord) : discord;
   /** The tools the agent gets in a place depend on the platform it lives on. */
-  const toolsFor = (place: Place, out: Outgoing) =>
-    (place.platform === "tui" && tui ? tui : discord).messageTools(place, out);
+  const toolsFor = (place: Place, out: Outgoing): import("@earendil-works/pi-coding-agent").ToolDefinition[] =>
+    platformFor(place)?.messageTools(place, out) ?? [];
 
   // Reflect is off unless the role is set: no second model, no extra latency.
   const reflectRole = roles.get("reflect");
@@ -239,21 +244,34 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   // The TUI is bound first and only warns: a terminal that cannot be reached must not stop Discord.
   await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
   try {
-    await discord.start(router);
+    await discord?.start(router);
   } catch (e) {
     await router.shutdown().catch(() => {});
-    await discord.stop().catch(() => {});
+    await discord?.stop().catch(() => {});
     await tui?.stop().catch(() => {});
     db.close();
     await runtime.settleCredentialWrites().catch(() => {});
-    throw new StartupError(`${discord.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
+    throw new StartupError(`${discord?.name ?? "the platform"} failed to start: ${e instanceof Error ? e.message : String(e)}`);
   }
   // Cron: a task runs through the same Router, unattended; a job runs a script. Its output is posted by the
   // platform, never sent into a session by itself.
   const scheduler = cfg.cron.enabled
     ? new Scheduler({
       store: cronStore,
-      target: { post: async (place, text, triggerId) => { void triggerId; return (await discord.post?.(place, text)) ?? []; } },
+      // Cron output goes to the platform that place lives on, not always Discord.
+      target: {
+        post: async (place, text, triggerId) => {
+          void triggerId;
+          const parsed = /^([a-z]+):(.+)$/.exec(place);
+          if (!parsed) return [];
+          const platform = platformFor({ platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! });
+          if (!platform?.post) {
+            log.warn(`cron output for ${place}: that platform has no way to post there`, "cron");
+            return [];
+          }
+          return platform.post(place, text);
+        },
+      },
       runTask: async (entry) => {
         const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
         if (!parsed) throw new Error(`cron entry ${entry.id}: ${entry.place} is not a place`);
@@ -284,7 +302,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     clearInterval(sweep);
     await scheduler?.stop();
     await router.shutdown();
-    await discord.stop();
+    await discord?.stop();
     await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
     db.close();
     // An OAuth refresh may already have spent its single-use refresh token; exiting before the new one is saved loses the login.

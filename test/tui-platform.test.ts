@@ -39,3 +39,16 @@ describe("TuiPlatform", () => {
     expect(JSON.stringify(result)).toContain("outside the workspace");
   });
 });
+
+test("cron output reaches the connected terminal, and warns when nobody is there", async () => {
+  dir = mkdtempSync(join(tmpdir(), "rho-tuip-"));
+  const warnings: string[] = [];
+  const p = new TuiPlatform({
+    path: join(dir, "rho.sock"), runs, commands, workspace: dir,
+    log: { debug() {}, info() {}, warn: (m: string) => { warnings.push(m); }, error() {}, setLevel() {} } as never,
+  });
+  await p.start(gateway);
+  expect(await p.post("tui:tui", "a cron said something")).toEqual([]);
+  expect(warnings.join(" ")).toContain("no rho tui is connected");
+  await p.stop();
+});

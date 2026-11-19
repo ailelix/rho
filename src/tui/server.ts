@@ -29,6 +29,8 @@ export interface TuiServer {
   readonly path: string;
   /** Whether a client has completed the handshake. */
   connected(): boolean;
+  /** Sends text to the connected client as a reply frame; [] when nobody is connected. */
+  post(text: string): string[];
   /** Closes the listener and the client, and removes the socket file. */
   close(): Promise<void>;
 }
@@ -229,6 +231,11 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
   return {
     path: o.path,
     connected: () => peer?.ready === true,
+    post(text) {
+      if (!peer?.ready) return [];
+      send(peer, { t: "reply", text });
+      return [crypto.randomUUID()];
+    },
     async close() {
       if (peer) drop(peer);
       listener.stop(true);
