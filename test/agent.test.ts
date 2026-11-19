@@ -90,4 +90,15 @@ describe("Agent on a real pi session", () => {
     expect(summaries).toBeGreaterThan(0);
     expect(replies).toEqual(["REPLY 1", "REPLY 2", "REPLY 3", "REPLY 4"]);
   });
+
+  test("a typed /mcp reaches the model as text; pi's extension commands are not run from chat", async () => {
+    const seen: string[] = [];
+    const { agent } = await fauxAgent({
+      reply: (ctx) => { seen.push(JSON.stringify(ctx)); return fauxAssistantMessage("plain reply"); },
+    });
+    const { assistantMessages } = await agent.prompt("/mcp");
+    await agent.dispose();
+    expect(textOf(assistantMessages.at(-1))).toBe("plain reply");
+    expect(seen.some((c) => c.includes("/mcp"))).toBe(true);
+  });
 });

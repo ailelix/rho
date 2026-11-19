@@ -86,6 +86,38 @@ describe("Router", () => {
     expect(out.acks).toEqual(["steered"]);
   });
 
+  test("a message pi refuses to steer becomes the next run", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    a.replyWith("second");
+    a.steerError = new Error('Extension command "/mcp" cannot be queued.');
+    const out = recorder();
+    await h.router.message(place, out, "a");
+    await waitFor(() => a.isStreaming);
+    await h.router.message(place, out, "/mcp list");
+    hold.release("first");
+    await h.router.whenIdle(place);
+    expect(a.prompts).toEqual(["a", "/mcp list"]);
+    expect(out.acks).toEqual(["queued"]);
+    expect(out.replies).toEqual(["first", "second"]);
+  });
+
+  test("/steer that pi refuses becomes the next run", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    a.steerError = new Error('Extension command "/mcp" cannot be queued.');
+    const out = recorder();
+    await h.router.message(place, out, "a");
+    await waitFor(() => a.isStreaming);
+    await h.router.message(place, out, "/steer /mcp list");
+    hold.release("first");
+    await h.router.whenIdle(place);
+    expect(a.prompts).toEqual(["a", "/mcp list"]);
+    expect(out.acks).toEqual(["queued"]);
+  });
+
   test("queues while streaming in queue mode", async () => {
     const h = setup({ runs: { busyInput: "queue" } });
     const a = h.next();

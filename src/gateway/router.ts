@@ -85,8 +85,7 @@ export class Router implements Gateway, RouterApi {
         const agent = s.agent;
         const p = await this.prepare(s, agent, text, images);
         // The run may have ended while the vision model was describing; steering then would lose the message.
-        if (agent.isStreaming) {
-          await agent.steer(p.text, p.images);
+        if (agent.isStreaming && (await this.trySteer(s, agent, p.text, p.images))) {
           await out.ack("steered");
         } else {
           this.enqueue(s, out, p.text, p.images);
@@ -99,6 +98,17 @@ export class Router implements Gateway, RouterApi {
       return;
     }
     this.enqueue(s, out, text, images);
+  }
+
+  /** Steers the running run; false when pi refuses (for example an extension command), so the caller queues instead. */
+  private async trySteer(s: PlaceState, agent: Agent, text: string, images?: ImageContent[]): Promise<boolean> {
+    try {
+      await agent.steer(text, images);
+      return true;
+    } catch (e) {
+      this.log.warn(`steer refused, queueing instead: ${errMsg(e)}`, keyOf(s.place));
+      return false;
+    }
   }
 
   /** For an agent that cannot see images: describe them, append the description to the text, drop the images. */
@@ -297,8 +307,12 @@ export class Router implements Gateway, RouterApi {
   async steer(place: Place, out: Outgoing, text: string): Promise<void> {
     const s = this.state(place);
     if (s.agent?.isStreaming) {
-      await s.agent.steer(text);
-      await out.ack("steered");
+      if (await this.trySteer(s, s.agent, text)) {
+        await out.ack("steered");
+      } else {
+        this.enqueue(s, out, text);
+        await out.ack("queued");
+      }
       return;
     }
     this.enqueue(s, out, text);

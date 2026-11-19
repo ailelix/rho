@@ -26,6 +26,7 @@ export class FakeAgent implements Agent {
   compacted = 0;
   disposed = false;
   setModelError: Error | undefined;
+  steerError: Error | undefined;
   compactError: Error | undefined;
   private readonly scripts: Script[] = [];
   private onAbort: (() => void) | undefined;
@@ -93,7 +94,10 @@ export class FakeAgent implements Agent {
     }
     return { assistantMessages: run };
   }
-  async steer(text: string): Promise<void> { this.steered.push(text); }
+  async steer(text: string): Promise<void> {
+    if (this.steerError) throw this.steerError;
+    this.steered.push(text);
+  }
   async abort(): Promise<void> { this.aborted++; this.abortRequested = true; this.onAbort?.(); }
   async setModel(ref: ModelRef): Promise<void> {
     if (this.setModelError) throw this.setModelError;

@@ -122,7 +122,8 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
         else if (ev.type === "message_end" && ev.message.role === "assistant") assistantMessages.push(ev.message as RunMessage);
       });
       try {
-        await session.prompt(text, images ? { images } : undefined);
+        // rho owns the chat commands (ADR 0001): pi's extension commands such as /mcp, prompt templates and skills stay text.
+        await session.prompt(text, { expandPromptTemplates: false, ...(images ? { images } : {}) });
       } finally {
         unsubscribe();
       }
