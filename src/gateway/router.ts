@@ -357,8 +357,7 @@ export class Router implements Gateway, RouterApi {
   async compact(place: Place): Promise<"compacted" | "nothing"> {
     const s = this.places.get(keyOf(place));
     if (!s) return "nothing";
-    // pi's compact() aborts the running prompt, so wait for the place's queue to drain first.
-    if (s.pending === 0) return this.compactNow(s);
+    // Always on the place's queue: pi's compact() aborts a running prompt, and pi refuses a prompt during compaction.
     s.pending++;
     const done = s.chain.then(() => this.compactNow(s));
     s.chain = done.then(() => {}, () => {}).finally(() => { s.pending--; });

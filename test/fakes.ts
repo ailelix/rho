@@ -24,6 +24,8 @@ export class FakeAgent implements Agent {
   readonly models: string[] = [];
   aborted = 0;
   compacted = 0;
+  compacting = false;
+  private compactGate: Promise<void> | undefined;
   disposed = false;
   setModelError: Error | undefined;
   steerError: Error | undefined;
@@ -89,6 +91,7 @@ export class FakeAgent implements Agent {
   }
 
   async prompt(text: string, _images?: ImageContent[], events?: RunEvents) {
+    if (this.compacting) throw new Error("Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.");
     this.prompts.push(text);
     this.abortRequested = false;
     this.isStreaming = true;
@@ -117,8 +120,21 @@ export class FakeAgent implements Agent {
     this.modelRef = refString(ref);
   }
   contextTokens(): number | null { return this.tokens; }
+  /** Keeps the next compact() running until released. */
+  holdCompact(): { release(): void } {
+    let release!: () => void;
+    this.compactGate = new Promise<void>((r) => { release = r; });
+    return { release: () => release() };
+  }
   async compact(): Promise<void> {
     if (this.compactError) throw this.compactError;
+    this.compacting = true;
+    try {
+      await this.compactGate;
+    } finally {
+      this.compacting = false;
+      this.compactGate = undefined;
+    }
     this.compacted++;
   }
   /** Like pi's, closing takes a while (it settles the run and lets extensions shut down); disposed is set at the end. */

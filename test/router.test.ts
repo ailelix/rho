@@ -672,6 +672,25 @@ describe("Router", () => {
     expect(out.replies).toEqual(["done", "Compacted."]);
   });
 
+  test("/compact while idle runs on the place's queue: a message meanwhile waits for it", async () => {
+    const h = setup();
+    const a = h.next();
+    const out = recorder();
+    await h.router.message(place, out, "hi");
+    await h.router.whenIdle(place);
+    const gate = a.holdCompact();
+    const cmd = h.router.message(place, out, "/compact");
+    await waitFor(() => a.compacting);
+    await h.router.message(place, out, "next");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(a.prompts).toEqual(["hi"]);
+    gate.release();
+    await cmd;
+    await h.router.whenIdle(place);
+    expect(a.prompts).toEqual(["hi", "next"]);
+    expect([...out.replies].sort()).toEqual(["Compacted.", "ok", "ok"]);
+  });
+
   test("compaction errors render the error notice; nothing-to-compact maps to nothing", async () => {
     const h = setup();
     const a = h.next();
