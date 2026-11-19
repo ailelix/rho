@@ -15,6 +15,8 @@ import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 export interface RunEvents {
   onTurnEnd?(turn: number): void;
   onToolStart?(tool: string, args: unknown): void;
+  /** The tool's result as text, for a caller that needs to see what the run actually did (reflect). */
+  onToolEnd?(tool: string, args: unknown, result: string): void;
 }
 
 /** What the gateway reads from a message: its role, its content, and how an assistant message ended. */
@@ -127,6 +129,21 @@ export function modelProblem(runtime: ModelRuntime, ref: ModelRef, envFile: stri
   }
 }
 
+/** A tool result as text: pi hands back content parts or a string. */
+function toolResultText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (result && typeof result === "object" && "content" in result) {
+    const c = (result as { content: unknown }).content;
+    if (typeof c === "string") return c;
+    if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" && "text" in p ? String((p as { text: unknown }).text) : "")).join(" ");
+  }
+  try {
+    return JSON.stringify(result ?? "");
+  } catch {
+    return "";
+  }
+}
+
 export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   const model = resolveModel(o.runtime, o.model, o.envFile);
 
@@ -191,9 +208,15 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       }
       let turn = 0;
       const assistantMessages: RunMessage[] = [];
+      const toolArgs = new Map<string, unknown>();
       const unsubscribe = session.subscribe((ev) => {
         if (ev.type === "turn_end") events?.onTurnEnd?.(++turn);
-        else if (ev.type === "tool_execution_start") events?.onToolStart?.(ev.toolName, ev.args);
+        else if (ev.type === "tool_execution_start") {
+          events?.onToolStart?.(ev.toolName, ev.args);
+          toolArgs.set(ev.toolName, ev.args);
+        } else if (ev.type === "tool_execution_end") {
+          events?.onToolEnd?.(ev.toolName, toolArgs.get(ev.toolName), toolResultText(ev.result));
+        }
         else if (ev.type === "message_end" && ev.message.role === "assistant") assistantMessages.push(ev.message as RunMessage);
       });
       try {

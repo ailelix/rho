@@ -6,6 +6,7 @@ import type { AnswerResult, ApprovalControl } from "../src/approval/service.ts";
 import type { ApprovalChoice } from "../src/gateway/platform.ts";
 import { approvalCommands, CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
 import type { Place } from "../src/gateway/platform.ts";
+import type { Agent } from "../src/engine/agent.ts";
 import { Router, type RouterOptions } from "../src/gateway/router.ts";
 import { openDb, TitleStore } from "../src/store/db.ts";
 import { FakeAgent, memStore, recorder } from "./fakes.ts";
@@ -1080,5 +1081,112 @@ describe("quoted cron output", () => {
     await h.router.message(place, recorder(), "plain");
     await h.router.whenIdle(place);
     expect(h.opened[0]!.prompts[0]).toBe("plain");
+  });
+});
+
+describe("reflect", () => {
+  const verdict = (v: { kind: string; note?: string }) => v as never;
+  function reflectOptions(o: {
+    review: (view: unknown) => Promise<unknown>;
+    revise?: (agent: Agent, view: unknown, v: unknown) => Promise<string | undefined>;
+    maxChars?: number;
+    withheld?: string[];
+  }): Partial<RouterOptions> {
+    return {
+      reflect: {
+        reflector: { review: async (view) => o.review(view) as never },
+        maxChars: o.maxChars ?? 8000,
+        withheld: o.withheld ?? [],
+        revise: async (agent, view, v) => (o.revise ? o.revise(agent, view, v) : undefined),
+      },
+    };
+  }
+
+  test("an OK verdict posts the reply unchanged, after one review", async () => {
+    let reviews = 0;
+    const h = setup({ opts: reflectOptions({ review: async () => { reviews++; return verdict({ kind: "ok" }); } }) });
+    // A short reply with no tool calls is skipped by design, so this run makes one.
+    h.next().turns(1, "bash", { command: "ls" }, "the answer");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(reviews).toBe(1);
+    expect(out.replies).toEqual(["the answer"]);
+  });
+
+  test("an aside rides along as an italic note", async () => {
+    const h = setup({ opts: reflectOptions({ review: async () => verdict({ kind: "aside", note: "terse is fine here" }) }) });
+    h.next().turns(1, "bash", { command: "ls" }, "the answer");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["the answer\n\n_terse is fine here_"]);
+  });
+
+  test("a concern posts the revision, and the revision is not reviewed again", async () => {
+    let reviews = 0;
+    const seen: unknown[] = [];
+    const h = setup({
+      opts: reflectOptions({
+        review: async (v) => { reviews++; seen.push(v); return verdict({ kind: "concern", note: "the file was not written" }); },
+        revise: async () => "I did not write the file; here is what happened instead.",
+      }),
+    });
+    h.next().turns(1, "bash", { command: "touch x" }, "I wrote the file");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(reviews).toBe(1);
+    expect(out.replies).toEqual(["I did not write the file; here is what happened instead."]);
+    expect(JSON.stringify(seen[0])).toContain("I wrote the file");
+  });
+
+  test("a revision that throws posts the original reply", async () => {
+    const h = setup({ opts: reflectOptions({
+      review: async () => verdict({ kind: "blocker", note: "false claim" }),
+      revise: async () => { throw new Error("revision failed"); },
+    }) });
+    h.next().turns(1, "bash", { command: "ls" }, "the original");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["the original"]);
+  });
+
+  test("a reviewer that throws posts the original reply", async () => {
+    const h = setup({ opts: reflectOptions({ review: async () => { throw new Error("reviewer down"); } }) });
+    h.next().turns(1, "bash", { command: "ls" }, "the original");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["the original"]);
+  });
+
+  test("a short reply with no tool calls is never reviewed", async () => {
+    let reviews = 0;
+    const h = setup({ opts: reflectOptions({ review: async () => { reviews++; return verdict({ kind: "ok" }); } }) });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "go");
+    await h.router.whenIdle(place);
+    expect(reviews).toBe(0);
+  });
+
+  test("a stopped run and a limit-stopped run are not reviewed", async () => {
+    let reviews = 0;
+    const h = setup({ runs: { maxTurns: 1 }, opts: reflectOptions({ review: async () => { reviews++; return verdict({ kind: "ok" }); } }) });
+    const a = h.next();
+    a.turns(1, "bash", { command: "ls" }, "partial work");
+    await h.router.message(place, recorder(), "go");
+    await h.router.whenIdle(place);
+    expect(reviews).toBe(0);
+  });
+
+  test("with no reflector configured nothing changes", async () => {
+    const h = setup();
+    h.next().replyWith("x".repeat(500));
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["x".repeat(500)]);
   });
 });

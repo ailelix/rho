@@ -8,6 +8,10 @@ import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import type { PlaceStore, TitleStore } from "../store/db.ts";
 import type { Titler } from "../tui/title.ts";
+import type { Reflector } from "../reflect/reflect.ts";
+import { shouldReflect } from "../reflect/reflect.ts";
+import { asideLine, type Verdict } from "../reflect/verdict.ts";
+import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
 import { plainApprovalAnswer, type CommandRegistry, type RouterApi } from "./commands.ts";
 import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
@@ -31,6 +35,14 @@ export interface RouterOptions {
   /** The stored title per place and session file. */
   titles?: TitleStore;
   now?(): number;
+  /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
+  reflect?: {
+    reflector: Reflector;
+    maxChars: number;
+    withheld: readonly string[];
+    /** One more prompt in the same session, given the concern, returning the revised text. */
+    revise(agent: Agent, view: RunView, verdict: Verdict, turn: number): Promise<string | undefined>;
+  };
   /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
   after?(fn: () => void, ms: number): () => void;
   log?: Logger;
@@ -243,8 +255,15 @@ export class Router implements Gateway, RouterApi {
       let limitNote: string | undefined;
       let lastTool = "";
       let lastArgs: unknown;
+      const transcript: RunItem[] = [];
       const events = {
-        onToolStart: (tool: string, args: unknown) => { lastTool = tool; lastArgs = args; },
+        onToolStart: (tool: string, args: unknown) => { lastTool = tool; lastArgs = args; transcript.push({ tool, args }); },
+        onToolEnd: (tool: string, args: unknown, result: string) => {
+          // The reflect view pairs a call with its result; a call whose result never came stays resultless.
+          const last = [...transcript].reverse().find((i) => i.tool === tool && i.result === undefined);
+          if (last) last.result = result;
+          else transcript.push({ tool, args, result });
+        },
       };
       let turnBase = 0;
       // The run's assistant messages, as pi reported them; never a slice of the context, which pi may compact mid-run.
@@ -304,6 +323,17 @@ export class Router implements Gateway, RouterApi {
           .catch((e) => this.log.warn(`could not restore model: ${errMsg(e)}`, placeId(s.place)));
       }
 
+      // Reflect: a second model reads the run and may force one revision, before anything is posted.
+      let aside: string | undefined;
+      if (reply.kind === "text" && this.o.reflect && !limitNote && !s.stopRequested) {
+        const cfg = this.o.reflect;
+        const decided = await this.review(s, agent, text, reply.text, transcript, turns, cfg);
+        if (decided) {
+          aside = decided.aside;
+          if (decided.revised !== undefined) reply = { kind: "text", text: decided.revised };
+        }
+      }
+
       let rendered: string;
       if (limitNote) {
         // pi ends an aborted run with an empty aborted message; show the last message that has text.
@@ -316,6 +346,7 @@ export class Router implements Gateway, RouterApi {
         rendered = renderReply(partial, limitNote);
       } else {
         rendered = renderReply(reply);
+        if (aside) rendered = `${rendered}\n\n${aside}`;
       }
       ok = reply.kind === "text" && !limitNote;
       outcome = limitNote ? "limit" : reply.kind;
@@ -348,6 +379,32 @@ export class Router implements Gateway, RouterApi {
       s.running = false;
       s.lastActive = this.now();
       this.log.info(`run end: ${turns} turns, ${outcome}, ${this.now() - started} ms`, ctx);
+    }
+  }
+
+  /**
+   * Reviews one run's reply. Returns the aside to post and, when the reviewer forced it, the revised text.
+   * A reviewer that throws or a revision that fails leaves the reply as the agent wrote it.
+   */
+  private async review(
+    s: PlaceState, agent: Agent, ownerText: string, reply: string, transcript: RunItem[], turns: number,
+    cfg: NonNullable<RouterOptions["reflect"]>,
+  ): Promise<{ aside?: string; revised?: string } | undefined> {
+    const ctx = placeId(s.place);
+    if (!shouldReflect({ reply, toolCalls: transcript.length, failed: false, stopped: false })) return undefined;
+    try {
+      const view = buildView({
+        ownerText, reply, items: transcript, turns, maxChars: cfg.maxChars, withheld: cfg.withheld,
+      });
+      const verdict = await cfg.reflector.review(view);
+      const aside = asideLine(verdict);
+      if (verdict.kind !== "concern" && verdict.kind !== "blocker") return { ...(aside ? { aside } : {}) };
+      this.log.info(`reflect ${verdict.kind}: ${verdict.note}`, ctx);
+      const revised = await cfg.revise(agent, view, verdict, turns);
+      return { ...(aside ? { aside } : {}), ...(revised ? { revised } : {}) };
+    } catch (e) {
+      this.log.warn(`reflect failed, posting the reply as written: ${errMsg(e)}`, ctx);
+      return undefined;
     }
   }
 
