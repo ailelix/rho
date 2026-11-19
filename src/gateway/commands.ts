@@ -76,8 +76,6 @@ export function v1Commands(): Command[] {
       run: (c) => c.router.model(c.place, c.args),
     },
   ];
-  const registry = new CommandRegistry();
-  for (const c of commands) registry.register(c);
   const help: Command = {
     name: "help", aliases: [], usage: "", description: "List commands",
     async run() {
