@@ -17,6 +17,8 @@ const clip = (s: string, max: number): string => (s.length <= max ? s : `${s.sli
 const REASONS_MAX = 600;
 const ESCALATED_MAX = 300;
 const RULES_MAX = 400;
+/** "Always allowed" lists every saved rule, so the settle outcome needs its own cap. */
+const OUTCOME_MAX = 400;
 
 export function approvalText(view: ApprovalView, outcome?: string): string {
   const always = view.choices.includes("always");
@@ -32,8 +34,9 @@ export function approvalText(view: ApprovalView, outcome?: string): string {
       : "This call can only be allowed once.",
     `Buttons, \`/approval${scopes}\`, \`/deny\`, or yes / no.`,
   ].join("\n");
-  const end = outcome ? `\n\n${outcome}` : "";
-  // head + "\n```\n" + detail + "\n```\n" + tail + end
+  const end = outcome ? `\n\n${clip(outcome, OUTCOME_MAX)}` : "";
+  // head + "\n```\n" + detail + "\n```\n" + tail + end. Every part but the detail has a fixed cap, and the
+  // detail takes whatever is left, so these maxima sum below LIMIT and the detail can go empty but never negative.
   const budget = LIMIT - (head.length + 5 + 5 + tail.length + end.length);
   let detail = view.detail.replace(/`(?=`)/g, "`​");
   if (detail.length > budget) detail = `${detail.slice(0, Math.max(0, budget - 1))}…`;

@@ -80,6 +80,14 @@ describe("approvalText stays within Discord's limit", () => {
     expect(t).toContain("yes / no.");
     expect(fences(t)).toBe(2);
   });
+  test("a long settle outcome (every saved rule listed) is cut too", () => {
+    const rules = Array.from({ length: 40 }, (_, i) => `Bash(rm -rf dir${i}-${"y".repeat(40)}*)`);
+    const outcome = `✅ Always allowed; saved to rules.toml: ${rules.join(", ")}`;
+    const t = approvalText(view({ alwaysRules: rules }), outcome);
+    expect(t.length).toBeLessThanOrEqual(LIMIT);
+    expect(fences(t)).toBe(2);
+    expect(t).toContain("✅ Always allowed; saved to rules.toml: ");
+  });
   test("a long reason keeps the detail and the hint", () => {
     const t = approvalText(view({ reasons: ["z".repeat(3000)] }), "✅ Allowed once.");
     expect(t.length).toBeLessThanOrEqual(LIMIT);
