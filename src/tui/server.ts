@@ -8,10 +8,16 @@ import type { Socket } from "bun";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Gateway, Outgoing, Place } from "../gateway/platform.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
-import { encode, isFrameError, parseClientFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
+import { encode, isFrameError, MAX_LINE, parseClientFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
 
 const HANDSHAKE_MS = 5000;
 const MAX_QUEUED = 256;
+/**
+ * Bytes sent to one client that `drain` has not cleared. Bun's unix-socket `write` accepts everything into its
+ * own buffer and does not report back-pressure, so a frame count cannot bound anything: bytes in flight is what
+ * a client that stopped reading actually accumulates.
+ */
+const MAX_INFLIGHT_BYTES = 4 * 1024 * 1024;
 
 export interface TuiServerOptions {
   /** The socket file, `<data_dir>/rho.sock`. */
@@ -42,6 +48,8 @@ interface Peer {
   queue: string[];
   ready: boolean;
   closed: boolean;
+  /** Bytes written since the last drain: the only back-pressure signal the runtime gives. */
+  inflight: number;
 }
 
 /** The one Outgoing shape: every frame the gateway produces, over whatever sink. Shared with the private engine. */
@@ -110,9 +118,10 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
 
   function send(p: Peer, frame: ServerFrame): void {
     if (p.closed) return;
-    p.queue.push(encode(frame));
-    if (p.queue.length > MAX_QUEUED) {
-      log.warn(`tui client fell behind (${p.queue.length} frames queued); disconnecting it`, ctx);
+    const line = encode(frame);
+    p.queue.push(line);
+    if (p.queue.length > MAX_QUEUED || p.inflight > MAX_INFLIGHT_BYTES) {
+      log.warn(`tui client fell behind (${p.queue.length} frames, ${p.inflight} bytes in flight); disconnecting it`, ctx);
       drop(p, "the client fell behind");
       return;
     }
@@ -136,6 +145,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         return;
       }
       if (written === 0) return;   // the buffer is full; drain() calls flush again
+      p.inflight += line.length;
       p.queue.shift();
     }
   }
@@ -174,12 +184,12 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
       open(socket) {
         if (peer) {
           // One client. The second learns why and goes away, rather than queueing behind the first.
-          const refused: Peer = { socket, buffered: "", queue: [], ready: false, closed: false };
+          const refused: Peer = { socket, buffered: "", queue: [], ready: false, closed: false, inflight: 0 };
           writeNow(refused, { t: "refused", why: "another client is connected" });
           try { socket.end(); } catch { /* gone */ }
           return;
         }
-        const p: Peer = { socket, buffered: "", queue: [], ready: false, closed: false };
+        const p: Peer = { socket, buffered: "", queue: [], ready: false, closed: false, inflight: 0 };
         peer = p;
         after(() => { if (!p.ready) drop(p, "no hello within 5 seconds"); }, HANDSHAKE_MS);
       },
@@ -187,6 +197,12 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         const p = peer;
         if (!p || p.socket !== socket) return;
         p.buffered += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        // The per-line limit cannot protect a client that never sends a newline: the buffer itself is bounded.
+        if (p.buffered.length > MAX_LINE) {
+          log.warn(`tui client sent an oversized line; disconnecting it`, ctx);
+          drop(p, "the line was too long");
+          return;
+        }
         for (;;) {
           const nl = p.buffered.indexOf("\n");
           if (nl < 0) break;
@@ -213,7 +229,12 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
       },
       drain(socket) {
         const p = peer;
-        if (p && p.socket === socket) flush(p);
+        if (p && p.socket === socket) {
+          // The runtime has flushed what it held: the in-flight count starts again, so the bound tracks a
+          // client that keeps not reading rather than one that lags once.
+          p.inflight = 0;
+          flush(p);
+        }
       },
       error(_socket, error) {
         log.warn(`tui socket error: ${error.message}`, ctx);

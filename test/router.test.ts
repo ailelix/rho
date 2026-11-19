@@ -1245,3 +1245,50 @@ describe("an unattended run", () => {
     expect(cronAgent.prompts).toEqual(["cron work"]);
   });
 });
+
+describe("an unattended run under reflect", () => {
+  test("is reviewed like any other run when the role is configured", async () => {
+    let reviews = 0;
+    const h = setup({ opts: {
+      reflect: {
+        reflector: { review: async () => { reviews++; return { kind: "concern", note: "wrong" } as never; } },
+        maxChars: 8000, withheld: [],
+        revise: async () => "REVISED",
+      },
+    } });
+    h.next().turns(1, "bash", { command: "ls" }, "ORIGINAL WRONG");
+    const posted = await h.router.unattended(place, recorder(), "do it", []);
+    expect(reviews).toBe(1);
+    expect(posted).toBe("REVISED");
+  });
+
+  test("is left alone when no reflector is configured", async () => {
+    const h = setup();
+    h.next().turns(1, "bash", { command: "ls" }, "as written");
+    expect(await h.router.unattended(place, recorder(), "do it", [])).toBe("as written");
+  });
+});
+
+describe("a message that arrives while a run is between its turn and its reply", () => {
+  test("is queued and acknowledged, not left silent", async () => {
+    // A run held in its reflect window: the agent is not streaming, but the place's run is still going.
+    const h = setup({
+      opts: {
+        reflect: {
+          reflector: { review: async () => { await new Promise((r) => setTimeout(r, 60)); return { kind: "ok" } as never; } },
+          maxChars: 8000, withheld: [], revise: async () => undefined,
+        },
+      },
+    });
+    h.next().turns(1, "bash", { command: "ls" }, "the first reply");
+    const out = recorder();
+    const first = h.router.message(place, out, "first");
+    await waitFor(() => h.opened.length === 1);
+    // The second message arrives while the review is holding the run open.
+    await h.router.message(place, out, "second");
+    await first;
+    await h.router.whenIdle(place);
+    expect(out.acks).toContain("queued");
+    expect(out.replies[0]).toBe("the first reply");
+  });
+});

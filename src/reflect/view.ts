@@ -17,11 +17,22 @@ export interface RunView {
   cut?: boolean;
 }
 
+/** The smallest a view can be and still be judged: below this the budget cannot be honoured meaningfully. */
+const MIN_BUDGET = 400;
+
 const ARGS_MAX = 200;
 const RESULT_MAX = 800;
 const WITHHELD = "[result withheld]";
 
-const cut = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
+/**
+ * At most `max` characters. `max <= 0` yields nothing: `slice(0, max - 1)` with max 0 is `slice(0, -1)`, which
+ * keeps the whole string — the opposite of a cut, and a real bug when the budget clamps to 0.
+ */
+const cut = (s: string, max: number): string => {
+  if (max <= 0) return "";
+  if (s.length <= max) return s;
+  return `${s.slice(0, max - 1)}…`;
+};
 
 /** A tool result is text on the real path (pi's toolResultText), but the view is exported: never assume it. */
 const asText = (v: unknown): string => (typeof v === "string" ? v : v === undefined ? "" : (() => {
@@ -54,10 +65,11 @@ export function buildView(o: {
   const size = (e: { tool: string; args: string; result?: string }) => e.tool.length + e.args.length + (e.result?.length ?? 0) + 8;
 
   // The owner's text and the reply keep most of the room; they are cut only as a last resort.
-  let budget = Math.max(0, o.maxChars - 200);
-  const ownerText = cut(o.ownerText, Math.min(2000, Math.floor(budget * 0.3)));
+  // A tiny budget still leaves the request and the reply readable: the floor is what makes the view bounded.
+  let budget = Math.max(MIN_BUDGET, o.maxChars - 200);
+  const ownerText = cut(o.ownerText, Math.min(2000, Math.max(1, Math.floor(budget * 0.3))));
   budget -= ownerText.length;
-  const reply = cut(o.reply, Math.min(4000, Math.floor(budget * 0.5)));
+  const reply = cut(o.reply, Math.min(4000, Math.max(1, Math.floor(budget * 0.5))));
   budget -= reply.length;
   const cutSomething = ownerText !== o.ownerText || reply !== o.reply;
 

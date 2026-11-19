@@ -73,6 +73,9 @@ const RESTART_NOTICE = "rho is restarting; this run was interrupted.";
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** A place without a PlaceState: an unattended run has no state of its own to review against. */
+const placeStateFor = (place: Place): { place: Place } => ({ place });
+
 export class Router implements Gateway, RouterApi {
   private readonly places = new Map<string, PlaceState>();
   private readonly now: () => number;
@@ -114,22 +117,37 @@ export class Router implements Gateway, RouterApi {
     const ctx = placeId(place);
     const agent = await this.o.open(place, undefined, null, out);
     const collected: RunMessage[] = [];
+    const transcript: RunItem[] = [];
+    let turns = 0;
     const quiet = {
       reply: async () => {}, typing: async () => {}, progress: async () => {}, finishProgress: async () => {},
       ack: async () => {}, attach: async () => {}, approval: out.approval.bind(out),
     };
     this.o.approvals?.beginRun(ctx, { out: quiet, ownerText: text, attended: false, preGrants });
+    let replyText: string;
     try {
       const r = await agent.prompt(text, undefined, {
-        onToolEnd: undefined,
-        onTurnEnd: undefined,
+        onTurnEnd: () => { turns++; },
+        onToolStart: (tool, args) => { transcript.push({ tool, args }); },
+        onToolEnd: (tool, args, result) => {
+          const last = [...transcript].reverse().find((i) => i.tool === tool && i.result === undefined);
+          if (last) last.result = result; else transcript.push({ tool, args, result });
+        },
       });
       collected.push(...r.assistantMessages);
+      const reply = replyFromMessages(collected);
+      replyText = renderReply(reply);
+      // A cron run is a run: with reflect configured it is reviewed like any other, before the scheduler posts it.
+      if (reply.kind === "text" && this.o.reflect) {
+        const decided = await this.review(placeStateFor(place), agent, text, reply.text, transcript, turns, this.o.reflect);
+        if (decided?.revised) replyText = renderReply({ kind: "text", text: decided.revised });
+        else if (decided?.aside) replyText = `${replyText}\n\n${decided.aside}`;
+      }
     } finally {
       this.o.approvals?.endRun(ctx);
       await agent.dispose().catch((e) => this.log.warn(`could not close the cron session: ${errMsg(e)}`, ctx));
     }
-    return renderReply(replyFromMessages(collected));
+    return replyText;
   }
 
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void> {
@@ -155,7 +173,11 @@ export class Router implements Gateway, RouterApi {
     // A reply to a cron output carries that output into this run as quoted context.
     if (quoted) text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
     if (!s.agent?.isStreaming) {
-      this.enqueue(s, out, text, images, s.pending > 0 ? "queue" : "message");
+      // While a run is between its last turn and its reply (reflect holds that window open), the message waits:
+      // say so, rather than leaving the owner with silence for the length of a review.
+      const waiting = s.pending > 0 || s.running;
+      this.enqueue(s, out, text, images, waiting ? "queue" : "message");
+      if (waiting) await out.ack("queued");
       return;
     }
     let why = "busy_input = queue";
@@ -407,7 +429,7 @@ export class Router implements Gateway, RouterApi {
    * A reviewer that throws or a revision that fails leaves the reply as the agent wrote it.
    */
   private async review(
-    s: PlaceState, agent: Agent, ownerText: string, reply: string, transcript: RunItem[], turns: number,
+    s: { place: Place }, agent: Agent, ownerText: string, reply: string, transcript: RunItem[], turns: number,
     cfg: NonNullable<RouterOptions["reflect"]>,
   ): Promise<{ aside?: string; revised?: string } | undefined> {
     const ctx = placeId(s.place);

@@ -87,10 +87,13 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
     for (const l of listeners) l(f);
   };
   const onFrame = (f: ServerFrame) => emit(f);
-  listeners.add((f) => { if (f.t === "refused") stderr(`rho tui: ${f.why}`); });
+  // The screen owns the terminal: a notice during a session goes to the log sink beside the config, like every
+  // other line, instead of landing in the middle of the frame.
+  const notice = (line: string) => log.warn(line, "tui");
+  listeners.add((f) => { if (f.t === "refused") notice(`rho tui: ${f.why}`); });
 
   try {
-    const client = await connectTui({ path: sock, onFrame, onClose: (why) => stderr(`rho tui: ${why ?? "disconnected"}`) });
+    const client = await connectTui({ path: sock, onFrame, onClose: (why) => notice(`rho tui: ${why ?? "disconnected"}`) });
     try {
       await o.render({
         send: (text, images) => client.send({
@@ -109,7 +112,13 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
     }
     return;
   } catch (e) {
-    stderr(`rho tui: no serve running (${e instanceof Error ? e.message : String(e)}); starting a private engine`);
+    const why = e instanceof Error ? e.message : String(e);
+    // "Another client is connected" means a serve IS running and someone else holds it. Falling back to a
+    // private engine here would put two processes on one data_dir, one session and one rho.db.
+    if (/another client is connected|in use by another rho serve/.test(why)) {
+      throw new StartupError(`that serve already has a terminal attached (${why})`);
+    }
+    stderr(`rho tui: no serve running (${why}); starting a private engine`);
   }
 
   await runPrivate(o, frames, emit);

@@ -38,6 +38,16 @@ describe("buildView", () => {
     expect(v.tools[0]!.result).toBe("[result withheld]");
   });
 
+  test("a budget at or below the fixed parts does not make the view bigger", () => {
+    // `cut(s, 0)` was `slice(0, -1)`, which kept the whole string: a 10 KB run with max_chars 200 produced a
+    // 7691-character prompt. The floor keeps the view small.
+    const v = buildView({ ownerText: "o".repeat(5000), reply: "r".repeat(5000), items: [item(1, 50)], turns: 1, maxChars: 200 });
+    expect(viewPrompt(v).length).toBeLessThan(3000);
+    expect(v.ownerText.length).toBeGreaterThan(0);
+    expect(v.reply.length).toBeGreaterThan(0);
+    expect(v.cut).toBe(true);
+  });
+
   test("a result that is not a string is stringified, not thrown on", () => {
     const v = buildView({ ownerText: "q", reply: "a", turns: 1, maxChars: 8000, items: [{ tool: "read", args: {}, result: 42 as never }] });
     expect(v.tools[0]!.result).toBe("42");

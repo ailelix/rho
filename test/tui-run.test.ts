@@ -88,3 +88,34 @@ test("the log sink is cleared when rho tui ends, even by a failure", async () =>
   expect(sinks[0]).toBeTypeOf("function");
   expect(sinks[1]).toBeUndefined();
 });
+
+test("a refused handshake for 'another client' does not fall back to a private engine", async () => {
+  const { env } = config();
+  // A server that answers the handshake with a refusal: the exact shape a busy serve gives.
+  const { mkdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { loadConfig, findConfigFile } = await import("../src/config/load.ts");
+  const cfg = loadConfig(findConfigFile(env as Record<string, string>, process.execPath), env as Record<string, string>);
+  mkdirSync(cfg.paths.dataDir, { recursive: true });
+  const sock = join(cfg.paths.dataDir, "rho.sock");
+  const { listenTui } = await import("../src/tui/server.ts");
+  const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
+  const busy = await listenTui({
+    path: sock, place: { platform: "tui", key: "tui", title: "tui" }, log: quiet,
+    gateway: { message: async () => {}, answerApproval: async () => true },
+  });
+  try {
+    // Hold the one client slot with a bare connection.
+    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 1 }) + "\n"); } } });
+    await new Promise((r) => setTimeout(r, 100));
+    let privateStarted = false;
+    await expect(runTui({
+      env, stderr() {}, render: async () => {},
+      startGateway: async () => { privateStarted = true; return async () => {}; },
+    })).rejects.toThrow(/already has a terminal/);
+    expect(privateStarted).toBe(false);
+    holder.end();
+  } finally {
+    await busy.close();
+  }
+});

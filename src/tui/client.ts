@@ -3,7 +3,7 @@
  * It knows nothing about rendering — `app.tsx` does that — and imports no OpenTUI.
  */
 import type { Socket } from "bun";
-import { encode, isFrameError, parseServerFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
+import { encode, isFrameError, MAX_LINE, parseServerFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
 
 export interface TuiClient {
   /** Sends one frame; after `close()` it is dropped silently. */
@@ -59,6 +59,13 @@ export async function connectTui(o: ConnectOptions): Promise<TuiClient> {
         },
         data(_s, chunk) {
           buffered += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+          if (buffered.length > MAX_LINE) {
+            closed = true;
+            const why = `serve sent an oversized line (${buffered.length} bytes without a newline)`;
+            if (!ready) handshake.reject(new ConnectError(why));
+            else o.onClose(why);
+            return;
+          }
           for (;;) {
             const nl = buffered.indexOf("\n");
             if (nl < 0) break;

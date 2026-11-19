@@ -313,6 +313,7 @@ describe("a client that never reads", () => {
     await c.send(encode({ t: "message", text: "go" }));
     await until(() => out !== undefined, "an Outgoing");
     // 64 KiB frames: the kernel buffer fills, so write() returns 0 and frames must stay queued.
+    // Bun's unix write accepts into its own buffer, so bytes in flight is what grows; the bound is on those.
     for (let i = 0; i < 400; i++) await out!.reply("x".repeat(65536));
     await until(() => !server!.connected(), "the server to disconnect the client");
     expect(warnings.some((w) => w.includes("fell behind"))).toBe(true);
@@ -336,4 +337,26 @@ describe("two serves on one data dir", () => {
     server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
     expect(server.connected()).toBe(false);
   });
+});
+
+describe("a client that never sends a newline", () => {
+  test("is disconnected once the buffer passes the line limit", async () => {
+    const g = fakeGateway();
+    const warnings: string[] = [];
+    server = await listenTui({
+      path: sock, place, log: { debug() {}, info() {}, warn: (m: string) => { warnings.push(m); }, error() {}, setLevel() {} },
+      gateway: g.gw,
+    });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    // 3 MB with no newline at all: the buffer must not grow past MAX_LINE (1 MiB). Small pauses let the
+    // server's data handler see each chunk, as a real client would send them.
+    for (let i = 0; i < 6; i++) {
+      await c.send("x".repeat(500_000));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await until(() => !server!.connected(), "the disconnect");
+    expect(warnings.some((w) => w.includes("oversized line"))).toBe(true);
+  }, 30_000);
 });
