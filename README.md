@@ -129,9 +129,41 @@ A prompt shows the call, why it needs approval, and four buttons: Allow once, Al
 
 Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
 
+## Cron
+
+rho can be told to do something later, or on a schedule:
+
+- **A task** is a prompt rho runs in a fresh session with the `cron` role. Its reply is posted in the place the entry names.
+- **A job** runs a script. Put it in `<data_dir>/cron/scripts/`, or give an absolute path. It runs as rho's user, in the workspace, with a timeout (`cron.job_timeout_seconds`, default 300 s).
+- **A reminder** is a job that only prints its text.
+
+```toml
+[cron]
+enabled             = true
+job_timeout_seconds = 300
+tick_seconds        = 30
+```
+
+Talk to rho about it, or use the command:
+
+- `/cron` lists entries with their next time;
+- `/cron add 0 9 * * 1-5 summarise what changed in the repo` creates a task at 09:00 on weekdays;
+- `/cron add 2026-11-20 09:00 remember the milk` creates a one-off reminder;
+- `/cron pause <id>`, `/cron resume <id>` and `/cron delete <id>` change an entry; the id can be given by its first 8 characters.
+
+The agent has the same power through tools: `cron_add` and `cron_control` (which need approval, as any write does), and `cron_list` and `cron_history` (read only).
+
+**Pre-grants** are allow rules you agreed to when the entry was made; they apply only to that entry's runs. They can raise what an unattended run may do, and they can never override a hard limit.
+
+**Output stays out of sessions.** A job's output is posted as a message. It enters a session only when you reply to that message, and then only for that run.
+
+**Unattended runs.** A cron run has nobody watching: in `ask` mode every call that needs approval is denied, and in `auto` mode the approval role decides (an escalation is a denial). A trigger that was interrupted by a restart is recorded as `interrupted` and never retried silently; a repeating entry that missed its time while rho was down records a skip and moves to the next time; a one-off that missed its time fires at startup.
+
+**Scripts are not sandboxed** (ADR 0002). A job has every right rho has.
+
 ## Commands (v1)
 
-`/new`, `/stop`, `/queue` (`/q`), `/steer`, `/compact`, `/model`, `/approval`, `/deny`, `/help`. Run `/help` for the exact list. `/model <provider/model>` overrides the model for a place; `/model reset` reverts.
+`/new`, `/stop`, `/queue` (`/q`), `/steer`, `/compact`, `/model`, `/approval`, `/deny`, `/cron`, `/help`. Run `/help` for the exact list. `/model <provider/model>` overrides the model for a place; `/model reset` reverts.
 
 ## Security
 

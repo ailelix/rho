@@ -28,6 +28,11 @@ allow = []
 ask   = []
 deny  = []
 
+[cron]
+enabled            = true   # cron entries fire into their place
+job_timeout_seconds = 300   # a job script is killed after this
+tick_seconds       = 30     # how often the scheduler checks for due entries
+
 [roles]
 default  = "openai/gpt-6.1-sol"
 smol     = "openai/gpt-6-luna"

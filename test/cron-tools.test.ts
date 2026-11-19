@@ -40,9 +40,11 @@ const entry = (over: Partial<Omit<CronEntry, "id" | "createdAt" | "nextAt">> = {
   });
 
 describe("tiers", () => {
-  test("cron_history needs no approval; creating and controlling entries do", () => {
+  test("reading the schedule needs no approval; creating and changing entries do", () => {
+    // Listing entries and reading their triggers are reads; an unattended run may do both.
     expect(tierOf({ tool: "cron_history", input: {} })).toBe("read");
-    for (const tool of ["cron_add", "cron_list", "cron_control"]) {
+    expect(tierOf({ tool: "cron_list", input: {} })).toBe("read");
+    for (const tool of ["cron_add", "cron_control"]) {
       expect(tierOf({ tool, input: {} })).toBe("unknown");
     }
   });

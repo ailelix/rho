@@ -20,6 +20,7 @@ export interface RhoConfig {
   models: Record<string, ModelOverride>;
   providers: Record<string, ProviderConfig>;
   approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; trustedMcp: string[]; allow: string[]; ask: string[]; deny: string[] };
+  cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
 }
 
 type Env = Record<string, string | undefined>;
@@ -167,6 +168,16 @@ function ruleList(v: unknown, key: string): string[] {
   return list;
 }
 
+function parseCronSection(raw: unknown): RhoConfig["cron"] {
+  const c = table(raw, "cron");
+  const enabled = bool(c.enabled, "cron.enabled", true);
+  const jobTimeout = count(c.job_timeout_seconds, "cron.job_timeout_seconds", 300);
+  const tick = count(c.tick_seconds, "cron.tick_seconds", 30);
+  if (jobTimeout <= 0) throw new ConfigError("cron.job_timeout_seconds must be a positive integer");
+  if (tick <= 0) throw new ConfigError("cron.tick_seconds must be a positive integer");
+  return { enabled, jobTimeoutSeconds: jobTimeout, tickSeconds: tick };
+}
+
 function parseApproval(raw: unknown): RhoConfig["approval"] {
   const a = table(raw, "approval");
   const mode = a.mode ?? "ask";
@@ -230,6 +241,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     models: parseModels(doc.models),
     providers: parseProviders(doc.providers),
     approval: parseApproval(doc.approval),
+    cron: parseCronSection(doc.cron),
   };
 }
 

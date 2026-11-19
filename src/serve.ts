@@ -10,7 +10,7 @@ import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
-import { placeId, type Outgoing, type Place, type Platform } from "./gateway/platform.ts";
+import { placeId, type ApprovalView, type Outgoing, type Place, type Platform } from "./gateway/platform.ts";
 import { TUI_PLACE } from "./tui/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
@@ -21,6 +21,9 @@ import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { GrantStore, openDb, PlaceStore, TitleStore } from "./store/db.ts";
 import { RoleTitler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
+import { Scheduler } from "./cron/scheduler.ts";
+import { CronStore } from "./cron/store.ts";
+import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -124,13 +127,24 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
+  // The cron command needs the store and a scheduler; both arrive below, so the command is created there.
+
+  const cronStore = new CronStore(db);
+  const cronScheduler: { current?: Scheduler } = {};
+  const cronCtx = {
+    store: cronStore,
+    timeZone: cfg.timezone,
+    now: () => new Date(),
+    scheduler: { nudge: () => cronScheduler.current?.nudge() },
+  };
+  if (cfg.cron.enabled) commands.register(cronCommand(cronCtx));
   commands.register(helpCommand(commands));
 
   const isNewPlace = (k: string) => !store.get(k)?.sessionFile;
   const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace };
   const discord: Platform = io.createPlatform
     ? io.createPlatform(platformArgs)
-    : new DiscordPlatform(cfg.discord!, cfg.runs, commands, inbox, isNewPlace);
+    : new DiscordPlatform(cfg.discord!, cfg.runs, commands, inbox, isNewPlace, cronStore);
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
   const titles = new TitleStore(db);
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
@@ -162,7 +176,12 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
         sessionDir: sessionDirFor(place.platform),
         model: modelOverride ? parseModelRef(modelOverride) : defaultRole.primary,
         sessionFile,
-        customTools: toolsFor(place, out),
+        customTools: [
+          ...toolsFor(place, out),
+          ...(cfg.cron.enabled
+            ? [...cronTools({ ...cronCtx, ownPlace: () => place }), cronHistoryTool(cronStore)]
+            : []),
+        ],
         approval: { check: (call, o) => approvals.check(placeId(place), call, o) },
       }),
   });
@@ -179,11 +198,41 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     await runtime.settleCredentialWrites().catch(() => {});
     throw new StartupError(`${discord.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
   }
+  // Cron: a task runs through the same Router, unattended; a job runs a script. Its output is posted by the
+  // platform, never sent into a session by itself.
+  const scheduler = cfg.cron.enabled
+    ? new Scheduler({
+      store: cronStore,
+      target: { post: async (place, text, triggerId) => { void triggerId; return (await discord.post?.(place, text)) ?? []; } },
+      runTask: async (entry) => {
+        const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
+        if (!parsed) throw new Error(`cron entry ${entry.id}: ${entry.place} is not a place`);
+        const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
+        // An unattended run has nowhere to show progress, typing or approvals: nobody is watching.
+        const quiet = {
+          reply: async () => {}, typing: async () => {}, progress: async () => {}, finishProgress: async () => {},
+          ack: async () => {}, attach: async () => {},
+          approval: async (v: ApprovalView) => {
+            throw new Error(`approval is needed and nobody is present to give it (${v.tool})`);
+          },
+        };
+        return router.unattended(p, quiet, entry.body, entry.preGrants);
+      },
+      dataDir,
+      workspace,
+      timeZone: cfg.timezone,
+      everyMs: cfg.cron.tickSeconds * 1000,
+      env: io.env,
+    })
+    : undefined;
+  cronScheduler.current = scheduler;
+  scheduler?.start();
   const sweep = setInterval(() => { router.sweepIdle().catch((e) => log.error(`idle sweep failed: ${e}`, "serve")); }, 60_000);
   log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");
 
   return async () => {
     clearInterval(sweep);
+    await scheduler?.stop();
     await router.shutdown();
     await discord.stop();
     await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
