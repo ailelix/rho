@@ -90,6 +90,8 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
 
   // 2. Always ask.
   const always: string[] = [...(analysis?.alwaysAsk ?? [])];
+  // A write or edit with no path cannot be placed, so it can be neither allowed by rule nor proven harmless.
+  if (isWrite && path === undefined) always.push("a write or edit with no path");
   if (isWrite && path !== undefined) {
     const real = realish(path);
     const config = ctx.protectedFiles.find((f) => f === path || realish(f) === real);

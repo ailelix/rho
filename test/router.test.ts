@@ -945,6 +945,19 @@ describe("Router approvals", () => {
     expect(h.opened).toHaveLength(1);
   });
 
+  test("a yes that races the prompt settling becomes an ordinary message", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    h.next().replyWith("hi");
+    const out = recorder();
+    f.pending = true;
+    f.result = "nothing";
+    await h.router.message(place, out, "yes");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["hi"]);
+    expect(f.calls.some((c) => c.startsWith("answer:"))).toBe(true);
+  });
+
   test("with nothing pending, yes becomes a run", async () => {
     const f = fakeApprovals();
     const h = setup({ opts: { approvals: f.ctl } });

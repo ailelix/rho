@@ -94,10 +94,8 @@ export class Router implements Gateway, RouterApi {
     const approvals = this.o.approvals;
     if (approvals?.pending(placeId(place))) {
       const choice = plainApprovalAnswer(text);
-      if (choice) {
-        await approvals.answer(placeId(place), choice);
-        return;
-      }
+      // "nothing" means the prompt settled (timeout, stop) between the check and the answer: keep the text as input.
+      if (choice && (await approvals.answer(placeId(place), choice)) !== "nothing") return;
     }
     const s = this.state(place);
     s.lastActive = this.now();

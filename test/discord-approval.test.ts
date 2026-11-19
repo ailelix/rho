@@ -69,3 +69,36 @@ describe("parseApprovalButton", () => {
     expect(parseApprovalButton("rho-approval::once")).toBeNull();
   });
 });
+
+describe("approvalText stays within Discord's limit", () => {
+  const LIMIT = 2000;
+  test("long reasons and an escalation are cut, not sent oversized", () => {
+    const reasons = Array.from({ length: 40 }, (_, i) => `reason ${i} ${"y".repeat(60)}`);
+    const t = approvalText(view({ reasons, escalated: "x".repeat(500) }));
+    expect(t.length).toBeLessThanOrEqual(LIMIT);
+    expect(t).toContain("**Why:**");
+    expect(t).toContain("yes / no.");
+    expect(fences(t)).toBe(2);
+  });
+  test("a long reason keeps the detail and the hint", () => {
+    const t = approvalText(view({ reasons: ["z".repeat(3000)] }), "✅ Allowed once.");
+    expect(t.length).toBeLessThanOrEqual(LIMIT);
+    expect(t).toContain("rm -rf build");
+    expect(t.endsWith("\n\n✅ Allowed once.")).toBe(true);
+  });
+});
+
+describe("the hint only offers what the prompt offers", () => {
+  test("no session file: session is not advertised", () => {
+    const t = approvalText(view({ choices: ["once", "always", "deny"] }));
+    expect(t).toContain("Buttons, `/approval [once|always]`, `/deny`, or yes / no.");
+    expect(t).not.toContain("/approval [once|session|always]");
+  });
+  test("all four choices: the plan's wording", () => {
+    expect(approvalText(view())).toContain("Buttons, `/approval [once|session|always]`, `/deny`, or yes / no.");
+  });
+  test("once and deny only: the plan's short wording", () => {
+    expect(approvalText(view({ alwaysRules: [], choices: ["once", "deny"] })))
+      .toContain("Buttons, `/approval`, `/deny`, or yes / no.");
+  });
+});

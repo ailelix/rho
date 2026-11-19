@@ -11,17 +11,26 @@ const BUTTONS: Record<ApprovalChoice, { label: string; style: ButtonStyle }> = {
   deny: { label: "Deny", style: ButtonStyle.Danger },
 };
 
-/** The prompt as Discord text, at most 2000 characters; only the detail is cut to fit. */
+/** The prompt as Discord text, at most 2000 characters: every variable-length part is clipped to fit. */
+const clip = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, Math.max(0, max - 1))}…`);
+
+const REASONS_MAX = 600;
+const ESCALATED_MAX = 300;
+const RULES_MAX = 400;
+
 export function approvalText(view: ApprovalView, outcome?: string): string {
   const always = view.choices.includes("always");
+  const scopes = always
+    ? ` [${["once", "session", "always"].filter((c) => view.choices.includes(c as ApprovalChoice)).join("|")}]`
+    : "";
   const head = `🔐 **Approval needed:** \`${view.tool}\``;
   const tail = [
-    `**Why:** ${view.reasons.join("; ")}`,
-    ...(view.escalated ? [`**The approval model escalated:** ${view.escalated}`] : []),
+    `**Why:** ${clip(view.reasons.join("; "), REASONS_MAX)}`,
+    ...(view.escalated ? [`**The approval model escalated:** ${clip(view.escalated, ESCALATED_MAX)}`] : []),
     always
-      ? `**Always allow saves:** ${view.alwaysRules.map((r) => `\`${r}\``).join(", ")}`
+      ? `**Always allow saves:** ${clip(view.alwaysRules.map((r) => `\`${r}\``).join(", "), RULES_MAX)}`
       : "This call can only be allowed once.",
-    always ? "Buttons, `/approval [once|session|always]`, `/deny`, or yes / no." : "Buttons, `/approval`, `/deny`, or yes / no.",
+    `Buttons, \`/approval${scopes}\`, \`/deny\`, or yes / no.`,
   ].join("\n");
   const end = outcome ? `\n\n${outcome}` : "";
   // head + "\n```\n" + detail + "\n```\n" + tail + end

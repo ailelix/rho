@@ -64,6 +64,10 @@ describe("approve", () => {
     expect(evaluate(call("write", { path: "../escape.txt" }), ctx()).kind).toBe("approve");
     expect(evaluate(call("edit", { path: "root/etc/x" }), ctx())).toMatchObject({ kind: "approve", alwaysRules: [`Edit(${ws}/root/etc/x)`] });
   });
+  test("a write with no path can never slip through", () => {
+    expect(evaluate(call("write", {}), ctx()).kind).toBe("approve");
+    expect(evaluate(call("edit", { path: "" }), ctx())).toMatchObject({ kind: "approve", reasons: ["a write or edit with no path"] });
+  });
   test("bash", () => {
     expect(evaluate(bash("cd build && rm -rf out"), ctx())).toEqual({
       kind: "approve", reasons: ["recursive deletion"], onceOnly: false, alwaysRules: ["Bash(rm -rf*)"],

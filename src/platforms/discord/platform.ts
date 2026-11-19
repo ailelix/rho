@@ -7,7 +7,7 @@ import {
   type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
-import type { CommandRegistry } from "../../gateway/commands.ts";
+import { plainApprovalAnswer, type CommandRegistry } from "../../gateway/commands.ts";
 import type { Gateway, Outgoing, Place, Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
@@ -102,6 +102,9 @@ export class DiscordPlatform implements Platform {
         contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
         options: NO_TEXT_OPTION.has(c.name) ? [] : [{
           name: "text", description: c.usage || "Text", type: ApplicationCommandOptionType.String as const, required: false,
+          ...(c.name === "approval"
+            ? { choices: ["once", "session", "always"].map((v) => ({ name: v, value: v })) }
+            : {}),
         }],
       })));
     await this.client?.application?.commands.set(defs);
@@ -174,7 +177,9 @@ export class DiscordPlatform implements Platform {
     }
 
     const key = placeKey(meta);
-    if (m.channel.isThread() && this.isNewPlace(key) && !this.commands.match(text)) {
+    // A bare yes or no may be answering a pending prompt; the prefix would hide it from the Router.
+    const answersApproval = plainApprovalAnswer(text) !== null;
+    if (m.channel.isThread() && this.isNewPlace(key) && !answersApproval && !this.commands.match(text)) {
       const starter = await m.channel.fetchStarterMessage().catch(() => null);
       if (starter?.content) text = `[Thread started from: "${starter.content}"]\n\n${text}`;
     }
