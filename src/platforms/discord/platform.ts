@@ -1,0 +1,207 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+  ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
+  type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
+} from "discord.js";
+import type { RhoConfig } from "../../config/load.ts";
+import type { CommandRegistry } from "../../gateway/commands.ts";
+import type { Gateway, Outgoing, Place, Platform } from "../../gateway/platform.ts";
+import { log } from "../../log.ts";
+import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
+import { ProgressMessage } from "./progress.ts";
+import { sendFileTool } from "./send-file.ts";
+import { planReply, type LongReply } from "./split.ts";
+
+const NO_PING = { parse: [] as never[] };
+const IMAGE_LIMIT = 20 * 1024 * 1024;
+const NO_TEXT_OPTION = new Set(["new", "stop", "compact", "help"]);
+
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function metaOf(m: { authorId: string; authorIsBot: boolean; mentionsBot: boolean }, ch: {
+  isDMBased(): boolean; isThread(): boolean; id: string; parentId?: string | null;
+}): IncomingMeta {
+  return {
+    ...m,
+    isDM: ch.isDMBased(),
+    channelId: ch.id,
+    parentChannelId: ch.isThread() ? (ch.parentId ?? null) : null,
+  };
+}
+
+/** Sends plan.messages from index `from`; the file, if any, goes with the last message (or alone when it was already sent). */
+async function sendPlan(channel: SendableChannels, plan: LongReply, from: number): Promise<void> {
+  const file = plan.file ? [new AttachmentBuilder(Buffer.from(plan.file.content), { name: plan.file.name })] : undefined;
+  const rest = plan.messages.slice(from);
+  for (const [i, content] of rest.entries()) {
+    const last = i === rest.length - 1;
+    await channel.send({ content, ...(last && file ? { files: file } : {}), allowedMentions: NO_PING });
+  }
+  if (!rest.length && file) await channel.send({ files: file, allowedMentions: NO_PING });
+}
+
+const placeOf = (key: string, title: string): Place => ({ platform: "discord", key: key.slice("discord:".length), title });
+
+export class DiscordPlatform implements Platform {
+  readonly name = "discord";
+  private client: Client | null = null;
+  private gateway: Gateway | null = null;
+
+  constructor(
+    private readonly cfg: NonNullable<RhoConfig["discord"]>,
+    private readonly runs: RhoConfig["runs"],
+    private readonly commands: CommandRegistry,
+    private readonly inbox: string,
+    private readonly isNewPlace: (key: string) => boolean,
+  ) {}
+
+  async start(gateway: Gateway): Promise<void> {
+    this.gateway = gateway;
+    const client = new Client({
+      intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.DirectMessages],
+      partials: [Partials.Channel],
+    });
+    this.client = client;
+    client.on("messageCreate", (m) => { this.onMessage(m).catch((e) => log.error(`message handler failed: ${errMsg(e)}`, "discord")); });
+    client.on("interactionCreate", (i) => {
+      if (i.isChatInputCommand()) this.onInteraction(i).catch((e) => log.error(`interaction handler failed: ${errMsg(e)}`, "discord"));
+    });
+    client.on("error", (e) => log.error(`client error: ${errMsg(e)}`, "discord"));
+    const ready = new Promise<void>((resolve) => {
+      client.once("clientReady", () => {
+        this.registerCommands().catch((e) => log.error(`registering commands failed: ${errMsg(e)}`, "discord")).finally(resolve);
+      });
+    });
+    await client.login(this.cfg.token);
+    await ready;
+    log.info(`connected as ${client.user?.tag ?? "?"}`, "discord");
+  }
+
+  async stop(): Promise<void> {
+    await this.client?.destroy();
+    this.client = null;
+  }
+
+  messageTools(_place: Place, out: Outgoing): ToolDefinition[] {
+    return [sendFileTool(dirname(this.inbox), out)];
+  }
+
+  private async registerCommands(): Promise<void> {
+    const defs = this.commands.list().flatMap((c) =>
+      [c.name, ...c.aliases].map((name) => ({
+        name,
+        description: c.description.slice(0, 100),
+        contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
+        options: NO_TEXT_OPTION.has(c.name) ? [] : [{
+          name: "text", description: c.usage || "Text", type: ApplicationCommandOptionType.String as const, required: false,
+        }],
+      })));
+    await this.client?.application?.commands.set(defs);
+  }
+
+  private channelOutgoing(channel: SendableChannels, message?: Message): Outgoing {
+    const send = (o: MessageCreateOptions) => channel.send({ ...o, allowedMentions: NO_PING });
+    const progress = new ProgressMessage(async (text) => {
+      const sent = await send({ content: text });
+      return {
+        edit: async (t) => { await sent.edit({ content: t, allowedMentions: NO_PING }); },
+        delete: async () => { await sent.delete(); },
+      };
+    });
+    return {
+      reply: (text) => sendPlan(channel, planReply(text), 0),
+      typing: async () => { await channel.sendTyping(); },
+      progress: (line) => progress.update(line),
+      finishProgress: (ok) => progress.finish(ok, this.runs.cleanupProgress),
+      ack: async (kind) => { await message?.react(kind === "steered" ? "↪️" : "⏳"); },
+      attach: async (path, caption) => { await send({ files: [{ attachment: path }], content: caption }); },
+    };
+  }
+
+  private async onMessage(m: Message): Promise<void> {
+    if (!this.gateway || !this.client?.user) return;
+    const botId = this.client.user.id;
+    const meta = metaOf(
+      { authorId: m.author.id, authorIsBot: m.author.bot, mentionsBot: m.mentions.has(botId) },
+      m.channel,
+    );
+    if (!shouldHandle(meta, this.cfg.ownerId, this.cfg.channels)) return;
+    if (!m.channel.isSendable()) return;
+
+    let text = stripBotMention(m.content, botId);
+    const images: ImageContent[] = [];
+    for (const a of m.attachments.values()) {
+      try {
+        const isImage = a.contentType?.startsWith("image/") && a.size <= IMAGE_LIMIT;
+        const res = await fetch(a.url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (isImage) {
+          images.push({ type: "image", data: bytes.toString("base64"), mimeType: a.contentType! });
+        } else {
+          await mkdir(this.inbox, { recursive: true });
+          const path = join(this.inbox, inboxName(new Date(), a.name));
+          await writeFile(path, bytes);
+          text += `\n[Attachment saved: ${path}]`;
+        }
+      } catch (e) {
+        log.warn(`attachment ${a.name} failed: ${errMsg(e)}`, "discord");
+        text += `\n[Attachment could not be downloaded: ${a.name}]`;
+      }
+    }
+
+    const key = placeKey(meta);
+    if (m.channel.isThread() && this.isNewPlace(key)) {
+      const starter = await m.channel.fetchStarterMessage().catch(() => null);
+      if (starter?.content) text = `[Thread started from: "${starter.content}"]\n\n${text}`;
+    }
+
+    const title = m.channel.isDMBased() ? "DM" : `${m.channel.isThread() ? "thread" : "#"}${"name" in m.channel ? ` ${m.channel.name}` : ""}`.trim();
+    await this.gateway.message(placeOf(key, title), this.channelOutgoing(m.channel, m), text, images.length ? images : undefined);
+  }
+
+  private async onInteraction(i: ChatInputCommandInteraction): Promise<void> {
+    if (!this.gateway) return;
+    if (i.user.id !== this.cfg.ownerId) {
+      await i.reply({ content: "Not for you.", ephemeral: true });
+      return;
+    }
+    await i.deferReply();
+    const channel = i.channel ?? (await this.client?.channels.fetch(i.channelId));
+    if (!channel?.isSendable()) {
+      await i.editReply({ content: "Cannot reply in this channel.", allowedMentions: NO_PING });
+      return;
+    }
+    const arg = i.options.getString("text");
+    const text = `/${i.commandName}${arg ? ` ${arg}` : ""}`;
+    const meta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
+    const base = this.channelOutgoing(channel);
+
+    // The first reply fills the deferred interaction; the token can expire during a long run,
+    // so a failed edit falls back to a normal channel message.
+    let answered = false;
+    const out: Outgoing = {
+      ...base,
+      reply: async (t) => {
+        if (!answered) {
+          answered = true;
+          const plan = planReply(t);
+          try {
+            await i.editReply({ content: plan.messages[0]!, allowedMentions: NO_PING });
+            await sendPlan(channel, plan, 1);
+            return;
+          } catch (e) {
+            log.warn(`editReply failed, sending to channel: ${errMsg(e)}`, "discord");
+          }
+        }
+        await base.reply(t);
+      },
+    };
+    const title = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
+    await this.gateway.message(placeOf(placeKey(meta), title), out, text);
+    if (!answered) await i.deleteReply().catch(() => undefined);
+  }
+}
