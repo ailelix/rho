@@ -25,6 +25,7 @@ export class FakeAgent implements Agent {
   compacted = 0;
   disposed = false;
   setModelError: Error | undefined;
+  compactError: Error | undefined;
   private readonly scripts: Script[] = [];
   private onAbort: (() => void) | undefined;
   private abortRequested = false;
@@ -47,14 +48,18 @@ export class FakeAgent implements Agent {
     return { release: (text) => release(text) };
   }
 
-  /** Fires onToolStart + onTurnEnd for turns 1..n, stopping early once aborted. */
+  /**
+   * Fires onToolStart + onTurnEnd for turns 1..n. Like pi, abort() does not end the loop: the
+   * text message is already pushed, and an aborted run ends with an EMPTY aborted assistant message.
+   */
   turns(n: number, tool = "bash", args: unknown = {}, text = "done"): this {
     return this.script((a, _t, events) => {
+      a.messages.push(assistant(text));
       for (let i = 1; i <= n && !a.abortRequested; i++) {
         events?.onToolStart?.(tool, args);
         events?.onTurnEnd?.(i);
       }
-      a.messages.push(a.abortRequested ? assistant(text, "aborted") : assistant(text));
+      if (a.abortRequested) a.messages.push(assistant("", "aborted"));
     });
   }
 
@@ -78,7 +83,10 @@ export class FakeAgent implements Agent {
     this.modelRef = refString(ref);
   }
   contextTokens(): number | null { return this.tokens; }
-  async compact(): Promise<void> { this.compacted++; }
+  async compact(): Promise<void> {
+    if (this.compactError) throw this.compactError;
+    this.compacted++;
+  }
   dispose(): void { this.disposed = true; }
 }
 

@@ -9,7 +9,7 @@ import type { PlaceStore } from "../store/db.ts";
 import type { CommandRegistry, RouterApi } from "./commands.ts";
 import type { Gateway, Outgoing, Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
-import { renderReply, replyFromMessages } from "./reply.ts";
+import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 
 export interface RouterOptions {
   store: PlaceStore;
@@ -33,6 +33,7 @@ interface PlaceState {
   chain: Promise<void>;
   pending: number;
   running: boolean;
+  stopRequested: boolean;
   out: Outgoing | undefined;
   lastActive: number;
 }
@@ -60,7 +61,7 @@ export class Router implements Gateway, RouterApi {
     const k = keyOf(place);
     let s = this.places.get(k);
     if (!s) {
-      s = { place, agent: undefined, chain: Promise.resolve(), pending: 0, running: false, out: undefined, lastActive: this.now() };
+      s = { place, agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, out: undefined, lastActive: this.now() };
       this.places.set(k, s);
     }
     return s;
@@ -94,7 +95,10 @@ export class Router implements Gateway, RouterApi {
 
   private enqueue(s: PlaceState, out: Outgoing, text: string, images?: ImageContent[]): void {
     s.pending++;
-    s.chain = s.chain.then(() => this.run(s, out, text, images)).finally(() => { s.pending--; });
+    s.chain = s.chain
+      .then(() => this.run(s, out, text, images))
+      .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, keyOf(s.place)))
+      .finally(() => { s.pending--; });
   }
 
   async whenIdle(place: Place): Promise<void> {
@@ -110,9 +114,12 @@ export class Router implements Gateway, RouterApi {
   private async run(s: PlaceState, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
     if (this.shuttingDown) return;
     s.running = true;
+    s.stopRequested = false;
     s.out = out;
     const { runs, sessions, store } = this.o;
-    const typing = () => { out.typing().catch(() => {}); };
+    const typing = () => {
+      try { out.typing().catch(() => {}); } catch { /* typing is best effort */ }
+    };
     typing();
     const typingTimer = setInterval(typing, TYPING_MS);
     let cancelLimit: (() => void) | undefined;
@@ -157,18 +164,36 @@ export class Router implements Gateway, RouterApi {
       }
 
       const before = agent.messages.length;
-      await promptOnce(text, images);
-      let reply = replyFromMessages(agent.messages.slice(before));
-      const chain = this.o.defaultRole.fallback;
-      for (let i = 0; reply.kind === "error" && !limitNote && i < chain.length; i++) {
-        await agent.setModel(chain[i]!);
-        await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
+      let reply: Reply = { kind: "aborted" };
+      let usedFallback = false;
+      if (!s.stopRequested) {
+        await promptOnce(text, images);
         reply = replyFromMessages(agent.messages.slice(before));
+        const chain = this.o.defaultRole.fallback;
+        for (let i = 0; reply.kind === "error" && !limitNote && i < chain.length; i++) {
+          if (s.stopRequested) { reply = { kind: "aborted" }; break; }
+          await agent.setModel(chain[i]!);
+          usedFallback = true;
+          await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
+          reply = replyFromMessages(agent.messages.slice(before));
+        }
+      }
+      if (usedFallback) {
+        // The fallback is for this run only; later runs start on the session's own model.
+        const override = store.get(keyOf(s.place))?.modelOverride;
+        await agent.setModel(override ? parseModelRef(override) : this.o.defaultRole.primary)
+          .catch((e) => this.log.warn(`could not restore model: ${errMsg(e)}`, keyOf(s.place)));
       }
 
       let rendered: string;
       if (limitNote) {
-        const partial = replyFromMessages(agent.messages.slice(before).map((m) => ({ ...m, stopReason: undefined })));
+        // pi ends an aborted run with an empty aborted message; show the last message that has text.
+        const msgs = agent.messages.slice(before).map((m) => ({ ...m, stopReason: undefined }));
+        let partial: Reply = { kind: "empty" };
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const r = replyFromMessages([msgs[i]!]);
+          if (r.kind === "text") { partial = r; break; }
+        }
         rendered = renderReply(partial, limitNote);
       } else {
         rendered = renderReply(reply);
@@ -214,6 +239,7 @@ export class Router implements Gateway, RouterApi {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     const states = [...this.places.values()];
+    for (const s of states) if (s.running) s.stopRequested = true;
     await Promise.all(states.filter((s) => s.running && s.out).map((s) => s.out!.reply(RESTART_NOTICE).catch(() => {})));
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
@@ -238,6 +264,7 @@ export class Router implements Gateway, RouterApi {
   async stop(place: Place): Promise<boolean> {
     const s = this.places.get(keyOf(place));
     if (!s || !(s.running || s.agent?.isStreaming)) return false;
+    s.stopRequested = true;
     await s.agent?.abort();
     return true;
   }
@@ -260,13 +287,25 @@ export class Router implements Gateway, RouterApi {
   }
 
   async compact(place: Place): Promise<"compacted" | "nothing"> {
-    const agent = this.places.get(keyOf(place))?.agent;
-    if (!agent) return "nothing";
+    const s = this.places.get(keyOf(place));
+    if (!s) return "nothing";
+    // pi's compact() aborts the running prompt, so wait for the place's queue to drain first.
+    if (s.pending === 0) return this.compactNow(s);
+    s.pending++;
+    const done = s.chain.then(() => this.compactNow(s));
+    s.chain = done.then(() => {}, () => {}).finally(() => { s.pending--; });
+    return done;
+  }
+
+  private async compactNow(s: PlaceState): Promise<"compacted" | "nothing"> {
+    if (!s.agent) return "nothing";
     try {
-      await agent.compact();
+      await s.agent.compact();
       return "compacted";
-    } catch {
-      return "nothing";
+    } catch (e) {
+      if (/nothing to compact|already compacted/i.test(errMsg(e))) return "nothing";
+      this.log.error(`compact failed: ${errMsg(e)}`, keyOf(s.place));
+      throw e;
     }
   }
 

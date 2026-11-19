@@ -29,12 +29,14 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
   const openCalls: { sessionFile: string | undefined; override: string | null }[] = [];
   const timers: { fn: () => void; ms: number }[] = [];
   const clock = { t: 1_000_000 };
+  const gate = { open: Promise.resolve() as Promise<void> };
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
   const router = new Router({
     store,
     open: async (p, sessionFile, override) => {
       openCalls.push({ sessionFile, override });
+      await gate.open;
       const a = prepared.get(p.key)?.shift() ?? new FakeAgent();
       opened.push(a);
       return a;
@@ -53,7 +55,7 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
     prepared.set(key, [...(prepared.get(key) ?? []), a]);
     return a;
   };
-  return { router, store, next, opened, openCalls, timers, clock };
+  return { router, store, next, opened, openCalls, timers, clock, gate };
 }
 
 describe("Router", () => {
@@ -188,7 +190,7 @@ describe("Router", () => {
     const out = recorder();
     await h.router.message(place, out, "go");
     await h.router.whenIdle(place);
-    expect(a.models).toEqual(["p/b"]);
+    expect(a.models).toEqual(["p/b", "p/a"]); // fallback, then restored to the primary
     expect(a.prompts[1]).toBe("The previous model failed (429). Continue the task.");
     expect(out.replies).toEqual(["ok"]);
     expect(out.finished).toEqual([true]);
@@ -399,5 +401,128 @@ describe("Router", () => {
     expect(idleOut.replies).toEqual(["ok"]);
     expect(a.aborted).toBe(1);
     expect(a.disposed && b.disposed).toBe(true);
+  });
+  test("a limit stop keeps earlier text even though pi ends with an empty aborted message", async () => {
+    const h = setup({ runs: { maxTurns: 2 } });
+    const a = h.next();
+    a.turns(5, "bash", {}, "so far");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(a.messages.at(-1)).toMatchObject({ stopReason: "aborted" });
+    expect(out.replies).toEqual(["so far\n\n⏹️ Stopped: reached 2 turns."]);
+  });
+
+  test("/stop while open() is pending stops the run before it prompts", async () => {
+    const h = setup();
+    const a = h.next();
+    let release!: () => void;
+    h.gate.open = new Promise<void>((r) => { release = r; });
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => h.openCalls.length === 1);
+    expect(await h.router.stop(place)).toBe(true);
+    release();
+    await h.router.whenIdle(place);
+    expect(a.prompts).toEqual([]);
+    expect(out.replies).toEqual(["Stopped."]);
+  });
+
+  test("/stop between a failed primary and the fallback stops the run", async () => {
+    const h = setup({ fallback: true });
+    const a = h.next();
+    a.script(async (ag) => {
+      ag.messages.push({ role: "assistant", content: [], stopReason: "error", errorMessage: "429" });
+      await h.router.stop(place);
+    });
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(a.prompts).toEqual(["go"]);
+    expect(a.models).toEqual([]);
+    expect(out.replies).toEqual(["Stopped."]);
+  });
+
+  test("shutdown while open() is pending does not wait for the run", async () => {
+    const h = setup();
+    const a = h.next();
+    let release!: () => void;
+    h.gate.open = new Promise<void>((r) => { release = r; });
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => h.openCalls.length === 1);
+    const done = h.router.shutdown();
+    release();
+    await done;
+    expect(a.prompts).toEqual([]);
+    expect(out.replies).toEqual(["rho is restarting; this run was interrupted."]);
+  });
+
+  test("the fallback model does not stick to later runs", async () => {
+    const h = setup({ fallback: true });
+    const a = h.next();
+    let seen = "";
+    a.failWith("429").replyWith("ok").script((ag) => { seen = ag.modelRef; ag.messages.push({ role: "assistant", content: [{ type: "text", text: "second" }], stopReason: "stop" }); });
+    const out = recorder();
+    await h.router.message(place, out, "one");
+    await h.router.whenIdle(place);
+    await h.router.message(place, out, "two");
+    await h.router.whenIdle(place);
+    expect(seen).toBe("p/a");
+    expect(a.models).toEqual(["p/b", "p/a"]);
+    expect(out.replies).toEqual(["ok", "second"]);
+  });
+
+  test("the fallback restores the session override, not the default", async () => {
+    const h = setup({ fallback: true });
+    h.store.setModelOverride(storeKey(place), "q/z");
+    const a = h.next();
+    a.failWith("429").replyWith("ok");
+    await h.router.message(place, recorder(), "one");
+    await h.router.whenIdle(place);
+    expect(a.models).toEqual(["p/b", "q/z"]);
+  });
+
+  test("/compact during a run does not abort it and runs afterwards", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    const cmd = h.router.message(place, out, "/compact");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(a.compacted).toBe(0);
+    hold.release("done");
+    await cmd;
+    await h.router.whenIdle(place);
+    expect(a.aborted).toBe(0);
+    expect(a.compacted).toBe(1);
+    expect(out.replies).toEqual(["done", "Compacted."]);
+  });
+
+  test("compaction errors render the error notice; nothing-to-compact maps to nothing", async () => {
+    const h = setup();
+    const a = h.next();
+    const out = recorder();
+    await h.router.message(place, out, "hi");
+    await h.router.whenIdle(place);
+    a.compactError = new Error("Nothing to compact (session too small)");
+    await h.router.message(place, out, "/compact");
+    a.compactError = new Error("provider exploded");
+    await h.router.message(place, out, "/compact");
+    expect(out.replies.slice(1)).toEqual(["Nothing to compact yet.", "⚠️ Something went wrong: provider exploded"]);
+  });
+
+  test("a throwing typing() does not break the place's queue", async () => {
+    const h = setup();
+    h.next();
+    const out = recorder();
+    let first = true;
+    out.typing = () => { if (first) { first = false; throw new Error("no typing"); } return Promise.resolve(); };
+    await h.router.message(place, out, "1");
+    await h.router.message(place, out, "2");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["ok", "ok"]);
   });
 });
