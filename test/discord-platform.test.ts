@@ -196,3 +196,54 @@ describe("cron output", () => {
     expect(outputs).toEqual(["the disk is full", undefined]);
   });
 });
+
+describe("approval buttons", () => {
+  function button(id: string, userId: string) {
+    const calls: string[] = [];
+    const i = {
+      customId: id,
+      user: { id: userId },
+      reply: async (m: { content: string; ephemeral?: boolean }) => { calls.push(`reply:${m.content}`); },
+      deferUpdate: async () => { calls.push("defer"); },
+      followUp: async (m: { content: string; ephemeral?: boolean }) => { calls.push(`followUp:${m.content}`); },
+    };
+    return { i, calls };
+  }
+
+  test("a stale button answers nothing and says so, ephemerally", async () => {
+    const answers: string[] = [];
+    const { internals } = platform();
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return false; } };
+    const b = button("rho-approval:old-id:once", OWNER);
+    await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
+    expect(answers).toEqual(["old-id:once"]);
+    expect(b.calls).toContain("followUp:This approval is no longer pending.");
+  });
+
+  test("a live button answers the prompt and shows no message", async () => {
+    const answers: string[] = [];
+    const { internals } = platform();
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; } };
+    const b = button("rho-approval:live-id:deny", OWNER);
+    await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
+    expect(answers).toEqual(["live-id:deny"]);
+    expect(b.calls).toEqual(["defer"]);
+  });
+
+  test("someone other than the owner gets Not for you", async () => {
+    const answers: string[] = [];
+    const { internals } = platform();
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; } };
+    const b = button("rho-approval:live-id:once", "999");
+    await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
+    expect(answers).toEqual([]);
+    expect(b.calls).toEqual(["reply:Not for you."]);
+  });
+
+  test("a button whose id is not an approval is ignored", async () => {
+    const { internals } = platform();
+    const b = button("other:abc:once", OWNER);
+    await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
+    expect(b.calls).toEqual([]);
+  });
+});
