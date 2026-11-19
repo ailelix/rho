@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { clockExtension, compactRoleExtension } from "./extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension, type ApprovalHook } from "./extensions.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 
 export interface RunEvents {
@@ -92,6 +92,8 @@ export interface OpenAgentOptions {
   sessionFile?: string;
   ephemeral?: boolean;
   customTools?: ToolDefinition[];
+  /** When set, every tool call goes through it before it runs. */
+  approval?: ApprovalHook;
 }
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
@@ -137,6 +139,8 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       createCodemodeExtension(),
       createToolSearchExtension(),
       createMcpExtension(),
+      // Last, so MCP's own tool_call handler registers late tools first.
+      ...(o.approval ? [approvalExtension(o.approval)] : []),
     ],
   });
   await resourceLoader.reload();

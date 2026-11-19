@@ -4,6 +4,8 @@ import { findModel } from "../models/runtime.ts";
 import type { ModelRef } from "../models/ref.ts";
 import { log } from "../log.ts";
 import { clockSection } from "./prompt.ts";
+import type { ToolCall } from "../approval/call.ts";
+import { denialMessage, type CheckResult } from "../approval/service.ts";
 
 /** Adds today's date, in the owner's zone, to the system prompt on every run. */
 export function clockExtension(timeZone: string): ExtensionFactory {
@@ -29,6 +31,28 @@ export function compactRoleExtension(runtime: ModelRuntime, ref: ModelRef, compa
       } catch (e) {
         if (!event.signal.aborted) log.error(`compaction with ${ref.provider}/${ref.model} failed, using default: ${(e as Error).message}`, "compact");
         return;
+      }
+    });
+  };
+}
+
+export interface ApprovalHook {
+  check(call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal }): Promise<CheckResult>;
+}
+
+/** Sends every tool call, nested codemode calls included, through the approval hook. Any error blocks the call. */
+export function approvalExtension(hook: ApprovalHook): ExtensionFactory {
+  return (pi) => {
+    pi.on("tool_call", async (event, ctx) => {
+      try {
+        const info = pi.getAllTools().find((t) => t.name === event.toolName);
+        const call: ToolCall = { tool: event.toolName, input: event.input, annotations: info?.annotations, namespace: info?.namespace?.name };
+        const result = await hook.check(call, { sessionFile: ctx.sessionManager.getSessionFile(), signal: ctx.signal });
+        if (result.allow) return undefined;
+        if (result.endRun) ctx.abort();
+        return { block: true, reason: denialMessage(result.why) };
+      } catch (e) {
+        return { block: true, reason: denialMessage(`approval failed: ${(e as Error).message}`) };
       }
     });
   };

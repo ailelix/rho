@@ -26,6 +26,11 @@ check(`pkg/package.json piConfig.name is "rho" (found ${piConfigName || "none"})
 check('core/defaults.js has DEFAULT_THINKING_LEVEL = "medium"', has("dist/core/defaults.js", 'export const DEFAULT_THINKING_LEVEL = "medium";'));
 // closeSession mirrors pi's quit sequence.
 check('agent-session-runtime.js emits session_shutdown with reason "quit" on dispose', has("dist/core/agent-session-runtime.js", 'type: "session_shutdown",\n            reason: "quit",'));
+// approval relies on these: nested codemode calls reach tool_call, a block stops the runner, and a block becomes the tool's error result.
+check("agent-session.js routes nested calls through _beforeToolCall with the parent id", has("dist/core/agent-session.js", "beforeToolCall: (context) => this._beforeToolCall(context, parentId)"));
+check("extensions/runner.js stops tool_call at the first block", has("dist/core/extensions/runner.js", "if (result.block) {"));
+const agentLoop = join(root, "..", "pi-agent-core", "dist", "agent-loop.js");
+check("pi-agent-core agent-loop.js turns a block reason into an error tool result", existsSync(agentLoop) && readFileSync(agentLoop, "utf8").includes("createErrorToolResult(beforeResult.reason"));
 let version = "";
 try { version = JSON.parse(read("package.json")).version; } catch {}
 check(`pi-coding-agent version is 1.5.2 (found ${version || "none"})`, version === "1.5.2");

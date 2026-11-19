@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
-import { clockExtension, compactRoleExtension } from "../src/engine/extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension } from "../src/engine/extensions.ts";
+import { denialMessage } from "../src/approval/service.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
@@ -74,4 +75,58 @@ test("compact role: an aborted compaction is not logged as an error", async () =
     expect(await h.session_before_compact!(event(true), ctx({ provider: "p", id: "big" }))).toBeUndefined();
   } finally { process.stderr.write = old; }
   expect(written).toBe("");
+});
+
+function approvalHarness(check: (call: any, o: any) => Promise<any>) {
+  const seen: { call: any; o: any }[] = [];
+  const hook = { check: async (call: any, o: any) => { seen.push({ call, o }); return check(call, o); } };
+  const handlers: Record<string, Handler> = {};
+  void approvalExtension(hook as any)({
+    on: (name: string, h: Handler) => { handlers[name] = h; },
+    getAllTools: () => [
+      { name: "mcp__gmail__send", annotations: { readOnlyHint: false }, namespace: { name: "mcp__gmail" } },
+      { name: "bash" },
+    ],
+  } as any);
+  const signal = new AbortController().signal;
+  let aborted = 0;
+  const actx = { sessionManager: { getSessionFile: () => "/s/a.jsonl" }, signal, abort: () => { aborted++; } };
+  return { seen, handler: handlers.tool_call!, actx, signal, aborted: () => aborted };
+}
+
+test("approval: an allowed call returns undefined; the hook sees annotations and namespace", async () => {
+  const h = approvalHarness(async () => ({ allow: true }));
+  const out = await h.handler({ toolName: "mcp__gmail__send", toolCallId: "c", input: { to: "x" } }, h.actx);
+  expect(out).toBeUndefined();
+  expect(h.seen[0]!.call).toEqual({ tool: "mcp__gmail__send", input: { to: "x" }, annotations: { readOnlyHint: false }, namespace: "mcp__gmail" });
+  expect(h.seen[0]!.o).toEqual({ sessionFile: "/s/a.jsonl", signal: h.signal });
+});
+
+test("approval: a denied call is blocked with the denial message", async () => {
+  const h = approvalHarness(async () => ({ allow: false, why: "the owner denied it", endRun: false }));
+  const out = await h.handler({ toolName: "bash", toolCallId: "c", input: {} }, h.actx);
+  expect(out).toEqual({ block: true, reason: denialMessage("the owner denied it") });
+  expect(h.aborted()).toBe(0);
+});
+
+test("approval: endRun aborts the run", async () => {
+  const h = approvalHarness(async () => ({ allow: false, why: "the run was stopped", endRun: true }));
+  const out = await h.handler({ toolName: "bash", toolCallId: "c", input: {} }, h.actx);
+  expect(out).toEqual({ block: true, reason: denialMessage("the run was stopped") });
+  expect(h.aborted()).toBe(1);
+});
+
+test("approval: a throwing hook blocks", async () => {
+  const h = approvalHarness(async () => { throw new Error("boom"); });
+  const out = (await h.handler({ toolName: "bash", toolCallId: "c", input: {} }, h.actx)) as any;
+  expect(out.block).toBe(true);
+  expect(out.reason).toContain("approval failed: boom");
+});
+
+test("approval: a nested call is checked the same way", async () => {
+  const h = approvalHarness(async () => ({ allow: false, why: "the owner denied it", endRun: false }));
+  const out = await h.handler({ toolName: "mcp__gmail__send", toolCallId: "c2", parentToolCallId: "t1", input: {} }, h.actx);
+  expect(out).toEqual({ block: true, reason: denialMessage("the owner denied it") });
+  expect(h.seen).toHaveLength(1);
+  expect(h.seen[0]!.call.namespace).toBe("mcp__gmail");
 });
