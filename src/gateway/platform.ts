@@ -1,7 +1,17 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
-export interface Place { platform: string; key: string; title: string }
+export interface Place {
+  /** The platform's name, e.g. "discord". */
+  platform: string;
+  /**
+   * The place's key within its platform, without the platform prefix: "dm-123", not "discord:dm-123".
+   * The Router adds the prefix (`${platform}:${key}`) for rho.db and its own bookkeeping.
+   */
+  key: string;
+  /** A human-readable name for the place, e.g. "DM" or "#general". */
+  title: string;
+}
 
 export interface Outgoing {
   reply(text: string): Promise<void>;
