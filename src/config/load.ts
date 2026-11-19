@@ -1,6 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { parseRule } from "../approval/rules.ts";
+import { ConfigError } from "./error.ts";
+
+export { ConfigError };
 
 export type RoleSpec = { model: string; fallback: string[] };
 export interface ProviderConfig { baseUrl?: string; apiKeyEnv?: string; api?: string; headers?: Record<string, string> }
@@ -15,9 +19,8 @@ export interface RhoConfig {
   roles: Record<string, RoleSpec>;
   models: Record<string, ModelOverride>;
   providers: Record<string, ProviderConfig>;
+  approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; trustedMcp: string[]; allow: string[]; ask: string[]; deny: string[] };
 }
-
-export class ConfigError extends Error {}
 
 type Env = Record<string, string | undefined>;
 type Table = Record<string, unknown>;
@@ -152,6 +155,37 @@ function parseProviders(raw: unknown): Record<string, ProviderConfig> {
   return out;
 }
 
+function ruleList(v: unknown, key: string): string[] {
+  const list = strList(v, key);
+  list.forEach((s, i) => {
+    try {
+      parseRule(s);
+    } catch (e) {
+      throw new ConfigError(`${key}[${i}]: ${(e as Error).message}`);
+    }
+  });
+  return list;
+}
+
+function parseApproval(raw: unknown): RhoConfig["approval"] {
+  const a = table(raw, "approval");
+  const mode = a.mode ?? "ask";
+  if (mode !== "ask" && mode !== "auto") throw new ConfigError('approval.mode must be "ask" or "auto"');
+  if (a.policy !== undefined && typeof a.policy !== "string") throw new ConfigError("approval.policy must be a string");
+  const timeout = a.timeout_seconds ?? 300;
+  if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout <= 0)
+    throw new ConfigError("approval.timeout_seconds must be a positive integer");
+  return {
+    mode,
+    policy: (a.policy as string | undefined) ?? "",
+    timeoutSeconds: timeout,
+    trustedMcp: strList(a.trusted_mcp, "approval.trusted_mcp"),
+    allow: ruleList(a.allow, "approval.allow"),
+    ask: ruleList(a.ask, "approval.ask"),
+    deny: ruleList(a.deny, "approval.deny"),
+  };
+}
+
 export function parseConfig(toml: string, env: Env, configFile: string): RhoConfig {
   let doc: Table;
   try {
@@ -195,6 +229,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     roles: parseRoles(doc.roles),
     models: parseModels(doc.models),
     providers: parseProviders(doc.providers),
+    approval: parseApproval(doc.approval),
   };
 }
 

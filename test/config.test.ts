@@ -128,4 +128,15 @@ describe("config", () => {
   test("loadConfig without the file is a ConfigError", () => {
     expect(() => loadConfig(join(mkdtempSync(join(tmpdir(), "rho-cfg-")), "config.toml"))).toThrow(/config\.toml/);
   });
+  test("[approval] defaults, validation and round trip", () => {
+    expect(parse(base).approval).toEqual({ mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] });
+    expect(() => parse(`${base}[approval]\nmode = "yolo"\n`)).toThrow(/approval\.mode must be "ask" or "auto"/);
+    expect(() => parse(`${base}[approval]\ntimeout_seconds = 0\n`)).toThrow(/approval\.timeout_seconds must be a positive integer/);
+    expect(() => parse(`${base}[approval]\nallow = ["Foo(x)"]\n`)).toThrow(/^approval\.allow\[0\]: Foo\(x\)/);
+    expect(() => parse(`${base}[approval]\nallow = ["Read", "Foo(x)"]\n`)).toThrow(
+      "approval.allow[1]: Foo(x): only Bash, Read, Write, Edit, Ls, Grep and Find take an argument",
+    );
+    const c = parse(`${base}[approval]\nmode = "auto"\npolicy = "be careful"\ntrusted_mcp = ["gmail"]\ndeny = ["Bash(rm*)"]\n`);
+    expect(c.approval).toMatchObject({ mode: "auto", policy: "be careful", trustedMcp: ["gmail"], deny: ["Bash(rm*)"] });
+  });
 });

@@ -19,6 +19,15 @@ busy_input       = "steer"     # steer | queue
 idle_dispose_minutes = 30
 compact_at_tokens    = 120000
 
+[approval]
+mode            = "ask"        # ask | auto
+policy          = ""           # extra guidance for the approval role
+timeout_seconds = 300
+trusted_mcp     = []           # MCP servers whose calls skip approval
+allow = []
+ask   = []
+deny  = []
+
 [roles]
 default  = "openai/gpt-6.1-sol"
 smol     = "openai/gpt-6-luna"
