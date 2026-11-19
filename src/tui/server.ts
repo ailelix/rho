@@ -57,6 +57,22 @@ export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
   sessionTitle: (title) => send({ t: "title", title }),
 });
 
+/** Whether a unix socket accepts a connection, i.e. a live server is behind it. */
+function isAlive(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (alive: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(alive);
+    };
+    void Bun.connect<undefined>({
+      unix: path,
+      socket: { open(s) { done(true); try { s.end(); } catch { /* gone */ } }, error() { done(false); }, data() {} },
+    }).catch(() => done(false));
+  });
+}
+
 /** Base64 image frames become the image content the Router's vision path already takes. */
 const toImages = (images: { mime: string; data: string }[] | undefined): ImageContent[] | undefined =>
   images?.length ? images.map((i) => ({ type: "image", data: i.data, mimeType: i.mime })) : undefined;
@@ -67,8 +83,14 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
   const ctx = `${o.place.platform}:${o.place.key}`;
   let peer: Peer | undefined;
 
-  // A socket file left by a crashed serve would make listen fail.
-  if (existsSync(o.path)) unlinkSync(o.path);
+  // A socket file left by a crashed serve would make listen fail, but one that still answers belongs to a live
+  // serve: unlinking that would silently cut its terminal off.
+  if (existsSync(o.path)) {
+    if (await isAlive(o.path)) {
+      throw new Error(`${o.path} is in use by another rho serve`);
+    }
+    unlinkSync(o.path);
+  }
 
   function writeNow(p: Peer, frame: ServerFrame): void {
     try { p.socket.write(encode(frame)); } catch { /* the client is already gone */ }

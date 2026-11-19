@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Socket } from "bun";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gateway, Outgoing, Place } from "../src/gateway/platform.ts";
@@ -317,4 +317,23 @@ describe("a client that never reads", () => {
     await until(() => !server!.connected(), "the server to disconnect the client");
     expect(warnings.some((w) => w.includes("fell behind"))).toBe(true);
   }, 30_000);
+});
+
+describe("two serves on one data dir", () => {
+  test("the second refuses to take the first's live socket", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    await expect(listenTui({ path: sock, gateway: g.gw, place, log: quiet })).rejects.toThrow("in use by another rho serve");
+    // The first is untouched.
+    expect(existsSync(sock)).toBe(true);
+  });
+
+  test("a stale socket file (no server behind it) is replaced", async () => {
+    // Bun's stop() removes its own socket file; a crashed process leaves one behind, which a plain file stands
+    // in for here: the listen must not treat it as a live server.
+    writeFileSync(sock, "");
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    expect(server.connected()).toBe(false);
+  });
 });
