@@ -63,6 +63,14 @@ export class FakeAgent implements Agent {
     return { release: (text) => release(text) };
   }
 
+  /** Keeps the next prompt streaming even after abort(), as pi does until the run settles; settle() ends it aborted. */
+  slowAbort(): { settle(): void } {
+    let settle!: () => void;
+    const gate = new Promise<void>((r) => { settle = r; });
+    this.script(async (a) => { await gate; a.emit(assistant("", "aborted")); });
+    return { settle: () => settle() };
+  }
+
   /**
    * Fires onToolStart + onTurnEnd for turns 1..n. Like pi, abort() does not end the loop: the
    * text message is already pushed, and an aborted run ends with an EMPTY aborted assistant message.

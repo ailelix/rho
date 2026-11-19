@@ -35,7 +35,10 @@ interface PlaceState {
   chain: Promise<void>;
   pending: number;
   running: boolean;
+  /** /stop (or /new, or shutdown) asked to stop the current run. */
   stopRequested: boolean;
+  /** rho asked pi to abort the current run (a stop or a limit); pi keeps streaming until it settles. */
+  abortRequested: boolean;
   out: Outgoing | undefined;
   lastActive: number;
 }
@@ -63,7 +66,7 @@ export class Router implements Gateway, RouterApi {
     const k = keyOf(place);
     let s = this.places.get(k);
     if (!s) {
-      s = { place, agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, out: undefined, lastActive: this.now() };
+      s = { place, agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, out: undefined, lastActive: this.now() };
       this.places.set(k, s);
     }
     return s;
@@ -82,24 +85,30 @@ export class Router implements Gateway, RouterApi {
     }
     const s = this.state(place);
     s.lastActive = this.now();
-    if (s.agent?.isStreaming) {
-      if (this.o.runs.busyInput === "steer") {
-        const agent = s.agent;
-        const p = await this.prepare(s, agent, text, images);
-        // The run may have ended while the vision model was describing; steering then would lose the message.
-        if (agent.isStreaming && (await this.trySteer(s, agent, p.text, p.images))) {
-          await out.ack("steered");
-        } else {
-          this.enqueue(s, out, p.text, p.images);
-          await out.ack("queued");
-        }
-        return;
-      }
+    if (!s.agent?.isStreaming) {
       this.enqueue(s, out, text, images);
-      await out.ack("queued");
       return;
     }
+    if (this.o.runs.busyInput === "steer" && this.steerable(s, s.agent)) {
+      const agent = s.agent;
+      const p = await this.prepare(s, agent, text, images);
+      // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
+      if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
+        await out.ack("steered");
+        return;
+      }
+      ({ text, images } = p);
+    }
     this.enqueue(s, out, text, images);
+    await out.ack("queued");
+  }
+
+  /**
+   * Whether input can still join the place's running run. A run rho asked to abort keeps streaming until
+   * pi settles, and pi's abort() keeps its steering queue for the next run, so such input becomes a new run.
+   */
+  private steerable(s: PlaceState, agent: Agent): boolean {
+    return s.agent === agent && agent.isStreaming && !s.abortRequested;
   }
 
   /** Steers the running run; false when pi refuses (for example an extension command), so the caller queues instead. */
@@ -149,6 +158,7 @@ export class Router implements Gateway, RouterApi {
     if (this.shuttingDown) return;
     s.running = true;
     s.stopRequested = false;
+    s.abortRequested = false;
     s.out = out;
     const { runs, sessions, store } = this.o;
     const typing = () => {
@@ -184,6 +194,7 @@ export class Router implements Gateway, RouterApi {
             turns = turnBase + n;
             if (runs.maxTurns > 0 && turns >= runs.maxTurns && !limitNote) {
               limitNote = `⏹️ Stopped: reached ${runs.maxTurns} turns.`;
+              s.abortRequested = true;
               void agent.abort();
             }
             if (runs.progressEvery > 0 && turns % runs.progressEvery === 0) {
@@ -197,6 +208,7 @@ export class Router implements Gateway, RouterApi {
       if (runs.maxMinutes > 0) {
         cancelLimit = this.after(() => {
           limitNote ??= `⏹️ Stopped: reached ${runs.maxMinutes} minutes.`;
+          s.abortRequested = true;
           void agent.abort();
         }, runs.maxMinutes * 60_000);
       }
@@ -307,22 +319,23 @@ export class Router implements Gateway, RouterApi {
     const s = this.places.get(keyOf(place));
     if (!s || !(s.running || s.agent?.isStreaming)) return false;
     s.stopRequested = true;
+    s.abortRequested = true;
     await s.agent?.abort();
     return true;
   }
 
   async steer(place: Place, out: Outgoing, text: string): Promise<void> {
     const s = this.state(place);
-    if (s.agent?.isStreaming) {
-      if (await this.trySteer(s, s.agent, text)) {
-        await out.ack("steered");
-      } else {
-        this.enqueue(s, out, text);
-        await out.ack("queued");
-      }
+    if (!s.agent?.isStreaming) {
+      this.enqueue(s, out, text);
+      return;
+    }
+    if (this.steerable(s, s.agent) && (await this.trySteer(s, s.agent, text))) {
+      await out.ack("steered");
       return;
     }
     this.enqueue(s, out, text);
+    await out.ack("queued");
   }
 
   async queue(place: Place, out: Outgoing, text: string): Promise<void> {

@@ -118,6 +118,49 @@ describe("Router", () => {
     expect(out.acks).toEqual(["queued"]);
   });
 
+  describe("input while a run is being stopped (pi still streams until it settles)", () => {
+    test("after /stop, a message and a /steer become the next runs instead of steering the dying run", async () => {
+      const h = setup();
+      const a = h.next();
+      const run = a.slowAbort();
+      a.replyWith("did X").replyWith("did Y");
+      const out = recorder();
+      await h.router.message(place, out, "go");
+      await waitFor(() => a.isStreaming);
+      await h.router.message(place, out, "/stop");
+      expect(a.isStreaming).toBe(true);
+      await h.router.message(place, out, "do X instead");
+      await h.router.message(place, out, "/steer do Y");
+      run.settle();
+      await h.router.whenIdle(place);
+      expect(a.steered).toEqual([]);
+      expect(a.prompts).toEqual(["go", "do X instead", "do Y"]);
+      expect(out.acks).toEqual(["queued", "queued"]);
+      expect(out.replies.slice(-2)).toEqual(["did X", "did Y"]);
+    });
+
+    test("after a limit abort, a message becomes the next run", async () => {
+      const h = setup({ runs: { maxTurns: 1 } });
+      const a = h.next();
+      let settle!: () => void;
+      const gate = new Promise<void>((r) => { settle = r; });
+      a.script(async (ag, _t, ev) => {
+        ev?.onTurnEnd?.(1);
+        await gate;
+        ag.emit({ role: "assistant", content: [], stopReason: "aborted" });
+      });
+      const out = recorder();
+      await h.router.message(place, out, "go");
+      await waitFor(() => a.aborted === 1);
+      await h.router.message(place, out, "next");
+      settle();
+      await h.router.whenIdle(place);
+      expect(a.steered).toEqual([]);
+      expect(a.prompts).toEqual(["go", "next"]);
+      expect(out.acks).toEqual(["queued"]);
+    });
+  });
+
   test("queues while streaming in queue mode", async () => {
     const h = setup({ runs: { busyInput: "queue" } });
     const a = h.next();
