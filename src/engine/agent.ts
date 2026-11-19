@@ -8,7 +8,8 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { approvalExtension, clockExtension, compactRoleExtension, type ApprovalHook } from "./extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, type ApprovalHook } from "./extensions.ts";
+import type { Snapshots } from "../memory/snapshot.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 
 export interface RunEvents {
@@ -94,6 +95,8 @@ export interface OpenAgentOptions {
   customTools?: ToolDefinition[];
   /** When set, every tool call goes through it before it runs. */
   approval?: ApprovalHook;
+  /** The session's memory snapshot; refreshed at the session's first run, after a compaction, and after an idle gap. */
+  memory?: { snap: Snapshots; idleRefreshMinutes: number; nudge?: () => string | undefined };
 }
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
@@ -135,6 +138,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     appendSystemPromptOverride: () => [],
     extensionFactories: [
       clockExtension(o.timezone),
+      ...(o.memory ? [memoryExtension(o.memory.snap, o.memory.nudge ? { nudge: o.memory.nudge } : {})] : []),
       compactRoleExtension(o.runtime, o.compactModel),
       createCodemodeExtension(),
       createToolSearchExtension(),
@@ -168,12 +172,23 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     ref.level ?? settingsManager.getModelThinkingLevel(ref.provider, ref.model) ?? settingsManager.getDefaultThinkingLevel() ?? PI_DEFAULT_THINKING_LEVEL;
   session.setThinkingLevel(levelFor(o.model));
   await session.bindExtensions({});
+  // The first prompt() takes the memory snapshot; a later one after an idle gap takes it again.
+  let firstRun = false;
+  let lastRunAt = Date.now();
 
   return {
     get sessionFile() { return session.sessionFile; },
     get isStreaming() { return session.isStreaming; },
     get modelRef() { return session.model ? `${session.model.provider}/${session.model.id}` : refString(o.model); },
     async prompt(text, images, events) {
+      // The memory snapshot is refreshed at the session's first run and after an idle gap, never mid-run.
+      if (o.memory) {
+        if (!firstRun) { firstRun = true; o.memory.snap.refresh("start"); }
+        else if (o.memory.idleRefreshMinutes > 0 && Date.now() - lastRunAt > o.memory.idleRefreshMinutes * 60_000) {
+          o.memory.snap.refresh("idle");
+        }
+        lastRunAt = Date.now();
+      }
       let turn = 0;
       const assistantMessages: RunMessage[] = [];
       const unsubscribe = session.subscribe((ev) => {
@@ -196,7 +211,10 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       session.setThinkingLevel(levelFor(ref));
     },
     contextTokens: () => session.getContextUsage()?.tokens ?? null,
-    async compact() { await session.compact(); },
+    async compact() {
+      await session.compact();
+      o.memory?.snap.refresh("compact");
+    },
     dispose: () => closeSession(session),
   };
 }

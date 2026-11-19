@@ -27,7 +27,7 @@ export type Verdict =
   | { kind: "block"; why: string }
   | { kind: "approve"; reasons: string[]; onceOnly: boolean; alwaysRules: string[] };
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "codemode", "tool_search"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search"]);
 
 /** From the namespace "mcp__<s>", else from the tool name "mcp__<s>__<tool>". */
 export function mcpServer(call: ToolCall): string | undefined {

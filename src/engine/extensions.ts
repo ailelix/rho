@@ -4,6 +4,7 @@ import { findModel } from "../models/runtime.ts";
 import type { ModelRef } from "../models/ref.ts";
 import { log } from "../log.ts";
 import { clockSection } from "./prompt.ts";
+import type { Snapshots } from "../memory/snapshot.ts";
 import type { ToolCall } from "../approval/call.ts";
 import { denialMessage, type CheckResult } from "../approval/service.ts";
 
@@ -12,6 +13,20 @@ export function clockExtension(timeZone: string): ExtensionFactory {
   return (pi) => {
     pi.on("before_agent_start", (event) => {
       event.systemPromptOptions.sections.clock = clockSection(new Date(), timeZone);
+    });
+  };
+}
+
+/**
+ * Adds the session's memory snapshot to the system prompt on every run, and the nudge when it is due.
+ * pi rebuilds the prompt per run, so a refresh() shows up on the next run of the same session.
+ */
+export function memoryExtension(snap: Snapshots, o: { nudge?: () => string | undefined } = {}): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      event.systemPromptOptions.sections.memory = snap.section();
+      const nudge = o.nudge?.();
+      if (nudge) event.systemPromptOptions.sections.nudge = nudge;
     });
   };
 }
