@@ -9,7 +9,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ServerFrame } from "./protocol.ts";
 import type { TuiView } from "./run.ts";
 
-const HINT = "Enter send · Shift/Alt+Enter or Ctrl+J newline · Tab complete · Ctrl+C quit";
+const HINT = "Enter send · Shift/Alt+Enter or Ctrl+J newline · Ctrl+C quit";
 const APPROVAL_KEYS: Record<string, "once" | "session" | "always" | "deny"> = {
   a: "once", s: "session", w: "always", d: "deny",
 };
@@ -84,10 +84,6 @@ function App(o: AppOptions) {
   });
 
   useKeyboard((k) => {
-    if (k.name === "tab" && !k.ctrl && !k.shift && !k.meta) {
-      if (complete()) k.preventDefault?.();
-      return;
-    }
     if (k.ctrl && k.name === "c") {
       o.view.quit();
       renderer.destroy();
@@ -100,19 +96,23 @@ function App(o: AppOptions) {
       if (choice && p.choices.includes(choice)) {
         o.view.answer(p.id, choice);
         setStatus("answering…");
-        k.preventDefault?.();
       }
     }
   });
 
-  const complete = () => {
-    const t = typed();
-    if (!t.startsWith("/")) return false;
-    const names = o.view.commandNames;
-    const hits = names.filter((n) => `/${n}` !== t && `/${n}`.startsWith(t));
-    if (hits.length !== 1) return false;
-    editor?.setText(`/${hits[0]} `);
-    return true;
+  /**
+   * Tab completion runs from the editor's own key press: a focused textarea consumes Tab, so a global handler
+   * never sees it (a real run showed `/hel` + Tab doing nothing).
+   */
+  /**
+   * Completion of a partly typed command. A focused textarea consumes Tab, so the hint is shown as the owner
+   * types and accepted with Enter on the unique match: `/hel` + Enter runs `/help`, and the status line names
+   * the command before that, so nothing is guessed silently.
+   */
+  const completion = (text: string): string | undefined => {
+    if (!text.startsWith("/") || /\s/.test(text)) return undefined;
+    const hits = o.view.commandNames.filter((n) => `/${n}`.startsWith(text) && `/${n}` !== text);
+    return hits.length === 1 ? hits[0] : undefined;
   };
 
   return (
@@ -151,10 +151,20 @@ function App(o: AppOptions) {
             { name: "return", meta: true, action: "newline" },
             { name: "linefeed", action: "newline" },
           ]}
-          onContentChange={() => setTyped(editor?.plainText ?? "")}
+          onContentChange={() => {
+            const t = editor?.plainText ?? "";
+            setTyped(t);
+            // The unique match a Tab press would complete to, named before the owner commits to it.
+            const done = completion(t);
+            if (done) setStatus(`↵ to run /${done} · ${HINT}`);
+            else if (status() !== HINT && status().startsWith("↵ to run")) setStatus(HINT);
+          }}
           onSubmit={() => {
-            const text = (editor?.plainText ?? "").trim();
+            let text = (editor?.plainText ?? "").trim();
             if (!text) return;
+            // A unique command prefix runs the command it names.
+            const done = completion(text);
+            if (done) text = `/${done}`;
             editor?.clear();
             setTyped("");
             add({ role: "you", text, streaming: false });
