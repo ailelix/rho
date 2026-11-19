@@ -95,16 +95,24 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     flush(p);
   }
 
+  /**
+   * Writes queued frames until the socket's buffer is full. `write` returns 0 when the kernel will take no
+   * more: the frame is put back rather than dropped, and `drain` resumes. A client that never drains
+   * accumulates in the queue, which is what MAX_QUEUED then polices.
+   */
   function flush(p: Peer): void {
     while (!p.closed && p.queue.length > 0) {
-      const line = p.queue.shift()!;
+      const line = p.queue[0]!;
+      let written: number;
       try {
-        p.socket.write(line);
+        written = p.socket.write(line);
       } catch (e) {
         log.warn(`could not write to the tui client: ${(e as Error).message}`, ctx);
         drop(p);
         return;
       }
+      if (written === 0) return;   // the buffer is full; drain() calls flush again
+      p.queue.shift();
     }
   }
 
@@ -178,6 +186,10 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
           o.gateway.endRun?.(o.place);
           log.info("tui client disconnected", ctx);
         }
+      },
+      drain(socket) {
+        const p = peer;
+        if (p && p.socket === socket) flush(p);
       },
       error(_socket, error) {
         log.warn(`tui socket error: ${error.message}`, ctx);

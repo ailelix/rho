@@ -297,3 +297,24 @@ describe("a client that leaves while an approval is pending", () => {
     expect(answers).toEqual([]);
   });
 });
+
+describe("a client that never reads", () => {
+  test("its frames are not silently dropped: the queue grows and the client is disconnected", async () => {
+    const warnings: string[] = [];
+    const log = { debug() {}, info() {}, warn: (m: string) => { warnings.push(m); }, error() {}, setLevel() {} };
+    let out: import("../src/gateway/platform.ts").Outgoing | undefined;
+    server = await listenTui({
+      path: sock, place, log,
+      gateway: { message: async (_p, o) => { out = o; }, answerApproval: async () => true },
+    });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    await c.send(encode({ t: "message", text: "go" }));
+    await until(() => out !== undefined, "an Outgoing");
+    // 64 KiB frames: the kernel buffer fills, so write() returns 0 and frames must stay queued.
+    for (let i = 0; i < 400; i++) await out!.reply("x".repeat(65536));
+    await until(() => !server!.connected(), "the server to disconnect the client");
+    expect(warnings.some((w) => w.includes("fell behind"))).toBe(true);
+  }, 30_000);
+});
