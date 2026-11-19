@@ -1,0 +1,228 @@
+/**
+ * The cron tools and `/cron`. `cron_history` is read tier: it shows rho's own triggers and never needs approval.
+ * Creating, pausing, resuming and deleting are write tier, so plan 3 asks the owner before any of them.
+ */
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { ConfigError } from "../config/load.ts";
+import type { Command, CommandContext } from "../gateway/commands.ts";
+import type { Place } from "../gateway/platform.ts";
+import { placeId } from "../gateway/platform.ts";
+import { parseCron, parseOnce, type Schedule } from "./schedule.ts";
+import type { CronEntry, CronStore } from "./store.ts";
+
+const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError ? { isError } : {}) });
+
+const when = (e: CronEntry): string =>
+  e.schedule.kind === "once"
+    ? `once at ${e.schedule.at.toISOString()}`
+    : `every ${e.schedule.expr}`;
+
+const shorten = (s: string, max = 80): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
+
+/** One entry as a line, for the tools and `/cron`. */
+export function describeEntry(e: CronEntry): string {
+  const state = e.paused ? "paused" : e.nextAt ? `next ${e.nextAt.toISOString()}` : "finished";
+  return `${e.id.slice(0, 8)} ${e.kind} ${when(e)} → ${e.place} (${state}): ${shorten(e.body)}`;
+}
+
+/** The agent's own trigger history: read tier, no approval. */
+export function cronHistoryTool(store: CronStore): ToolDefinition<typeof historyParams> {
+  return {
+    name: "cron_history",
+    label: "Cron history",
+    description: "Read the cron triggers rho has run: their entries, times, status and output.",
+    parameters: historyParams,
+    async execute(_id, args) {
+      const rows = store.history({
+        ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        ...(args.entry !== undefined ? { entryId: args.entry } : {}),
+      });
+      if (!rows.length) return result("No cron triggers have run.");
+      return result(rows.map((t) => {
+        const entry = store.get(t.entryId);
+        const head = `${t.at.toISOString()} ${t.status} ${entry ? shorten(entry.body, 60) : t.entryId}`;
+        return t.output ? `${head}\n  ${shorten(t.output, 400)}` : head;
+      }).join("\n"));
+    },
+  };
+}
+
+const historyParams = Type.Object({
+  limit: Type.Optional(Type.Number({ description: "How many triggers to show, newest first (default 50)" })),
+  entry: Type.Optional(Type.String({ description: "Only this entry's triggers (its id, or the first 8 characters)" })),
+});
+
+const emptyParams = Type.Object({});
+const controlParams = Type.Object({
+  id: Type.String({ description: "The entry's id, or its first 8 characters" }),
+  action: Type.Union([Type.Literal("pause"), Type.Literal("resume"), Type.Literal("delete")]),
+});
+
+const addParams = Type.Object({
+  kind: Type.Union([Type.Literal("task"), Type.Literal("job")], { description: "A task is a prompt; a job is a script." }),
+  body: Type.String({ description: "The task's prompt, or the job's script name under cron/scripts (or an absolute path)" }),
+  schedule: Type.String({ description: 'A five-field cron expression ("0 9 * * 1-5"), or a one-off time ("2026-11-20 09:00")' }),
+  pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Allow rules this entry's runs may use, e.g. Bash(rm -r*). They never override a hard limit." })),
+});
+
+export interface CronToolContext {
+  store: CronStore;
+  timeZone: string;
+  now(): Date;
+  /** The place the agent is talking in; an entry is always created for it. */
+  ownPlace(): Place;
+  scheduler: { nudge(): void };
+  onCreated?(entry: CronEntry): void;
+}
+
+/**
+ * The tools that create, pause, resume and delete entries. `write` tier through the tool name, which is what
+ * plan 3's tier table keys on.
+ */
+export function cronTools(c: CronToolContext): ToolDefinition[] {
+  const add: ToolDefinition<typeof addParams> = {
+    name: "cron_add",
+    label: "Add a cron entry",
+    description: "Create a cron entry in this place: a task (a prompt rho runs) or a job (a script).",
+    parameters: addParams,
+    async execute(_id, args) {
+      try {
+        const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
+        const entry = c.store.add({
+          kind: args.kind,
+          body: args.body,
+          schedule,
+          place: placeId(c.ownPlace()),
+          preGrants: args.pre_grants ?? [],
+          paused: false,
+          timeoutSeconds: 300,
+          now: c.now(),
+          timeZone: c.timeZone,
+        });
+        c.scheduler.nudge();
+        c.onCreated?.(entry);
+        return result(`Created ${entry.id}: ${describeEntry(entry)}`);
+      } catch (e) {
+        if (e instanceof ConfigError) return result(e.message, true);
+        throw e;
+      }
+    },
+  };
+
+  const listTool: ToolDefinition<typeof emptyParams> = {
+    name: "cron_list",
+    label: "List cron entries",
+    description: "List the cron entries that fire into this and other places.",
+    parameters: emptyParams,
+    async execute() {
+      const entries = c.store.list();
+      return result(entries.length ? entries.map(describeEntry).join("\n") : "No cron entries.");
+    },
+  };
+
+  const control: ToolDefinition<typeof controlParams> = {
+    name: "cron_control",
+    label: "Pause, resume or delete a cron entry",
+    description: "Pause, resume or delete an entry by its id.",
+    parameters: controlParams,
+    async execute(_id, args) {
+      const entry = findEntry(c.store, args.id);
+      if (!entry) return result(`No cron entry ${args.id}.`, true);
+      if (args.action === "delete") c.store.remove(entry.id);
+      else c.store.update(entry.id, { paused: args.action === "pause" });
+      if (args.action === "resume") c.scheduler.nudge();
+      return result(`${args.action === "delete" ? "Deleted" : args.action === "pause" ? "Paused" : "Resumed"} ${entry.id.slice(0, 8)}.`);
+    },
+  };
+
+  // The three are one list to the engine; each keeps its own parameter type above.
+  return [add, listTool, control] as unknown as ToolDefinition[];
+}
+
+/** A schedule from the tool's text: a time in the zone, or a cron expression. */
+export function scheduleOf(text: string, timeZone: string, now: Date): Schedule {
+  const t = text.trim();
+  // A one-off is a wall time ("2026-11-20 09:00") or an ISO instant; anything with five words is a cron.
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(t) || /[zZ]|[+-]\d{2}:?\d{2}$/.test(t) && t.includes("-")) {
+    return { kind: "once", at: parseOnce(t, timeZone, now) };
+  }
+  return { kind: "cron", expr: parseCron(t) };
+}
+
+/** An entry by full id or by the 8 characters `/cron` shows. */
+export function findEntry(store: CronStore, idOrPrefix: string): CronEntry | undefined {
+  return store.get(idOrPrefix) ?? store.list().find((e) => e.id.startsWith(idOrPrefix));
+}
+
+export interface CronCommandContext {
+  store: CronStore;
+  timeZone: string;
+  now(): Date;
+  scheduler: { nudge(): void };
+}
+
+/** `/cron` — list, add, pause, resume, delete. */
+export function cronCommand(c: CronCommandContext): Command {
+  return {
+    name: "cron",
+    aliases: [],
+    usage: "[add <when> <text> | pause <id> | resume <id> | delete <id>]",
+    description: "List or change cron entries",
+    async run(ctx: CommandContext): Promise<string> {
+      const args = ctx.args.trim();
+      if (!args) {
+        const entries = c.store.list();
+        return entries.length ? entries.map(describeEntry).join("\n") : "No cron entries.";
+      }
+      const [verb, ...rest] = args.split(/\s+/);
+      if (verb === "add") return runAdd(c, ctx, rest.join(" "));
+      if (verb === "pause" || verb === "resume" || verb === "delete") {
+        const id = rest[0];
+        if (!id) return `Usage: /cron ${verb} <id>`;
+        const entry = findEntry(c.store, id);
+        if (!entry) return `No cron entry ${id}.`;
+        if (verb === "delete") c.store.remove(entry.id);
+        else c.store.update(entry.id, { paused: verb === "pause" });
+        if (verb === "resume") c.scheduler.nudge();
+        return `${verb === "delete" ? "Deleted" : verb === "pause" ? "Paused" : "Resumed"} ${entry.id.slice(0, 8)}.`;
+      }
+      return "Usage: /cron [add <when> <text> | pause <id> | resume <id> | delete <id>]";
+    },
+  };
+}
+
+function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): string {
+  // `add <when> <text>`: the when is one or five words, and the rest is the body.
+  const words = text.trim().split(/\s+/);
+  let schedule: Schedule | undefined;
+  let at = 0;
+  // Five words is a cron expression; two is a wall time. With exactly five there is no body, which is refused below.
+  for (const n of [5, 2]) {
+    if (words.length < n) continue;
+    try {
+      schedule = scheduleOf(words.slice(0, n).join(" "), c.timeZone, c.now());
+      at = n;
+      break;
+    } catch { /* try the other shape */ }
+  }
+  if (!schedule) return "I could not read that time. Use a cron expression or \"YYYY-MM-DD HH:MM\".";
+  const body = words.slice(at).join(" ");
+  if (!body) return "A cron entry needs something to do.";
+  // A bare phrase like "remember the milk" is a reminder: a job that echoes its text.
+  const entry = c.store.add({
+    kind: isCronText(words.slice(0, 5).join(" ")) ? "task" : "job",
+    body,
+    schedule,
+    place: placeId(ctx.place),
+    preGrants: [],
+    paused: false,
+    timeoutSeconds: 300,
+    now: c.now(),
+    timeZone: c.timeZone,
+  });
+  c.scheduler.nudge();
+  return `Created ${entry.id.slice(0, 8)}: ${describeEntry(entry)}`;
+}
+
+const isCronText = (s: string): boolean => /^\S+(\s+\S+){4}$/.test(s.trim());
