@@ -1,4 +1,6 @@
 import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { buildProgram } from "../src/main.ts";
 
 test("--version prints the package version", async () => {
@@ -17,4 +19,19 @@ test("completion zsh prints a completion script for rho", async () => {
   try { await buildProgram().parseAsync(["completion", "zsh"], { from: "user" }); }
   finally { (process.stdout as any).write = origWrite; console.log = origLog; }
   expect(out.join("")).toContain("rho");
+});
+
+test("rho tui is a registered command with its own log level", () => {
+  const tui = buildProgram().commands.find((c) => c.name() === "tui");
+  expect(tui).toBeDefined();
+  expect(tui!.options.map((o) => o.long)).toContain("--log-level");
+  expect(tui!.description()).toContain("terminal");
+});
+
+test("only the tui app imports OpenTUI, and main.ts reaches it lazily", () => {
+  const files = [...new Bun.Glob("src/**/*.{ts,tsx}").scanSync(".")];
+  const importing = files.filter((f) => /@opentui/.test(readFileSync(f, "utf8")));
+  expect(importing).toEqual([join("src", "tui", "app.tsx")]);
+  const main = readFileSync(join("src", "main.ts"), "utf8");
+  expect(main).not.toMatch(/^\s*import[^;]*@opentui/m);
 });

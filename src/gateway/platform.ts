@@ -36,6 +36,8 @@ export interface Outgoing {
   finishProgress(ok: boolean): Promise<void>;
   ack(kind: "steered" | "queued"): Promise<void>;
   attach(path: string, caption?: string): Promise<void>;
+  /** The session's title, once the title role has named it; platforms that do not show one ignore it. */
+  sessionTitle?(title: string): void;
   approval(view: ApprovalView): Promise<ApprovalHandle>;
 }
 

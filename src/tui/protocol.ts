@@ -24,6 +24,7 @@ export type ServerFrame =
   | { t: "ack"; kind: "steered" | "queued" }
   | { t: "approval"; view: ApprovalView }
   | { t: "settle"; id: string; outcome: string }
+  | { t: "title"; title: string }
   | { t: "attach"; path: string; caption?: string };
 
 export interface FrameError { error: string }
@@ -106,6 +107,8 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       return isView(doc.view) ? { t: "approval", view: doc.view } : err("approval.view is not a valid prompt");
     case "settle":
       return str(doc.id) && str(doc.outcome) ? { t: "settle", id: doc.id, outcome: doc.outcome } : err("settle needs an id and an outcome");
+    case "title":
+      return str(doc.title) ? { t: "title", title: doc.title } : err("title.title must be a string");
     case "attach":
       if (!str(doc.path)) return err("attach.path must be a string");
       if (doc.caption !== undefined && !str(doc.caption)) return err("attach.caption must be a string");

@@ -89,6 +89,15 @@ describe("handshake", () => {
     expect(server.connected()).toBe(true);
   });
 
+  test("the stored title arrives right after the handshake", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet, title: () => "Tidy the repo" });
+    const c = client(sock);
+    await c.hello();
+    await until(() => c.frames.length === 2, "the title frame");
+    expect(c.frames[1]).toEqual({ t: "title", title: "Tidy the repo" });
+  });
+
   test("a wrong version is refused", async () => {
     const g = fakeGateway();
     server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
@@ -181,6 +190,19 @@ describe("frames drive the gateway", () => {
       } },
       { t: "settle", id: "id1", outcome: "✅ Allowed once." },
     ]);
+  });
+
+  test("the live session title is sent as a frame", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    await c.send(encode({ t: "message", text: "go" }));
+    await until(() => g.out() !== undefined, "an Outgoing");
+    g.out()!.sessionTitle!("Fixing the build");
+    await until(() => c.frames.some((f) => f.t === "title"), "the title frame");
+    expect(c.frames.at(-1)).toEqual({ t: "title", title: "Fixing the build" });
   });
 
   test("an approval answer reaches the gateway, and a stale one settles as no longer pending", async () => {

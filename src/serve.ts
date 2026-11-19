@@ -11,6 +11,7 @@ import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/a
 import { makeImageDescriber } from "./engine/vision.ts";
 import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
 import { placeId, type Platform } from "./gateway/platform.ts";
+import { TUI_PLACE } from "./tui/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
@@ -30,7 +31,11 @@ export interface ServeIo {
   exit(code: number): never;
   stderr(line: string): void;
   /** Platform factory, replaceable so tests need not connect to Discord. */
-  createPlatform?(a: { discord: NonNullable<ReturnType<typeof loadConfig>["discord"]>; runs: ReturnType<typeof loadConfig>["runs"]; commands: CommandRegistry; inbox: string; isNewPlace(key: string): boolean }): Platform;
+  createPlatform?(a: { discord: NonNullable<ReturnType<typeof loadConfig>["discord"]> | undefined; runs: ReturnType<typeof loadConfig>["runs"]; commands: CommandRegistry; inbox: string; isNewPlace(key: string): boolean }): Platform;
+  /** Build only the platform the factory makes: for `rho tui`'s private engine, which has no Discord. */
+  noPlatforms?: boolean;
+  /** Skip the tui socket: the private engine talks to its renderer in-process. */
+  noTuiSocket?: boolean;
   /** Skip the signal handlers (tests). */
   signals?: boolean;
 }
@@ -57,7 +62,7 @@ export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: 
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
   const { dataDir, workDir } = cfg.paths;
-  if (!cfg.discord) throw new ConfigError("no platform configured");
+  if (!cfg.discord && !io.noPlatforms) throw new ConfigError("no platform configured");
 
   // A bad rules.toml stops serve here, before anything is opened or connected.
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
@@ -65,10 +70,15 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   ruleFile.load();
 
   const agentDir = join(dataDir, "agent");
-  const sessionDir = join(dataDir, "sessions", "discord");
+  /** Each platform keeps its sessions in its own directory; a place's platform decides which. */
+  const sessionDirFor = (platform: string) => {
+    const d = join(dataDir, "sessions", platform);
+    mkdirSync(d, { recursive: true });
+    return d;
+  };
   const workspace = workDir;
   const inbox = join(workspace, "inbox");
-  for (const d of [agentDir, sessionDir, inbox]) mkdirSync(d, { recursive: true });
+  for (const d of [agentDir, inbox]) mkdirSync(d, { recursive: true });
   process.env.TZ = cfg.timezone;
   setPiAgentDir(agentDir);
 
@@ -93,8 +103,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const describeImages = visionDescriber(runtime, visionRole.primary);
 
   const envFile = join(cfg.paths.configDir, ".env");
-  const common = { agentDir, envFile, workspace, sessionDir, timezone: cfg.timezone, runtime, compactModel: compactRole.primary };
-  const probe = await openAgent({ ...common, ephemeral: true, model: defaultRole.primary });
+  const common = { agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary };
+  const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary });
   await probe.dispose();
 
   const db = openDb(join(dataDir, "rho.db"));
@@ -116,16 +126,21 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   commands.register(helpCommand(commands));
 
   const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace: (k: string) => !store.get(k)?.sessionFile };
+  if (!cfg.discord && !io.createPlatform) throw new ConfigError("no platform configured");
   const platform: Platform = io.createPlatform
     ? io.createPlatform(platformArgs)
-    : new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, platformArgs.isNewPlace);
+    : new DiscordPlatform(cfg.discord!, cfg.runs, commands, inbox, platformArgs.isNewPlace);
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
-  const tui = new TuiPlatform({ path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace });
+  const titles = new TitleStore(db);
+  const tui = io.noTuiSocket ? undefined : new TuiPlatform({
+    path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
+    title: () => titles.get(placeId(TUI_PLACE), store.get(placeId(TUI_PLACE))?.sessionFile ?? null),
+  });
 
   const titleRole = roles.get("title");
   const router = new Router({
     store,
-    titles: new TitleStore(db),
+    titles,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
     defaultRole,
     runs: cfg.runs,
@@ -140,6 +155,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     open: (place, sessionFile, modelOverride, out) =>
       openAgent({
         ...common,
+        sessionDir: sessionDirFor(place.platform),
         model: modelOverride ? parseModelRef(modelOverride) : defaultRole.primary,
         sessionFile,
         customTools: platform.messageTools(place, out),

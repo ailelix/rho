@@ -21,6 +21,26 @@ export function buildProgram(): Command {
       await serve({ logLevel: opts.logLevel });
     });
 
+  program
+    .command("tui")
+    .description("terminal UI (a client of a running serve)")
+    .addHelpText("after", "\nConnects to a running `rho serve` over <data_dir>/rho.sock; with none running it starts a private engine for this terminal.")
+    .addOption(new Option("--log-level <level>", "log level").choices(["debug", "info", "warn", "error"]).default("info"))
+    .action(async (opts) => {
+      // OpenTUI is loaded here and nowhere else: serve and completion never pay for its native library.
+      const [{ runTui }, { runApp }, { approvalCommands, helpCommand, v1Commands }, { CommandRegistry }] = await Promise.all([
+        import("./tui/run.ts"), import("./tui/app.tsx"), import("./gateway/commands.ts"), import("./gateway/commands.ts"),
+      ]);
+      const registry = new CommandRegistry();
+      for (const c of [...v1Commands(), ...approvalCommands()]) registry.register(c);
+      registry.register(helpCommand(registry));
+      await runTui({
+        logLevel: opts.logLevel,
+        commandNames: registry.list().map((c) => c.name),
+        render: (view, frames) => runApp({ view, frames }),
+      });
+    });
+
   tab(program as any, { completionCommandName: "completion" } as any);
   return program as unknown as Command;
 }

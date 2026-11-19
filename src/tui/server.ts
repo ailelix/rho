@@ -19,6 +19,8 @@ export interface TuiServerOptions {
   gateway: Gateway;
   place: Place;
   log?: typeof defaultLog;
+  /** The place's stored session title, if any; sent on the handshake so a reconnect keeps it. */
+  title?(): string | undefined;
   /** Schedules the handshake deadline; injectable so tests need not wait 5 s. */
   after?(fn: () => void, ms: number): () => void;
 }
@@ -39,6 +41,21 @@ interface Peer {
   ready: boolean;
   closed: boolean;
 }
+
+/** The one Outgoing shape: every frame the gateway produces, over whatever sink. Shared with the private engine. */
+export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
+  reply: async (text) => send({ t: "reply", text }),
+  typing: async () => {},
+  progress: async (line) => send({ t: "progress", line }),
+  finishProgress: async (ok) => send({ t: "finishProgress", ok }),
+  ack: async (kind) => send({ t: "ack", kind }),
+  attach: async (path, caption) => send(caption === undefined ? { t: "attach", path } : { t: "attach", path, caption }),
+  approval: async (view) => {
+    send({ t: "approval", view });
+    return { settle: async (outcome) => send({ t: "settle", id: view.id, outcome }) };
+  },
+  sessionTitle: (title) => send({ t: "title", title }),
+});
 
 /** Base64 image frames become the image content the Router's vision path already takes. */
 const toImages = (images: { mime: string; data: string }[] | undefined): ImageContent[] | undefined =>
@@ -91,18 +108,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     }
   }
 
-  const outgoing = (p: Peer): Outgoing => ({
-    reply: async (text) => send(p, { t: "reply", text }),
-    typing: async () => {},
-    progress: async (line) => send(p, { t: "progress", line }),
-    finishProgress: async (ok) => send(p, { t: "finishProgress", ok }),
-    ack: async (kind) => send(p, { t: "ack", kind }),
-    attach: async (path, caption) => send(p, caption === undefined ? { t: "attach", path } : { t: "attach", path, caption }),
-    approval: async (view) => {
-      send(p, { t: "approval", view });
-      return { settle: async (outcome) => send(p, { t: "settle", id: view.id, outcome }) };
-    },
-  });
+  const outgoing = (p: Peer): Outgoing => outgoingOver((frame) => send(p, frame));
 
   async function handle(p: Peer, frame: ClientFrame): Promise<void> {
     switch (frame.t) {
@@ -113,6 +119,8 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         }
         p.ready = true;
         send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true });
+        const title = o.title?.();
+        if (title) send(p, { t: "title", title });
         return;
       case "bye":
         drop(p);

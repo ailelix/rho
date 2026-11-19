@@ -20,6 +20,8 @@ export interface TuiPlatformOptions {
   commands: CommandRegistry;
   /** The workspace, for `send_file`. */
   workspace: string;
+  /** The place's stored session title, sent on connect. */
+  title?(): string | undefined;
   log?: typeof log;
 }
 
@@ -34,6 +36,7 @@ export class TuiPlatform implements Platform {
       path: this.o.path,
       gateway,
       place: TUI_PLACE,
+      ...(this.o.title ? { title: this.o.title } : {}),
       ...(this.o.log ? { log: this.o.log } : {}),
     });
     log.info(`tui socket at ${this.o.path}`, "tui");

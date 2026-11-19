@@ -334,6 +334,7 @@ export class Router implements Gateway, RouterApi {
       const title = await titler.title({ ownerText, reply });
       if (title === undefined) return;
       titles.set(key, sessionFile, title);
+      s.out?.sessionTitle?.(title);
       this.log.info(`session title: ${title}`, key);
     }).catch((e) => this.log.warn(`could not name the session: ${errMsg(e)}`, key));
   }

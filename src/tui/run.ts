@@ -1,0 +1,127 @@
+/**
+ * `rho tui`: the terminal client. It attaches to a running `rho serve` over `<data_dir>/rho.sock`; with no
+ * serve running it starts a private gateway in-process for this one terminal — same agent, same place, same
+ * session, no Discord and no socket — and says so.
+ */
+import { join } from "node:path";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { Gateway, Outgoing, Place, Platform } from "../gateway/platform.ts";
+import { loadConfig, findConfigFile } from "../config/load.ts";
+import { log } from "../log.ts";
+import { startGateway, type ServeIo } from "../serve.ts";
+import { sendFileTool } from "../platforms/discord/send-file.ts";
+import { connectTui } from "./client.ts";
+import { outgoingOver } from "./server.ts";
+import { TUI_PLACE } from "./platform.ts";
+import type { ServerFrame } from "./protocol.ts";
+
+/** What the renderer drives: send what the owner typed, answer a prompt, and stop. */
+export interface TuiView {
+  send(text: string, images?: ImageContent[]): void;
+  answer(id: string, choice: "once" | "session" | "always" | "deny"): void;
+  quit(): void;
+  /** The registry's command names, for the editor's Tab completion. */
+  readonly commandNames: string[];
+}
+
+export interface RunTuiOptions {
+  logLevel?: string;
+  env?: Record<string, string | undefined>;
+  /** The renderer; reached only here, so OpenTUI is loaded by `rho tui` and nothing else. */
+  render(view: TuiView, frames: ServerFrame[]): Promise<void>;
+  stderr?: (line: string) => void;
+  /** The private engine's builder; injectable so the fallback is testable without a terminal or a real model. */
+  startGateway?(io: ServeIo): Promise<() => Promise<void>>;
+  /** The registry's command names, for Tab completion. */
+  commandNames?: string[];
+}
+
+/** The private engine's platform: it binds nothing and talks to the renderer in-process. */
+class LoopbackPlatform implements Platform {
+  readonly name = "tui";
+  constructor(private readonly o: { workspace: string; commands: { match(t: string): unknown }; onGateway(g: Gateway): void }) {}
+  async start(gateway: Gateway): Promise<void> { this.o.onGateway(gateway); }
+  async stop(): Promise<void> {}
+  messageTools(_place: Place, out: Outgoing): ToolDefinition[] { return [sendFileTool(this.o.workspace, out)]; }
+}
+
+/**
+ * Runs the terminal client. `startServe` is injectable so the private path is testable without a terminal:
+ * in production it builds the real gateway with the loopback platform.
+ */
+export async function runTui(o: RunTuiOptions): Promise<void> {
+  if (o.logLevel) log.setLevel(o.logLevel as Parameters<typeof log.setLevel>[0]);
+  const env = o.env ?? process.env;
+  const stderr = o.stderr ?? ((l: string) => process.stderr.write(`${l}\n`));
+  const cfg = loadConfig(findConfigFile(env, process.execPath), env);
+  const sock = join(cfg.paths.dataDir, "rho.sock");
+
+  const frames: ServerFrame[] = [];
+  const listeners = new Set<(f: ServerFrame) => void>();
+  const emit = (f: ServerFrame) => {
+    frames.push(f);
+    for (const l of listeners) l(f);
+  };
+  const onFrame = (f: ServerFrame) => emit(f);
+  listeners.add((f) => { if (f.t === "refused") stderr(`rho tui: ${f.why}`); });
+
+  try {
+    const client = await connectTui({ path: sock, onFrame, onClose: (why) => stderr(`rho tui: ${why ?? "disconnected"}`) });
+    try {
+      await o.render({
+        send: (text, images) => client.send({
+          t: "message",
+          text,
+          ...(images?.length
+            ? { images: images.flatMap((i) => ("data" in i ? [{ mime: i.mimeType ?? "image/png", data: String(i.data) }] : [])) }
+            : {}),
+        }),
+        answer: (id, choice) => client.send({ t: "approval", id, choice }),
+        quit: () => { void client.close(); },
+        commandNames: o.commandNames ?? [],
+      }, frames);
+    } finally {
+      await client.close();
+    }
+    return;
+  } catch (e) {
+    stderr(`rho tui: no serve running (${e instanceof Error ? e.message : String(e)}); starting a private engine`);
+  }
+
+  await runPrivate(o, frames, emit);
+}
+
+/** In-process: one gateway, one place, rendered straight from the Router's Outgoing. */
+async function runPrivate(o: RunTuiOptions, frames: ServerFrame[], emit: (f: ServerFrame) => void): Promise<void> {
+  const env = o.env ?? process.env;
+  const cfg = loadConfig(findConfigFile(env, process.execPath), env);
+  let gateway: Gateway | undefined;
+  const io: ServeIo = {
+    env,
+    exit: (code) => { throw new Error(`rho: exit ${code}`); },
+    stderr: o.stderr ?? ((l: string) => process.stderr.write(`${l}\n`)),
+    signals: false,
+    noPlatforms: true,
+    createPlatform: () => new LoopbackPlatform({
+      workspace: cfg.paths.workDir,
+      commands: { match: () => null },
+      onGateway: (g) => { gateway = g; },
+    }),
+  };
+  const stop = await (o.startGateway ?? startGateway)(io);
+  try {
+    if (!gateway) throw new Error("the private engine did not start");
+    const out = outgoingOver(emit);
+    const view: TuiView = {
+      send: (text, images) => { void gateway!.message(TUI_PLACE, out, text, images); },
+      answer: (id, choice) => { void gateway!.answerApproval(id, choice); },
+      quit: () => {},
+      commandNames: o.commandNames ?? [],
+    };
+    await o.render(view, frames);
+  } finally {
+    await stop();
+  }
+  log.info("the private engine stopped", "tui");
+}

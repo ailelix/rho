@@ -1,0 +1,170 @@
+/**
+ * The terminal screen: streamed markdown, a multi-line editor, a status line, inline approvals.
+ * This is the only module that imports OpenTUI, and only `rho tui` ever imports it.
+ */
+import { SyntaxStyle } from "@opentui/core";
+import { render, useKeyboard, useRenderer } from "@opentui/solid";
+import { createSignal, For, onMount } from "solid-js";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ServerFrame } from "./protocol.ts";
+import type { TuiView } from "./run.ts";
+
+const HINT = "Enter send · Shift/Alt+Enter or Ctrl+J newline · Tab complete · Ctrl+C quit";
+const APPROVAL_KEYS: Record<string, "once" | "session" | "always" | "deny"> = {
+  a: "once", s: "session", w: "always", d: "deny",
+};
+const KEY_LABEL: Record<"once" | "session" | "always" | "deny", string> = {
+  once: "a allow once", session: "s allow for session", always: "w always allow", deny: "d deny",
+};
+
+interface Line { role: "you" | "rho" | "system"; text: string; streaming: boolean }
+interface Prompt { id: string; tool: string; detail: string; reasons: string[]; choices: string[] }
+
+export interface AppOptions {
+  view: TuiView;
+  frames: ServerFrame[];
+}
+
+function App(o: AppOptions) {
+  const renderer = useRenderer();
+  const syntax = SyntaxStyle.fromStyles(
+    { keyword: { fg: "#c678dd" }, string: { fg: "#98c379" }, comment: { fg: "#7f848e" } },
+    // OpenTUI 0.9 needs the native scene as the style owner; the renderer itself throws.
+    renderer.nativeScene as never,
+  );
+  const [lines, setLines] = createSignal<Line[]>([]);
+  const [status, setStatus] = createSignal(HINT);
+  const [prompt, setPrompt] = createSignal<Prompt | undefined>();
+  const [title, setTitle] = createSignal("");
+  const [typed, setTyped] = createSignal("");
+  let editor: { plainText: string; clear(): void; setText(t: string): void } | undefined;
+
+  const add = (line: Line) => setLines((ls) => [...ls, line]);
+  const settle = (id: string, outcome: string) => {
+    add({ role: "system", text: outcome, streaming: false });
+    if (prompt()?.id === id) setPrompt(undefined);
+    setStatus(HINT);
+  };
+  const onFrame = (f: ServerFrame) => {
+    switch (f.t) {
+      case "reply":
+        add({ role: "rho", text: f.text, streaming: false });
+        return;
+      case "progress":
+        setStatus(f.line);
+        return;
+      case "finishProgress":
+        setStatus(HINT);
+        return;
+      case "ack":
+        setStatus(f.kind === "steered" ? "↪️ Steered." : "⏳ Queued.");
+        return;
+      case "attach":
+        add({ role: "system", text: `[file] ${f.path}${f.caption ? ` — ${f.caption}` : ""}`, streaming: false });
+        return;
+      case "approval":
+        setPrompt({ id: f.view.id, tool: f.view.tool, detail: f.view.detail, reasons: f.view.reasons, choices: f.view.choices });
+        return;
+      case "settle":
+        settle(f.id, f.outcome);
+        return;
+      case "title":
+        setTitle(f.title);
+        return;
+      case "refused":
+        add({ role: "system", text: f.why, streaming: false });
+        return;
+    }
+  };
+  onMount(() => {
+    for (const f of o.frames) onFrame(f);
+  });
+
+  useKeyboard((k) => {
+    if (k.name === "tab" && !k.ctrl && !k.shift && !k.meta) {
+      if (complete()) k.preventDefault?.();
+      return;
+    }
+    if (k.ctrl && k.name === "c") {
+      o.view.quit();
+      renderer.destroy();
+      return;
+    }
+    const p = prompt();
+    if (p && k.name && !k.shift && !k.meta) {
+      const choice = APPROVAL_KEYS[k.name];
+      // Only keys for offered choices are live: a hard limit offers once and deny, nothing more.
+      if (choice && p.choices.includes(choice)) {
+        o.view.answer(p.id, choice);
+        setStatus("answering…");
+        k.preventDefault?.();
+      }
+    }
+  });
+
+  const complete = () => {
+    const t = typed();
+    if (!t.startsWith("/")) return false;
+    const names = o.view.commandNames;
+    const hits = names.filter((n) => `/${n}` !== t && `/${n}`.startsWith(t));
+    if (hits.length !== 1) return false;
+    editor?.setText(`/${hits[0]} `);
+    return true;
+  };
+
+  return (
+    <box flexDirection="column" width="100%" height="100%">
+      <box paddingLeft={1}>
+        <text fg="#888888">{title() ? title() : "rho"}</text>
+      </box>
+      <scrollbox flexGrow={1} stickyScroll stickyStart="bottom">
+        <For each={lines()}>{(l) => (
+          <box flexDirection="column" marginBottom={1}>
+            <text fg={l.role === "you" ? "#61afef" : l.role === "rho" ? "#e5c07b" : "#888888"}>{l.role}</text>
+            <markdown content={l.text} streaming={l.streaming} syntaxStyle={syntax} />
+          </box>
+        )}</For>
+      </scrollbox>
+      <box flexDirection="column" borderStyle="single">
+        {(() => {
+          const p = prompt();
+          return p ? (
+            <box flexDirection="column">
+              <text fg="#e5c07b">{`🔐 approval needed: ${p.tool}`}</text>
+              <text>{p.detail}</text>
+              <text fg="#888888">{`why: ${p.reasons.join("; ")}`}</text>
+              <text>{p.choices.map((c) => KEY_LABEL[c as keyof typeof KEY_LABEL] ?? c).join("  ")}</text>
+            </box>
+          ) : null;
+        })()}
+        <textarea
+          ref={(el) => { editor = el as typeof editor; }}
+          height={4}
+          focused
+          placeholder="message rho…"
+          keyBindings={[
+            { name: "return", action: "submit" },
+            { name: "return", shift: true, action: "newline" },
+            { name: "return", meta: true, action: "newline" },
+            { name: "linefeed", action: "newline" },
+          ]}
+          onContentChange={() => setTyped(editor?.plainText ?? "")}
+          onSubmit={() => {
+            const text = (editor?.plainText ?? "").trim();
+            if (!text) return;
+            editor?.clear();
+            setTyped("");
+            add({ role: "you", text, streaming: false });
+            o.view.send(text as string, undefined as ImageContent[] | undefined);
+          }}
+        />
+      </box>
+      <text fg="#888888">{status()}</text>
+    </box>
+  );
+}
+
+/** Renders until the owner quits; `frames` already received are replayed so a late render misses nothing. */
+export async function runApp(o: AppOptions): Promise<void> {
+  await render(() => <App {...o} />, { exitOnCtrlC: false });
+}
