@@ -84,7 +84,7 @@ rho tui
 
 The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, with one session that survives restarts; `/new` starts another.
 
-In the editor, Enter sends, Shift+Enter (or Alt+Enter, or Ctrl+J) starts a new line, and Tab completes a command name. Replies stream as markdown, progress is a status line, and an approval prompt appears inline with `a` allow once, `s` allow for session, `w` always allow, `d` deny — only the keys the prompt offers are live. A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
+In the editor, Enter sends and Shift+Enter (or Alt+Enter, or Ctrl+J) starts a new line. Typing a command prefix (`/hel`) shows the command it matches on the status line, and Enter runs it. Replies stream as markdown, progress is a status line, and an approval prompt appears inline with `a` allow once, `s` allow for session, `w` always allow, `d` deny — only the keys the prompt offers are live. A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
 
 Each session gets a short title from the `title` role after its first run, shown in the terminal's top line and stored in `rho.db`. A title that cannot be produced leaves it unset and never delays the reply. While the terminal owns the screen, rho's log lines go to `rho.log` beside `config.toml`.
 
