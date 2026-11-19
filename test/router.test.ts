@@ -231,20 +231,28 @@ describe("Router", () => {
     const h = setup();
     const a = h.next();
     a.failWith("boom");
-    const hold = a.hold();
+    a.script((ag) => { ag.emit({ role: "assistant", content: [], stopReason: "aborted" }); });
     a.addsNothing();
     const out = recorder();
-    await h.router.message(place, out, "1");
-    await h.router.whenIdle(place);
-    await h.router.message(place, out, "2");
-    await waitFor(() => a.isStreaming);
-    expect(await h.router.stop(place)).toBe(true);
-    await h.router.whenIdle(place);
-    void hold;
-    await h.router.message(place, out, "3");
-    await h.router.whenIdle(place);
+    for (const t of ["1", "2", "3"]) {
+      await h.router.message(place, out, t);
+      await h.router.whenIdle(place);
+    }
     expect(out.replies).toEqual(["⚠️ Something went wrong: boom", "Stopped.", "Done (no text reply)."]);
     expect(out.finished).toEqual([false, false, false]);
+  });
+
+  test("/stop says Stopped. once: the stopped run posts nothing more", async () => {
+    const h = setup();
+    const a = h.next();
+    a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    await h.router.message(place, out, "/stop");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["Stopped."]);
+    expect(out.finished).toEqual([false]);
   });
 
   test("an exception in a run is reported and does not break the queue", async () => {
@@ -555,7 +563,7 @@ describe("Router", () => {
     const out = recorder();
     await h.router.message(place, out, "go");
     await waitFor(() => h.openCalls.length === 1);
-    expect(await h.router.stop(place)).toBe(true);
+    await h.router.message(place, out, "/stop");
     release();
     await h.router.whenIdle(place);
     expect(a.prompts).toEqual([]);
@@ -574,7 +582,8 @@ describe("Router", () => {
     await h.router.whenIdle(place);
     expect(a.prompts).toEqual(["go"]);
     expect(a.models).toEqual([]);
-    expect(out.replies).toEqual(["Stopped."]);
+    expect(out.replies).toEqual([]); // the /stop command's own reply says Stopped.
+    expect(out.finished).toEqual([false]);
   });
 
   test("shutdown while open() is pending does not wait for the run", async () => {

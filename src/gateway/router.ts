@@ -248,7 +248,9 @@ export class Router implements Gateway, RouterApi {
         rendered = renderReply(reply);
       }
       ok = reply.kind === "text" && !limitNote;
-      if (!this.shuttingDown) await out.reply(rendered);
+      // A run stopped by /stop (or /new) ends silently: the command itself replies.
+      const stoppedByRequest = reply.kind === "aborted" && s.stopRequested && !limitNote;
+      if (!this.shuttingDown && !stoppedByRequest) await out.reply(rendered);
       cancelLimit?.();
       cancelLimit = undefined;
       await out.finishProgress(ok).catch(() => {});
