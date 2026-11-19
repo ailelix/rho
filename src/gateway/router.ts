@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
 import type { Agent, RunMessage } from "../engine/agent.ts";
 import type { RhoConfig } from "../config/load.ts";
-import { log as defaultLog } from "../log.ts";
+import { log as defaultLog, type Logger } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import type { PlaceStore, TitleStore } from "../store/db.ts";
@@ -33,7 +33,7 @@ export interface RouterOptions {
   now?(): number;
   /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
   after?(fn: () => void, ms: number): () => void;
-  log?: typeof defaultLog;
+  log?: Logger;
 }
 
 interface PlaceState {
@@ -61,7 +61,7 @@ export class Router implements Gateway, RouterApi {
   private readonly places = new Map<string, PlaceState>();
   private readonly now: () => number;
   private readonly after: (fn: () => void, ms: number) => () => void;
-  private readonly log: typeof defaultLog;
+  private readonly log: Logger;
   private shuttingDown = false;
 
   constructor(private readonly o: RouterOptions) {

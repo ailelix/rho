@@ -5,7 +5,7 @@
  */
 import type { RhoConfig } from "../config/load.ts";
 import type { ApprovalChoice, ApprovalView, Outgoing } from "../gateway/platform.ts";
-import { log as defaultLog } from "../log.ts";
+import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
 import { describeCall, type ToolCall } from "./call.ts";
 import type { ApprovalDecider } from "./decider.ts";
@@ -30,7 +30,7 @@ export interface ApprovalControl {
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
   workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
-  after?(fn: () => void, ms: number): () => void; log?: typeof defaultLog; newId?(): string;
+  after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
 }
 
 const MAX_AUTO_DENIALS = 3;
@@ -52,7 +52,7 @@ export class Approvals implements ApprovalControl {
   private readonly tails = new Map<string, Promise<void>>();
   private readonly configRules: { allow: Rule[]; ask: Rule[]; deny: Rule[] };
   private readonly after: (fn: () => void, ms: number) => () => void;
-  private readonly log: typeof defaultLog;
+  private readonly log: Logger;
   private readonly newId: () => string;
 
   constructor(private readonly o: ApprovalsOptions) {

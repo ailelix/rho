@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { dirname } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ConfigError } from "../config/error.ts";
-import { log } from "../log.ts";
+import { log, type Logger } from "../log.ts";
 import { callPath, resolveToolPath, type PathEnv, type ToolCall } from "./call.ts";
 import { stripWrappers } from "./shell.ts";
 
@@ -104,7 +104,7 @@ export class RuleFile {
   private set: RuleSet = { allow: [], ask: [], deny: [] };
   private mtime = -1;
 
-  constructor(private path: string, private logger: typeof log = log) {}
+  constructor(private path: string, private logger: Logger = log) {}
 
   private mtimeNow(): number {
     return existsSync(this.path) ? statSync(this.path).mtimeMs : -1;

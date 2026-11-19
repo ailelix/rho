@@ -3,7 +3,8 @@
  * serve running it starts a private gateway in-process for this one terminal — same agent, same place, same
  * session, no Discord and no socket — and says so.
  */
-import { join } from "node:path";
+import { appendFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Gateway, Outgoing, Place, Platform } from "../gateway/platform.ts";
@@ -35,6 +36,11 @@ export interface RunTuiOptions {
   startGateway?(io: ServeIo): Promise<() => Promise<void>>;
   /** The registry's command names, for Tab completion. */
   commandNames?: string[];
+  /**
+   * Where log lines go while the screen is drawn. Default: `rho.log` beside the config file. Without this,
+   * a log line would be written into the middle of the terminal frame.
+   */
+  onLog?(level: "debug" | "info" | "warn" | "error", line: string): void;
 }
 
 /** The private engine's platform: it binds nothing and talks to the renderer in-process. */
@@ -54,8 +60,16 @@ export async function runTui(o: RunTuiOptions): Promise<void> {
   if (o.logLevel) log.setLevel(o.logLevel as Parameters<typeof log.setLevel>[0]);
   const env = o.env ?? process.env;
   const stderr = o.stderr ?? ((l: string) => process.stderr.write(`${l}\n`));
-  const cfg = loadConfig(findConfigFile(env, process.execPath), env);
+  const configFile = findConfigFile(env, process.execPath);
+  const cfg = loadConfig(configFile, env);
   const sock = join(cfg.paths.dataDir, "rho.sock");
+  // The screen owns stdout: log lines go beside the config, unless the caller takes them.
+  const sink =
+    o.onLog ??
+    ((_level: "debug" | "info" | "warn" | "error", line: string) => {
+      try { appendFileSync(join(dirname(configFile), "rho.log"), `${line}\n`); } catch { /* never break the screen */ }
+    });
+  log.setSink(sink);
 
   const frames: ServerFrame[] = [];
   const listeners = new Set<(f: ServerFrame) => void>();
@@ -103,6 +117,8 @@ async function runPrivate(o: RunTuiOptions, frames: ServerFrame[], emit: (f: Ser
     stderr: o.stderr ?? ((l: string) => process.stderr.write(`${l}\n`)),
     signals: false,
     noPlatforms: true,
+    // The private engine is this process alone: binding the socket would lock out a serve started later.
+    noTuiSocket: true,
     createPlatform: () => new LoopbackPlatform({
       workspace: cfg.paths.workDir,
       commands: { match: () => null },

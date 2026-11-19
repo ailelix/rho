@@ -6,7 +6,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Gateway, Outgoing, Place, Platform } from "../gateway/platform.ts";
 import type { CommandRegistry } from "../gateway/commands.ts";
 import type { RhoConfig } from "../config/load.ts";
-import { log } from "../log.ts";
+import { log, type Logger } from "../log.ts";
 import { sendFileTool } from "../platforms/discord/send-file.ts";
 import { listenTui, type TuiServer } from "./server.ts";
 
@@ -22,7 +22,7 @@ export interface TuiPlatformOptions {
   workspace: string;
   /** The place's stored session title, sent on connect. */
   title?(): string | undefined;
-  log?: typeof log;
+  log?: Logger;
 }
 
 export class TuiPlatform implements Platform {

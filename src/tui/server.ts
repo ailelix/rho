@@ -7,7 +7,7 @@ import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import type { Socket } from "bun";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Gateway, Outgoing, Place } from "../gateway/platform.ts";
-import { log as defaultLog } from "../log.ts";
+import { log as defaultLog, type Logger } from "../log.ts";
 import { encode, isFrameError, parseClientFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
 
 const HANDSHAKE_MS = 5000;
@@ -18,7 +18,7 @@ export interface TuiServerOptions {
   path: string;
   gateway: Gateway;
   place: Place;
-  log?: typeof defaultLog;
+  log?: Logger;
   /** The place's stored session title, if any; sent on the handshake so a reconnect keeps it. */
   title?(): string | undefined;
   /** Schedules the handshake deadline; injectable so tests need not wait 5 s. */
@@ -62,7 +62,7 @@ const toImages = (images: { mime: string; data: string }[] | undefined): ImageCo
   images?.length ? images.map((i) => ({ type: "image", data: i.data, mimeType: i.mime })) : undefined;
 
 export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
-  const log = o.log ?? defaultLog;
+  const log: Logger = o.log ?? defaultLog;
   const after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
   const ctx = `${o.place.platform}:${o.place.key}`;
   let peer: Peer | undefined;
