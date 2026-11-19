@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { CommandRegistry, v1Commands } from "../src/gateway/commands.ts";
+import { CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
 import type { Gateway, Outgoing, Place } from "../src/gateway/platform.ts";
 import { log } from "../src/log.ts";
 import { DiscordPlatform } from "../src/platforms/discord/platform.ts";
@@ -33,6 +33,7 @@ type Received = { place: Place; out: Outgoing; text: string; images?: unknown };
 function platform(onMessage: (r: Received) => Promise<void> = async () => {}, isNewPlace = () => true) {
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  commands.register(helpCommand(commands));
   const p = new DiscordPlatform({ tokenEnv: "T", token: "t", ownerId: OWNER, channels: ["10"] }, runs, commands, "/nonexistent/inbox", isNewPlace);
   const received: Received[] = [];
   const gateway: Gateway = { message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); }, answerApproval: async () => false };

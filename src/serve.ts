@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
-import { CommandRegistry, v1Commands } from "./gateway/commands.ts";
+import { CommandRegistry, helpCommand, v1Commands } from "./gateway/commands.ts";
 import type { Platform } from "./gateway/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
@@ -90,6 +90,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const store = new PlaceStore(db);
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  commands.register(helpCommand(commands));
 
   const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace: (k: string) => !store.get(k)?.sessionFile };
   const platform: Platform = io.createPlatform

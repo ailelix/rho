@@ -1,13 +1,14 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync } from "node:fs";
+import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
 import type { Agent, RunMessage } from "../engine/agent.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import type { PlaceStore } from "../store/db.ts";
-import type { CommandRegistry, RouterApi } from "./commands.ts";
-import { placeId, type Gateway, type Outgoing, type Place } from "./platform.ts";
+import { plainApprovalAnswer, type CommandRegistry, type RouterApi } from "./commands.ts";
+import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 
@@ -18,6 +19,7 @@ export interface RouterOptions {
   runs: RhoConfig["runs"];
   sessions: RhoConfig["sessions"];
   commands: CommandRegistry;
+  approvals?: ApprovalControl;
   /** Describes images as text for agents whose model cannot see them. */
   describeImages?(images: ImageContent[]): Promise<string>;
   agentSeesImages?(agent: Agent): boolean;
@@ -73,7 +75,9 @@ export class Router implements Gateway, RouterApi {
     return s;
   }
 
-  async answerApproval(): Promise<boolean> { return false; }
+  async answerApproval(id: string, choice: ApprovalChoice): Promise<boolean> {
+    return (await this.o.approvals?.answerById(id, choice)) ?? false;
+  }
 
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
     const m = this.o.commands.match(text);
@@ -86,6 +90,14 @@ export class Router implements Gateway, RouterApi {
         await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
       }
       return;
+    }
+    const approvals = this.o.approvals;
+    if (approvals?.pending(placeId(place))) {
+      const choice = plainApprovalAnswer(text);
+      if (choice) {
+        await approvals.answer(placeId(place), choice);
+        return;
+      }
     }
     const s = this.state(place);
     s.lastActive = this.now();
@@ -102,6 +114,7 @@ export class Router implements Gateway, RouterApi {
         // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
         if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
           this.log.info("steered into the running run", placeId(place));
+          this.o.approvals?.noteOwnerMessage(placeId(place), text);
           await out.ack("steered");
           return;
         }
@@ -174,6 +187,7 @@ export class Router implements Gateway, RouterApi {
     s.stopRequested = false;
     s.abortRequested = false;
     s.out = out;
+    this.o.approvals?.beginRun(ctx, { out, ownerText: text, attended: true });
     const { runs, sessions, store } = this.o;
     const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
     const typing = () => {
@@ -294,6 +308,7 @@ export class Router implements Gateway, RouterApi {
         this.log.error(`could not report run failure: ${errMsg(e2)}`, placeId(s.place));
       }
     } finally {
+      this.o.approvals?.endRun(ctx);
       clearInterval(typingTimer);
       cancelLimit?.();
       s.running = false;
@@ -341,9 +356,24 @@ export class Router implements Gateway, RouterApi {
     const s = this.state(place);
     await this.stop(place);
     await this.whenIdle(place);
+    const file = this.o.store.get(placeId(place))?.sessionFile ?? s.agent?.sessionFile;
     this.o.store.setSession(placeId(place), null);
     this.o.store.setModelOverride(placeId(place), null);
     await this.closeAgent(s);
+    if (file) this.o.approvals?.clearSession(file);
+  }
+
+  async approve(place: Place, scope: "once" | "session" | "always"): Promise<string | void> {
+    return this.answered(await this.o.approvals?.answer(placeId(place), scope) ?? "nothing");
+  }
+
+  async deny(place: Place): Promise<string | void> {
+    return this.answered(await this.o.approvals?.answer(placeId(place), "deny") ?? "nothing");
+  }
+
+  private answered(r: AnswerResult): string | void {
+    if (r === "nothing") return "Nothing is waiting for approval.";
+    if (r === "not-offered") return "This call can only be allowed once or denied.";
   }
 
   async stop(place: Place): Promise<boolean> {
@@ -364,6 +394,7 @@ export class Router implements Gateway, RouterApi {
     const stopping = !this.steerable(s, s.agent);
     if (!stopping && (await this.trySteer(s, s.agent, text))) {
       this.log.info("steered into the running run", placeId(place));
+      this.o.approvals?.noteOwnerMessage(placeId(place), text);
       await out.ack("steered");
       return;
     }

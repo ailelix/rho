@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CommandRegistry, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
+import { approvalCommands, CommandRegistry, helpCommand, plainApprovalAnswer, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../src/gateway/platform.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -14,6 +14,8 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
     queue: async (_p, _o, t) => { calls.push(`queue:${t}`); },
     compact: async () => { calls.push("compact"); return "compacted"; },
     model: async (_p, a) => { calls.push(`model:${a}`); return `model says ${a}`; },
+    approve: async (_p, scope) => { calls.push(`approve:${scope}`); },
+    deny: async () => { calls.push("deny"); },
     ...over,
   };
   return { router, calls };
@@ -22,6 +24,8 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
 function registry() {
   const r = new CommandRegistry();
   for (const c of v1Commands()) r.register(c);
+  for (const c of approvalCommands()) r.register(c);
+  r.register(helpCommand(r));
   return r;
 }
 
@@ -50,8 +54,8 @@ describe("CommandRegistry.match", () => {
     expect(m.command.name).toBe("new");
     expect(m.args).toBe("");
   });
-  test("list returns all 7", () => {
-    expect(r.list().map((c) => c.name).sort()).toEqual(["compact", "help", "model", "new", "queue", "steer", "stop"]);
+  test("list returns all 9", () => {
+    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "compact", "deny", "help", "model", "new", "queue", "steer", "stop"]);
   });
 });
 
@@ -101,8 +105,34 @@ describe("v1 commands", () => {
   test("help lists one line per command", async () => {
     const text = (await run("help", "", fakeRouter().router)) as string;
     const lines = text.split("\n");
-    expect(lines).toHaveLength(7);
+    expect(lines).toHaveLength(9);
     expect(lines.some((l) => l.startsWith("/queue (/q) <text> — "))).toBe(true);
     expect(lines.some((l) => l.startsWith("/new "))).toBe(true);
+    expect(lines).toContain("/approval [once|session|always] — Approve the pending call");
+    expect(lines.at(-1)!.startsWith("/help")).toBe(true);
+    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/new", "/stop", "/steer", "/queue", "/compact", "/model", "/approval", "/deny", "/help"]);
+  });
+});
+
+describe("approval commands", () => {
+  test("/approval defaults to once, is case-insensitive, rejects others", async () => {
+    const { router, calls } = fakeRouter();
+    await run("approval", "", router);
+    await run("approval", "SESSION", router);
+    expect(await run("approval", "maybe", router)).toBe("Usage: /approval [once|session|always]");
+    expect(calls).toEqual(["approve:once", "approve:session"]);
+  });
+  test("/deny", async () => {
+    const { router, calls } = fakeRouter();
+    await run("deny", "", router);
+    expect(calls).toEqual(["deny"]);
+  });
+});
+
+describe("plainApprovalAnswer", () => {
+  test("yes, no and neither", () => {
+    for (const t of ["Yes.", "好", "可以！", " OK ", "好的"]) expect(plainApprovalAnswer(t)).toBe("once");
+    for (const t of ["不行", "No", "拒绝", "nope!"]) expect(plainApprovalAnswer(t)).toBe("deny");
+    for (const t of ["yes but use git", "", "maybe"]) expect(plainApprovalAnswer(t)).toBeNull();
   });
 });

@@ -10,6 +10,8 @@ export interface RouterApi {
   queue(place: Place, out: Outgoing, text: string): Promise<void>;
   compact(place: Place): Promise<"compacted" | "nothing">;
   model(place: Place, arg: string): Promise<string>;
+  approve(place: Place, scope: "once" | "session" | "always"): Promise<string | void>;
+  deny(place: Place): Promise<string | void>;
 }
 
 export interface Command {
@@ -76,14 +78,46 @@ export function v1Commands(): Command[] {
       run: (c) => c.router.model(c.place, c.args),
     },
   ];
-  const help: Command = {
+  return commands;
+}
+
+export function approvalCommands(): Command[] {
+  const scopes = ["once", "session", "always"] as const;
+  return [
+    {
+      name: "approval", aliases: [], usage: "[once|session|always]", description: "Approve the pending call",
+      async run(c) {
+        const arg = (c.args || "once").toLowerCase();
+        const scope = scopes.find((s) => s === arg);
+        if (!scope) return "Usage: /approval [once|session|always]";
+        return c.router.approve(c.place, scope);
+      },
+    },
+    {
+      name: "deny", aliases: [], usage: "", description: "Deny the pending call",
+      run: (c) => c.router.deny(c.place),
+    },
+  ];
+}
+
+/** Lists the registry's commands at call time, so commands registered after it still show. */
+export function helpCommand(registry: CommandRegistry): Command {
+  return {
     name: "help", aliases: [], usage: "", description: "List commands",
     async run() {
-      return [...commands, help].map((c) => {
+      return registry.list().map((c) => {
         const head = c.aliases.length ? `/${c.name} (${c.aliases.map((a) => `/${a}`).join(", ")})` : `/${c.name}`;
         return `${head}${c.usage ? ` ${c.usage}` : ""} — ${c.description}`;
       }).join("\n");
     },
   };
-  return [...commands, help];
+}
+
+const YES = new Set(["yes", "y", "ok", "okay", "approve", "allow", "好", "好的", "是", "是的", "可以", "行", "同意", "允许"]);
+const NO = new Set(["no", "n", "nope", "deny", "不", "不要", "不行", "否", "拒绝", "别"]);
+
+/** A plain yes or no reply to a pending approval: trimmed, lowercased, trailing `.!。！` dropped. */
+export function plainApprovalAnswer(text: string): "once" | "deny" | null {
+  const t = text.trim().toLowerCase().replace(/[.!。！]+$/, "");
+  return YES.has(t) ? "once" : NO.has(t) ? "deny" : null;
 }

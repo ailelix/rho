@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CommandRegistry, v1Commands } from "../src/gateway/commands.ts";
+import type { AnswerResult, ApprovalControl } from "../src/approval/service.ts";
+import type { ApprovalChoice } from "../src/gateway/platform.ts";
+import { approvalCommands, CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
 import type { Place } from "../src/gateway/platform.ts";
 import { Router, type RouterOptions } from "../src/gateway/router.ts";
 import { FakeAgent, memStore, recorder } from "./fakes.ts";
@@ -32,6 +34,8 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
   const gate = { open: Promise.resolve() as Promise<void> };
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  for (const c of approvalCommands()) commands.register(c);
+  commands.register(helpCommand(commands));
   const router = new Router({
     store,
     open: async (p, sessionFile, override) => {
@@ -56,6 +60,27 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
     return a;
   };
   return { router, store, next, opened, openCalls, timers, clock, gate };
+}
+
+function fakeApprovals() {
+  const calls: string[] = [];
+  const f = {
+    calls,
+    pending: false,
+    result: "answered" as AnswerResult,
+    byId: true,
+    ctl: undefined as unknown as ApprovalControl,
+  };
+  f.ctl = {
+    beginRun: (pl, r) => { calls.push(`begin:${pl}:${r.ownerText}:${r.attended}`); },
+    noteOwnerMessage: (pl, t) => { calls.push(`note:${pl}:${t}`); },
+    endRun: (pl) => { calls.push(`end:${pl}`); },
+    pending: () => f.pending,
+    answer: async (pl, c: ApprovalChoice) => { calls.push(`answer:${pl}:${c}`); return f.result; },
+    answerById: async (id, c) => { calls.push(`byId:${id}:${c}`); return f.byId; },
+    clearSession: (file) => { calls.push(`clear:${file}`); },
+  };
+  return f;
 }
 
 describe("Router", () => {
@@ -869,5 +894,111 @@ describe("Router", () => {
       expect(got[0]!.images).toBeUndefined();
       expect(out.replies).toEqual(["ok"]);
     });
+  });
+});
+
+describe("Router approvals", () => {
+  const key = storeKey(place);
+  test("a run begins and ends the approval run, even when the run throws", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    h.next().script(() => { throw new Error("kaput"); });
+    await h.router.message(place, recorder(), "do it");
+    await h.router.whenIdle(place);
+    expect(f.calls).toEqual([`begin:${key}:do it:true`, `end:${key}`]);
+  });
+
+  test("a steered message is noted", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "a");
+    await waitFor(() => a.isStreaming);
+    await h.router.message(place, out, "use git");
+    await h.router.steer(place, out, "and more");
+    hold.release("done");
+    await h.router.whenIdle(place);
+    expect(f.calls).toEqual([`begin:${key}:a:true`, `note:${key}:use git`, `note:${key}:and more`, `end:${key}`]);
+  });
+
+  test("with a prompt pending, a plain yes answers it without ack, steer or run", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "a");
+    await waitFor(() => a.isStreaming);
+    f.pending = true;
+    await h.router.message(place, out, "好");
+    expect(f.calls).toContain(`answer:${key}:once`);
+    expect(out.acks).toEqual([]);
+    expect(a.steered).toEqual([]);
+    await h.router.message(place, out, "no.");
+    expect(f.calls).toContain(`answer:${key}:deny`);
+    await h.router.message(place, out, "yes but use git");
+    expect(a.steered).toEqual(["yes but use git"]);
+    hold.release("done");
+    await h.router.whenIdle(place);
+    expect(h.opened).toHaveLength(1);
+  });
+
+  test("with nothing pending, yes becomes a run", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    h.next().replyWith("hi");
+    const out = recorder();
+    await h.router.message(place, out, "yes");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["hi"]);
+    expect(f.calls.some((c) => c.startsWith("answer:"))).toBe(false);
+  });
+
+  test("/approval maps the answer result to a reply", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const out = recorder();
+    f.result = "nothing";
+    await h.router.message(place, out, "/approval");
+    f.result = "not-offered";
+    await h.router.message(place, out, "/approval session");
+    f.result = "answered";
+    await h.router.message(place, out, "/deny");
+    expect(out.replies).toEqual(["Nothing is waiting for approval.", "This call can only be allowed once or denied."]);
+    expect(f.calls).toEqual([`answer:${key}:once`, `answer:${key}:session`, `answer:${key}:deny`]);
+  });
+
+  test("answerApproval forwards to answerById, and is false without approvals", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    expect(await h.router.answerApproval("id1", "always")).toBe(true);
+    expect(f.calls).toEqual(["byId:id1:always"]);
+    expect(await setup().router.answerApproval("id1", "once")).toBe(false);
+  });
+
+  test("/new clears the old session's grants", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    h.next().replyWith("x");
+    await h.router.message(place, recorder(), "hi");
+    await h.router.whenIdle(place);
+    await h.router.message(place, recorder(), "/new");
+    expect(f.calls).toContain("clear:/virtual/session.jsonl");
+  });
+
+  test("/stop while a prompt is pending ends with a single Stopped.", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const a = h.next();
+    a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    f.pending = true;
+    await h.router.message(place, out, "/stop");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["Stopped."]);
   });
 });
