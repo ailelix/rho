@@ -130,6 +130,21 @@ describe("Agent on a real pi session", () => {
     expect(replies).toEqual(["REPLY 1", "REPLY 2", "REPLY 3", "REPLY 4"]);
   });
 
+  test("setModel applies the ref's thinking level, or the default level when the ref has none", async () => {
+    const levels: (string | undefined)[] = [];
+    const { agent } = await fauxAgent({
+      reasoning: true, model: "faux/m:high",
+      reply: (_ctx, options) => { levels.push(options?.reasoning); return fauxAssistantMessage("ok"); },
+    });
+    await agent.prompt("1");
+    await agent.setModel(parseModelRef("faux/m"));
+    await agent.prompt("2");
+    await agent.setModel(parseModelRef("faux/m:low"));
+    await agent.prompt("3");
+    await agent.dispose();
+    expect(levels).toEqual(["high", "medium", "low"]);
+  });
+
   test("a typed /mcp reaches the model as text; pi's extension commands are not run from chat", async () => {
     const seen: string[] = [];
     const { agent } = await fauxAgent({

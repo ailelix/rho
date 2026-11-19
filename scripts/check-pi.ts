@@ -22,6 +22,8 @@ check("config.js names the agent-dir variable `${APP_NAME.toUpperCase()}_CODING_
 let piConfigName = "";
 try { piConfigName = JSON.parse(readFileSync(join(import.meta.dir, "..", "pkg", "package.json"), "utf8")).piConfig?.name ?? ""; } catch {}
 check(`pkg/package.json piConfig.name is "rho" (found ${piConfigName || "none"})`, piConfigName === "rho");
+// openAgent falls back to pi's default thinking level, which the package does not export.
+check('core/defaults.js has DEFAULT_THINKING_LEVEL = "medium"', has("dist/core/defaults.js", 'export const DEFAULT_THINKING_LEVEL = "medium";'));
 // closeSession mirrors pi's quit sequence.
 check('agent-session-runtime.js emits session_shutdown with reason "quit" on dispose', has("dist/core/agent-session-runtime.js", 'type: "session_shutdown",\n            reason: "quit",'));
 let version = "";

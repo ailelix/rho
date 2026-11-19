@@ -96,6 +96,9 @@ export interface OpenAgentOptions {
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
 
+// pi's DEFAULT_THINKING_LEVEL (dist/core/defaults.js), which its package does not export; check:pi watches it.
+const PI_DEFAULT_THINKING_LEVEL = "medium";
+
 function resolveModel(runtime: ModelRuntime, ref: ModelRef, envFile: string) {
   const fail = (reason: string) =>
     new NoModelError(`No usable model for ${refString(ref)}: ${reason}. Run rho setup or set the provider's API key in ${envFile}.`);
@@ -144,6 +147,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       ? SessionManager.open(o.sessionFile, o.sessionDir)
       : SessionManager.create(o.workspace, o.sessionDir);
 
+  const settingsManager = SettingsManager.create(o.workspace, o.agentDir);
   const { session } = await createAgentSession({
     cwd: o.workspace,
     agentDir: o.agentDir,
@@ -151,10 +155,14 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     model,
     resourceLoader,
     sessionManager,
-    settingsManager: SettingsManager.create(o.workspace, o.agentDir),
+    settingsManager,
     customTools: o.customTools,
   });
-  if (o.model.level) session.setThinkingLevel(o.model.level);
+  // The thinking level follows the ref: its own level, else the one pi gives the model when none is asked for.
+  // pi alone would keep the previous level across a model switch (/model x:high, then /model reset).
+  const levelFor = (ref: ModelRef) =>
+    ref.level ?? settingsManager.getModelThinkingLevel(ref.provider, ref.model) ?? settingsManager.getDefaultThinkingLevel() ?? PI_DEFAULT_THINKING_LEVEL;
+  session.setThinkingLevel(levelFor(o.model));
   await session.bindExtensions({});
 
   return {
@@ -181,7 +189,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     abort: () => session.abort(),
     async setModel(ref) {
       await session.setModel(resolveModel(o.runtime, ref, o.envFile));
-      if (ref.level) session.setThinkingLevel(ref.level);
+      session.setThinkingLevel(levelFor(ref));
     },
     contextTokens: () => session.getContextUsage()?.tokens ?? null,
     async compact() { await session.compact(); },
