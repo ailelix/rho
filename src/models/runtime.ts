@@ -1,0 +1,69 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Model } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ConfigError, type RhoConfig } from "../config/load.ts";
+import type { ModelRef } from "./ref.ts";
+
+type Json = Record<string, unknown>;
+type ProviderOut = Json & { modelOverrides?: Record<string, Json> };
+
+/** Provider ids pi knows by itself (built-in catalog): a runtime that loads no models.json. */
+async function knownProviderIds(agentDir: string): Promise<Set<string>> {
+  const rt = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null });
+  return new Set(rt.getProviders().map((p) => p.id));
+}
+
+export async function writeModelsJson(agentDir: string, providers: RhoConfig["providers"], models: RhoConfig["models"]): Promise<void> {
+  const known = await knownProviderIds(agentDir);
+  const out: Record<string, ProviderOut> = {};
+
+  for (const [id, p] of Object.entries(providers)) {
+    if (!known.has(id) && !p.api) throw new ConfigError(`providers.${id} is not a pi provider, so it needs an api (e.g. "openai-completions")`);
+    const o: ProviderOut = {};
+    if (p.baseUrl !== undefined) o.baseUrl = p.baseUrl;
+    if (p.apiKeyEnv !== undefined) o.apiKey = `$${p.apiKeyEnv}`;
+    if (p.api !== undefined) o.api = p.api;
+    if (p.headers !== undefined) o.headers = p.headers;
+    out[id] = o;
+  }
+
+  for (const [ref, ov] of Object.entries(models)) {
+    const slash = ref.indexOf("/");
+    const provider = ref.slice(0, slash);
+    const model = ref.slice(slash + 1);
+    if (slash <= 0 || !model) throw new ConfigError(`models."${ref}" needs a provider: <provider>/<model>`);
+    if (!known.has(provider) && !(provider in providers)) {
+      throw new ConfigError(`models."${ref}": provider "${provider}" is neither known to pi nor configured in [providers]`);
+    }
+    const mo: Json = {};
+    if (ov.contextWindow !== undefined) mo.contextWindow = ov.contextWindow;
+    if (ov.vision !== undefined) mo.input = ov.vision ? ["text", "image"] : ["text"];
+    const p = (out[provider] ??= {});
+    (p.modelOverrides ??= {})[model] = mo;
+  }
+
+  const path = join(agentDir, "models.json");
+  let existing: Json = {};
+  try {
+    existing = JSON.parse(readFileSync(path, "utf8")) as Json;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new ConfigError(`${path} is not valid JSON: ${(e as Error).message}`);
+  }
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(path, `${JSON.stringify({ ...existing, providers: out }, null, 2)}\n`);
+}
+
+export function createModelRuntime(agentDir: string): Promise<ModelRuntime> {
+  return ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") });
+}
+
+export function findModel(rt: ModelRuntime, ref: ModelRef): Model<any> {
+  const m = rt.getModel(ref.provider, ref.model);
+  if (!m) throw new ConfigError(`unknown model ${ref.provider}/${ref.model}`);
+  return m;
+}
+
+export function supportsImages(model: Model<any>): boolean {
+  return model.input.includes("image");
+}

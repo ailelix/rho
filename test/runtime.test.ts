@@ -1,0 +1,68 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "../src/models/runtime.ts";
+import { parseModelRef } from "../src/models/ref.ts";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "rho-rt-"));
+const readJson = (dir: string) => JSON.parse(readFileSync(join(dir, "models.json"), "utf8"));
+
+test("writes providers and keeps other keys", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { old: { baseUrl: "x" } }, custom: 1 }));
+  await writeModelsJson(dir, { openrouter: { baseUrl: "https://r/api/v1", apiKeyEnv: "OR_KEY" } }, {});
+  const j = readJson(dir);
+  expect(j.custom).toBe(1);
+  expect(j.providers.openrouter).toEqual({ baseUrl: "https://r/api/v1", apiKey: "$OR_KEY" });
+  expect(j.providers.old).toBeUndefined();
+});
+
+test("creates the agent dir when missing", async () => {
+  const dir = join(tmp(), "nested", "agent");
+  await writeModelsJson(dir, {}, {});
+  expect(readJson(dir).providers).toEqual({});
+});
+
+test("maps model overrides into the provider's modelOverrides", async () => {
+  const dir = tmp();
+  await writeModelsJson(dir, {}, { "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": { contextWindow: 32768, vision: false } });
+  expect(readJson(dir).providers.openrouter.modelOverrides["nvidia/nemotron-3-ultra-550b-a55b:free"]).toEqual({ contextWindow: 32768, input: ["text"] });
+});
+
+test("vision true maps to text+image", async () => {
+  const dir = tmp();
+  await writeModelsJson(dir, {}, { "openrouter/x/y": { vision: true } });
+  expect(readJson(dir).providers.openrouter.modelOverrides["x/y"]).toEqual({ input: ["text", "image"] });
+});
+
+test("an override for a provider unknown to pi and rho is a ConfigError", async () => {
+  await expect(writeModelsJson(tmp(), {}, { "nope/m": { contextWindow: 1 } })).rejects.toThrow(/models\."nope\/m"/);
+});
+
+test("an unknown provider without api is a ConfigError", async () => {
+  await expect(writeModelsJson(tmp(), { myllm: { baseUrl: "https://x" } }, {})).rejects.toThrow(/providers\.myllm.*api/);
+});
+
+test("an unknown provider with api is accepted and keeps headers", async () => {
+  const dir = tmp();
+  await writeModelsJson(dir, { myllm: { baseUrl: "https://x", api: "openai-completions", headers: { a: "b" } } }, {});
+  expect(readJson(dir).providers.myllm).toEqual({ baseUrl: "https://x", api: "openai-completions", headers: { a: "b" } });
+});
+
+test("findModel resolves catalog models offline", async () => {
+  const rt = await createModelRuntime(tmp());
+  const m = findModel(rt, parseModelRef("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"));
+  expect(m.id).toBe("nvidia/nemotron-3-ultra-550b-a55b:free");
+  expect(typeof supportsImages(m)).toBe("boolean");
+});
+
+test("findModel names an unknown model", async () => {
+  const rt = await createModelRuntime(tmp());
+  expect(() => findModel(rt, { provider: "openrouter", model: "nope" })).toThrow(/unknown model openrouter\/nope/);
+});
+
+test("supportsImages checks input", () => {
+  expect(supportsImages({ input: ["text", "image"] } as any)).toBe(true);
+  expect(supportsImages({ input: ["text"] } as any)).toBe(false);
+});
