@@ -1162,6 +1162,18 @@ describe("reflect", () => {
     expect(out.replies).toEqual(["the original"]);
   });
 
+  test("a revision that comes back empty leaves the original reply", async () => {
+    const h = setup({ opts: reflectOptions({
+      review: async () => verdict({ kind: "concern", note: "wrong" }),
+      revise: async () => "",
+    }) });
+    h.next().turns(1, "bash", { command: "ls" }, "the original");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["the original"]);
+  });
+
   test("a short reply with no tool calls is never reviewed", async () => {
     let reviews = 0;
     const h = setup({ opts: reflectOptions({ review: async () => { reviews++; return verdict({ kind: "ok" }); } }) });

@@ -40,7 +40,11 @@ export interface RouterOptions {
     reflector: Reflector;
     maxChars: number;
     withheld: readonly string[];
-    /** One more prompt in the same session, given the concern, returning the revised text. */
+    /**
+     * One more prompt in the same session, given the concern, returning the revised text. Because it prompts
+     * the agent, the revision is what the session's next turn sees as the last assistant message; a caller
+     * that returns text without prompting would post a reply the session never holds.
+     */
     revise(agent: Agent, view: RunView, verdict: Verdict, turn: number): Promise<string | undefined>;
   };
   /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
@@ -330,7 +334,8 @@ export class Router implements Gateway, RouterApi {
         const decided = await this.review(s, agent, text, reply.text, transcript, turns, cfg);
         if (decided) {
           aside = decided.aside;
-          if (decided.revised !== undefined) reply = { kind: "text", text: decided.revised };
+          // An empty revision is no revision: a model that answers with nothing must not blank the reply.
+          if (decided.revised) reply = { kind: "text", text: decided.revised };
         }
       }
 
