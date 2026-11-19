@@ -88,7 +88,12 @@ export class Scheduler {
       if (this.running.has(entry.id)) continue;
       const at = entry.nextAt!;
       if (!isDue(at, now)) continue;
-      const late = entry.schedule.kind === "cron" && now.getTime() - at.getTime() > this.everyMs;
+      // "Missed while rho was down" means a whole scheduled time has gone by, not merely that this tick is
+      // late: a slow model call or a busy loop must never turn a due entry into a silent skip.
+      const late = entry.schedule.kind === "cron" && (() => {
+        const next = nextAfter(entry.schedule, this.o.timeZone, at);
+        return next !== undefined && next.getTime() <= now.getTime();
+      })();
       const trigger = this.o.store.claim(entry, at, now, this.o.timeZone);
       if (late) {
         // A repeating entry whose time passed while rho was down: record the skip and move on.

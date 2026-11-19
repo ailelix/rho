@@ -206,3 +206,43 @@ describe("lifecycle", () => {
     expect(e.preGrants).toEqual(["Bash(rm -rf*)"]);
   });
 });
+
+describe("a tick that is merely late", () => {
+  test("an entry two seconds late still runs", async () => {
+    // 09:00 entry, tick at 09:00:02: more than the 1 s interval late, but the next firing is a day away.
+    // The entry is due at 09:00 (set explicitly: add() would schedule the next one after its `now`).
+    const e = store.add({
+      kind: "task", body: "on time", schedule: { kind: "cron", expr: "0 9 * * *" }, place: "discord:dm-1",
+      preGrants: [], paused: false, timeoutSeconds: 10, now: new Date("2026-11-20T08:00:00Z"), timeZone: TZ,
+    });
+    store.update(e.id, { nextAt: new Date("2026-11-20T09:00:00Z") });
+    let ran = 0;
+    const s = new Scheduler({
+      store, target, dataDir: dir, workspace: dir, timeZone: TZ, log: quiet, everyMs: 1000,
+      now: () => new Date("2026-11-20T09:00:02Z"),
+      runTask: async () => { ran++; return "done"; },
+    });
+    // The entry's stored next time is the 09:00 firing; the tick that sees it is two seconds late.
+    await s.tick();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(ran).toBe(1);
+    expect(store.history({ entryId: e.id })[0]!.status).toBe("done");
+  });
+
+  test("an entry whose next firing also passed is a skip", async () => {
+    // An every-minute entry last due at 09:00, with the tick at 09:05: 09:01..09:05 all came and went.
+    const e = store.add({
+      kind: "task", body: "minutely", schedule: { kind: "cron", expr: "* * * * *" }, place: "discord:dm-1",
+      preGrants: [], paused: false, timeoutSeconds: 10, now: new Date("2026-11-20T08:59:00Z"), timeZone: TZ,
+    });
+    store.update(e.id, { nextAt: new Date("2026-11-20T09:00:00Z") });
+    const s = new Scheduler({
+      store, target, dataDir: dir, workspace: dir, timeZone: TZ, log: quiet, everyMs: 30_000,
+      now: () => new Date("2026-11-20T09:05:00Z"),
+      runTask: async () => "done",
+    });
+    await s.tick();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(store.history({ entryId: e.id })[0]!.status).toBe("skipped");
+  });
+});
