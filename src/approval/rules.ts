@@ -150,7 +150,11 @@ export class RuleFile {
 
   /** Adds new rules to allow (deduped); writes the whole file via temp file + rename. */
   append(allow: string[]): void {
-    this.rules();
+    try {
+      this.read(); // the file on disk, never the last good set: a broken hand edit must not be overwritten
+    } catch (e) {
+      throw new ConfigError(`rules.toml has errors; fix it before rho can save rules: ${(e as Error).message}`);
+    }
     const next: Raw = { ...this.raw, allow: [...this.raw.allow] };
     for (const s of allow) if (!next.allow.includes(s)) next.allow.push(s);
     const set = parseFile(stringifyToml(next)).set; // reject unparseable rules before writing

@@ -118,6 +118,18 @@ describe("RuleFile", () => {
     expect(f.rules().allow.length).toBe(1);
     expect(warnings.length).toBe(1);
   });
+  test("append refuses to overwrite a bad hand edit", () => {
+    const f = new RuleFile(file, logger);
+    f.load();
+    f.append(["Read"]);
+    f.rules();
+    writeFileSync(file, "allow = [");
+    const future = new Date(Date.now() + 10_000);
+    utimesSync(file, future, future);
+    expect(() => f.append(["Bash(ls*)"])).toThrow(ConfigError);
+    expect(() => f.append(["Bash(ls*)"])).toThrow(/^rules\.toml has errors; fix it before rho can save rules: rules\.toml: /);
+    expect(readFileSync(file, "utf8")).toBe("allow = [");
+  });
   test("a good hand edit is picked up", () => {
     const f = new RuleFile(file, logger);
     f.load();
