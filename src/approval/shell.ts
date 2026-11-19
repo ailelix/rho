@@ -283,6 +283,17 @@ function writesTo(text: string, target: string): boolean {
   ].some((re) => new RegExp(re).test(text));
 }
 
+/** Whether `text` reads from a path matching `target`: a plain argument, or a redirection into stdin. */
+function readsFrom(text: string, target: string): boolean {
+  const t = `${target}(?![\\w.-])`;
+  return [
+    // Any command taking the file as an argument: `cat x`, `less x`, `grep . x`, `head -n1 x`.
+    `(?:^|[|;&])\\s*(?:\\S+\\s+)*?["']?${t}`,
+    `(?:^|[|;&])\\s*\\S+(?:\\s+-\\S+)*\\s+["']?${t}`,
+    `<\\s*["']?${t}`,
+  ].some((re) => new RegExp(re).test(text));
+}
+
 function alwaysAskReasons(text: string, env: ShellEnv): string[] {
   const reasons: string[] = [];
   for (const file of env.protectedFiles) {
@@ -302,6 +313,19 @@ function alwaysAskReasons(text: string, env: ShellEnv): string[] {
     `\\bsystemctl\\b${NOT_SEP}*\\b(?:stop|kill|restart)\\b${NOT_SEP}*\\brho\\b`,
   ];
   if (stops.some((re) => new RegExp(re).test(text))) reasons.push("stops or kills rho");
+  // Reading rho's config or .env is the same exposure as writing it: every secret in the file, in a tool
+  // result. A command that only redirects into the file is a write, and the write reason already says so.
+  const already = reasons.some((r) => r.startsWith("writes rho's config"));
+  if (!already) {
+    for (const file of env.protectedFiles) {
+      const forms = [escapeRe(file)];
+      if (file.startsWith(`${env.home}/`)) forms.push(escapeRe(`~${file.slice(env.home.length)}`));
+      if (readsFrom(text, `(?:${forms.join("|")})`)) {
+        reasons.push(`reads rho's config (${file.split("/").pop()})`);
+        break;
+      }
+    }
+  }
   return reasons;
 }
 

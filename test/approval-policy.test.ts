@@ -92,6 +92,12 @@ describe("once only", () => {
     });
     expect(evaluate(call("write", { path: "~/.ssh/authorized_keys" }), ctx())).toMatchObject({ reasons: ["writes ~/.ssh"], onceOnly: true });
   });
+  test("reading rho's config asks too, since a read hands over the secrets", () => {
+    expect(evaluate(call("read", { path: "/home/o/.config/rho/.env" }), ctx({ allow: ["Read(/home/o/.config/rho/**)"] }))).toEqual({
+      kind: "approve", reasons: ["reads rho's config (.env)"], onceOnly: true, alwaysRules: [],
+    });
+    expect(evaluate(call("read", { path: "/home/o/notes.md" }), ctx())).toEqual({ kind: "run" });
+  });
   test("kill rho", () => {
     expect(evaluate(bash("kill 4242"), ctx({ grants: ["Bash(kill*)"] }))).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["stops or kills rho"] });
   });

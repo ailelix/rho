@@ -169,10 +169,14 @@ describe("analyzeCommand hard limits", () => {
     expect(never("mkfs.ext4 disk.img")).toEqual([]);
   });
 
-  test("always ask: writing rho's config", () => {
+  test("always ask: writing or reading rho's config", () => {
     expect(ask("echo x >> ~/.config/rho/config.toml")).toContain("writes rho's config (config.toml)");
-    expect(ask("cat ~/.config/rho/config.toml")).toEqual([]);
-    expect(ask("cat /home/o/.config/rho/.env 2>&1")).toEqual([]);
+    // Reading it hands over .env's secrets in a tool result, so it asks too.
+    expect(ask("cat ~/.config/rho/config.toml")).toContain("reads rho's config (config.toml)");
+    expect(ask("cat /home/o/.config/rho/.env 2>&1")).toContain("reads rho's config (.env)");
+    // A file whose name merely starts the same way is not the config.
+    expect(ask("cat ~/.config/rho/config.toml.bak")).toEqual([]);
+    expect(ask("ls ~/.config/rho")).toEqual([]);
   });
   test("always ask: writing ~/.ssh", () => {
     expect(ask("cp key ~/.ssh/authorized_keys")).toContain("writes ~/.ssh");

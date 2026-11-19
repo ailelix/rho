@@ -121,7 +121,7 @@ deny = ["Bash(rm -rf ~*)"]
 ### Hard limits
 
 - Never run, whatever the mode or rules: `rm -rf` on `/` or `~`, fork bombs, `mkfs` or `dd` on disks, and anything your `deny` rules match.
-- Always ask, with only "Allow once" and "Deny" offered: writing `config.toml`, `.env` or `rules.toml`, writing `~/.ssh`, killing rho, and anything your `ask` rules match.
+- Always ask, with only "Allow once" and "Deny" offered: writing **or reading** `config.toml`, `.env` or `rules.toml` (reading one hands the agent every secret in it), writing `~/.ssh`, killing rho, and anything your `ask` rules match.
 
 ### On Discord
 

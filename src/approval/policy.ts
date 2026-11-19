@@ -90,6 +90,14 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
 
   // 2. Always ask.
   const always: string[] = [...(analysis?.alwaysAsk ?? [])];
+  // Reading rho's own config or .env hands the agent every secret in it. The spec's hard limit is about
+  // writing, but a read is the same exposure with none of the noise, so it asks too — for a read tool, not
+  // for a write, whose reason is already the stronger one.
+  if (!isBash && !isWrite && path !== undefined) {
+    const real = realish(path);
+    const secret = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
+    if (secret !== undefined) always.push(`reads rho's config (${basename(secret)})`);
+  }
   // A write or edit with no path cannot be placed, so it can be neither allowed by rule nor proven harmless.
   if (isWrite && path === undefined) always.push("a write or edit with no path");
   if (isWrite && path !== undefined) {
