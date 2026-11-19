@@ -334,10 +334,10 @@ describe("Router", () => {
     await h.router.message(place, recorder(), "go");
     await h.router.whenIdle(place);
     h.clock.t += 29 * 60_000;
-    h.router.sweepIdle();
+    await h.router.sweepIdle();
     expect(a.disposed).toBe(false);
     h.clock.t += 2 * 60_000;
-    h.router.sweepIdle();
+    await h.router.sweepIdle();
     expect(a.disposed).toBe(true);
     const out = recorder();
     await h.router.message(place, out, "again");

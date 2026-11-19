@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../src/models/runtime.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 import { log } from "../src/log.ts";
@@ -112,6 +113,9 @@ test("rho.db goes under data_dir and the inbox under work_dir", async () => {
     expect(r.error).toBeUndefined();
     expect(existsSync(join(data, "rho.db"))).toBe(true);
     expect(existsSync(join(data, "agent"))).toBe(true);
+    // pi reads `${APP_NAME}_CODING_AGENT_DIR`: RHO_ in the binary (piConfig.name "rho"), PI_ under bun test.
+    expect(process.env.RHO_CODING_AGENT_DIR).toBe(join(data, "agent"));
+    expect(getAgentDir()).toBe(join(data, "agent"));
     expect(existsSync(join(work, "inbox"))).toBe(true);
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });

@@ -109,7 +109,11 @@ export class FakeAgent implements Agent {
     if (this.compactError) throw this.compactError;
     this.compacted++;
   }
-  dispose(): void { this.disposed = true; }
+  /** Like pi's, closing takes a while (it settles the run and lets extensions shut down); disposed is set at the end. */
+  async dispose(): Promise<void> {
+    await new Promise((r) => setTimeout(r, 1));
+    this.disposed = true;
+  }
 }
 
 export interface Recorder extends Outgoing {

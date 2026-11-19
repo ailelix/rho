@@ -3,7 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
-import { NoModelError, openAgent } from "./engine/agent.ts";
+import { NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { CommandRegistry, v1Commands } from "./gateway/commands.ts";
 import type { Platform } from "./gateway/platform.ts";
@@ -59,7 +59,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const inbox = join(workspace, "inbox");
   for (const d of [agentDir, sessionDir, inbox]) mkdirSync(d, { recursive: true });
   process.env.TZ = cfg.timezone;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
+  setPiAgentDir(agentDir);
 
   await writeModelsJson(agentDir, cfg.providers, cfg.models);
   const runtime = await createModelRuntime(agentDir);
@@ -79,7 +79,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
 
   const common = { agentDir, workspace, sessionDir, timezone: cfg.timezone, runtime, compactModel: compactRole.primary };
   const probe = await openAgent({ ...common, ephemeral: true, model: defaultRole.primary });
-  probe.dispose();
+  await probe.dispose();
 
   const db = openDb(join(dataDir, "rho.db"));
   const store = new PlaceStore(db);
@@ -116,9 +116,10 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     await router.shutdown().catch(() => {});
     await platform.stop().catch(() => {});
     db.close();
+    await runtime.settleCredentialWrites().catch(() => {});
     throw new StartupError(`${platform.name} failed to start: ${e instanceof Error ? e.message : String(e)}`);
   }
-  const sweep = setInterval(() => router.sweepIdle(), 60_000);
+  const sweep = setInterval(() => { router.sweepIdle().catch((e) => log.error(`idle sweep failed: ${e}`, "serve")); }, 60_000);
   log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");
 
   return async () => {
@@ -126,6 +127,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     await router.shutdown();
     await platform.stop();
     db.close();
+    // An OAuth refresh may already have spent its single-use refresh token; exiting before the new one is saved loses the login.
+    await runtime.settleCredentialWrites();
   };
 }
 

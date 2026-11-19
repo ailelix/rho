@@ -1,11 +1,11 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import {
   createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension,
-  DefaultResourceLoader, SessionManager, SettingsManager,
-  type ModelRuntime, type ToolDefinition,
+  DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager,
+  type ModelRuntime, type SessionShutdownEvent, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
 import { clockExtension, compactRoleExtension } from "./extensions.ts";
@@ -38,10 +38,46 @@ export interface Agent {
   setModel(ref: ModelRef): Promise<void>;
   contextTokens(): number | null;
   compact(): Promise<void>;
-  dispose(): void;
+  /** Settles the run, lets extensions shut down (MCP connections and stdio servers), then frees the session. */
+  dispose(): Promise<void>;
 }
 
 export class NoModelError extends Error {}
+
+/**
+ * Points pi's own agent dir at dir. pi keeps the MCP config, mcp.log, MCP OAuth tokens, crash logs and
+ * managed tool binaries there, and reads it from `${APP_NAME.toUpperCase()}_CODING_AGENT_DIR`, where
+ * APP_NAME is piConfig.name: "rho" in the binary (pkg/package.json), "pi" under bun test. Both are set,
+ * and pi's own answer is checked, so a renamed variable fails at startup instead of using ~/.rho/agent.
+ */
+export function setPiAgentDir(dir: string): void {
+  process.env.RHO_CODING_AGENT_DIR = dir;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  const used = getAgentDir();
+  if (resolve(used) !== resolve(dir)) throw new Error(`pi uses ${used} as its agent dir instead of ${dir}; its agent-dir variable has changed`);
+}
+
+/** The part of pi's AgentSession that closing it needs. */
+export interface ClosableSession {
+  abort(): Promise<void>;
+  readonly extensionRunner: { hasHandlers(type: string): boolean; emit(event: SessionShutdownEvent): Promise<unknown> } | undefined;
+  dispose(): void;
+}
+
+/**
+ * Closes a session the way pi's own runtime does on quit (AgentSessionRuntime.dispose): settle the run,
+ * emit session_shutdown so extensions clean up, then dispose. The model runtime's credential writes are
+ * shared by all sessions; serve settles them once before exit.
+ */
+export async function closeSession(session: ClosableSession): Promise<void> {
+  try {
+    await session.abort();
+    const runner = session.extensionRunner;
+    if (runner?.hasHandlers("session_shutdown")) await runner.emit({ type: "session_shutdown", reason: "quit" });
+  } finally {
+    session.dispose();
+  }
+}
 
 export interface OpenAgentOptions {
   agentDir: string;
@@ -137,6 +173,6 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     },
     contextTokens: () => session.getContextUsage()?.tokens ?? null,
     async compact() { await session.compact(); },
-    dispose: () => session.dispose(),
+    dispose: () => closeSession(session),
   };
 }

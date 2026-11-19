@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
-import { NoModelError, openAgent, type RunMessage } from "../src/engine/agent.ts";
+import { closeSession, NoModelError, openAgent, type RunMessage } from "../src/engine/agent.ts";
 import { createModelRuntime } from "../src/models/runtime.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
@@ -66,6 +66,36 @@ test("openAgent refuses a model with no credentials", async () => {
   });
   await expect(p).rejects.toBeInstanceOf(NoModelError);
   await expect(p).rejects.toThrow("rho setup");
+});
+
+describe("closeSession", () => {
+  function fakeSession(o: { handlers: boolean; abortFails?: boolean }) {
+    const calls: string[] = [];
+    const session = {
+      abort: async () => { calls.push("abort"); if (o.abortFails) throw new Error("abort hook threw"); },
+      extensionRunner: {
+        hasHandlers: (type: string) => o.handlers && type === "session_shutdown",
+        emit: async (ev: { type: string; reason: string }) => { calls.push(`emit:${ev.type}:${ev.reason}`); },
+      },
+      dispose: () => { calls.push("dispose"); },
+    };
+    return { session, calls };
+  }
+
+  test("settles the run, lets extensions shut down (MCP), then disposes, as pi's runtime does on quit", async () => {
+    const { session, calls } = fakeSession({ handlers: true });
+    await closeSession(session);
+    expect(calls).toEqual(["abort", "emit:session_shutdown:quit", "dispose"]);
+  });
+
+  test("skips the event without handlers, and disposes even when abort throws", async () => {
+    const quiet = fakeSession({ handlers: false });
+    await closeSession(quiet.session);
+    expect(quiet.calls).toEqual(["abort", "dispose"]);
+    const failing = fakeSession({ handlers: true, abortFails: true });
+    await expect(closeSession(failing.session)).rejects.toThrow("abort hook threw");
+    expect(failing.calls).toEqual(["abort", "dispose"]);
+  });
 });
 
 describe("Agent on a real pi session", () => {

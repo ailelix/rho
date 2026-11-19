@@ -259,16 +259,25 @@ export class Router implements Gateway, RouterApi {
     }
   }
 
-  sweepIdle(): void {
+  /** Closes agents idle for longer than idle_dispose_minutes; their places reopen the session on the next message. */
+  async sweepIdle(): Promise<void> {
     const minutes = this.o.sessions.idleDisposeMinutes;
     if (minutes <= 0) return;
+    const closing: Promise<void>[] = [];
     for (const s of this.places.values()) {
       if (!s.agent || s.pending > 0 || s.running) continue;
       if (this.now() - s.lastActive > minutes * 60_000) {
-        s.agent.dispose();
-        s.agent = undefined;
+        closing.push(this.closeAgent(s));
       }
     }
+    await Promise.all(closing);
+  }
+
+  /** Detaches the place's agent first, so a message meanwhile opens a fresh one, then closes it. */
+  private async closeAgent(s: PlaceState): Promise<void> {
+    const agent = s.agent;
+    s.agent = undefined;
+    await agent?.dispose().catch((e) => this.log.warn(`closing the agent failed: ${errMsg(e)}`, keyOf(s.place)));
   }
 
   async shutdown(): Promise<void> {
@@ -278,10 +287,7 @@ export class Router implements Gateway, RouterApi {
     await Promise.all(states.filter((s) => s.running && s.out).map((s) => s.out!.reply(RESTART_NOTICE).catch(() => {})));
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
-    for (const s of states) {
-      s.agent?.dispose();
-      s.agent = undefined;
-    }
+    await Promise.all(states.map((s) => this.closeAgent(s)));
   }
 
   // --- RouterApi ---
@@ -290,10 +296,9 @@ export class Router implements Gateway, RouterApi {
     const s = this.state(place);
     await this.stop(place);
     await this.whenIdle(place);
-    s.agent?.dispose();
-    s.agent = undefined;
     this.o.store.setSession(keyOf(place), null);
     this.o.store.setModelOverride(keyOf(place), null);
+    await this.closeAgent(s);
   }
 
   async stop(place: Place): Promise<boolean> {

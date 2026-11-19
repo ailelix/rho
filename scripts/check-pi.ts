@@ -17,6 +17,13 @@ check("config.js exports setEmbeddedQuickJSWasmPath", has("dist/config.js", "exp
 check('config.js hard-codes "./src/extensions/codemode/worker.ts"', has("dist/config.js", '"./src/extensions/codemode/worker.ts"'));
 check("config.js reads process.env.PI_PACKAGE_DIR", has("dist/config.js", "process.env.PI_PACKAGE_DIR"));
 check('image-resize.js hard-codes "./src/utils/image-resize-worker.ts"', has("dist/utils/image-resize.js", '"./src/utils/image-resize-worker.ts"'));
+// serve sets RHO_CODING_AGENT_DIR: the name comes from this template and piConfig.name.
+check("config.js names the agent-dir variable `${APP_NAME.toUpperCase()}_CODING_AGENT_DIR`", has("dist/config.js", "`${APP_NAME.toUpperCase()}_CODING_AGENT_DIR`"));
+let piConfigName = "";
+try { piConfigName = JSON.parse(readFileSync(join(import.meta.dir, "..", "pkg", "package.json"), "utf8")).piConfig?.name ?? ""; } catch {}
+check(`pkg/package.json piConfig.name is "rho" (found ${piConfigName || "none"})`, piConfigName === "rho");
+// closeSession mirrors pi's quit sequence.
+check('agent-session-runtime.js emits session_shutdown with reason "quit" on dispose', has("dist/core/agent-session-runtime.js", 'type: "session_shutdown",\n            reason: "quit",'));
 let version = "";
 try { version = JSON.parse(read("package.json")).version; } catch {}
 check(`pi-coding-agent version is 1.5.2 (found ${version || "none"})`, version === "1.5.2");
