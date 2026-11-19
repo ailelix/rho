@@ -1,0 +1,40 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb, PlaceStore } from "../src/store/db";
+
+let dir: string;
+let path: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "rho-db-"));
+  path = join(dir, "rho.db");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+test("persists across reopen", () => {
+  const db = openDb(path);
+  const s = new PlaceStore(db);
+  s.setSession("discord:1", "/s/a.jsonl");
+  s.setModelOverride("discord:1", "anthropic/sonnet");
+  db.close();
+  const got = new PlaceStore(openDb(path)).get("discord:1");
+  expect(got).toEqual({ key: "discord:1", sessionFile: "/s/a.jsonl", modelOverride: "anthropic/sonnet" });
+});
+
+test("/new forgets session and override", () => {
+  const s = new PlaceStore(openDb(path));
+  s.setSession("k", "/s/a.jsonl");
+  s.setModelOverride("k", "x/y");
+  s.setSession("k", null);
+  s.setModelOverride("k", null);
+  expect(s.get("k")).toEqual({ key: "k", sessionFile: null, modelOverride: null });
+  expect(s.get("missing")).toBeUndefined();
+});
+
+test("migrations are idempotent", () => {
+  openDb(path).close();
+  const db = openDb(path);
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+  db.close();
+});

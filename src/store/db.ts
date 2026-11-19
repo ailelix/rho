@@ -1,0 +1,52 @@
+import { Database } from "bun:sqlite";
+
+export interface PlaceRecord {
+  key: string;
+  sessionFile: string | null;
+  modelOverride: string | null;
+}
+
+/** Ordered migrations; index + 1 is the PRAGMA user_version after applying. Append only. */
+const MIGRATIONS: string[] = [
+  `CREATE TABLE places(key TEXT PRIMARY KEY, session_file TEXT, model_override TEXT)`,
+];
+
+export function openDb(path: string): Database {
+  const db = new Database(path, { create: true });
+  db.run("PRAGMA journal_mode = WAL");
+  const row = db.query("PRAGMA user_version").get() as { user_version: number };
+  for (let v = row.user_version; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.run(MIGRATIONS[v]!);
+      db.run(`PRAGMA user_version = ${v + 1}`);
+    })();
+  }
+  return db;
+}
+
+interface PlaceRow {
+  key: string;
+  session_file: string | null;
+  model_override: string | null;
+}
+
+export class PlaceStore {
+  constructor(private readonly db: Database) {}
+
+  get(key: string): PlaceRecord | undefined {
+    const r = this.db.query("SELECT key, session_file, model_override FROM places WHERE key = ?").get(key) as PlaceRow | null;
+    return r ? { key: r.key, sessionFile: r.session_file, modelOverride: r.model_override } : undefined;
+  }
+
+  setSession(key: string, sessionFile: string | null): void {
+    this.db
+      .query("INSERT INTO places(key, session_file) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET session_file = excluded.session_file")
+      .run(key, sessionFile);
+  }
+
+  setModelOverride(key: string, ref: string | null): void {
+    this.db
+      .query("INSERT INTO places(key, model_override) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET model_override = excluded.model_override")
+      .run(key, ref);
+  }
+}
