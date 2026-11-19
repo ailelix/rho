@@ -22,7 +22,7 @@ async function waitFor(cond: () => boolean) {
   expect(cond()).toBe(true);
 }
 
-function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof sessions>; fallback?: boolean; opts?: Partial<RouterOptions> } = {}) {
+function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof sessions>; fallback?: boolean; fallbacks?: { provider: string; model: string }[]; opts?: Partial<RouterOptions> } = {}) {
   const store = memStore();
   const prepared = new Map<string, FakeAgent[]>();
   const opened: FakeAgent[] = [];
@@ -41,7 +41,7 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
       opened.push(a);
       return a;
     },
-    defaultRole: { primary, fallback: over.fallback ? [fallback] : [] },
+    defaultRole: { primary, fallback: over.fallbacks ?? (over.fallback ? [fallback] : []) },
     runs: { ...runs, ...over.runs },
     sessions: { ...sessions, ...over.sessions },
     commands,
@@ -277,6 +277,34 @@ describe("Router", () => {
     expect(a.prompts[1]).toBe("The previous model failed (429). Continue the task.");
     expect(out.replies).toEqual(["ok"]);
     expect(out.finished).toEqual([true]);
+  });
+
+  test("a fallback that cannot be used (no key) is skipped for the next one", async () => {
+    const warnings: string[] = [];
+    const h = setup({ fallbacks: [fallback, { provider: "p", model: "c" }], opts: { log: { ...quiet, warn: (m: string) => { warnings.push(m); } } } });
+    const a = h.next();
+    a.refusedModels.set("p/b", new Error("No usable model for p/b: no credentials for provider p"));
+    a.failWith("429").replyWith("ok");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(a.models).toEqual(["p/c", "p/a"]);
+    expect(a.prompts[1]).toBe("The previous model failed (429). Continue the task.");
+    expect(out.replies).toEqual(["ok"]);
+    expect(warnings.some((w) => w.includes("p/b") && w.includes("no credentials"))).toBe(true);
+  });
+
+  test("when no fallback can be used, the notice keeps the primary's error", async () => {
+    const h = setup({ fallback: true });
+    const a = h.next();
+    a.refusedModels.set("p/b", new Error("No usable model for p/b: no credentials for provider p"));
+    a.failWith("429");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(a.prompts).toEqual(["go"]);
+    expect(a.models).toEqual([]);
+    expect(out.replies).toEqual(["⚠️ Something went wrong: 429"]);
   });
 
   test("a fallback re-prompt continues the turn count", async () => {

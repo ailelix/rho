@@ -221,7 +221,14 @@ export class Router implements Gateway, RouterApi {
         const chain = this.o.defaultRole.fallback;
         for (let i = 0; reply.kind === "error" && !limitNote && i < chain.length; i++) {
           if (s.stopRequested) { reply = { kind: "aborted" }; break; }
-          await agent.setModel(chain[i]!);
+          const next = chain[i]!;
+          try {
+            await agent.setModel(next);
+          } catch (e) {
+            // An unusable fallback (no key, say) is skipped; the notice keeps the last real model error.
+            this.log.warn(`fallback ${refString(next)} skipped: ${errMsg(e)}`, keyOf(s.place));
+            continue;
+          }
           usedFallback = true;
           await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
           reply = replyFromMessages(said);

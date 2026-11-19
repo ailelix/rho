@@ -69,6 +69,10 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     for (const ref of [r.primary, ...r.fallback]) {
       try { findModel(runtime, ref); } catch (e) { throw new ConfigError(`roles.${name}: ${(e as Error).message}`); }
     }
+    for (const ref of r.fallback) {
+      if (!runtime.getProviderAuthStatus(ref.provider).configured)
+        log.warn(`roles.${name}: fallback ${ref.provider}/${ref.model} has no credentials for provider ${ref.provider}; it will be skipped`, "serve");
+    }
   }
   const defaultRole = roles.get("default");
   const compactRole = roles.get("compact");

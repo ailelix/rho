@@ -27,6 +27,8 @@ export class FakeAgent implements Agent {
   disposed = false;
   setModelError: Error | undefined;
   steerError: Error | undefined;
+  /** setModel throws these, by "provider/model" ref. */
+  readonly refusedModels = new Map<string, Error>();
   compactError: Error | undefined;
   private readonly scripts: Script[] = [];
   private onAbort: (() => void) | undefined;
@@ -109,6 +111,8 @@ export class FakeAgent implements Agent {
   async abort(): Promise<void> { this.aborted++; this.abortRequested = true; this.onAbort?.(); }
   async setModel(ref: ModelRef): Promise<void> {
     if (this.setModelError) throw this.setModelError;
+    const refused = this.refusedModels.get(`${ref.provider}/${ref.model}`);
+    if (refused) throw refused;
     this.models.push(refString(ref));
     this.modelRef = refString(ref);
   }

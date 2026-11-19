@@ -99,6 +99,19 @@ test("a text-only default with vision unset starts, with a warning", async () =>
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
+test("a fallback whose provider has no credentials warns at startup instead of failing", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = { model = "${TEXT_ONLY}", fallback = ["anthropic/claude-haiku-5-5"] }`));
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(r.text).toContain("roles.default: fallback anthropic/claude-haiku-5-5 has no credentials for provider anthropic; it will be skipped");
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
 test("rho.db goes under data_dir and the inbox under work_dir", async () => {
   process.env.OPENROUTER_API_KEY = "k";
   const data = join(home, "d"), work = join(home, "w");
