@@ -11,7 +11,29 @@ bun install
 bun run build        # writes the executable to dist/
 ```
 
-## Set up the config
+## Set up
+
+```bash
+rho setup            # asks, then writes config.toml and .env
+rho setup --yes      # take every default and write without asking
+```
+
+The wizard walks the six steps in order:
+
+1. the provider (a browser sign-in or an API key through pi's own login) and the models for the roles;
+2. your Discord user ID, the channels, and the bot token;
+3. the time zone;
+4. who decides when the agent wants to do something risky (approval `ask` or `auto`);
+5. MCP servers, as `name: command args`, each optionally trusted;
+6. write, and say how to start rho.
+
+It only writes files, and it writes them whole: `config.toml` and `.env` through temporaries and a rename, and `.env` at mode 0600. Cancelling anywhere writes nothing at all. Re-running is safe and is the normal way to change something: every question's default is the current value, and refusing every default leaves the files as they were.
+
+It contents itself with what it does not ask about: `[runs]`, `[sessions]`, `[providers]` and anything else you added survive a run. It does not keep comments, because it rewrites the file.
+
+A hand-written `config.toml` is equally valid; `rho setup` is a convenience, not a requirement. MCP servers go to `agent/mcp.json` (pi's file), and marking one trusted adds it to `[approval] trusted_mcp`.
+
+## The config file
 
 rho reads `config.toml` from the file named by the `RHO_CONFIG` environment variable when it is set (it must exist; use it with `bun run`, where the executable is Bun). Otherwise it uses the first of these that exists:
 
