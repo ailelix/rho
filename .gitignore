@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.superpowers/
+.idea/
+.claude/
+.env
+config.toml
