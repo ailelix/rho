@@ -4,20 +4,21 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
-  type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
+  type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
 import type { CommandRegistry } from "../../gateway/commands.ts";
 import type { Gateway, Outgoing, Place, Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
+import { approvalButtons, approvalText, parseApprovalButton } from "./approval.ts";
 import { ProgressMessage } from "./progress.ts";
 import { sendFileTool } from "./send-file.ts";
 import { planReply, type LongReply } from "./split.ts";
 
 const NO_PING = { parse: [] as never[] };
 const IMAGE_LIMIT = 20 * 1024 * 1024;
-const NO_TEXT_OPTION = new Set(["new", "stop", "compact", "help"]);
+const NO_TEXT_OPTION = new Set(["new", "stop", "compact", "help", "deny"]);
 const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
 /** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
 const RUN_COMMANDS = new Set(["steer", "queue"]);
@@ -71,6 +72,7 @@ export class DiscordPlatform implements Platform {
     client.on("messageCreate", (m) => { this.onMessage(m).catch((e) => log.error(`message handler failed: ${errMsg(e)}`, "discord")); });
     client.on("interactionCreate", (i) => {
       if (i.isChatInputCommand()) this.onInteraction(i).catch((e) => log.error(`interaction handler failed: ${errMsg(e)}`, "discord"));
+      else if (i.isButton()) this.onButton(i).catch((e) => log.error(`button handler failed: ${errMsg(e)}`, "discord"));
     });
     client.on("error", (e) => log.error(`client error: ${errMsg(e)}`, "discord"));
     const ready = new Promise<void>((resolve) => {
@@ -122,9 +124,10 @@ export class DiscordPlatform implements Platform {
       ack: async (kind) => { await message?.react(kind === "steered" ? "↪️" : "⏳"); },
       attach: async (path, caption) => { await send({ files: [{ attachment: path }], content: caption }); },
       approval: async (v) => {
-        const text = `🔐 Approval needed: ${v.tool}\n${v.detail}\nWhy: ${v.reasons.join("; ")}`;
-        const sent = await send({ content: text });
-        return { settle: async (outcome) => { await sent.edit({ content: `${text}\n${outcome}`, allowedMentions: NO_PING }); } };
+        const sent = await send({ content: approvalText(v), components: [approvalButtons(v)] });
+        return {
+          settle: async (outcome) => { await sent.edit({ content: approvalText(v, outcome), components: [], allowedMentions: NO_PING }); },
+        };
       },
     };
   }
@@ -178,6 +181,20 @@ export class DiscordPlatform implements Platform {
 
     const title = m.channel.isDMBased() ? "DM" : `${m.channel.isThread() ? "thread" : "#"}${"name" in m.channel ? ` ${m.channel.name}` : ""}`.trim();
     await this.gateway.message(placeOf(key, title), this.channelOutgoing(m.channel, m), text, images.length ? images : undefined);
+  }
+
+  private async onButton(i: ButtonInteraction): Promise<void> {
+    if (!this.gateway) return;
+    const parsed = parseApprovalButton(i.customId);
+    if (!parsed) return;
+    if (i.user.id !== this.cfg.ownerId) {
+      await i.reply({ content: "Not for you.", ephemeral: true });
+      return;
+    }
+    await i.deferUpdate();
+    if (!(await this.gateway.answerApproval(parsed.id, parsed.choice))) {
+      await i.followUp({ content: "This approval is no longer pending.", ephemeral: true });
+    }
   }
 
   private async onInteraction(i: ChatInputCommandInteraction): Promise<void> {

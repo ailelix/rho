@@ -1,0 +1,51 @@
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
+import type { ApprovalChoice, ApprovalView } from "../../gateway/platform.ts";
+
+const LIMIT = 2000;
+const PREFIX = "rho-approval";
+const CHOICES: readonly ApprovalChoice[] = ["once", "session", "always", "deny"];
+const BUTTONS: Record<ApprovalChoice, { label: string; style: ButtonStyle }> = {
+  once: { label: "Allow once", style: ButtonStyle.Success },
+  session: { label: "Allow for session", style: ButtonStyle.Primary },
+  always: { label: "Always allow", style: ButtonStyle.Secondary },
+  deny: { label: "Deny", style: ButtonStyle.Danger },
+};
+
+/** The prompt as Discord text, at most 2000 characters; only the detail is cut to fit. */
+export function approvalText(view: ApprovalView, outcome?: string): string {
+  const always = view.choices.includes("always");
+  const head = `🔐 **Approval needed:** \`${view.tool}\``;
+  const tail = [
+    `**Why:** ${view.reasons.join("; ")}`,
+    ...(view.escalated ? [`**The approval model escalated:** ${view.escalated}`] : []),
+    always
+      ? `**Always allow saves:** ${view.alwaysRules.map((r) => `\`${r}\``).join(", ")}`
+      : "This call can only be allowed once.",
+    always ? "Buttons, `/approval [once|session|always]`, `/deny`, or yes / no." : "Buttons, `/approval`, `/deny`, or yes / no.",
+  ].join("\n");
+  const end = outcome ? `\n\n${outcome}` : "";
+  // head + "\n```\n" + detail + "\n```\n" + tail + end
+  const budget = LIMIT - (head.length + 5 + 5 + tail.length + end.length);
+  let detail = view.detail.replaceAll("```", "`​``");
+  if (detail.length > budget) detail = `${detail.slice(0, Math.max(0, budget - 1))}…`;
+  return `${head}\n\`\`\`\n${detail}\n\`\`\`\n${tail}${end}`;
+}
+
+export function approvalButtonId(id: string, choice: ApprovalChoice): string {
+  return `${PREFIX}:${id}:${choice}`;
+}
+
+export function approvalButtons(view: ApprovalView): ActionRowBuilder<ButtonBuilder> {
+  const row = new ActionRowBuilder<ButtonBuilder>();
+  for (const choice of CHOICES.filter((c) => view.choices.includes(c))) {
+    const { label, style } = BUTTONS[choice];
+    row.addComponents(new ButtonBuilder().setCustomId(approvalButtonId(view.id, choice)).setLabel(label).setStyle(style));
+  }
+  return row;
+}
+
+export function parseApprovalButton(customId: string): { id: string; choice: ApprovalChoice } | null {
+  const m = /^rho-approval:(.+):([a-z]+)$/.exec(customId);
+  const choice = CHOICES.find((c) => c === m?.[2]);
+  return m && choice ? { id: m[1]!, choice } : null;
+}
