@@ -57,6 +57,15 @@ class LoopbackPlatform implements Platform {
  * in production it builds the real gateway with the loopback platform.
  */
 export async function runTui(o: RunTuiOptions): Promise<void> {
+  // The sink must not outlive the screen: a later log line in this process would vanish into a stale file.
+  try {
+    await runWithSink(o);
+  } finally {
+    log.setSink(undefined);
+  }
+}
+
+async function runWithSink(o: RunTuiOptions): Promise<void> {
   if (o.logLevel) log.setLevel(o.logLevel as Parameters<typeof log.setLevel>[0]);
   const env = o.env ?? process.env;
   const stderr = o.stderr ?? ((l: string) => process.stderr.write(`${l}\n`));

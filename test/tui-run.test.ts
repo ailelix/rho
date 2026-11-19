@@ -70,3 +70,21 @@ describe("rho tui", () => {
     })).rejects.toThrow("does not exist");
   });
 });
+
+test("the log sink is cleared when rho tui ends, even by a failure", async () => {
+  const { env } = config();
+  const { log } = await import("../src/log.ts");
+  const orig = log.setSink;
+  const sinks: unknown[] = [];
+  log.setSink = (fn) => { sinks.push(fn); orig(fn); };
+  await expect(runTui({
+    env,
+    stderr() {},
+    render: async () => {},
+    startGateway: async () => { throw new Error("boom after bind"); },
+  })).rejects.toThrow("boom");
+  // The run sets a sink and, when it ends by any path, clears it again.
+  expect(sinks.length).toBe(2);
+  expect(sinks[0]).toBeTypeOf("function");
+  expect(sinks[1]).toBeUndefined();
+});
