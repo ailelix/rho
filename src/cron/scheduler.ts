@@ -1,0 +1,162 @@
+/**
+ * The cron scheduler: one loop over `rho.db`. Each pass asks which entries are due, claims each in the store,
+ * then runs it — a task through the Router, a job as a script — and records the outcome.
+ * Nothing is kept in memory that a restart would lose; a claim is durable before any work starts.
+ */
+import type { Logger } from "../log.ts";
+import { log as defaultLog } from "../log.ts";
+import type { Place } from "../gateway/platform.ts";
+import { checkScript, resolveScript, runJob } from "./job.ts";
+import { isDue, nextAfter } from "./schedule.ts";
+import type { CronEntry, CronStore, CronTrigger } from "./store.ts";
+
+/** Where a trigger's output goes. The scheduler never posts itself. */
+export interface CronTarget {
+  /** Posts into a place by its Router id ("discord:dm-1"); returns the message ids posted, or [] when the place is gone. */
+  post(place: string, text: string, triggerId: string): Promise<string[]>;
+}
+
+export interface SchedulerOptions {
+  store: CronStore;
+  /** Runs a task's prompt: a fresh session, the cron role, the entry's pre-grants, unattended. Returns its reply. */
+  runTask(entry: CronEntry, trigger: CronTrigger): Promise<string>;
+  target: CronTarget;
+  dataDir: string;
+  workspace: string;
+  timeZone: string;
+  log?: Logger;
+  now?(): Date;
+  everyMs?: number;
+  env?: Record<string, string | undefined>;
+}
+
+const DEFAULT_TICK_MS = 30_000;
+
+export class Scheduler {
+  private readonly log: Logger;
+  private readonly now: () => Date;
+  private readonly everyMs: number;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private stopped = true;
+  private inflight = new Set<Promise<void>>();
+  /** Entry ids being run right now, so one tick cannot start the same entry twice. */
+  private readonly running = new Set<string>();
+
+  constructor(private readonly o: SchedulerOptions) {
+    this.log = o.log ?? defaultLog;
+    this.now = o.now ?? (() => new Date());
+    this.everyMs = o.everyMs ?? DEFAULT_TICK_MS;
+  }
+
+  /** Recovers leftover triggers, then starts the loop. Idempotent. */
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    const n = this.o.store.recover();
+    if (n > 0) this.log.warn(`${n} cron trigger(s) were interrupted by a restart and will not be retried`, "cron");
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.stopped) return;
+    this.timer = setTimeout(() => { void this.tick().finally(() => this.schedule()); }, this.everyMs);
+    this.timer.unref?.();
+  }
+
+  /** Runs a pass now rather than waiting for the timer, e.g. after an entry is added or resumed. */
+  nudge(): void {
+    if (this.stopped) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => { void this.tick().finally(() => this.schedule()); }, 0);
+    this.timer.unref?.();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    await Promise.allSettled([...this.inflight]);
+  }
+
+  /**
+   * One pass: every entry due at `now`, claimed and started. The work runs off this call's path, so a slow
+   * task or a job at its timeout never delays the next tick or a chat message.
+   */
+  async tick(): Promise<void> {
+    const now = this.now();
+    for (const entry of this.o.store.due(now)) {
+      if (this.running.has(entry.id)) continue;
+      const at = entry.nextAt!;
+      if (!isDue(at, now)) continue;
+      const late = entry.schedule.kind === "cron" && now.getTime() - at.getTime() > this.everyMs;
+      const trigger = this.o.store.claim(entry, at, now, this.o.timeZone);
+      if (late) {
+        // A repeating entry whose time passed while rho was down: record the skip and move on.
+        const next = nextAfter(entry.schedule, this.o.timeZone, now);
+        this.o.store.finish(trigger.id, { status: "skipped", output: `missed while rho was not running` });
+        this.log.info(`cron entry ${entry.id} skipped a missed time (${at.toISOString()}); next ${next?.toISOString() ?? "never"}`, "cron");
+        continue;
+      }
+      this.running.add(entry.id);
+      const p = this.execute(entry, trigger)
+        .catch((e) => this.log.error(`cron entry ${entry.id} failed to run: ${(e as Error).message}`, "cron"))
+        .finally(() => this.running.delete(entry.id));
+      this.inflight.add(p);
+      void p.finally(() => this.inflight.delete(p));
+    }
+  }
+
+  private async execute(entry: CronEntry, trigger: CronTrigger): Promise<void> {
+    this.o.store.finish(trigger.id, { status: "running" });
+    this.log.info(`cron entry ${entry.id} (${entry.kind}) started`, "cron");
+    try {
+      const outcome = entry.kind === "task" ? await this.runTask(entry, trigger) : await this.runJobEntry(entry, trigger);
+      if (outcome === undefined) {
+        this.o.store.finish(trigger.id, { status: "done" });
+        return;
+      }
+      const ids = await this.post(entry.place, outcome, trigger.id);
+      this.o.store.finish(trigger.id, { status: "done", output: outcome, messageIds: ids });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      this.o.store.finish(trigger.id, { status: "failed", output: why });
+      this.log.warn(`cron entry ${entry.id} failed: ${why}`, "cron");
+      // A failing entry still tells the owner, unless the failure was that the place is gone.
+      await this.post(entry.place, `⚠️ cron: ${why}`, trigger.id).catch(() => []);
+    }
+  }
+
+  /** A task: the Router runs it and its reply is what gets posted. */
+  private async runTask(entry: CronEntry, trigger: CronTrigger): Promise<string> {
+    return this.o.runTask(entry, trigger);
+  }
+
+  /** A job: silent posts nothing, output posts the text, a failure posts the notice, a timeout says so. */
+  private async runJobEntry(entry: CronEntry, _trigger: CronTrigger): Promise<string | undefined> {
+    const script = resolveScript(entry.body, this.o.dataDir);
+    const problem = checkScript(script);
+    if (problem) throw new Error(problem);
+    const r = await runJob({
+      script,
+      workspace: this.o.workspace,
+      timeoutSeconds: entry.timeoutSeconds,
+      env: this.o.env ?? process.env,
+    });
+    switch (r.kind) {
+      case "silent": return undefined;
+      case "output": return r.text;
+      case "failed": throw new Error(r.text);
+      case "timeout": throw new Error(`job timed out after ${r.seconds} seconds`);
+    }
+  }
+
+  private post(place: string, text: string, triggerId: string): Promise<string[]> {
+    return this.o.target.post(place, text, triggerId);
+  }
+}
+
+/** The place string the Router uses, from a stored entry's place. */
+export const entryPlace = (entry: CronEntry): Place | undefined => {
+  const m = /^([a-z]+):(.+)$/.exec(entry.place);
+  return m ? { platform: m[1]!, key: m[2]!, title: m[2]! } : undefined;
+};

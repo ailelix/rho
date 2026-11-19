@@ -52,7 +52,7 @@ interface PlaceState {
 
 const TYPING_MS = 8000;
 /** What started a run, for the log: a message on an idle place, /steer on an idle place, or input that waited its turn. */
-type Trigger = "message" | "steer" | "queue";
+type Trigger = "message" | "steer" | "queue" | "cron";
 const RESTART_NOTICE = "rho is restarting; this run was interrupted.";
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -82,6 +82,18 @@ export class Router implements Gateway, RouterApi {
 
   async answerApproval(id: string, choice: ApprovalChoice): Promise<boolean> {
     return (await this.o.approvals?.answerById(id, choice)) ?? false;
+  }
+
+  /**
+   * A run nobody is watching: a cron task. It goes through the same run path, with `attended: false` so
+   * plan 3's unattended approval rules apply, and with the entry's pre-grants.
+   */
+  async unattended(place: Place, out: Outgoing, text: string, preGrants: string[]): Promise<string> {
+    const s = this.state(place);
+    const collected: RunMessage[] = [];
+    await this.run(s, out, text, undefined, "cron", { attended: false, preGrants, collect: collected });
+    const reply = replyFromMessages(collected);
+    return renderReply(reply);
   }
 
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
@@ -181,7 +193,14 @@ export class Router implements Gateway, RouterApi {
     }
   }
 
-  private async run(s: PlaceState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger): Promise<void> {
+  private async run(
+    s: PlaceState,
+    out: Outgoing,
+    text: string,
+    images: ImageContent[] | undefined,
+    trigger: Trigger,
+    o: { attended?: boolean; preGrants?: string[]; collect?: RunMessage[] } = {},
+  ): Promise<void> {
     if (this.shuttingDown) return;
     const ctx = placeId(s.place);
     const started = this.now();
@@ -190,7 +209,9 @@ export class Router implements Gateway, RouterApi {
     s.stopRequested = false;
     s.abortRequested = false;
     s.out = out;
-    this.o.approvals?.beginRun(ctx, { out, ownerText: text, attended: true });
+    this.o.approvals?.beginRun(ctx, {
+      out, ownerText: text, attended: o.attended ?? true, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
+    });
     const { runs, sessions, store } = this.o;
     const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
     const typing = () => {
@@ -237,6 +258,7 @@ export class Router implements Gateway, RouterApi {
           },
         });
         said.push(...r.assistantMessages);
+        o.collect?.push(...r.assistantMessages);
         turnBase = turns;
       };
       if (runs.maxMinutes > 0) {
@@ -290,9 +312,10 @@ export class Router implements Gateway, RouterApi {
       }
       ok = reply.kind === "text" && !limitNote;
       outcome = limitNote ? "limit" : reply.kind;
-      // A run stopped by /stop (or /new) ends silently: the command itself replies.
+      // A run stopped by /stop (or /new) ends silently: the command itself replies. An unattended run's
+      // caller posts the result itself, so the reply is not sent from here.
       const stoppedByRequest = reply.kind === "aborted" && s.stopRequested && !limitNote;
-      if (!this.shuttingDown && !stoppedByRequest) await out.reply(rendered);
+      if (!this.shuttingDown && !stoppedByRequest && o.collect === undefined) await out.reply(rendered);
       cancelLimit?.();
       cancelLimit = undefined;
       await out.finishProgress(ok).catch(sendFailed("progress finish"));
