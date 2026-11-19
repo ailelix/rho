@@ -82,9 +82,16 @@ export class Router implements Gateway, RouterApi {
     s.lastActive = this.now();
     if (s.agent?.isStreaming) {
       if (this.o.runs.busyInput === "steer") {
-        const p = await this.prepare(s, s.agent, text, images);
-        await s.agent.steer(p.text, p.images);
-        await out.ack("steered");
+        const agent = s.agent;
+        const p = await this.prepare(s, agent, text, images);
+        // The run may have ended while the vision model was describing; steering then would lose the message.
+        if (agent.isStreaming) {
+          await agent.steer(p.text, p.images);
+          await out.ack("steered");
+        } else {
+          this.enqueue(s, out, p.text, p.images);
+          await out.ack("queued");
+        }
         return;
       }
       this.enqueue(s, out, text, images);

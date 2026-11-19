@@ -565,6 +565,28 @@ describe("Router", () => {
       expect(steered[0]!.images).toBeUndefined();
     });
 
+    test("a steered message whose run ended during image description becomes the next run", async () => {
+      let finish!: (d: string) => void;
+      const deferred = new Promise<string>((r) => { finish = r; });
+      const h = setup({ opts: { agentSeesImages: () => false, describeImages: () => deferred } });
+      const a = h.next();
+      const gate = a.hold();
+      const out = recorder();
+      await h.router.message(place, out, "start");
+      await waitFor(() => a.isStreaming);
+      const steering = h.router.message(place, out, "and this", [pic]);
+      gate.release("done");
+      await waitFor(() => !a.isStreaming);
+      finish("[Image 1: a cat]");
+      await steering;
+      await h.router.whenIdle(place);
+      expect(a.steered).toEqual([]);
+      expect(a.prompts).toHaveLength(2);
+      expect(a.prompts[1]).toContain("and this");
+      expect(a.prompts[1]).toContain("[Image 1:");
+      expect(out.acks).toEqual(["queued"]);
+    });
+
     test("an agent that sees images gets them untouched", async () => {
       let described = 0;
       const h = setup({ opts: { agentSeesImages: () => true, describeImages: async () => { described++; return "x"; } } });
