@@ -160,7 +160,7 @@ rho keeps two small markdown files, which it reads at the start of every session
 - `MEMORY.md` — rho's own notes (default cap 8 KiB);
 - `USER.md` — what rho knows about the owner (default cap 4 KiB).
 
-They live in `<data_dir>/agent/`, and you are free to read and edit them; the agent's prompt names their absolute paths so a write lands in the right file. rho condenses a file rather than letting it grow: a write that would push one past its cap is refused, with the cap named, and rho is expected to shorten the file first.
+They live in `<data_dir>/agent/`, and you are free to read and edit them; the agent's prompt names their absolute paths so a write lands in the right file. rho condenses a file rather than letting it grow: a write that would push one past its cap is refused before approval, with the cap named, and rho is expected to shorten the file first.
 
 A **snapshot** is what a session sees. It is taken at the session's first run, after a compaction, and after an idle gap longer than `idle_refresh_minutes` — so editing a memory file does not change a session that is already running, which is what makes what rho remembers predictable.
 
