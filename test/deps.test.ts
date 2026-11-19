@@ -11,7 +11,7 @@ function sources(dir: string): string[] {
 
 /** The package an import specifier loads, including a relative path into node_modules; undefined for built-ins and local files. */
 function packageOf(spec: string): string | undefined {
-  if (spec.startsWith("node:") || spec.startsWith("bun:")) return undefined;
+  if (spec.startsWith("node:") || spec.startsWith("bun:") || spec === "bun") return undefined; // "bun" is the runtime's own module
   const viaNodeModules = /node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(spec);
   if (viaNodeModules) return viaNodeModules[1];
   if (spec.startsWith(".") || spec.startsWith("/")) return undefined;

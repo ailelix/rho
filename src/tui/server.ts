@@ -1,0 +1,194 @@
+/**
+ * The local socket `<data_dir>/rho.sock`: one client at a time, newline-delimited JSON both ways.
+ * A connected client is a place on the gateway — its lines become messages, the gateway's replies become frames.
+ * Writes never stall a run: frames go into a bounded queue, and a client that falls behind is disconnected.
+ */
+import { chmodSync, existsSync, unlinkSync } from "node:fs";
+import type { Socket } from "bun";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { Gateway, Outgoing, Place } from "../gateway/platform.ts";
+import { log as defaultLog } from "../log.ts";
+import { encode, isFrameError, parseClientFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
+
+const HANDSHAKE_MS = 5000;
+const MAX_QUEUED = 256;
+
+export interface TuiServerOptions {
+  /** The socket file, `<data_dir>/rho.sock`. */
+  path: string;
+  gateway: Gateway;
+  place: Place;
+  log?: typeof defaultLog;
+  /** Schedules the handshake deadline; injectable so tests need not wait 5 s. */
+  after?(fn: () => void, ms: number): () => void;
+}
+
+export interface TuiServer {
+  readonly path: string;
+  /** Whether a client has completed the handshake. */
+  connected(): boolean;
+  /** Closes the listener and the client, and removes the socket file. */
+  close(): Promise<void>;
+}
+
+/** One connected client: its unterminated line buffer, its queued frames, and whether it finished the handshake. */
+interface Peer {
+  socket: Socket<undefined>;
+  buffered: string;
+  queue: string[];
+  ready: boolean;
+  closed: boolean;
+}
+
+/** Base64 image frames become the image content the Router's vision path already takes. */
+const toImages = (images: { mime: string; data: string }[] | undefined): ImageContent[] | undefined =>
+  images?.length ? images.map((i) => ({ type: "image", data: i.data, mimeType: i.mime })) : undefined;
+
+export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
+  const log = o.log ?? defaultLog;
+  const after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
+  const ctx = `${o.place.platform}:${o.place.key}`;
+  let peer: Peer | undefined;
+
+  // A socket file left by a crashed serve would make listen fail.
+  if (existsSync(o.path)) unlinkSync(o.path);
+
+  function writeNow(p: Peer, frame: ServerFrame): void {
+    try { p.socket.write(encode(frame)); } catch { /* the client is already gone */ }
+  }
+
+  function drop(p: Peer, why?: string): void {
+    if (p.closed) return;
+    p.closed = true;
+    if (why) writeNow(p, { t: "refused", why });
+    try { p.socket.end(); } catch { /* already gone */ }
+    if (peer === p) peer = undefined;
+    if (why) log.info(`tui client refused: ${why}`, ctx);
+    else log.info("tui client disconnected", ctx);
+  }
+
+  function send(p: Peer, frame: ServerFrame): void {
+    if (p.closed) return;
+    p.queue.push(encode(frame));
+    if (p.queue.length > MAX_QUEUED) {
+      log.warn(`tui client fell behind (${p.queue.length} frames queued); disconnecting it`, ctx);
+      drop(p, "the client fell behind");
+      return;
+    }
+    flush(p);
+  }
+
+  function flush(p: Peer): void {
+    while (!p.closed && p.queue.length > 0) {
+      const line = p.queue.shift()!;
+      try {
+        p.socket.write(line);
+      } catch (e) {
+        log.warn(`could not write to the tui client: ${(e as Error).message}`, ctx);
+        drop(p);
+        return;
+      }
+    }
+  }
+
+  const outgoing = (p: Peer): Outgoing => ({
+    reply: async (text) => send(p, { t: "reply", text }),
+    typing: async () => {},
+    progress: async (line) => send(p, { t: "progress", line }),
+    finishProgress: async (ok) => send(p, { t: "finishProgress", ok }),
+    ack: async (kind) => send(p, { t: "ack", kind }),
+    attach: async (path, caption) => send(p, caption === undefined ? { t: "attach", path } : { t: "attach", path, caption }),
+    approval: async (view) => {
+      send(p, { t: "approval", view });
+      return { settle: async (outcome) => send(p, { t: "settle", id: view.id, outcome }) };
+    },
+  });
+
+  async function handle(p: Peer, frame: ClientFrame): Promise<void> {
+    switch (frame.t) {
+      case "hello":
+        if (frame.v !== PROTOCOL_VERSION) {
+          drop(p, `this rho speaks protocol ${PROTOCOL_VERSION}`);
+          return;
+        }
+        p.ready = true;
+        send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true });
+        return;
+      case "bye":
+        drop(p);
+        return;
+      case "message":
+        if (p.ready) await o.gateway.message(o.place, outgoing(p), frame.text, toImages(frame.images));
+        return;
+      case "approval":
+        if (p.ready && !(await o.gateway.answerApproval(frame.id, frame.choice))) {
+          send(p, { t: "settle", id: frame.id, outcome: "This approval is no longer pending." });
+        }
+        return;
+    }
+  }
+
+  const listener = Bun.listen<undefined>({
+    unix: o.path,
+    socket: {
+      open(socket) {
+        if (peer) {
+          // One client. The second learns why and goes away, rather than queueing behind the first.
+          const refused: Peer = { socket, buffered: "", queue: [], ready: false, closed: false };
+          writeNow(refused, { t: "refused", why: "another client is connected" });
+          try { socket.end(); } catch { /* gone */ }
+          return;
+        }
+        const p: Peer = { socket, buffered: "", queue: [], ready: false, closed: false };
+        peer = p;
+        after(() => { if (!p.ready) drop(p, "no hello within 5 seconds"); }, HANDSHAKE_MS);
+      },
+      data(socket, chunk) {
+        const p = peer;
+        if (!p || p.socket !== socket) return;
+        p.buffered += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        for (;;) {
+          const nl = p.buffered.indexOf("\n");
+          if (nl < 0) break;
+          const line = p.buffered.slice(0, nl);
+          p.buffered = p.buffered.slice(nl + 1);
+          const frame = parseClientFrame(line);
+          if (isFrameError(frame)) {
+            log.warn(`bad frame from the tui client: ${frame.error}`, ctx);
+            drop(p, `bad frame: ${frame.error}`);
+            return;
+          }
+          void handle(p, frame).catch((e) => log.error(`tui frame failed: ${(e as Error).message}`, ctx));
+        }
+      },
+      close(socket) {
+        const p = peer;
+        if (p && p.socket === socket) {
+          p.closed = true;
+          peer = undefined;
+          log.info("tui client disconnected", ctx);
+        }
+      },
+      error(_socket, error) {
+        log.warn(`tui socket error: ${error.message}`, ctx);
+      },
+    },
+  });
+
+  try {
+    chmodSync(o.path, 0o600);
+  } catch (e) {
+    listener.stop(true);
+    throw new Error(`could not set ${o.path} to 0600: ${(e as Error).message}`);
+  }
+
+  return {
+    path: o.path,
+    connected: () => peer?.ready === true,
+    async close() {
+      if (peer) drop(peer);
+      listener.stop(true);
+      try { unlinkSync(o.path); } catch { /* already gone */ }
+    },
+  };
+}

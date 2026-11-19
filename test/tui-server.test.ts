@@ -1,0 +1,257 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { Socket } from "bun";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Gateway, Outgoing, Place } from "../src/gateway/platform.ts";
+import { encode, parseServerFrame, PROTOCOL_VERSION, type ServerFrame } from "../src/tui/protocol.ts";
+import { listenTui, type TuiServer } from "../src/tui/server.ts";
+
+const place: Place = { platform: "tui", key: "tui", title: "tui" };
+const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
+
+let dir: string;
+let sock: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "rho-tui-sock-"));
+  sock = join(dir, "rho.sock");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+/** A gateway that records what it was asked and lets a test drive replies. */
+function fakeGateway() {
+  const messages: { text: string; images?: unknown }[] = [];
+  const answers: { id: string; choice: string }[] = [];
+  let out: Outgoing | undefined;
+  const gw: Gateway = {
+    async message(_p, o, text, images) { messages.push({ text, images }); out = o; },
+    async answerApproval(id, choice) { answers.push({ id, choice }); return answers.length === 1; },
+  };
+  return { gw, messages, answers, out: () => out };
+}
+
+/** A raw client over Bun.connect that collects parsed frames. */
+function client(path: string, onFrame?: (f: ServerFrame) => void) {
+  const frames: ServerFrame[] = [];
+  let buffered = "";
+  let closed = "";
+  const ready = Promise.withResolvers<Socket<undefined>>();
+  void Bun.connect<undefined>({
+    unix: path,
+    socket: {
+      open(socket) { ready.resolve(socket); },
+      data(_s, chunk) {
+        buffered += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        for (;;) {
+          const nl = buffered.indexOf("\n");
+          if (nl < 0) break;
+          const line = buffered.slice(0, nl);
+          buffered = buffered.slice(nl + 1);
+          const f = parseServerFrame(line);
+          if ("error" in f) throw new Error(`bad server frame: ${f.error}`);
+          frames.push(f);
+          onFrame?.(f);
+        }
+      },
+      close() { closed = "closed"; },
+      error() { closed = "error"; },
+    },
+  }).catch(() => { closed = "refused"; });
+  return {
+    frames,
+    ready: ready.promise,
+    closed: () => closed,
+    async send(line: string) { (await ready.promise).write(line); },
+    async hello(v = PROTOCOL_VERSION) { await this.send(encode({ t: "hello", v })); },
+  };
+}
+
+/** Polls until cond() holds; every call yields to the socket, so no fixed wait is needed. */
+async function until(cond: () => boolean, label: string) {
+  for (let i = 0; i < 500; i++) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+let server: TuiServer | undefined;
+afterEach(async () => { await server?.close(); server = undefined; });
+
+describe("handshake", () => {
+  test("a hello with the right version is accepted", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => c.frames.length === 1, "hello frame");
+    expect(c.frames[0]).toEqual({ t: "hello", v: PROTOCOL_VERSION, ok: true });
+    expect(server.connected()).toBe(true);
+  });
+
+  test("a wrong version is refused", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello(PROTOCOL_VERSION + 1);
+    await until(() => c.frames.some((f) => f.t === "refused"), "refusal");
+    expect(c.frames[0]).toMatchObject({ t: "refused" });
+    expect(server.connected()).toBe(false);
+  });
+
+  test("a silent client is dropped at the handshake deadline", async () => {
+    const g = fakeGateway();
+    let fire: (() => void) | undefined;
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet, after: (fn) => { fire = fn; return () => {}; } });
+    const c = client(sock);
+    await c.ready;
+    await until(() => fire !== undefined, "the deadline to be scheduled");
+    fire!();
+    await until(() => c.frames.some((f) => f.t === "refused"), "the handshake refusal");
+  });
+
+  test("a second client is refused, not queued", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const a = client(sock);
+    await a.hello();
+    await until(() => server!.connected(), "the first client");
+    const b = client(sock);
+    await b.ready;
+    await until(() => b.frames.length > 0, "the second client's answer");
+    expect(b.frames[0]).toEqual({ t: "refused", why: "another client is connected" });
+    expect(server.connected()).toBe(true);
+  });
+
+  test("a bad frame is refused and closes the client", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    await c.send('{"t":"launch"}\n');
+    await until(() => c.frames.some((f) => f.t === "refused"), "the refusal");
+    expect(c.frames.at(-1)).toMatchObject({ t: "refused" });
+  });
+});
+
+describe("frames drive the gateway", () => {
+  test("a message reaches the gateway and its reply comes back", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    await c.send(encode({ t: "message", text: "hello there", images: [{ mime: "image/png", data: "AAAA" }] }));
+    await until(() => g.messages.length === 1, "the message");
+    expect(g.messages[0]!.text).toBe("hello there");
+    expect(g.messages[0]!.images).toEqual([{ type: "image", data: "AAAA", mimeType: "image/png" }]);
+    await g.out()!.reply("the answer");
+    await until(() => c.frames.some((f) => f.t === "reply"), "the reply frame");
+    expect(c.frames.at(-1)).toEqual({ t: "reply", text: "the answer" });
+  });
+
+  test("every Outgoing method becomes its frame", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    await c.send(encode({ t: "message", text: "go" }));
+    await until(() => g.out() !== undefined, "an Outgoing");
+    const out = g.out()!;
+    await out.progress("3/200: bash ls");
+    await out.finishProgress(false);
+    await out.ack("steered");
+    await out.attach("/w/notes.md", "the notes");
+    const handle = await out.approval({
+      id: "id1", tool: "bash", detail: "rm -rf build", reasons: ["recursive deletion"],
+      alwaysRules: ["Bash(rm -rf*)"], choices: ["once", "session", "always", "deny"],
+    });
+    await handle.settle("✅ Allowed once.");
+    await until(() => c.frames.length >= 6, "all the frames");
+    expect(c.frames.slice(1)).toEqual([
+      { t: "progress", line: "3/200: bash ls" },
+      { t: "finishProgress", ok: false },
+      { t: "ack", kind: "steered" },
+      { t: "attach", path: "/w/notes.md", caption: "the notes" },
+      { t: "approval", view: {
+        id: "id1", tool: "bash", detail: "rm -rf build", reasons: ["recursive deletion"],
+        alwaysRules: ["Bash(rm -rf*)"], choices: ["once", "session", "always", "deny"],
+      } },
+      { t: "settle", id: "id1", outcome: "✅ Allowed once." },
+    ]);
+  });
+
+  test("an approval answer reaches the gateway, and a stale one settles as no longer pending", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "the handshake");
+    await c.send(encode({ t: "approval", id: "a1", choice: "session" }));
+    await until(() => g.answers.length === 1, "the first answer");
+    expect(g.answers[0]).toEqual({ id: "a1", choice: "session" });
+    await c.send(encode({ t: "approval", id: "a2", choice: "deny" }));
+    await until(() => g.answers.length === 2, "the second answer");
+    await until(() => c.frames.some((f) => f.t === "settle"), "the stale-button settle");
+    expect(c.frames.at(-1)).toEqual({ t: "settle", id: "a2", outcome: "This approval is no longer pending." });
+  });
+
+  test("a message before the handshake is ignored", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.send(encode({ t: "message", text: "too early" }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(g.messages).toHaveLength(0);
+  });
+});
+
+describe("the socket file", () => {
+  test("is 0600 and gone after close", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    expect(statSync(sock).mode & 0o777).toBe(0o600);
+    await server.close();
+    expect(existsSync(sock)).toBe(false);
+    server = undefined;
+  });
+
+  test("a stale socket file from a crashed serve does not block the listen", async () => {
+    Bun.write(sock, "");
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    expect(server.connected()).toBe(false);
+  });
+});
+
+describe("a client that goes away", () => {
+  test("does not throw out of the server, and the next client works", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const a = client(sock);
+    await a.hello();
+    await until(() => server!.connected(), "the first client");
+    (await a.ready).end();
+    await until(() => !server!.connected(), "the disconnect to be noticed");
+    const b = client(sock);
+    await b.hello();
+    await until(() => server!.connected(), "the second client");
+    await b.send(encode({ t: "message", text: "after the restart" }));
+    await until(() => g.messages.length === 1, "the message from the new client");
+  });
+
+  test("writing to a client that vanished only logs", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const a = client(sock);
+    await a.hello();
+    await until(() => server!.connected(), "the handshake");
+    await a.send(encode({ t: "message", text: "go" }));
+    await until(() => g.out() !== undefined, "an Outgoing");
+    (await a.ready).end();
+    await until(() => !server!.connected(), "the disconnect");
+    await g.out()!.reply("nobody is listening");
+  });
+});
