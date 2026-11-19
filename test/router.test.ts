@@ -547,6 +547,24 @@ describe("Router", () => {
       expect(got[0]!.images).toBeUndefined();
     });
 
+    test("steering a blind agent with images describes them and drops the images", async () => {
+      const h = setup({ opts: { agentSeesImages: () => false, describeImages: async () => "[Image 1: a cat]" } });
+      const a = h.next();
+      const steered: { text: string; images: unknown }[] = [];
+      (a as any).steer = async (text: string, images?: unknown) => { steered.push({ text, images }); };
+      const gate = a.hold();
+      const out = recorder();
+      await h.router.message(place, out, "start");
+      await waitFor(() => a.isStreaming);
+      await h.router.message(place, out, "and this", [pic]);
+      gate.release("done");
+      await h.router.whenIdle(place);
+      expect(steered).toHaveLength(1);
+      expect(steered[0]!.text).toContain("and this");
+      expect(steered[0]!.text).toContain("[Image 1:");
+      expect(steered[0]!.images).toBeUndefined();
+    });
+
     test("an agent that sees images gets them untouched", async () => {
       let described = 0;
       const h = setup({ opts: { agentSeesImages: () => true, describeImages: async () => { described++; return "x"; } } });

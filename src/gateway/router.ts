@@ -82,7 +82,8 @@ export class Router implements Gateway, RouterApi {
     s.lastActive = this.now();
     if (s.agent?.isStreaming) {
       if (this.o.runs.busyInput === "steer") {
-        await s.agent.steer(text, images);
+        const p = await this.prepare(s, s.agent, text, images);
+        await s.agent.steer(p.text, p.images);
         await out.ack("steered");
         return;
       }
@@ -91,6 +92,20 @@ export class Router implements Gateway, RouterApi {
       return;
     }
     this.enqueue(s, out, text, images);
+  }
+
+  /** For an agent that cannot see images: describe them, append the description to the text, drop the images. */
+  private async prepare(s: PlaceState, agent: Agent, text: string, images?: ImageContent[]): Promise<{ text: string; images?: ImageContent[] }> {
+    const { describeImages, agentSeesImages } = this.o;
+    if (!images?.length || !describeImages || !agentSeesImages || agentSeesImages(agent)) return { text, images };
+    let note: string;
+    try {
+      note = await describeImages(images);
+    } catch (e) {
+      this.log.warn(`image description failed: ${errMsg(e)}`, keyOf(s.place));
+      note = `[Images could not be described: ${errMsg(e)}]`;
+    }
+    return { text: text ? `${text}\n\n${note}` : note };
   }
 
   private enqueue(s: PlaceState, out: Outgoing, text: string, images?: ImageContent[]): void {
@@ -131,17 +146,7 @@ export class Router implements Gateway, RouterApi {
         s.agent = await this.o.open(s.place, file, rec?.modelOverride ?? null, out);
       }
       const agent = s.agent;
-      if (images?.length && this.o.describeImages && this.o.agentSeesImages && !this.o.agentSeesImages(agent)) {
-        let note: string;
-        try {
-          note = await this.o.describeImages(images);
-        } catch (e) {
-          this.log.warn(`image description failed: ${errMsg(e)}`, keyOf(s.place));
-          note = `[Images could not be described: ${errMsg(e)}]`;
-        }
-        text = text ? `${text}\n\n${note}` : note;
-        images = undefined;
-      }
+      ({ text, images } = await this.prepare(s, agent, text, images));
 
       let limitNote: string | undefined;
       let turns = 0;
