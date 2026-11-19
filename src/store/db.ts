@@ -10,6 +10,7 @@ export interface PlaceRecord {
 const MIGRATIONS: string[] = [
   `CREATE TABLE places(key TEXT PRIMARY KEY, session_file TEXT, model_override TEXT)`,
   `CREATE TABLE grants(session_file TEXT NOT NULL, rule TEXT NOT NULL, PRIMARY KEY(session_file, rule))`,
+  `CREATE TABLE titles(place TEXT NOT NULL, session_file TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, PRIMARY KEY(place, session_file))`,
 ];
 
 export function openDb(path: string): Database {
