@@ -51,6 +51,11 @@ export interface RunJobOptions {
   signal?: AbortSignal;
 }
 
+/** Settles with `fallback` when `p` has not settled within `ms`. */
+function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([p, new Promise<T>((resolve) => { const t = setTimeout(() => resolve(fallback), ms); t.unref?.(); })]);
+}
+
 /** Runs the script and classifies its result: empty stdout posts nothing, a failure posts the stderr tail. */
 export async function runJob(o: RunJobOptions): Promise<JobResult> {
   const problem = checkScript(o.script);
@@ -81,13 +86,25 @@ export async function runJob(o: RunJobOptions): Promise<JobResult> {
       // The group is already gone, or setsid is unavailable: fall back to the direct child.
       void proc.kill("SIGKILL");
     }
+    // A child that escaped the group still holds the write ends, so the stream reads would wait for EOF
+    // forever: cancel them, which resolves as whatever arrived.
+    void proc.stdout.cancel().catch(() => {});
+    void proc.stderr.cancel().catch(() => {});
   };
   const timer = setTimeout(() => { timedOut = true; kill(); }, o.timeoutSeconds * 1000);
   const onAbort = () => kill();
   o.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const code = await proc.exited;
-    const [stdout, stderr] = await Promise.all([stdouter.catch(() => ""), stderrer.catch(() => "")]);
+    /**
+     * The timeout is final: the streams are only awaited with a deadline of their own, because an escaped
+     * grandchild can hold a pipe open long after bash exited and its result is not worth waiting for.
+     */
+    const [stdout, stderr] = await withDeadline(
+      Promise.all([stdouter.catch(() => ""), stderrer.catch(() => "")]),
+      2000,
+      ["", ""] as const,
+    );
     if (timedOut) return { kind: "timeout", seconds: o.timeoutSeconds };
     if (o.signal?.aborted) return { kind: "failed", text: "the run was stopped" };
     if (code !== 0) {

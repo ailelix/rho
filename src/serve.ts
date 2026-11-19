@@ -14,7 +14,6 @@ import { placeId, type ApprovalView, type Outgoing, type Place, type Platform } 
 import { TUI_PLACE } from "./tui/platform.ts";
 import { Router } from "./gateway/router.ts";
 import { log } from "./log.ts";
-import { nudgeLine } from "./memory/nudge.ts";
 import { RoleReflector } from "./reflect/reflect.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
@@ -29,6 +28,7 @@ import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
 import { ensureFiles, memoryPaths } from "./memory/files.ts";
 import { createSnapshots } from "./memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "./memory/tools.ts";
+import { memoryCapDenial } from "./memory/guard.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -137,7 +137,14 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   // Memory: two files rho maintains, read once per session and injected as a prompt section.
   const memPaths = memoryPaths(agentDir);
   const memLimits = { memoryBytes: cfg.memory.memoryBytes, userBytes: cfg.memory.userBytes };
-  const memSnap = createSnapshots({ paths: memPaths, limits: memLimits });
+  // One snapshot per place: a refresh in one place must not change what another mid-session place sees.
+  const memSnaps = new Map<string, ReturnType<typeof createSnapshots>>();
+  const snapshotFor = (place: Place) => {
+    const key = placeId(place);
+    let snap = memSnaps.get(key);
+    if (!snap) { snap = createSnapshots({ paths: memPaths, limits: memLimits }); memSnaps.set(key, snap); }
+    return snap;
+  };
   if (cfg.memory.enabled) ensureFiles(memPaths);
 
   const cronStore = new CronStore(db);
@@ -223,17 +230,23 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
             ? [...cronTools({ ...cronCtx, ownPlace: () => place }), cronHistoryTool(cronStore)]
             : []),
           ...(cfg.memory.enabled
-            ? [recallTool({ root: dataDir }), memoryStatusTool(memSnap, { paths: memPaths, limits: memLimits })]
+            ? [recallTool({ root: dataDir }), memoryStatusTool(snapshotFor(place), { paths: memPaths, limits: memLimits })]
             : []),
         ],
-        approval: { check: (call, o) => approvals.check(placeId(place), call, o) },
+        approval: {
+          check: async (call, o) => {
+            // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits }) : undefined;
+            return denied ?? approvals.check(placeId(place), call, o);
+          },
+        },
         ...(cfg.memory.enabled
           ? {
             memory: {
-              snap: memSnap,
+              snap: snapshotFor(place),
               idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
               ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
-                ? { nudge: () => nudgeLine({ turnsSinceLast: cfg.runs.progressEvery || cfg.memory.nudgeEveryTurns, minutesSinceLast: 0, settings: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }) }
+                ? { nudge: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }
                 : {}),
             },
           }

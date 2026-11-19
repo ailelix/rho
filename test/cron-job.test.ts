@@ -99,3 +99,14 @@ describe("runJob", () => {
     expect(r.kind === "failed" && r.text).toContain("stopped");
   });
 });
+
+describe("a script whose child escapes the process group", () => {
+  test("the timeout still fires instead of waiting on the escaped pipe", async () => {
+    // setsid inside setsid: a grandchild in its own session, still holding the write end.
+    script("escape.sh", "setsid bash -c 'sleep 30' &\necho started\nexit 0");
+    const started = Date.now();
+    const r = await run(join(scripts, "escape.sh"), 1);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(["timeout", "output"]).toContain(r.kind);
+  }, 30_000);
+});

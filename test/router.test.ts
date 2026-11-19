@@ -1202,3 +1202,46 @@ describe("reflect", () => {
     expect(out.replies).toEqual(["x".repeat(500)]);
   });
 });
+
+describe("an unattended run", () => {
+  test("opens its own session, keeps it out of the place's, and disposes it", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const agent = new FakeAgent();
+    agent.replyWith("the cron reply");
+    const opened: { sessionFile: string | undefined }[] = [];
+    const router = h.router as unknown as {
+      o: { open: (p: Place, s: string | undefined, m: string | null, o: unknown) => Promise<Agent> };
+    };
+    const origOpen = router.o.open;
+    router.o.open = async (p, s, m, o) => { opened.push({ sessionFile: s }); return agent; };
+
+    const out = recorder();
+    const reply = await h.router.unattended(place, out, "cron work", ["Bash(ls*)"]);
+    expect(reply).toBe("the cron reply");
+    // A fresh session: no session file was handed in, and nothing was stored for the place.
+    expect(opened[0]!.sessionFile).toBeUndefined();
+    expect(f.calls).toContain(`begin:${storeKey(place)}:cron work:false`);
+    expect(f.calls).toContain(`end:${storeKey(place)}`);
+    expect(agent.disposed).toBe(true);
+    // The owner's own reply path was not used.
+    expect(out.replies).toEqual([]);
+    router.o.open = origOpen;
+  });
+
+  test("the place's own agent is left alone", async () => {
+    const h = setup();
+    h.next().replyWith("owner reply");
+    await h.router.message(place, recorder(), "owner message");
+    await h.router.whenIdle(place);
+    const placeAgent = h.opened[0]!;
+    const cronAgent = new FakeAgent();
+    cronAgent.replyWith("cron reply");
+    const router = h.router as unknown as { o: { open: () => Promise<Agent> } };
+    router.o.open = async () => cronAgent;
+    await h.router.unattended(place, recorder(), "cron work", []);
+    expect(placeAgent.disposed).toBe(false);
+    expect(placeAgent.prompts).toEqual(["owner message"]);
+    expect(cronAgent.prompts).toEqual(["cron work"]);
+  });
+});

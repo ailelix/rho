@@ -59,7 +59,10 @@ export class Scheduler {
 
   private schedule(): void {
     if (this.stopped) return;
-    this.timer = setTimeout(() => { void this.tick().finally(() => this.schedule()); }, this.everyMs);
+    this.timer = setTimeout(() => {
+      // A throw from the store (a corrupted row, say) must not become an unhandled rejection that kills rho.
+      void this.tick().catch((e) => this.log.error(`cron tick failed: ${(e as Error).message}`, "cron")).finally(() => this.schedule());
+    }, this.everyMs);
     this.timer.unref?.();
   }
 
@@ -67,7 +70,9 @@ export class Scheduler {
   nudge(): void {
     if (this.stopped) return;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { void this.tick().finally(() => this.schedule()); }, 0);
+    this.timer = setTimeout(() => {
+      void this.tick().catch((e) => this.log.error(`cron tick failed: ${(e as Error).message}`, "cron")).finally(() => this.schedule());
+    }, 0);
     this.timer.unref?.();
   }
 

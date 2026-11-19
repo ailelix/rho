@@ -25,3 +25,20 @@ describe("nudgeLine", () => {
     expect(nudgeLine({ turnsSinceLast: 0, minutesSinceLast: 999, settings: { everyTurns: 20, everyMinutes: 0 } })).toBeUndefined();
   });
 });
+
+describe("the counters the agent keeps", () => {
+  test("a nudge fires once the turn threshold is reached, not on every call", async () => {
+    // The wiring side: the agent passes turnsSinceLast/minutesSinceLast and resets them when a line is shown.
+    const counters = { turns: 0, at: Date.now() };
+    const ask = (settings: { everyTurns: number; everyMinutes: number }) => {
+      const line = nudgeLine({ turnsSinceLast: counters.turns, minutesSinceLast: (Date.now() - counters.at) / 60_000, settings });
+      if (line) { counters.turns = 0; counters.at = Date.now(); }
+      return line;
+    };
+    const settings = { everyTurns: 3, everyMinutes: 0 };
+    const shown: (string | undefined)[] = [];
+    for (let i = 0; i < 7; i++) { counters.turns++; shown.push(ask(settings)); }
+    // Fires at turns 3 and 6, not at 1, 2, 4, 5, 7.
+    expect(shown.map((s) => s !== undefined)).toEqual([false, false, true, false, false, true, false]);
+  });
+});

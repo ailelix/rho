@@ -10,6 +10,7 @@ import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
 import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, type ApprovalHook } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
+import { nudgeLine } from "../memory/nudge.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 
 export interface RunEvents {
@@ -98,7 +99,12 @@ export interface OpenAgentOptions {
   /** When set, every tool call goes through it before it runs. */
   approval?: ApprovalHook;
   /** The session's memory snapshot; refreshed at the session's first run, after a compaction, and after an idle gap. */
-  memory?: { snap: Snapshots; idleRefreshMinutes: number; nudge?: () => string | undefined };
+  memory?: {
+    snap: Snapshots;
+    idleRefreshMinutes: number;
+    /** The nudge thresholds; the agent counts its own turns and minutes, so the reminder is real state. */
+    nudge?: { everyTurns: number; everyMinutes: number };
+  };
 }
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
@@ -155,7 +161,21 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     appendSystemPromptOverride: () => [],
     extensionFactories: [
       clockExtension(o.timezone),
-      ...(o.memory ? [memoryExtension(o.memory.snap, o.memory.nudge ? { nudge: o.memory.nudge } : {})] : []),
+      ...(o.memory
+        ? [memoryExtension(o.memory.snap, o.memory.nudge
+          ? {
+            // Turns and minutes since the last nudge: the counters this session actually knows.
+            nudge: () => {
+              const line = nudgeLine({
+                turnsSinceLast: turnsSinceNudge, minutesSinceLast: (Date.now() - nudgedAt) / 60_000, settings: o.memory!.nudge!,
+              });
+              // Showing it resets both counters, so the next one is another threshold away.
+              if (line) { turnsSinceNudge = 0; nudgedAt = Date.now(); }
+              return line;
+            },
+          }
+          : {})]
+        : []),
       compactRoleExtension(o.runtime, o.compactModel),
       createCodemodeExtension(),
       createToolSearchExtension(),
@@ -192,6 +212,9 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   // The first prompt() takes the memory snapshot; a later one after an idle gap takes it again.
   let firstRun = false;
   let lastRunAt = Date.now();
+  // The nudge's own state: how many turns and how long since it was last shown.
+  let turnsSinceNudge = 0;
+  let nudgedAt = Date.now();
 
   return {
     get sessionFile() { return session.sessionFile; },
@@ -210,7 +233,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       const assistantMessages: RunMessage[] = [];
       const toolArgs = new Map<string, unknown>();
       const unsubscribe = session.subscribe((ev) => {
-        if (ev.type === "turn_end") events?.onTurnEnd?.(++turn);
+        if (ev.type === "turn_end") { events?.onTurnEnd?.(++turn); turnsSinceNudge++; }
         else if (ev.type === "tool_execution_start") {
           events?.onToolStart?.(ev.toolName, ev.args);
           toolArgs.set(ev.toolName, ev.args);

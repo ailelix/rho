@@ -106,15 +106,30 @@ export class Router implements Gateway, RouterApi {
   }
 
   /**
-   * A run nobody is watching: a cron task. It goes through the same run path, with `attended: false` so
-   * plan 3's unattended approval rules apply, and with the entry's pre-grants.
+   * A run nobody is watching: a cron task. It gets its own fresh session, opened for this trigger and disposed
+   * afterwards, so it never shares the place's agent, chain, approval run or session file with the owner's
+   * conversation; `attended: false` applies plan 3's unattended approval rules, plus the entry's pre-grants.
    */
   async unattended(place: Place, out: Outgoing, text: string, preGrants: string[]): Promise<string> {
-    const s = this.state(place);
+    const ctx = placeId(place);
+    const agent = await this.o.open(place, undefined, null, out);
     const collected: RunMessage[] = [];
-    await this.run(s, out, text, undefined, "cron", { attended: false, preGrants, collect: collected });
-    const reply = replyFromMessages(collected);
-    return renderReply(reply);
+    const quiet = {
+      reply: async () => {}, typing: async () => {}, progress: async () => {}, finishProgress: async () => {},
+      ack: async () => {}, attach: async () => {}, approval: out.approval.bind(out),
+    };
+    this.o.approvals?.beginRun(ctx, { out: quiet, ownerText: text, attended: false, preGrants });
+    try {
+      const r = await agent.prompt(text, undefined, {
+        onToolEnd: undefined,
+        onTurnEnd: undefined,
+      });
+      collected.push(...r.assistantMessages);
+    } finally {
+      this.o.approvals?.endRun(ctx);
+      await agent.dispose().catch((e) => this.log.warn(`could not close the cron session: ${errMsg(e)}`, ctx));
+    }
+    return renderReply(replyFromMessages(collected));
   }
 
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void> {
