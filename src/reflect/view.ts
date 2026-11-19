@@ -23,6 +23,11 @@ const WITHHELD = "[result withheld]";
 
 const cut = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
 
+/** A tool result is text on the real path (pi's toolResultText), but the view is exported: never assume it. */
+const asText = (v: unknown): string => (typeof v === "string" ? v : v === undefined ? "" : (() => {
+  try { return JSON.stringify(v) ?? String(v); } catch { return String(v); }
+})());
+
 const argText = (args: unknown): string => {
   try {
     return cut(typeof args === "string" ? args : JSON.stringify(args ?? {}), ARGS_MAX);
@@ -44,7 +49,7 @@ export function buildView(o: {
   const entries = o.items.map((it) => ({
     tool: it.tool,
     args: argText(it.args),
-    ...(it.result === undefined ? {} : { result: withheld.has(it.tool) ? WITHHELD : cut(it.result, RESULT_MAX) }),
+    ...(it.result === undefined ? {} : { result: withheld.has(it.tool) ? WITHHELD : cut(asText(it.result), RESULT_MAX) }),
   }));
   const size = (e: { tool: string; args: string; result?: string }) => e.tool.length + e.args.length + (e.result?.length ?? 0) + 8;
 

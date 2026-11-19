@@ -38,6 +38,11 @@ describe("buildView", () => {
     expect(v.tools[0]!.result).toBe("[result withheld]");
   });
 
+  test("a result that is not a string is stringified, not thrown on", () => {
+    const v = buildView({ ownerText: "q", reply: "a", turns: 1, maxChars: 8000, items: [{ tool: "read", args: {}, result: 42 as never }] });
+    expect(v.tools[0]!.result).toBe("42");
+  });
+
   test("arguments over 200 and results over 800 are cut", () => {
     const v = buildView({ ownerText: "q", reply: "a", turns: 1, maxChars: 8000, items: [{ tool: "bash", args: { command: "c".repeat(500) }, result: "r".repeat(2000) }] });
     expect(v.tools[0]!.args.length).toBeLessThanOrEqual(200);
