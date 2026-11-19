@@ -151,7 +151,7 @@ withheld_results = ["read"]   # a tool whose results the reviewer must not see
 timeout_seconds  = 20
 ```
 
-`max_chars` bounds what the reviewer reads: the oldest tool calls are dropped first, and the owner's request and the reply always survive.
+`max_chars` bounds what the reviewer reads: the oldest tool calls are dropped first, and the owner's request and the reply always survive. Tool **arguments** are always shown to the reviewer (they are what makes a judgment possible); `withheld_results` only hides results. So a command that carries a secret in its arguments is visible to the reflect role's model. If that matters, unset `reflect` or point the role at a model you trust with it.
 
 ## Memory
 
