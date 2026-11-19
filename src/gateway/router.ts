@@ -44,6 +44,8 @@ interface PlaceState {
 }
 
 const TYPING_MS = 8000;
+/** What started a run, for the log: a message on an idle place, /steer on an idle place, or input that waited its turn. */
+type Trigger = "message" | "steer" | "queue";
 const RESTART_NOTICE = "rho is restarting; this run was interrupted.";
 const keyOf = (p: Place) => `${p.platform}:${p.key}`;
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
@@ -75,6 +77,7 @@ export class Router implements Gateway, RouterApi {
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
     const m = this.o.commands.match(text);
     if (m) {
+      this.log.info(`command /${m.command.name}`, keyOf(place));
       try {
         const r = await m.command.run({ place, out, args: m.args, router: this });
         if (r) await out.reply(r);
@@ -86,20 +89,27 @@ export class Router implements Gateway, RouterApi {
     const s = this.state(place);
     s.lastActive = this.now();
     if (!s.agent?.isStreaming) {
-      this.enqueue(s, out, text, images);
+      this.enqueue(s, out, text, images, "message");
       return;
     }
-    if (this.o.runs.busyInput === "steer" && this.steerable(s, s.agent)) {
-      const agent = s.agent;
-      const p = await this.prepare(s, agent, text, images);
-      // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
-      if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
-        await out.ack("steered");
-        return;
+    let why = "busy_input = queue";
+    if (this.o.runs.busyInput === "steer") {
+      why = "the run is being stopped";
+      if (this.steerable(s, s.agent)) {
+        const agent = s.agent;
+        const p = await this.prepare(s, agent, text, images);
+        // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
+        if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
+          this.log.info("steered into the running run", keyOf(place));
+          await out.ack("steered");
+          return;
+        }
+        why = this.steerable(s, agent) ? "pi refused the steer" : s.abortRequested ? "the run is being stopped" : "the run ended meanwhile";
+        ({ text, images } = p);
       }
-      ({ text, images } = p);
     }
-    this.enqueue(s, out, text, images);
+    this.log.info(`queued as the next run (${why})`, keyOf(place));
+    this.enqueue(s, out, text, images, "queue");
     await out.ack("queued");
   }
 
@@ -136,10 +146,10 @@ export class Router implements Gateway, RouterApi {
     return { text: text ? `${text}\n\n${note}` : note };
   }
 
-  private enqueue(s: PlaceState, out: Outgoing, text: string, images?: ImageContent[]): void {
+  private enqueue(s: PlaceState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger): void {
     s.pending++;
     s.chain = s.chain
-      .then(() => this.run(s, out, text, images))
+      .then(() => this.run(s, out, text, images, trigger))
       .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, keyOf(s.place)))
       .finally(() => { s.pending--; });
   }
@@ -154,20 +164,27 @@ export class Router implements Gateway, RouterApi {
     }
   }
 
-  private async run(s: PlaceState, out: Outgoing, text: string, images?: ImageContent[]): Promise<void> {
+  private async run(s: PlaceState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger): Promise<void> {
     if (this.shuttingDown) return;
+    const ctx = keyOf(s.place);
+    const started = this.now();
+    this.log.info(`run start (trigger: ${trigger})`, ctx);
     s.running = true;
     s.stopRequested = false;
     s.abortRequested = false;
     s.out = out;
     const { runs, sessions, store } = this.o;
+    const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
     const typing = () => {
-      try { out.typing().catch(() => {}); } catch { /* typing is best effort */ }
+      // Typing is best effort and repeats every few seconds, so its failures are only debug lines.
+      try { out.typing().catch((e) => this.log.debug(`typing failed: ${errMsg(e)}`, ctx)); } catch { /* best effort */ }
     };
     typing();
     const typingTimer = setInterval(typing, TYPING_MS);
     let cancelLimit: (() => void) | undefined;
     let ok = false;
+    let turns = 0;
+    let outcome = "failed";
     try {
       const rec = store.get(keyOf(s.place));
       if (!s.agent) {
@@ -178,7 +195,6 @@ export class Router implements Gateway, RouterApi {
       ({ text, images } = await this.prepare(s, agent, text, images));
 
       let limitNote: string | undefined;
-      let turns = 0;
       let lastTool = "";
       let lastArgs: unknown;
       const events = {
@@ -198,7 +214,7 @@ export class Router implements Gateway, RouterApi {
               void agent.abort();
             }
             if (runs.progressEvery > 0 && turns % runs.progressEvery === 0) {
-              out.progress(progressLine(turns, runs.maxTurns, lastTool, lastArgs)).catch(() => {});
+              out.progress(progressLine(turns, runs.maxTurns, lastTool, lastArgs)).catch(sendFailed("progress update"));
             }
           },
         });
@@ -255,18 +271,20 @@ export class Router implements Gateway, RouterApi {
         rendered = renderReply(reply);
       }
       ok = reply.kind === "text" && !limitNote;
+      outcome = limitNote ? "limit" : reply.kind;
       // A run stopped by /stop (or /new) ends silently: the command itself replies.
       const stoppedByRequest = reply.kind === "aborted" && s.stopRequested && !limitNote;
       if (!this.shuttingDown && !stoppedByRequest) await out.reply(rendered);
       cancelLimit?.();
       cancelLimit = undefined;
-      await out.finishProgress(ok).catch(() => {});
+      await out.finishProgress(ok).catch(sendFailed("progress finish"));
       if (agent.sessionFile) store.setSession(keyOf(s.place), agent.sessionFile);
       const tokens = agent.contextTokens();
       if (sessions.compactAtTokens > 0 && tokens !== null && tokens > sessions.compactAtTokens) {
         await agent.compact().catch((e) => this.log.warn(`compact failed: ${errMsg(e)}`, keyOf(s.place)));
       }
     } catch (e) {
+      outcome = "failed";
       this.log.error(`run failed: ${errMsg(e)}`, keyOf(s.place));
       try {
         await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
@@ -279,6 +297,7 @@ export class Router implements Gateway, RouterApi {
       cancelLimit?.();
       s.running = false;
       s.lastActive = this.now();
+      this.log.info(`run end: ${turns} turns, ${outcome}, ${this.now() - started} ms`, ctx);
     }
   }
 
@@ -290,6 +309,7 @@ export class Router implements Gateway, RouterApi {
     for (const s of this.places.values()) {
       if (!s.agent || s.pending > 0 || s.running) continue;
       if (this.now() - s.lastActive > minutes * 60_000) {
+        this.log.info(`closed idle agent (idle over ${minutes} min)`, keyOf(s.place));
         closing.push(this.closeAgent(s));
       }
     }
@@ -307,7 +327,8 @@ export class Router implements Gateway, RouterApi {
     this.shuttingDown = true;
     const states = [...this.places.values()];
     for (const s of states) if (s.running) s.stopRequested = true;
-    await Promise.all(states.filter((s) => s.running && s.out).map((s) => s.out!.reply(RESTART_NOTICE).catch(() => {})));
+    await Promise.all(states.filter((s) => s.running && s.out).map((s) =>
+      s.out!.reply(RESTART_NOTICE).catch((e) => this.log.warn(`restart notice failed: ${errMsg(e)}`, keyOf(s.place)))));
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
     await Promise.all(states.map((s) => this.closeAgent(s)));
@@ -336,21 +357,25 @@ export class Router implements Gateway, RouterApi {
   async steer(place: Place, out: Outgoing, text: string): Promise<void> {
     const s = this.state(place);
     if (!s.agent?.isStreaming) {
-      this.enqueue(s, out, text);
+      this.enqueue(s, out, text, undefined, "steer");
       return;
     }
-    if (this.steerable(s, s.agent) && (await this.trySteer(s, s.agent, text))) {
+    const stopping = !this.steerable(s, s.agent);
+    if (!stopping && (await this.trySteer(s, s.agent, text))) {
+      this.log.info("steered into the running run", keyOf(place));
       await out.ack("steered");
       return;
     }
-    this.enqueue(s, out, text);
+    this.log.info(`queued as the next run (${stopping ? "the run is being stopped" : "pi refused the steer"})`, keyOf(place));
+    this.enqueue(s, out, text, undefined, "queue");
     await out.ack("queued");
   }
 
   async queue(place: Place, out: Outgoing, text: string): Promise<void> {
     const s = this.state(place);
     const busy = s.pending > 0;
-    this.enqueue(s, out, text);
+    if (busy) this.log.info("queued as the next run (/queue)", keyOf(place));
+    this.enqueue(s, out, text, undefined, "queue");
     if (busy) await out.ack("queued");
   }
 

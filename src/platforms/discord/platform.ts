@@ -160,7 +160,10 @@ export class DiscordPlatform implements Platform {
     }
 
     // A bare mention or a sticker leaves nothing to act on.
-    if (!typed && !images.length && !saved) return;
+    if (!typed && !images.length && !saved) {
+      log.debug("ignored a message with nothing to act on", "discord");
+      return;
+    }
 
     const key = placeKey(meta);
     if (m.channel.isThread() && this.isNewPlace(key) && !this.commands.match(text)) {

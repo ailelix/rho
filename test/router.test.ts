@@ -716,6 +716,64 @@ describe("Router", () => {
     expect(out.replies).toEqual(["ok", "ok"]);
   });
 
+  describe("logging", () => {
+    function captureLog() {
+      const lines: { level: string; m: string; ctx?: string }[] = [];
+      const at = (level: string) => (m: string, ctx?: string) => { lines.push({ level, m, ctx }); };
+      return { lines, log: { debug: at("debug"), info: at("info"), warn: at("warn"), error: at("error"), setLevel() {} } };
+    }
+
+    test("one line per run start and end, command and steer decision, with the place and no message text", async () => {
+      const cap = captureLog();
+      const h = setup({ opts: { log: cap.log } });
+      const a = h.next();
+      const hold = a.hold();
+      const out = recorder();
+      await h.router.message(place, out, "private words");
+      await waitFor(() => a.isStreaming);
+      h.clock.t += 1234;
+      await h.router.message(place, out, "more private words");
+      hold.release("done");
+      await h.router.whenIdle(place);
+      await h.router.message(place, out, "/model");
+      expect(cap.lines.filter((l) => l.level === "info").map((l) => l.m)).toEqual([
+        "run start (trigger: message)",
+        "steered into the running run",
+        "run end: 0 turns, text, 1234 ms",
+        "command /model",
+      ]);
+      expect(cap.lines.every((l) => l.ctx === "discord:c1")).toBe(true);
+      expect(cap.lines.some((l) => l.m.includes("private"))).toBe(false);
+    });
+
+    test("queue decisions, limit outcomes, send failures and idle disposal", async () => {
+      const cap = captureLog();
+      const h = setup({ runs: { busyInput: "queue", maxTurns: 10, progressEvery: 5 }, opts: { log: cap.log } });
+      const a = h.next();
+      const hold = a.hold();
+      a.turns(12);
+      const out = recorder();
+      out.progress = () => Promise.reject(new Error("Missing Access"));
+      await h.router.message(place, out, "1");
+      await waitFor(() => a.isStreaming);
+      await h.router.message(place, out, "2");
+      hold.release("first");
+      await h.router.whenIdle(place);
+      h.clock.t += 31 * 60_000;
+      await h.router.sweepIdle();
+      const info = cap.lines.filter((l) => l.level === "info").map((l) => l.m);
+      expect(info).toEqual([
+        "run start (trigger: message)",
+        "queued as the next run (busy_input = queue)",
+        "run end: 0 turns, text, 0 ms",
+        "run start (trigger: queue)",
+        "run end: 10 turns, limit, 0 ms",
+        "closed idle agent (idle over 30 min)",
+      ]);
+      expect(cap.lines.filter((l) => l.level === "warn").map((l) => l.m)).toContain("progress update failed: Missing Access");
+    });
+  });
+
   describe("images", () => {
     const pic = { type: "image" as const, data: "x", mimeType: "image/png" };
     function spy(a: FakeAgent) {
