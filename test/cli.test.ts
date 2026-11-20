@@ -1,7 +1,11 @@
-import { test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
+import { describe, test, expect } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { buildProgram } from "../src/main.ts";
+import { setupCommand, setupRuntime } from "../src/setup/command.ts";
+import type { Prompts } from "../src/setup/login.ts";
 
 test("--version prints the package version", async () => {
   const out: string[] = [];
@@ -47,4 +51,71 @@ test("only src/setup/clack.ts imports @clack/prompts", () => {
   const files = [...new Bun.Glob("src/**/*.{ts,tsx}").scanSync(".")];
   const importing = files.filter((f) => /@clack\/prompts/.test(readFileSync(f, "utf8")));
   expect(importing).toEqual([join("src", "setup", "clack.ts")]);
+});
+
+describe("rho setup command", () => {
+  const tmp = () => mkdtempSync(join(tmpdir(), "rho-cli-setup-"));
+  const noPrompts = (log: string[]): Prompts => ({
+    async select(o) { log.push(o.message); return o.initial ?? o.options[0]?.value; },
+    async autocomplete(o) { log.push(o.message); return o.initial ?? o.options[0]?.value; },
+    async text(o) { log.push(o.message); return o.initial ?? ""; },
+    async secret(o) { log.push(o.message); return ""; },
+    info() {}, note() {},
+    async confirm(o) { log.push(o.message); return o.initial ?? false; },
+  });
+
+  test("I10: without a terminal and without --yes it refuses at once instead of waiting for input", async () => {
+    const errs: string[] = [];
+    const log: string[] = [];
+    const code = await setupCommand({ yes: false, env: {}, isTty: false, prompts: noPrompts(log), stderr: (l) => errs.push(l), makeRuntime: async () => { throw new Error("no runtime without a terminal"); } });
+    expect(code).toBe(1);
+    expect(errs).toEqual(["rho: setup needs a terminal; use --yes to take the defaults"]);
+    expect(log).toEqual([]);
+  });
+
+  test("C1: the interactive command hands the wizard a runtime, so the first question is the provider", async () => {
+    const dir = tmp();
+    try {
+      const log: string[] = [];
+      let built = 0;
+      const rt = {
+        getProviders: () => [{ id: "acme", name: "Acme", auth: { apiKey: {} } }],
+        getModels: () => [{ id: "m1", reasoning: false }],
+        getProviderAuthStatus: () => ({ configured: true }),
+      } as unknown as ModelRuntime;
+      const env = { HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "config.toml"), DISCORD_BOT_TOKEN: "t" };
+      await setupCommand({ yes: false, env, isTty: true, prompts: noPrompts(log), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime: async () => (built++, rt) });
+      expect(built).toBe(1);
+      expect(log[0]).toBe("Which provider should rho use?");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--yes needs no terminal and builds no runtime", async () => {
+    const dir = tmp();
+    try {
+      writeFileSync(join(dir, "config.toml"), '[discord]\nowner_id = "900000000000000009"\n[roles]\ndefault = "a/b"\n');
+      const env = { HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "config.toml"), DISCORD_BOT_TOKEN: "t" };
+      const code = await setupCommand({ yes: true, env, isTty: false, prompts: noPrompts([]), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime: async () => { throw new Error("no"); } });
+      expect(code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("setupRuntime builds pi's runtime over the config's data dir, or the default one, and lists pi's providers", async () => {
+    const dir = tmp();
+    try {
+      mkdirSync(join(dir, "cfg"));
+      writeFileSync(join(dir, "cfg", "config.toml"), `[general]\ndata_dir = "${join(dir, "mydata")}"\n`);
+      const rt = await setupRuntime({ HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "cfg", "config.toml") }, join(dir, "rho"));
+      expect(rt.getProviders().length).toBeGreaterThan(10);
+      expect(existsSync(join(dir, "mydata", "agent", "models.json"))).toBe(true);
+      await setupRuntime({ HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "none", "config.toml") }, join(dir, "rho"));
+      expect(existsSync(join(dir, "xdg", "rho", "data", "agent", "models.json"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

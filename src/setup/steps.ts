@@ -21,20 +21,16 @@ export function providerChoices(runtime: ModelRuntime): ProviderChoice[] {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** Every model of a provider, as `provider/model`, then the same with each thinking level that model supports. */
+/** Every model of a provider as `provider/model`, in the catalog's order. Thinking levels are asked separately. */
 export function modelChoices(runtime: ModelRuntime, provider: string): string[] {
-  const models = runtime.getModels(provider);
-  if (!models.length) return [];
-  const out: string[] = [];
-  for (const m of models) {
-    out.push(`${provider}/${m.id}`);
-    // A level is offered when the model reasons and the catalog does not mark it unsupported (null).
-    if (!m.reasoning) continue;
-    for (const level of THINKING_LEVELS) {
-      if (m.thinkingLevelMap?.[level] !== null) out.push(`${provider}/${m.id}:${level}`);
-    }
-  }
-  return out;
+  return runtime.getModels(provider).map((m) => `${provider}/${m.id}`);
+}
+
+/** The thinking levels a model supports: none unless it reasons, and not a level the catalog marks unsupported (null). */
+export function modelLevels(runtime: ModelRuntime, provider: string, modelId: string): string[] {
+  const m = runtime.getModels(provider).find((x) => x.id === modelId);
+  if (!m?.reasoning) return [];
+  return THINKING_LEVELS.filter((level) => m.thinkingLevelMap?.[level] !== null);
 }
 
 /** The role set a fresh config starts from: one model everywhere, except the roles that want something cheaper. */
@@ -60,13 +56,41 @@ export function parseChannels(text: string): string[] {
   return [...new Set(ids)];
 }
 
-/** `name: command args` → a server entry; undefined when there is no name, no colon or no command. */
+/** Splits on whitespace, keeping a quoted run ("two words" or 'two words') together and dropping its quotes. */
+export function splitArgs(text: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  for (let m = re.exec(text); m; m = re.exec(text)) out.push(m[1] ?? m[2] ?? m[3]!);
+  return out;
+}
+
+/** `name: command args` → a server entry; undefined when there is no name, no colon or no command. Args may be quoted. */
 export function parseMcpServer(text: string): { name: string; command: string; args: string[] } | undefined {
   const m = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(\S.*)$/.exec(text);
   if (!m) return undefined;
-  const [command, ...args] = m[2]!.trim().split(/\s+/);
+  const [command, ...args] = splitArgs(m[2]!.trim());
   if (!command) return undefined;
   return { name: m[1]!, command, args };
+}
+
+/** A problem message for a time zone the runtime does not know, else undefined. */
+export function validateTimezone(v: string): string | undefined {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: v });
+    return v.trim() ? undefined : "a time zone name is required";
+  } catch {
+    return `"${v}" is not a valid IANA time zone (for example Europe/London)`;
+  }
+}
+
+/** The loader's rule for a variable name. */
+export function validateEnvName(v: string): string | undefined {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(v) ? undefined : "a variable name is letters, digits and underscores, not starting with a digit";
+}
+
+/** Channel IDs are digit strings, separated by commas or spaces; empty is none. */
+export function validateChannels(v: string): string | undefined {
+  return parseChannels(v).every((c) => /^\d+$/.test(c)) ? undefined : "channel IDs are digits only";
 }
 
 /** The system's IANA zone, falling back to UTC where the runtime cannot say. */

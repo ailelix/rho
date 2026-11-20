@@ -22,6 +22,16 @@ export function clackPrompts(): Prompts {
       });
       return cancelled(v) ? undefined : String(v);
     },
+    async autocomplete(o) {
+      const v = await clack.autocomplete({
+        message: o.message,
+        options: o.options.map((x) => ({ value: x.value, label: x.label, ...(x.hint ? { hint: x.hint } : {}) })),
+        maxItems: 10,
+        placeholder: "type to filter",
+        ...(o.initial !== undefined ? { initialValue: o.initial } : {}),
+      });
+      return cancelled(v) ? undefined : String(v);
+    },
     async text(o) {
       const v = await clack.text({
         message: o.message,

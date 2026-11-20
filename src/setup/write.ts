@@ -2,27 +2,33 @@
  * Rendering the wizard's answers into `config.toml` and `.env`, and writing both atomically.
  * Nothing here prompts: it is pure text in, text out, plus one atomic write, so it is all testable.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
-import { ConfigError, parseConfig } from "../config/load.ts";
+import { ConfigError, parseConfig, type RhoConfig } from "../config/load.ts";
 import { resolveRoles } from "../models/roles.ts";
 
 export interface McpAnswer { name: string; command: string; args?: string[]; trusted?: boolean }
 
 /** Everything the wizard can set. An absent field is not written, so settings the wizard never asked about survive. */
 export interface SetupAnswers {
-  provider?: { id: string; baseUrl?: string; api?: string; apiKeyEnv: string };
+  provider?: { id: string; baseUrl?: string; api?: string; apiKeyEnv?: string };
+  /** `[models."<ref>"]` tables to make sure exist: a provider pi does not know has no models but these. */
+  models?: string[];
+  /** Only the roles the owner set: a role that is a table keeps its other keys (its fallback list). */
   roles?: Record<string, string>;
   discord?: { tokenEnv: string; ownerId: string; channels: string[] };
   timezone?: string;
+  /** `policy: ""` clears the policy; undefined leaves it alone. */
   approval?: { mode: "ask" | "auto"; policy?: string; trustedMcp?: string[] };
   mcp?: McpAnswer[];
 }
 
 type Table = Record<string, unknown>;
 
-const HEADER = "# Written by `rho setup`. Hand-edit freely: the wizard reads this file as its defaults.\n";
+const HEADER =
+  "# Written by `rho setup`, which reads this file as its defaults. A hand edit is fine, but the next run rewrites the\n"
+  + "# file: it keeps every setting, including the ones it does not ask about, and drops comments.\n";
 
 function readExisting(existing: string | undefined): Table {
   if (!existing || !existing.trim()) return {};
@@ -49,13 +55,22 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
     const next: Table = { ...cur };
     if (a.provider.baseUrl) next.base_url = a.provider.baseUrl;
     if (a.provider.api) next.api = a.provider.api;
-    next.api_key_env = a.provider.apiKeyEnv;
+    if (a.provider.apiKeyEnv) next.api_key_env = a.provider.apiKeyEnv;
     providers[a.provider.id] = next;
     doc.providers = providers;
   }
+  if (a.models?.length) {
+    const models = table("models");
+    for (const ref of a.models) if (models[ref] === undefined) models[ref] = {};
+    doc.models = models;
+  }
   if (a.roles) {
     const roles = table("roles");
-    for (const [name, model] of Object.entries(a.roles)) roles[name] = model;
+    for (const [name, model] of Object.entries(a.roles)) {
+      const cur = roles[name];
+      // A role written as a table keeps its other keys (the fallback list); only its model changes.
+      roles[name] = cur !== null && typeof cur === "object" && !Array.isArray(cur) ? { ...(cur as Table), model } : model;
+    }
     doc.roles = roles;
   }
   if (a.discord) {
@@ -73,7 +88,8 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
   if (a.approval) {
     const approval = table("approval");
     approval.mode = a.approval.mode;
-    if (a.approval.policy !== undefined) approval.policy = a.approval.policy;
+    if (a.approval.policy === "") delete approval.policy;
+    else if (a.approval.policy !== undefined) approval.policy = a.approval.policy;
     if (a.approval.trustedMcp !== undefined) approval.trusted_mcp = a.approval.trustedMcp;
     doc.approval = approval;
   }
@@ -88,7 +104,7 @@ export function renderEnv(existing: string | undefined, secrets: Record<string, 
   for (const line of lines) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
     if (!m) {
-      if (line.trim()) kept.push(line);   // a comment or a blank line
+      kept.push(line);                    // a comment or a blank line; trailing blanks are trimmed below
       continue;
     }
     const key = m[1]!;
@@ -101,6 +117,7 @@ export function renderEnv(existing: string | undefined, secrets: Record<string, 
     if (value === undefined) continue;    // dropped on purpose
     kept.push(`${key}=${quoteEnv(value)}`);
   }
+  while (kept.length && kept[kept.length - 1]!.trim() === "") kept.pop();
   for (const [key, value] of Object.entries(secrets)) {
     if (value === undefined || seen.has(key)) continue;
     kept.push(`${key}=${quoteEnv(value)}`);
@@ -108,9 +125,17 @@ export function renderEnv(existing: string | undefined, secrets: Record<string, 
   return `${kept.join("\n").replace(/\n+$/, "")}\n`;
 }
 
-/** A value with a space, `#` or quote is quoted; anything else stays bare, as the loader accepts both. */
+/**
+ * A value with a space, `#` or quote is quoted; anything else stays bare, as the loader accepts both. The loader
+ * does not unescape, so the quote kind is chosen to need no escape; a value with both kinds, or a newline, cannot
+ * be written to a .env file and is refused.
+ */
 function quoteEnv(v: string): string {
-  return /[\s#"']/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v;
+  if (/[\r\n]/.test(v)) throw new ConfigError("a secret cannot contain a line break");
+  if (!/[\s#"']/.test(v)) return v;
+  if (!v.includes('"')) return `"${v}"`;
+  if (!v.includes("'")) return `'${v}'`;
+  throw new ConfigError("a secret that contains both ' and \" cannot be stored in .env");
 }
 
 /**
@@ -118,49 +143,72 @@ function quoteEnv(v: string): string {
  * the wizard itself could not have loaded. A bot token the owner has not set yet is stood in for: the wizard's
  * job is to reach a writable config, and serve still refuses to start without the real token.
  */
-export function validateConfig(text: string, env: Record<string, string | undefined>, configFile: string): void {
+export function validateConfig(text: string, env: Record<string, string | undefined>, configFile: string): RhoConfig {
   const doc = parseToml(text) as Record<string, unknown>;
   const discord = typeof doc.discord === "object" && doc.discord !== null ? (doc.discord as Record<string, unknown>) : undefined;
   const tokenEnv = typeof discord?.token_env === "string" ? discord.token_env : "DISCORD_BOT_TOKEN";
   const withToken = { ...env, [tokenEnv]: env[tokenEnv] ?? "not-set-yet" };
   const cfg = parseConfig(text, withToken, configFile);
   resolveRoles(cfg.roles);   // role cycles and unknown roles are checked here, not by the parser
+  return cfg;
 }
 
-export interface WritePlan { dir: string; config: string; env: string }
+export interface WritePlan {
+  configFile: string;
+  envFile: string;
+  config: string;
+  env: string;
+  /** pi's agent/mcp.json, complete: written only when present. */
+  mcp?: { file: string; text: string };
+}
 
-/**
- * Writes both files through temporaries and renames, so a failure leaves the previous pair intact.
- * `env` is mode 0600; `config.toml` keeps the default mode.
- */
-export function writeSetup(o: WritePlan): void {
-  if (existsSync(o.dir) === false) mkdirSync(o.dir, { recursive: true });
-  const configPath = join(o.dir, "config.toml");
-  const envPath = join(o.dir, ".env");
-  const configTmp = `${configPath}.tmp`;
-  const envTmp = `${envPath}.tmp`;
+/** The file a path really is: a symlink is followed, so the link survives a write; a missing file is itself. */
+function target(path: string): string {
   try {
-    writeFileSync(envTmp, o.env, { mode: 0o600 });
-    chmodSync(envTmp, 0o600);
-    writeFileSync(configTmp, o.config);
-    // Both temporaries are complete before either is renamed into place.
-    renameSync(envTmp, envPath);
-    renameSync(configTmp, configPath);
+    return realpathSync(path);
   } catch (e) {
-    for (const p of [configTmp, envTmp]) {
-      try { rmSync(p, { force: true }); } catch { /* nothing to clean */ }
-    }
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return path;
     throw e;
   }
 }
 
-/** The config a `--yes` run writes when there is nothing to go on: rho served by Discord, nothing else assumed. */
-export function defaultAnswers(env: Record<string, string | undefined>): SetupAnswers {
-  return {
-    discord: { tokenEnv: "DISCORD_BOT_TOKEN", ownerId: "", channels: [] },
-    timezone: env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-    approval: { mode: "ask" },
-  };
+/**
+ * Writes the files through temporaries and renames, so a failure leaves the previous files intact. Every
+ * temporary is complete before any rename, and each sits beside the real file (a symlinked path is written
+ * through, so the link stays a link). `.env` is mode 0600 from its first byte; `config.toml` keeps its old mode.
+ * The renames are one after another, not one step: mcp.json first, then `.env`, then config.toml, so a failure
+ * part way leaves new servers or new keys beside the old config, which is harmless. Returns the real paths written.
+ */
+export function writeSetup(o: WritePlan): string[] {
+  const jobs: { path: string; text: string; mode?: number }[] = [];
+  if (o.mcp) jobs.push({ path: target(o.mcp.file), text: o.mcp.text });
+  jobs.push({ path: target(o.envFile), text: o.env, mode: 0o600 });
+  const configPath = target(o.configFile);
+  let configMode: number | undefined;
+  try {
+    configMode = statSync(configPath).mode & 0o777;
+  } catch { /* new file: the default mode */ }
+  jobs.push({ path: configPath, text: o.config, ...(configMode !== undefined ? { mode: configMode } : {}) });
+
+  const tmps: string[] = [];
+  try {
+    for (const j of jobs) {
+      mkdirSync(dirname(j.path), { recursive: true });
+      const tmp = `${j.path}.tmp`;
+      tmps.push(tmp);
+      // A leftover temporary would keep its old mode, so it goes first and the new one is created exclusively.
+      rmSync(tmp, { force: true });
+      writeFileSync(tmp, j.text, { flag: "wx", ...(j.mode !== undefined ? { mode: j.mode } : {}) });
+      if (j.mode !== undefined) chmodSync(tmp, j.mode);
+    }
+    for (const j of jobs) renameSync(`${j.path}.tmp`, j.path);
+  } catch (e) {
+    for (const p of tmps) {
+      try { rmSync(p, { force: true }); } catch { /* nothing to clean */ }
+    }
+    throw e;
+  }
+  return jobs.map((j) => j.path);
 }
 
 /** Reads a config file's text for the wizard; undefined when there is none yet. */

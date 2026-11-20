@@ -274,7 +274,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
 }
 
 /** Loads `.env` into env without overwriting; returns every variable name the file defines. */
-function loadDotenv(path: string, env: Env): string[] {
+export function loadDotenv(path: string, env: Env): string[] {
   const names: string[] = [];
   if (!existsSync(path)) return names;
   for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {

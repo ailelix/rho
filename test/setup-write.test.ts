@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseConfig } from "../src/config/load.ts";
+import { loadDotenv, parseConfig } from "../src/config/load.ts";
 import {
   defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
 } from "../src/setup/write.ts";
@@ -72,7 +72,7 @@ describe("renderEnv", () => {
     const t = renderEnv(undefined, { S: "a b", H: "x#y", Q: 'say "hi"' });
     expect(t).toContain('S="a b"');
     expect(t).toContain('H="x#y"');
-    expect(t).toContain('Q="say \\"hi\\""');
+    expect(t).toContain("Q='say \"hi\"'");
   });
 });
 
@@ -97,7 +97,7 @@ describe("validateConfig", () => {
 
 describe("writeSetup", () => {
   test("writes both files, .env is 0600, no temporaries remain", () => {
-    writeSetup({ dir, config: "[roles]\ndefault = \"a/b\"\n", env: "KEY=x\n" });
+    writeSetup({ configFile: join(dir, "config.toml"), envFile: join(dir, ".env"), config: "[roles]\ndefault = \"a/b\"\n", env: "KEY=x\n" });
     expect(readFileSync(join(dir, "config.toml"), "utf8")).toContain("[roles]");
     expect(statSync(join(dir, ".env")).mode & 0o777).toBe(0o600);
     expect(existsSync(join(dir, "config.toml.tmp"))).toBe(false);
@@ -109,7 +109,7 @@ describe("writeSetup", () => {
     writeFileSync(join(dir, ".env"), "OLD=1\n");
     // A directory where the second temporary must go makes its write fail.
     const bad = join(dir, "sub");
-    writeSetup({ dir: bad, config: "C=1\n", env: "E=1\n" });
+    writeSetup({ configFile: join(bad, "config.toml"), envFile: join(bad, ".env"), config: "C=1\n", env: "E=1\n" });
     expect(readFileSync(join(bad, "config.toml"), "utf8")).toBe("C=1\n");
     // The original directory is untouched by a write aimed at another one.
     expect(readFileSync(join(dir, "config.toml"), "utf8")).toBe("OLD=1\n");
@@ -128,5 +128,102 @@ describe("small helpers", () => {
     expect(defaultConfigPath({ HOME: "/home/o", XDG_CONFIG_HOME: "/xdg" }, "/bin/rho")).toBe("/xdg/rho/config.toml");
     writeFileSync(join(dir, "config.toml"), "");
     expect(defaultConfigPath({ HOME: "/home/o" }, join(dir, "rho"))).toBe(join(dir, "config.toml"));
+  });
+});
+
+describe("review fixes: renderConfig", () => {
+  test("I5: an empty policy clears the stored one", () => {
+    const before = renderConfig(undefined, { approval: { mode: "auto", policy: "never touch prod" } });
+    expect(before).toContain("never touch prod");
+    const after = renderConfig(before, { approval: { mode: "auto", policy: "" } });
+    expect(after).not.toContain("policy");
+    // undefined leaves it alone.
+    expect(renderConfig(before, { approval: { mode: "auto" } })).toContain("never touch prod");
+  });
+  test("I6: a role that is a table keeps its fallback when only its model changes", () => {
+    const existing = '[roles]\ndefault = "a/b"\n[roles.reflect]\nmodel = "a/b"\nfallback = ["a/c"]\n';
+    const t = renderConfig(existing, { roles: { reflect: "x/y" } });
+    expect(t).toContain('model = "x/y"');
+    expect(t).toContain('fallback = [ "a/c" ]');
+    expect(t).toContain('default = "a/b"');
+  });
+  test("a custom provider and its model table are written", () => {
+    const t = renderConfig(undefined, { provider: { id: "local", baseUrl: "http://localhost:11434/v1", api: "openai-completions" }, models: ["local/qwen3"], roles: { default: "local/qwen3" } });
+    expect(t).toContain("[providers.local]");
+    expect(t).toContain('api = "openai-completions"');
+    expect(t).not.toContain("api_key_env");
+    expect(t).toContain('[models."local/qwen3"]');
+  });
+  test("M10: the header says comments are not kept", () => {
+    expect(renderConfig(undefined, {})).toMatch(/drops comments/);
+    expect(renderConfig(undefined, {})).not.toMatch(/Hand-edit freely/);
+  });
+});
+
+describe("review fixes: renderEnv", () => {
+  test("M1: a secret with a double quote round-trips through the loader", () => {
+    const path = join(dir, ".env");
+    for (const secret of ['ab"cd', "a b'c", "plain", "x#y", 'say "hi" now']) {
+      writeFileSync(path, renderEnv(undefined, { K: secret }));
+      const env: Record<string, string | undefined> = {};
+      loadDotenv(path, env);
+      expect(env.K).toBe(secret);
+    }
+  });
+  test("a secret with both quote kinds or a line break is refused", () => {
+    expect(() => renderEnv(undefined, { K: `a"b'c` })).toThrow(/both/);
+    expect(() => renderEnv(undefined, { K: "a\nb" })).toThrow(/line break/);
+  });
+  test("M2: blank lines between groups are kept", () => {
+    expect(renderEnv("# group A\nA=1\n\n# group B\nB=2\n", { C: "3" })).toBe("# group A\nA=1\n\n# group B\nB=2\nC=3\n");
+    expect(renderEnv("A=1\n\n\n", {})).toBe("A=1\n");
+  });
+});
+
+describe("review fixes: writeSetup", () => {
+  const plan = (extra: Partial<Parameters<typeof writeSetup>[0]> = {}) => ({
+    configFile: join(dir, "config.toml"), envFile: join(dir, ".env"), config: "C=2\n", env: "K=new\n", ...extra,
+  });
+  test("I9: a symlinked .env and config.toml stay links and the targets are written", () => {
+    const other = join(dir, "other");
+    mkdirSync(other);
+    writeFileSync(join(other, "shared.env"), "OTHER=keep\n", { mode: 0o640 });
+    writeFileSync(join(other, "real.toml"), "C=1\n");
+    symlinkSync(join(other, "shared.env"), join(dir, ".env"));
+    symlinkSync(join(other, "real.toml"), join(dir, "config.toml"));
+    const written = writeSetup(plan({ env: "OTHER=keep\nK=new\n" }));
+    expect(lstatSync(join(dir, ".env")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(dir, "config.toml")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(other, "shared.env"), "utf8")).toBe("OTHER=keep\nK=new\n");
+    expect(readFileSync(join(other, "real.toml"), "utf8")).toBe("C=2\n");
+    expect(statSync(join(other, "shared.env")).mode & 0o777).toBe(0o600);
+    expect(written).toContain(realpathSync(join(other, "shared.env")));
+    expect(readdirSync(other).sort()).toEqual(["real.toml", "shared.env"]);
+  });
+  test("M3: a stale world-readable .env.tmp never carries the secrets", () => {
+    writeFileSync(join(dir, ".env.tmp"), "stale", { mode: 0o644 });
+    chmodSync(join(dir, ".env.tmp"), 0o644);
+    writeSetup(plan());
+    expect(statSync(join(dir, ".env")).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(dir, ".env.tmp"))).toBe(false);
+  });
+  test("M4: config.toml keeps its mode", () => {
+    writeFileSync(join(dir, "config.toml"), "C=1\n");
+    chmodSync(join(dir, "config.toml"), 0o600);
+    writeSetup(plan());
+    expect(statSync(join(dir, "config.toml")).mode & 0o777).toBe(0o600);
+  });
+  test("I8: mcp.json is written with the others, through a temporary, and a failure writes none", () => {
+    const mcp = { file: join(dir, "data", "agent", "mcp.json"), text: "{}\n" };
+    writeSetup(plan({ mcp }));
+    expect(readFileSync(mcp.file, "utf8")).toBe("{}\n");
+    expect(existsSync(`${mcp.file}.tmp`)).toBe(false);
+    // The config's temporary cannot be created (a directory sits there): no rename has happened, so nothing changed.
+    mkdirSync(join(dir, "config.toml.tmp"));
+    writeFileSync(join(dir, ".env"), "OLD=1\n");
+    expect(() => writeSetup(plan({ mcp: { file: mcp.file, text: "NEW\n" } }))).toThrow();
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe("OLD=1\n");
+    expect(readFileSync(mcp.file, "utf8")).toBe("{}\n");
+    expect(existsSync(`${mcp.file}.tmp`)).toBe(false);
   });
 });

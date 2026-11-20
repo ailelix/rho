@@ -20,18 +20,18 @@ rho setup --yes      # take every default and write without asking
 
 The wizard walks the six steps in order:
 
-1. the provider (a browser sign-in or an API key through pi's own login) and the models for the roles;
-2. your Discord user ID, the channels, and the bot token;
+1. the provider (a browser sign-in or an API key through pi's own login; optionally a custom endpoint, written as `[providers.<id>]`), then the `default` and `smol` models (type to filter the list; a model that reasons asks its thinking level), and optionally the other roles. A failed login offers to try again, to use an API key, or to skip (rho serve then needs the key in `.env`);
+2. your Discord user ID, the channels, and the bot token (asked only when no token is set in the environment or in `.env`; Enter leaves it for later);
 3. the time zone;
-4. who decides when the agent wants to do something risky (approval `ask` or `auto`);
-5. MCP servers, as `name: command args`, each optionally trusted;
+4. who decides when the agent wants to do something risky (approval `ask` or `auto`), and for `auto` the extra guidance (empty clears it);
+5. MCP servers: see them, add one as `name: command args`, remove one, or mark one trusted;
 6. write, and say how to start rho.
 
-It only writes files, and it writes them whole: `config.toml` and `.env` through temporaries and a rename, and `.env` at mode 0600. Cancelling anywhere writes nothing at all. Re-running is safe and is the normal way to change something: every question's default is the current value, and refusing every default leaves the files as they were.
+It only writes files, and it writes them whole: `config.toml`, `.env` and, when servers changed, `agent/mcp.json`, each through a temporary and a rename, with `.env` at mode 0600. A symlinked file is written through, so the link stays. Cancelling anywhere writes nothing at all (the one exception: a provider login that already succeeded keeps the credential pi saved). Re-running is safe and is the normal way to change something: every question's default is the current value, and pressing Enter through all of them leaves the files as they were. A `config.toml` that is missing `[roles]` or has a bad time zone is not refused: the wizard asks for those values and repairs them.
 
-It contents itself with what it does not ask about: `[runs]`, `[sessions]`, `[providers]` and anything else you added survive a run. It does not keep comments, because it rewrites the file.
+It keeps every setting it does not ask about (`[runs]`, `[sessions]`, `[models]`, `[providers]`, the approval rules and anything else you added), but it does not keep comments, because it rewrites the file. `rho setup` needs a terminal; `--yes` does not.
 
-A hand-written `config.toml` is equally valid; `rho setup` is a convenience, not a requirement. MCP servers go to `agent/mcp.json` (pi's file), and marking one trusted adds it to `[approval] trusted_mcp`.
+A hand-written `config.toml` is equally valid; `rho setup` is a convenience, not a requirement. MCP servers go to `agent/mcp.json` (pi's file) under the data directory, and marking one trusted adds it to `[approval] trusted_mcp`.
 
 ## The config file
 

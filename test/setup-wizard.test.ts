@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { parseConfig } from "../src/config/load.ts";
 import type { Prompts } from "../src/setup/login.ts";
-import { collect, mergeMcp, setup } from "../src/setup/wizard.ts";
+import { collect, currentConfig, setup } from "../src/setup/wizard.ts";
 
 let dir: string;
 let configFile: string;
@@ -16,43 +17,87 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const env = () => ({ HOME: dir, RHO_CONFIG: configFile, DISCORD_BOT_TOKEN: "tok" });
+const OWNER = "900000000000000009";
+const baseEnv = (): Record<string, string | undefined> => ({ HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: configFile, DISCORD_BOT_TOKEN: "tok" });
+const mcpFile = () => join(dir, "xdg", "rho", "data", "agent", "mcp.json");
 
-/** Answers in order; `cancelAt(i)` makes the i-th prompt (0-based) cancel. */
-function prompts(answers: (string | boolean)[], cancelAt?: number) {
-  const calls: string[] = [];
-  let n = 0;
-  const next = (kind: string): string | boolean | undefined => {
-    calls.push(kind);
-    const i = n++;
-    if (cancelAt === i) return undefined;
-    return answers[i] ?? "";
+type Answer = string | boolean | undefined;
+type Rule = [RegExp, Answer | Answer[]];
+interface Asked { kind: string; message: string; options?: { value: string; label: string }[]; initial?: string | boolean; validate?: (v: string) => string | undefined }
+
+/**
+ * A scripted prompt surface. A prompt whose message matches a rule gets that answer (an array answers one prompt
+ * at a time, then falls back to Enter); with no rule, it gets what Enter would give: the initial value, else the
+ * first option. `undefined` as an answer is a cancel.
+ */
+function prompts(rules: Rule[] = []) {
+  const asked: Asked[] = [];
+  const infos: string[] = [];
+  const notes: string[] = [];
+  const queues = rules.map(([re, a]) => ({ re, a: Array.isArray(a) ? [...a] : a, list: Array.isArray(a) }));
+  const answer = (a: Asked, enter: Answer): Answer => {
+    asked.push(a);
+    for (const r of queues) {
+      if (!r.re.test(a.message)) continue;
+      if (!r.list) return r.a as Answer;
+      if ((r.a as Answer[]).length) return (r.a as Answer[]).shift();
+    }
+    return enter;
   };
   const p: Prompts = {
-    async select(o) { return next("select") as string | undefined; },
-    async text(o) { return next("text") as string | undefined; },
-    async secret(o) { return next("secret") as string | undefined; },
-    info() {},
-    note() {},
-    async confirm(o) { return next("confirm") as boolean | undefined; },
+    async select(o) { return answer({ kind: "select", message: o.message, options: o.options, initial: o.initial }, o.initial ?? o.options[0]?.value) as string | undefined; },
+    async autocomplete(o) { return answer({ kind: "autocomplete", message: o.message, options: o.options, initial: o.initial }, o.initial ?? o.options[0]?.value) as string | undefined; },
+    async text(o) { return answer({ kind: "text", message: o.message, initial: o.initial, ...(o.validate ? { validate: o.validate } : {}) }, o.initial ?? "") as string | undefined; },
+    async secret(o) { return answer({ kind: "secret", message: o.message, ...(o.validate ? { validate: o.validate } : {}) }, "") as string | undefined; },
+    info: (l) => infos.push(l),
+    note: (l) => notes.push(l),
+    async confirm(o) { return answer({ kind: "confirm", message: o.message, initial: o.initial }, o.initial ?? false) as boolean | undefined; },
   };
-  return { p, calls, count: () => n };
+  return { p, asked, infos, notes, messages: () => asked.map((a) => a.message) };
 }
+
+interface FakeProvider { id: string; name: string; oauth?: boolean; keyLogin?: boolean; configured: boolean; models: { id: string; reasoning?: boolean }[] }
+/** A fake ModelRuntime: just what the wizard calls, with a login that can be told to fail. */
+function fakeRuntime(providers: FakeProvider[], o: { loginFails?: number } = {}) {
+  const logins: string[] = [];
+  let fails = o.loginFails ?? 0;
+  const rt = {
+    getProviders: () => providers.map((p) => ({ id: p.id, name: p.name, auth: p.oauth ? { oauth: {} } : { apiKey: {} } })),
+    getProvider: (id: string) => {
+      const p = providers.find((x) => x.id === id);
+      if (!p) return undefined;
+      return { id, auth: { ...(p.oauth ? { oauth: { name: "OAuth" } } : {}), apiKey: p.keyLogin ? { name: "Key", login: async () => ({}) } : { name: "Key" } } };
+    },
+    getModels: (id?: string) => (providers.find((p) => p.id === id)?.models ?? []).map((m) => ({ id: m.id, reasoning: m.reasoning ?? false })),
+    getProviderAuthStatus: (id: string) => ({ configured: providers.find((p) => p.id === id)?.configured ?? false }),
+    login: async (id: string) => {
+      logins.push(id);
+      if (fails > 0) { fails--; throw new Error("device code expired"); }
+      const p = providers.find((x) => x.id === id);
+      if (p) p.configured = true;
+    },
+  } as unknown as ModelRuntime;
+  return { rt, logins };
+}
+const PROVIDERS = (): FakeProvider[] => [
+  { id: "aaa", name: "Aaa", configured: true, models: [{ id: "x1" }] },
+  { id: "acme", name: "Acme", configured: true, models: [{ id: "m1" }, { id: "m2" }, { id: "m3", reasoning: true }] },
+  { id: "newco", name: "NewCo", oauth: true, configured: false, models: [{ id: "n1" }] },
+  { id: "keyed", name: "Keyed", configured: false, models: [{ id: "k1" }] },
+];
 
 const io = (p: Prompts, extra: Record<string, unknown> = {}) => ({
-  env: env(), prompts: p, stderr: () => {}, execPath: join(dir, "rho"), ...extra,
+  env: baseEnv(), prompts: p, stderr: (l: string) => errors.push(l), execPath: join(dir, "rho"), ...extra,
 });
-
-function writeConfig(text: string) {
-  writeFileSync(configFile, text);
-}
-
+const writeConfig = (text: string) => writeFileSync(configFile, text);
 const BASE = (roles = '[roles]\ndefault = "a/b"\nsmol = "@default"\n', extra = "") =>
-  `[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "900000000000000009"\nchannels = []\n${extra}${roles}`;
+  `[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "${OWNER}"\nchannels = []\n${extra}${roles}`;
+const ACME = '[roles]\ndefault = "acme/m1"\nsmol = "acme/m2"\n';
+const parsed = (text: string) => parseConfig(text, baseEnv(), configFile);
 
 describe("collect, without a terminal (--yes)", () => {
   test("an empty directory has no model to name, so --yes refuses instead of writing a broken file", async () => {
-    const code = await setup(io(prompts([]).p, { stderr: (l: string) => errors.push(l) }), { interactive: false });
+    const code = await setup(io(prompts().p), { interactive: false });
     expect(code).toBe(1);
     expect(errors.join(" ")).toContain("nothing to write yet");
     expect(existsSync(configFile)).toBe(false);
@@ -60,122 +105,428 @@ describe("collect, without a terminal (--yes)", () => {
 
   test("an existing config's values become the answers", async () => {
     writeConfig(BASE());
-    const c = await collect(io(prompts([]).p), { interactive: false });
-    const cfg = parseConfig(c!.config, env(), configFile);
-    expect(cfg.discord?.ownerId).toBe("900000000000000009");
+    const c = await collect(io(prompts().p), { interactive: false });
+    const cfg = parsed(c!.config);
+    expect(cfg.discord?.ownerId).toBe(OWNER);
     expect(cfg.roles.default?.model).toBe("a/b");
   });
 
   test("a second --yes run is byte-identical", async () => {
     writeConfig(BASE());
-    const first = await collect(io(prompts([]).p), { interactive: false });
+    const first = await collect(io(prompts().p), { interactive: false });
     writeFileSync(configFile, first!.config);
-    const second = await collect(io(prompts([]).p), { interactive: false });
+    const second = await collect(io(prompts().p), { interactive: false });
     expect(second!.config).toBe(first!.config);
     expect(second!.env).toBe(first!.env);
   });
 
   test("a section the wizard does not ask about survives", async () => {
     writeConfig(BASE(undefined, "[runs]\nmax_turns = 3\n"));
-    const c = await collect(io(prompts([]).p), { interactive: false });
+    const c = await collect(io(prompts().p), { interactive: false });
     expect(c!.config).toContain("max_turns = 3");
-  });
-
-  test("a bot token that is not set yet does not stop the wizard; it asks for one", async () => {
-    writeConfig(BASE());
-    const noToken: Record<string, string | undefined> = { ...env(), DISCORD_BOT_TOKEN: undefined };
-    const { p } = prompts(["900000000000000009", "", "DISCORD_BOT_TOKEN", "s3cret", "UTC", "ask", ""]);
-    const c = await collect({ ...io(p), env: noToken, execPath: join(dir, "rho") });
-    expect(c).toBeDefined();
-    expect(c!.env).toContain("DISCORD_BOT_TOKEN=s3cret");
   });
 
   test("a config that does not parse is refused, and nothing is written", async () => {
     writeConfig("allow = [");
-    const code = await setup(io(prompts([]).p), { interactive: false });
+    const code = await setup(io(prompts().p), { interactive: false });
     expect(code).toBe(1);
     expect(readFileSync(configFile, "utf8")).toBe("allow = [");
   });
+
+  test("M9: with no bot token anywhere, the closing line says which variable to set", async () => {
+    writeConfig(BASE());
+    const s = prompts();
+    const code = await setup({ ...io(s.p), env: { ...baseEnv(), DISCORD_BOT_TOKEN: undefined } }, { interactive: false });
+    expect(code).toBe(0);
+    expect(s.infos.join("\n")).toContain("Set DISCORD_BOT_TOKEN");
+  });
 });
 
-describe("the interactive interview", () => {
+describe("the interactive interview, without a runtime", () => {
   test("a full run writes the scripted answers", async () => {
     writeConfig(BASE());
-    // owner id, channels, token env, timezone, approval mode, then the MCP loop's first line.
-    const { p } = prompts(["200000000000000001", "111, 222", "DISCORD_BOT_TOKEN", "Europe/Berlin", "auto", ""]);
-    const c = await collect(io(p));
-    const cfg = parseConfig(c!.config, env(), configFile);
+    const { p } = prompts([
+      [/Discord user ID/, "200000000000000001"], [/Channels/, "111, 222"], [/Time zone/, "Europe/Berlin"], [/Who decides/, "auto"],
+    ]);
+    const cfg = parsed((await collect(io(p)))!.config);
     expect(cfg.discord?.ownerId).toBe("200000000000000001");
     expect(cfg.discord?.channels).toEqual(["111", "222"]);
     expect(cfg.timezone).toBe("Europe/Berlin");
     expect(cfg.approval.mode).toBe("auto");
   });
 
-  test("cancelling at each step writes nothing", async () => {
-    for (const cancelAt of [0, 1, 2, 3, 4, 5]) {
+  test("cancelling at each prompt writes nothing", async () => {
+    // Discord ID, channels, token variable, time zone, approval mode, MCP menu.
+    for (const cancel of [/Discord user ID/, /Channels/, /Environment variable holding/, /Time zone/, /Who decides/, /^MCP servers$/]) {
       writeConfig(BASE());
       const before = readFileSync(configFile, "utf8");
-      // Every answer is valid, so a cancel is the only thing that stops the run; the config already has
-      // a good owner id, so a cancel at step 2 also leaves a loadable file behind.
-      writeConfig(BASE());
-      const { p } = prompts(["900000000000000009", "", "DISCORD_BOT_TOKEN", "UTC", "ask", ""], cancelAt);
-      const c = await collect(io(p));
+      const c = await collect(io(prompts([[cancel, undefined]]).p));
       expect(c).toBeUndefined();
       expect(readFileSync(configFile, "utf8")).toBe(before);
       expect(existsSync(join(dir, ".env"))).toBe(false);
     }
   });
 
-  test("an MCP server is written to agent/mcp.json and trusted servers to trusted_mcp", async () => {
+  test("I3: cancelling the bot token prompt cancels the wizard, and nothing is written", async () => {
     writeConfig(BASE());
-    const { p } = prompts(["900000000000000009", "", "DISCORD_BOT_TOKEN", "UTC", "ask", "docs: npx -y docs-mcp", true, ""]);
-    const code = await setup(io(p));
-    expect(code).toBe(0);
-    const cfg = parseConfig(readFileSync(configFile, "utf8"), env(), configFile);
-    expect(cfg.approval.trustedMcp).toEqual(["docs"]);
-    const dataDir = parseConfig(readFileSync(configFile, "utf8"), env(), configFile).paths.dataDir;
-    const mcp = JSON.parse(readFileSync(join(dataDir, "agent", "mcp.json"), "utf8"));
-    expect(mcp.mcpServers.docs).toEqual({ command: "npx", args: ["-y", "docs-mcp"] });
+    const before = readFileSync(configFile, "utf8");
+    const s = prompts([[/Paste the bot token/, undefined]]);
+    const code = await setup({ ...io(s.p), env: { ...baseEnv(), DISCORD_BOT_TOKEN: undefined } });
+    expect(code).toBe(1);
+    expect(s.infos).toContain("Nothing was written.");
+    expect(readFileSync(configFile, "utf8")).toBe(before);
+    expect(existsSync(join(dir, ".env"))).toBe(false);
   });
 
-  test("a typed secret lands in .env, not in config.toml", async () => {
+  test("a typed secret lands in .env, not in config.toml, and the secret prompt is asked as a secret", async () => {
     writeConfig(BASE());
-    // The token env prompt is answered with a variable that is not set, so the wizard asks for the secret.
-    const { p } = prompts(["900000000000000009", "", "MY_BOT_TOKEN", "UTC", "ask", ""]);
-    // The secret prompt is the one after the token env.
-    const withSecret = prompts(["900000000000000009", "", "MY_BOT_TOKEN", "s3cret", "UTC", "ask", ""]);
-    void p;
-    await setup(io(withSecret.p));
-    const dotenv = readFileSync(join(dir, ".env"), "utf8");
-    expect(dotenv).toContain("MY_BOT_TOKEN=s3cret");
+    const s = prompts([[/Environment variable holding/, "MY_BOT_TOKEN"], [/Paste the bot token for MY_BOT_TOKEN/, "s3cret"]]);
+    await setup(io(s.p));
+    expect(readFileSync(join(dir, ".env"), "utf8")).toContain("MY_BOT_TOKEN=s3cret");
     expect(readFileSync(configFile, "utf8")).not.toContain("s3cret");
+    expect(s.asked.find((a) => /Paste the bot token/.test(a.message))!.kind).toBe("secret");
+    expect(statSync(join(dir, ".env")).mode & 0o777).toBe(0o600);
+  });
+
+  test("I2: a token that lives in .env is not asked for again, and Enter at the token prompt just leaves it for later", async () => {
+    writeConfig(BASE());
+    writeFileSync(join(dir, ".env"), "DISCORD_BOT_TOKEN=fromdotenv\n", { mode: 0o600 });
+    const noToken = { ...baseEnv(), DISCORD_BOT_TOKEN: undefined };
+    const a = prompts();
+    expect(await setup({ ...io(a.p), env: noToken })).toBe(0);
+    expect(a.messages().some((m) => /Paste the bot token/.test(m))).toBe(false);
+    expect(readFileSync(join(dir, ".env"), "utf8")).toContain("DISCORD_BOT_TOKEN=fromdotenv");
+    // Nowhere at all: Enter skips, the config is written, and the closing line names the variable.
+    rmSync(join(dir, ".env"));
+    const b = prompts();
+    expect(await setup({ ...io(b.p), env: noToken })).toBe(0);
+    expect(b.messages().some((m) => /Paste the bot token.*Enter/.test(m))).toBe(true);
+    expect(b.infos.join("\n")).toContain("Set DISCORD_BOT_TOKEN");
+    expect(readFileSync(join(dir, ".env"), "utf8")).not.toContain("DISCORD_BOT_TOKEN=");
+  });
+
+  test("I4: each text prompt validates in place", async () => {
+    writeConfig(BASE());
+    const s = prompts();
+    await collect(io(s.p));
+    const v = (re: RegExp) => s.asked.find((a) => re.test(a.message))!.validate!;
+    expect(v(/Time zone/)("Europe/Londn")).toMatch(/not a valid IANA/);
+    expect(v(/Time zone/)("Europe/London")).toBeUndefined();
+    expect(v(/Environment variable holding/)("my var")).toBeDefined();
+    expect(v(/Channels/)("general")).toBeDefined();
+    expect(v(/Channels/)("123, 456")).toBeUndefined();
+    expect(v(/Discord user ID/)("12")).toBeDefined();
+  });
+
+  test("I5: clearing the approval guidance clears the stored policy", async () => {
+    writeConfig(BASE(undefined, '[approval]\nmode = "auto"\npolicy = "never touch prod"\n'));
+    const s = prompts([[/Extra guidance/, ""]]);
+    const c = await collect(io(s.p));
+    expect(s.asked.find((a) => /Extra guidance/.test(a.message))!.initial).toBe("never touch prod");
+    expect(c!.config).not.toContain("never touch prod");
+    expect(parsed(c!.config).approval.policy).toBe("");
+  });
+
+  test("I1: no default model anywhere is said before any question, not after the last", async () => {
+    writeConfig('[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "900000000000000009"\n');
+    const s = prompts();
+    expect(await setup(io(s.p))).toBe(1);
+    expect(errors.join(" ")).toContain("nothing to write yet");
+    expect(s.asked.length).toBe(0);
   });
 });
 
-describe("mergeMcp", () => {
-  test("keeps existing servers and adds the new ones", () => {
-    const before = JSON.stringify({ mcpServers: { old: { command: "old" } } });
-    const after = JSON.stringify({ mcpServers: { docs: { command: "npx" } } });
-    const merged = JSON.parse(mergeMcp(before, after));
-    expect(Object.keys(merged.mcpServers).sort()).toEqual(["docs", "old"]);
+describe("step 1, with a runtime", () => {
+  test("C1/C2: Enter through every prompt leaves the config and .env byte-identical, with role tables intact", async () => {
+    writeConfig(BASE(ACME + '[roles.reflect]\nmodel = "acme/m1"\nfallback = ["acme/m2"]\n'));
+    writeFileSync(join(dir, ".env"), "# mine\nDISCORD_BOT_TOKEN=tok\n\nOTHER=1\n", { mode: 0o600 });
+    const { rt } = fakeRuntime(PROVIDERS());
+    const first = await collect(io(prompts().p, { runtime: rt }));
+    writeFileSync(configFile, first!.config);
+    const s = prompts();
+    const second = await collect(io(s.p, { runtime: rt }));
+    expect(s.messages()).toContain("Which provider should rho use?");
+    expect(second!.config).toBe(first!.config);
+    expect(second!.env).toBe("# mine\nDISCORD_BOT_TOKEN=tok\n\nOTHER=1\n");
+    const cfg = parsed(second!.config);
+    expect(cfg.roles.default?.model).toBe("acme/m1");
+    expect(cfg.roles.smol?.model).toBe("acme/m2");
+    expect(cfg.roles.reflect).toEqual({ model: "acme/m1", fallback: ["acme/m2"] });
   });
-  test("a bad existing file is refused", () => {
-    expect(() => mergeMcp("{", "{}")).toThrow(/not valid JSON/);
+
+  test("C2: the provider starts on the one the default model is on, not the first alphabetically", async () => {
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts();
+    await collect(io(s.p, { runtime: rt }));
+    expect(s.asked.find((a) => /Which provider/.test(a.message))!.initial).toBe("acme");
+    expect(s.asked.find((a) => /default\?/.test(a.message))!.initial).toBe("acme/m1");
+    expect(s.asked.find((a) => /small jobs/.test(a.message))!.initial).toBe("acme/m2");
+  });
+
+  test("a smol that is an alias is kept by Enter", async () => {
+    writeConfig(BASE('[roles]\ndefault = "acme/m1"\nsmol = "@default"\n'));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const c = await collect(io(prompts().p, { runtime: rt }));
+    expect(parsed(c!.config).roles.smol?.model).toBe("@default");
+  });
+
+  test("I6: changing the default keeps another role's fallback list", async () => {
+    writeConfig(BASE(ACME + '[roles.reflect]\nmodel = "acme/m1"\nfallback = ["acme/m2"]\n'));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const c = await collect(io(prompts([[/default\?/, "acme/m2"]]).p, { runtime: rt }));
+    const cfg = parsed(c!.config);
+    expect(cfg.roles.default?.model).toBe("acme/m2");
+    expect(cfg.roles.reflect).toEqual({ model: "acme/m1", fallback: ["acme/m2"] });
+  });
+
+  test("I1/I7: a first run with no config: pick a provider and models, then the rest; mcp.json lands where serve reads", async () => {
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/Which provider/, "acme"], [/default\?/, "acme/m1"], [/small jobs/, "acme/m2"], [/Discord user ID/, OWNER], [/Time zone/, "UTC"],
+      [/^MCP servers$/, ["add", "done"]], [/Add a server/, "docs: npx -y docs-mcp"], [/Trust docs/, true],
+    ]);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    const text = readFileSync(configFile, "utf8");
+    const cfg = parsed(text);
+    expect(cfg.roles.default?.model).toBe("acme/m1");
+    expect(cfg.roles.smol?.model).toBe("acme/m2");
+    expect(cfg.roles.vision?.model).toBe("@default");
+    expect(cfg.approval.trustedMcp).toEqual(["docs"]);
+    expect(existsSync(join(dir, "data", "agent", "mcp.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(mcpFile(), "utf8")).mcpServers.docs).toEqual({ command: "npx", args: ["-y", "docs-mcp"] });
+    expect(cfg.paths.dataDir).toBe(join(dir, "xdg", "rho", "data"));
+  });
+
+  test("I11: models are picked by typing to filter; a reasoning model then asks its thinking level separately", async () => {
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/default\?/, "acme/m3"], [/Thinking level for acme\/m3/, "high"]]);
+    const c = await collect(io(s.p, { runtime: rt }));
+    expect(s.asked.find((a) => /default\?/.test(a.message))!.kind).toBe("autocomplete");
+    expect(s.asked.find((a) => /default\?/.test(a.message))!.options!.map((o) => o.value)).toEqual(["acme/m1", "acme/m2", "acme/m3"]);
+    expect(s.asked.find((a) => /Thinking level/.test(a.message))!.kind).toBe("select");
+    expect(parsed(c!.config).roles.default?.model).toBe("acme/m3:high");
+    // A plain model asks no level.
+    const t = prompts();
+    await collect(io(t.p, { runtime: rt }));
+    expect(t.messages().some((m) => /Thinking level/.test(m))).toBe(false);
+  });
+
+  test("I12: a custom endpoint for an id pi does not know is written with its api, key variable and model table", async () => {
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/Which provider/, "__custom__"], [/An id for this provider/, "myllm"], [/Base URL/, "http://localhost:11434/v1"],
+      [/Which API/, "openai-completions"], [/Environment variable holding its API key/, "MYLLM_KEY"], [/Paste the API key/, "k-123"],
+      [/Model id on/, "qwen3:32b"],
+    ]);
+    const c = await collect(io(s.p, { runtime: rt }));
+    const cfg = parsed(c!.config);
+    expect(cfg.providers.myllm).toEqual({ baseUrl: "http://localhost:11434/v1", api: "openai-completions", apiKeyEnv: "MYLLM_KEY" });
+    expect(cfg.models["myllm/qwen3:32b"]).toEqual({});
+    expect(cfg.roles.default?.model).toBe("myllm/qwen3:32b");
+    expect(c!.env).toContain("MYLLM_KEY=k-123");
+    expect(c!.config).not.toContain("k-123");
+  });
+
+  test("I12: a custom endpoint for a known provider needs no api; refusing the question leaves [providers] alone", async () => {
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/custom endpoint for Acme/, true], [/Base URL/, "https://relay.example.com/v1"]]);
+    const cfg = parsed((await collect(io(s.p, { runtime: rt })))!.config);
+    expect(cfg.providers.acme).toEqual({ baseUrl: "https://relay.example.com/v1" });
+    expect(s.messages().some((m) => /Which API/.test(m))).toBe(false);
+    const none = parsed((await collect(io(prompts().p, { runtime: rt })))!.config);
+    expect(none.providers).toEqual({});
+  });
+
+  test("I12: the other roles can be set, and a table role keeps its fallback", async () => {
+    writeConfig(BASE(ACME + '[roles.vision]\nmodel = "@default"\nfallback = ["acme/m2"]\n'));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/Set the other roles/, true], [/vision role/, "acme/m2"], [/Model for the compact role$/, "__type__"], [/Model for the compact role \(/, "acme/m3"]]);
+    const cfg = parsed((await collect(io(s.p, { runtime: rt })))!.config);
+    expect(cfg.roles.vision).toEqual({ model: "acme/m2", fallback: ["acme/m2"] });
+    expect(cfg.roles.compact?.model).toBe("acme/m3");
+  });
+
+  test("I13: a config with only [discord] is completed, not refused", async () => {
+    writeConfig(`[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "${OWNER}"\n`);
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/Which provider/, "acme"], [/default\?/, "acme/m1"]]);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    expect(parsed(readFileSync(configFile, "utf8")).roles.default?.model).toBe("acme/m1");
+  });
+
+  test("I13: a bad time zone is offered for repair, with the system zone as the default", async () => {
+    writeConfig(BASE(ACME, '[general]\ntimezone = "Europe/Londn"\n'));
+    const s = prompts();
+    const c = await collect(io(s.p));
+    const tz = s.asked.find((a) => /Time zone/.test(a.message))!;
+    expect(tz.initial).not.toBe("Europe/Londn");
+    expect(parsed(c!.config).timezone).toBe(tz.initial as string);
+  });
+
+  test("I13: a value the wizard does not ask about is still refused, with its message", async () => {
+    writeConfig(BASE(ACME, '[runs]\nmax_turns = "lots"\n'));
+    const s = prompts();
+    expect(await setup(io(s.p))).toBe(1);
+    expect(errors.join(" ")).toContain("runs.max_turns");
+    expect(s.asked.length).toBe(0);
+  });
+});
+
+describe("login", () => {
+  test("a provider without credentials logs in through the runtime, then asks the models", async () => {
+    const { rt, logins } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/Discord user ID/, OWNER], [/Which provider/, "newco"], [/default\?/, "newco/n1"]]);
+    const c = await collect(io(s.p, { runtime: rt }));
+    expect(logins).toEqual(["newco"]);
+    expect(parsed(c!.config).roles.default?.model).toBe("newco/n1");
+  });
+
+  test("I14: a failed login offers Try again, API key, Skip; Try again re-runs the login", async () => {
+    const { rt, logins } = fakeRuntime(PROVIDERS(), { loginFails: 1 });
+    const s = prompts([[/Discord user ID/, OWNER], [/Which provider/, "newco"], [/not signed in/, "retry"], [/default\?/, "newco/n1"]]);
+    await collect(io(s.p, { runtime: rt }));
+    expect(s.asked.find((a) => /not signed in/.test(a.message))!.options!.map((o) => o.label)).toEqual(["Try again", "Use an API key instead", "Skip"]);
+    expect(logins).toEqual(["newco", "newco"]);
+  });
+
+  test("I14: Use an API key stores the key in .env under a validated variable name", async () => {
+    const { rt } = fakeRuntime(PROVIDERS(), { loginFails: 1 });
+    const s = prompts([[/Discord user ID/, OWNER], [/Which provider/, "newco"], [/not signed in/, "key"], [/Environment variable to store/, "NEWCO_API_KEY"], [/Paste NewCo's API key/, "sk-9"], [/default\?/, "newco/n1"]]);
+    const c = await collect(io(s.p, { runtime: rt }));
+    expect(c!.env).toContain("NEWCO_API_KEY=sk-9");
+    expect(parsed(c!.config).providers.newco).toEqual({ apiKeyEnv: "NEWCO_API_KEY" });
+    expect(c!.config).not.toContain("sk-9");
+    const v = s.asked.find((a) => /Paste NewCo's API key/.test(a.message))!.validate!;
+    expect(v("")).toBeDefined();
+    expect(s.asked.find((a) => /Environment variable to store/.test(a.message))!.validate!("my var")).toBeDefined();
+  });
+
+  test("I14: Skip says plainly that serve needs the key, and the wizard goes on", async () => {
+    const { rt } = fakeRuntime(PROVIDERS(), { loginFails: 5 });
+    const s = prompts([[/Discord user ID/, OWNER], [/Which provider/, "newco"], [/not signed in/, "skip"], [/default\?/, "newco/n1"]]);
+    const c = await collect(io(s.p, { runtime: rt }));
+    expect(s.notes.join("\n")).toMatch(/rho serve will not start until its API key is in \.env/);
+    expect(c).toBeDefined();
+  });
+
+  test("a provider with no interactive login asks for an API key", async () => {
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/Discord user ID/, OWNER], [/Which provider/, "keyed"], [/Paste Keyed's API key/, "kk"], [/default\?/, "keyed/k1"]]);
+    const c = await collect(io(s.p, { runtime: rt }));
+    expect(c!.env).toContain("KEYED_API_KEY=kk");
+  });
+
+  test("cancelling the failure menu cancels the wizard", async () => {
+    const { rt } = fakeRuntime(PROVIDERS(), { loginFails: 5 });
+    const code = await setup(io(prompts([[/Discord user ID/, OWNER], [/Which provider/, "newco"], [/not signed in/, undefined]]).p, { runtime: rt }));
+    expect(code).toBe(1);
+    expect(existsSync(configFile)).toBe(false);
+  });
+});
+
+describe("MCP servers", () => {
+  const withServers = (extra = "") => {
+    mkdirSync(join(dir, "xdg", "rho", "data", "agent"), { recursive: true });
+    writeFileSync(mcpFile(), JSON.stringify({ other: 1, mcpServers: { docs: { command: "npx", args: ["a"], env: { K: "v" } }, old: { command: "old" } } }));
+    writeConfig(BASE(undefined, `${extra}`));
+  };
+  test("I12: removing a server drops it from mcp.json and from trusted_mcp; other keys survive", async () => {
+    mkdirSync(join(dir, "xdg", "rho", "data", "agent"), { recursive: true });
+    writeFileSync(mcpFile(), JSON.stringify({ other: 1, mcpServers: { docs: { command: "npx" }, old: { command: "old" } } }));
+    writeConfig(BASE('[roles]\ndefault = "a/b"\n[approval]\nmode = "ask"\ntrusted_mcp = ["docs", "old"]\n'));
+    const s = prompts([[/^MCP servers$/, ["remove", "done"]], [/Remove which/, "docs"], [/Remove docs/, true]]);
+    expect(await setup(io(s.p))).toBe(0);
+    const mcp = JSON.parse(readFileSync(mcpFile(), "utf8"));
+    expect(Object.keys(mcp.mcpServers)).toEqual(["old"]);
+    expect(mcp.other).toBe(1);
+    expect(parsed(readFileSync(configFile, "utf8")).approval.trustedMcp).toEqual(["old"]);
+  });
+
+  test("I12: an existing server can be marked trusted, and the list shows its state", async () => {
+    withServers();
+    const s = prompts([[/^MCP servers$/, ["trust", "done"]], [/Mark which/, "old"]]);
+    await setup(io(s.p));
+    expect(parsed(readFileSync(configFile, "utf8")).approval.trustedMcp).toEqual(["old"]);
+    expect(s.infos.some((l) => l.includes("docs, old"))).toBe(true);
+  });
+
+  test("M6: a same-name server is replaced only after asking, and keeps its other settings", async () => {
+    withServers();
+    const no = prompts([[/^MCP servers$/, ["add", "done"]], [/Add a server/, "docs: other-cmd x"], [/already exists/, false]]);
+    expect(await collect(io(no.p))).toMatchObject({ config: expect.any(String) });
+    const before = readFileSync(mcpFile(), "utf8");
+    const s = prompts([[/^MCP servers$/, ["add", "done"]], [/Add a server/, "docs: other-cmd x"], [/already exists/, true]]);
+    await setup(io(s.p));
+    const mcp = JSON.parse(readFileSync(mcpFile(), "utf8"));
+    expect(mcp.mcpServers.docs).toEqual({ command: "other-cmd", args: ["x"], env: { K: "v" } });
+    expect(readFileSync(mcpFile(), "utf8")).not.toBe(before);
+  });
+
+  test("an unparsable line is refused with a note and asked again", async () => {
+    writeConfig(BASE());
+    const s = prompts([[/^MCP servers$/, ["add", "done"]], [/Add a server/, ["nonsense", ""]]]);
+    const c = await collect(io(s.p));
+    expect(s.notes.join(" ")).toContain("not `name: command args`");
+    expect(c!.mcp).toBeUndefined();
+  });
+
+  test("I8: a bad mcp.json is refused before any question, and no file is touched", async () => {
+    mkdirSync(join(dir, "xdg", "rho", "data", "agent"), { recursive: true });
+    writeFileSync(mcpFile(), "{ not json");
+    writeConfig(BASE());
+    const before = readFileSync(configFile, "utf8");
+    const s = prompts();
+    expect(await setup(io(s.p))).toBe(1);
+    expect(errors.join(" ")).toMatch(/mcp\.json is not valid JSON/);
+    expect(s.asked.length).toBe(0);
+    expect(readFileSync(configFile, "utf8")).toBe(before);
+    expect(readFileSync(mcpFile(), "utf8")).toBe("{ not json");
+  });
+});
+
+describe("symlinks", () => {
+  test("I9: a symlinked .env stays a link and the shared file is updated, not copied", async () => {
+    writeConfig(BASE());
+    mkdirSync(join(dir, "other"));
+    writeFileSync(join(dir, "other", "shared.env"), "OTHER_PROJECT_KEY=abc\n", { mode: 0o600 });
+    symlinkSync(join(dir, "other", "shared.env"), join(dir, ".env"));
+    const s = prompts([[/Environment variable holding/, "NEW_TOKEN"], [/Paste the bot token for NEW_TOKEN/, "tok2"]]);
+    expect(await setup(io(s.p))).toBe(0);
+    expect(lstatSync(join(dir, ".env")).isSymbolicLink()).toBe(true);
+    const shared = readFileSync(join(dir, "other", "shared.env"), "utf8");
+    expect(shared).toContain("OTHER_PROJECT_KEY=abc");
+    expect(shared).toContain("NEW_TOKEN=tok2");
+    expect(s.infos.join("\n")).toContain(join(dir, "other", "shared.env"));
+  });
+});
+
+describe("currentConfig", () => {
+  test("reads the paths and providers even when the roles are missing", () => {
+    const { cfg } = currentConfig('[general]\ndata_dir = "/d"\n[providers.x]\nbase_url = "http://h"\napi = "openai-completions"\n', baseEnv(), configFile);
+    expect(cfg.paths.dataDir).toBe("/d");
+    expect(cfg.providers.x?.baseUrl).toBe("http://h");
+  });
+  test("a missing file gives the default data dir", () => {
+    expect(currentConfig(undefined, baseEnv(), configFile).cfg.paths.dataDir).toBe(join(dir, "xdg", "rho", "data"));
   });
 });
 
 describe("a config directory is created when missing", () => {
   test("setup writes into a directory that does not exist yet", async () => {
     const nested = join(dir, "a", "b", "config.toml");
-    writeFileSync(join(dir, "seed.toml"), BASE());
-    const code = await setup({ env: { HOME: dir, RHO_CONFIG: nested, DISCORD_BOT_TOKEN: "t" }, prompts: prompts([]).p, stderr: () => {} }, { interactive: false });
+    const env = { HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: nested, DISCORD_BOT_TOKEN: "t" };
+    const code = await setup({ env, prompts: prompts().p, stderr: () => {} }, { interactive: false });
     // No config there yet and no model to name: refused, and nothing is created.
     expect(code).toBe(1);
     expect(existsSync(nested)).toBe(false);
-    // With a config to read, the directory is created.
+    // With a config to read, the files are written beside it.
     mkdirSync(join(dir, "a", "b"), { recursive: true });
     writeFileSync(nested, BASE());
-    const again = await setup({ env: { HOME: dir, RHO_CONFIG: nested, DISCORD_BOT_TOKEN: "t" }, prompts: prompts([]).p, stderr: () => {} }, { interactive: false });
-    expect(again).toBe(0);
+    expect(await setup({ env, prompts: prompts().p, stderr: () => {} }, { interactive: false })).toBe(0);
+    expect(existsSync(join(dir, "a", "b", ".env"))).toBe(true);
   });
 });

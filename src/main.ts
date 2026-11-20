@@ -24,16 +24,18 @@ export function buildProgram(): Command {
   program
     .command("setup")
     .description("set up rho: provider, models, Discord, time zone, approval, MCP")
-    .addHelpText("after", "\nWrites config.toml and .env only; it writes nothing when cancelled. A hand-edited config is equally valid.")
+    .addHelpText("after", "\nWrites config.toml, .env and agent/mcp.json only; it writes nothing when cancelled, and it needs a terminal unless --yes. It keeps every setting but not comments. A hand-edited config is equally valid.")
     .addOption(new Option("--yes", "take every default and write without asking"))
     .action(async (opts) => {
       // clack prints to the terminal, so it is loaded only here, like OpenTUI.
-      const [{ setup }, { clackPrompts }] = await Promise.all([import("./setup/wizard.ts"), import("./setup/clack.ts")]);
-      const prompts = clackPrompts();
-      const code = await setup(
-        { env: process.env, prompts, stderr: (l) => process.stderr.write(`${l}\n`) },
-        { interactive: !opts.yes },
-      );
+      const [{ setupCommand }, { clackPrompts }] = await Promise.all([import("./setup/command.ts"), import("./setup/clack.ts")]);
+      const code = await setupCommand({
+        yes: opts.yes === true,
+        env: process.env,
+        isTty: process.stdin.isTTY === true,
+        prompts: clackPrompts(),
+        stderr: (l) => process.stderr.write(`${l}\n`),
+      });
       if (code !== 0) process.exit(code);
     });
 

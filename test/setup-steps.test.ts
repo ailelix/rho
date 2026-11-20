@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
-  defaultRoles, modelChoices, parseChannels, parseMcpServer, parseOwnerId, providerChoices, systemTimezone,
+  defaultRoles, modelChoices, modelLevels, parseChannels, parseMcpServer, parseOwnerId, providerChoices, splitArgs, systemTimezone,
+  validateChannels, validateEnvName, validateTimezone,
 } from "../src/setup/steps.ts";
 
 function fakeRuntime(providers: { id: string; name: string; oauth?: boolean; configured: boolean; models: { id: string; reasoning?: boolean; map?: Record<string, string | null> }[] }[]): ModelRuntime {
@@ -31,21 +32,23 @@ describe("providerChoices", () => {
   });
 });
 
-describe("modelChoices", () => {
-  test("plain refs, then thinking levels for a reasoning model", () => {
-    const rt = fakeRuntime([{ id: "p", name: "P", configured: true, models: [
-      { id: "plain" },
-      { id: "smart", reasoning: true, map: { high: "high", max: null } },
-    ] }]);
-    const c = modelChoices(rt, "p");
-    expect(c[0]).toBe("p/plain");
-    expect(c).toContain("p/smart");
-    expect(c).toContain("p/smart:high");
-    expect(c).not.toContain("p/smart:max");
-    expect(c).not.toContain("p/plain:high");
+describe("modelChoices and modelLevels", () => {
+  const rt = fakeRuntime([{ id: "p", name: "P", configured: true, models: [
+    { id: "plain" },
+    { id: "smart", reasoning: true, map: { high: "high", max: null } },
+  ] }]);
+  test("one plain ref per model, in catalog order", () => {
+    expect(modelChoices(rt, "p")).toEqual(["p/plain", "p/smart"]);
   });
   test("an unknown provider is empty, not an error", () => {
     expect(modelChoices(fakeRuntime([]), "nope")).toEqual([]);
+  });
+  test("thinking levels only for a model that reasons, minus the ones marked unsupported", () => {
+    expect(modelLevels(rt, "p", "plain")).toEqual([]);
+    const levels = modelLevels(rt, "p", "smart");
+    expect(levels).toContain("high");
+    expect(levels).not.toContain("max");
+    expect(modelLevels(rt, "p", "nope")).toEqual([]);
   });
 });
 
@@ -102,5 +105,31 @@ describe("systemTimezone", () => {
     expect(typeof systemTimezone({})).toBe("string");
     expect(systemTimezone({}).length).toBeGreaterThan(0);
     expect(systemTimezone({ TZ: "" })).toBe(systemTimezone({}));
+  });
+});
+
+describe("parseMcpServer arguments", () => {
+  test("a quoted argument stays whole", () => {
+    expect(parseMcpServer('x: cmd --flag "two words" \'a b\' c')).toEqual({ name: "x", command: "cmd", args: ["--flag", "two words", "a b", "c"] });
+    expect(splitArgs("a  b")).toEqual(["a", "b"]);
+  });
+});
+
+describe("validators", () => {
+  test("time zone: Europe/Londn is refused, Europe/London is not", () => {
+    expect(validateTimezone("Europe/Londn")).toMatch(/not a valid IANA/);
+    expect(validateTimezone("Europe/London")).toBeUndefined();
+    expect(validateTimezone("")).toBeDefined();
+  });
+  test("env var names follow the loader's rule", () => {
+    expect(validateEnvName("MY_KEY1")).toBeUndefined();
+    expect(validateEnvName("my key")).toBeDefined();
+    expect(validateEnvName("1KEY")).toBeDefined();
+    expect(validateEnvName("")).toBeDefined();
+  });
+  test("channels are digit strings; empty is none", () => {
+    expect(validateChannels("111, 222")).toBeUndefined();
+    expect(validateChannels("")).toBeUndefined();
+    expect(validateChannels("general")).toBeDefined();
   });
 });

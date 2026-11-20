@@ -10,6 +10,7 @@ function prompts(answers: (string | boolean | undefined)[] = []) {
   const next = () => answers.shift();
   const p: Prompts = {
     async select(o) { calls.push({ kind: "select", message: o.message }); return next() as string | undefined; },
+    async autocomplete(o) { calls.push({ kind: "autocomplete", message: o.message }); return next() as string | undefined; },
     async text(o) { calls.push({ kind: "text", message: o.message }); return next() as string | undefined; },
     async secret(o) { calls.push({ kind: "secret", message: o.message }); return next() as string | undefined; },
     info: (l) => infos.push(l),
