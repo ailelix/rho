@@ -117,6 +117,8 @@ allow = ["Bash(git push*)"]
 deny = ["Bash(rm -rf ~*)"]
 ```
 
+`deny` and `ask` rules match the command as written, after rho strips wrappers (`sudo`, `env`, `timeout`, a leading backslash or absolute path), and also see the commands inside `$(…)`, backticks, `sh -c`, `if`/`while`/`for`/`case` bodies and the command `xargs` runs. They are patterns on text, so a differently spelled command (`git -C . push`, a variable, an alias, a script that runs it) can slip past a deny rule. Approval is not a sandbox (ADR 0002).
+
 "Always allow" saves a rule in `rules.toml` next to `config.toml`. rho rewrites that file whole, so comments in it are lost (keep commented rules in `config.toml`). rho reads it at startup and after its own writes, never because the file changed: a hand edit applies after a restart, and rho will not save to it while it is invalid. rho records every rule it saves in `rho.db`; at startup it logs one warning naming any allow rule in `rules.toml` that it did not save (`rules.toml has allow rules rho did not save: …; they apply, but check they are yours`). A bad file at startup stops `rho serve`.
 
 ### Hard limits
@@ -126,7 +128,7 @@ deny = ["Bash(rm -rf ~*)"]
 
 ### On Discord
 
-A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. You can also answer with `/approval [once|session|always]`, `/deny`, or a plain yes or no (`yes`, `ok`, `好`, `no`, `不行`, ...). Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
+A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. When there is no rule rho could save for the call (for example `find * -delete`, or a command with a `$(…)` substitution), only Allow once and Deny are offered. You can also answer with `/approval [once|session|always]`, `/deny`, or a plain yes or no (`yes`, `ok`, `好`, `no`, `不行`, ...). Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
 
 Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
 

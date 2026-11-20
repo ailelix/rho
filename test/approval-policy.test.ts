@@ -345,3 +345,55 @@ describe("I8: kill rho and disks, through evaluate", () => {
     }
   });
 });
+
+describe("deny and ask rules see through control flow and xargs", () => {
+  const deny = ctx({ deny: ["Bash(git push*)"] });
+  test("commands in if, for, while, until and case bodies are matched", () => {
+    for (const c of [
+      "if true; then git push; fi",
+      "if true; then echo a; else git push; fi",
+      "if git push; then echo ok; fi",
+      "for b in a b; do git push; done",
+      "while true; do git push origin; done",
+      "until false; do git push; done",
+      "case $x in a) git push;; b) ls;; esac",
+      "case $x in a|b) ls;; *) git push;; esac",
+      "x && { git push; }",
+      "if true\nthen\n  git push\nfi",
+      "sh -c 'if true; then git push; fi'",
+    ]) {
+      expect(evaluate(bash(c), deny)).toMatchObject({ kind: "block", why: "it matches the deny rule Bash(git push*)" });
+    }
+  });
+  test("the command xargs runs is matched, with its options", () => {
+    for (const c of [
+      "echo x | xargs git push",
+      "xargs -n 1 git push",
+      "xargs -I {} git push {}",
+      "xargs -0 -P4 -- git push",
+      "find . | sudo xargs --max-args 1 git push",
+      "echo x | xargs sh -c 'git push'",
+      "if true; then echo x | xargs git push; fi",
+    ]) {
+      expect(evaluate(bash(c), deny)).toMatchObject({ kind: "block" });
+    }
+  });
+  test("ask rules see the same commands", () => {
+    const ask = ctx({ ask: ["Bash(git push*)"] });
+    expect(evaluate(bash("for b in a; do git push; done"), ask)).toMatchObject({ kind: "approve", onceOnly: true });
+    expect(evaluate(bash("echo x | xargs git push"), ask)).toMatchObject({ kind: "approve", onceOnly: true });
+  });
+  test("harmless control flow and xargs still run", () => {
+    for (const c of [
+      "if git status; then echo ok; fi",
+      "for f in a b; do echo $f; done",
+      "while read l; do echo $l; done",
+      "case $x in a) ls;; esac",
+      "echo x | xargs echo",
+      "xargs -n 1 git status",
+      "echo git push",
+    ]) {
+      expect(evaluate(bash(c), deny)).toEqual({ kind: "run" });
+    }
+  });
+});

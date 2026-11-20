@@ -28,7 +28,10 @@ export interface CommandAnalysis {
   /** Hard limits: the owner is always asked. */
   alwaysAsk: string[];
   parts: CommandPart[];
-  /** The commands inside substitutions and `sh -c` bodies, wrappers stripped: extra parts for deny and ask rules. */
+  /**
+   * The commands inside substitutions, `sh -c` bodies, `if`/`while`/`for`/`case` bodies and `xargs`, wrappers
+   * stripped: extra parts for deny and ask rules.
+   */
   nested: string[];
 }
 
@@ -313,6 +316,53 @@ function nestedParts(text: string, depth = 0): string[] {
       out.push(...nestedParts(p.text, depth + 1));
     }
   }
+  return out;
+}
+
+// --- Control flow and xargs: commands a part runs without being its first word -----------------------------
+
+const FLOW_KEYWORD = /^(?:(?:then|do|else|elif|if|while|until|!)\s+|\{\s+)/;
+const CASE_HEADER = /^case\s+\S+\s+in\s+/;
+const CASE_ARM = /^\(?[^\s()|]+(?:\|[^\s()|]+)*\)\s*/;
+/** xargs options that take the next word as their value. */
+const XARGS_VALUE_OPTIONS = new Set(["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-lines", "--max-chars", "--eof"]);
+
+/** The command `xargs [options] cmd args…` runs, or undefined when the part is not an xargs with one. */
+function xargsCommand(text: string): string | undefined {
+  const words = shellWords(normalizeCommand(text));
+  const at = words.findIndex((w) => w.slice(w.lastIndexOf("/") + 1) === "xargs");
+  if (at !== 0) return undefined;
+  let i = 1;
+  while (i < words.length && (words[i] as string).startsWith("-")) {
+    const w = words[i] as string;
+    if (w === "--") { i++; break; }
+    i += XARGS_VALUE_OPTIONS.has(w) ? 2 : 1;
+  }
+  return i < words.length ? words.slice(i).join(" ") : undefined;
+}
+
+/**
+ * The commands a part runs that its first word does not show: the command after `then`, `do`, `else`, `if`,
+ * `while`, `until`, `!` or `{`, the command in a `case` arm, and the command `xargs` runs. Recursive.
+ */
+function flowCommands(text: string, depth = 0): string[] {
+  if (depth >= 6) return [];
+  const out: string[] = [];
+  const add = (t: string) => {
+    const next = t.trim();
+    if (next && next !== text) { out.push(next); out.push(...flowCommands(next, depth + 1)); }
+  };
+  let t = text.trim();
+  for (let again = true; again; ) {
+    again = false;
+    for (const re of [FLOW_KEYWORD, CASE_HEADER, CASE_ARM]) {
+      const stripped = t.replace(re, "");
+      if (stripped !== t && stripped.trim() !== "") { t = stripped.trim(); again = true; }
+    }
+  }
+  if (t !== text.trim()) add(t);
+  const x = xargsCommand(t);
+  if (x !== undefined) add(x);
   return out;
 }
 
@@ -733,6 +783,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
       }
     }
   });
-  const nested = raw.flatMap((p) => nestedParts(p.text)).map(stripWrappers);
+  const inner = raw.flatMap((p) => nestedParts(p.text));
+  const nested = [...inner, ...[...raw.map((p) => p.text), ...inner].flatMap((t) => flowCommands(t))].map(stripWrappers);
   return { never: [...never], alwaysAsk: [...alwaysAsk], parts, nested };
 }
