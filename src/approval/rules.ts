@@ -4,7 +4,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ConfigError } from "../config/error.ts";
 import { log, type Logger } from "../log.ts";
 import { callPath, resolveToolPath, type PathEnv, type ToolCall } from "./call.ts";
-import { stripWrappers } from "./shell.ts";
+import { normalizeCommand, stripWrappers } from "./shell.ts";
 
 export interface Rule { source: string; tool: string; arg?: string }
 export interface RuleSet { allow: Rule[]; ask: Rule[]; deny: Rule[] }
@@ -59,6 +59,18 @@ export function matchesPart(rule: Rule, part: string, substitution: boolean): bo
   if (rule.arg === undefined) return true;
   if (substitution) return false;
   return bashGlob(rule.arg).test(stripWrappers(part));
+}
+
+/**
+ * Bash deny and ask rules. They match a part even when it holds a substitution, and see through `sudo`,
+ * `command`, `exec`, `builtin`, a leading backslash and an absolute binary path, so a rule means what the
+ * owner wrote. Callers also offer the commands nested in substitutions and `sh -c` bodies as extra parts.
+ */
+export function matchesPartStrict(rule: Rule, part: string): boolean {
+  if (rule.tool !== "bash") return false;
+  if (rule.arg === undefined) return true;
+  const re = bashGlob(rule.arg);
+  return re.test(stripWrappers(part)) || re.test(normalizeCommand(part));
 }
 
 /** Non-Bash calls. */

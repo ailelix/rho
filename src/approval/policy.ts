@@ -5,7 +5,7 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { callPath, type ToolCall } from "./call.ts";
-import { matchesCall, matchesPart, type Rule, type RuleSet } from "./rules.ts";
+import { matchesCall, matchesPart, matchesPartStrict, type Rule, type RuleSet } from "./rules.ts";
 import { analyzeCommand, type CommandAnalysis } from "./shell.ts";
 
 export type Tier = "read" | "write" | "exec";
@@ -66,7 +66,28 @@ function outsideWorkspace(path: string, workspace: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
-const firstTwoWords = (part: string) => `${part.split(/\s+/).filter(Boolean).slice(0, 2).join(" ")}*`;
+/**
+ * The saved rule for a part: its first two words. A word with a wildcard would become a wildcard in the rule,
+ * so the rule is cut at the word before it; with nothing before it there is no rule to offer.
+ */
+function firstTwoWords(part: string): string | undefined {
+  const words = part.split(/\s+/).filter(Boolean).slice(0, 2);
+  const wild = words.findIndex((w) => /[*?[]/.test(w));
+  const kept = wild === -1 ? words : words.slice(0, wild);
+  return kept.length === 0 ? undefined : `${kept.join(" ")}*`;
+}
+
+/** Whether a search of `searched` could return a protected file's content, unless `glob` provably excludes it. */
+function searchReaches(searched: string, file: string, glob: string | undefined): boolean {
+  const rel = relative(realish(searched), realish(file));
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  // Only a plain positive glob (no braces, classes, negation or slashes) can provably exclude a file.
+  if (glob !== undefined && /^[^/!{}[\]]+$/.test(glob)) {
+    const re = new RegExp(`^${[...glob].map((ch) => (ch === "*" ? ".*" : ch === "?" ? "." : ch.replace(/[.+^${}()|\\]/g, "\\$&"))).join("")}$`);
+    if (!re.test(basename(file))) return false;
+  }
+  return true;
+}
 
 export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   const env = { workspace: ctx.workspace, home: ctx.home };
@@ -77,15 +98,21 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace });
   }
   const parts = analysis?.parts ?? [];
+  // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
   const hits = (rules: readonly Rule[]): Rule | undefined =>
     rules.find((r) => (isBash ? parts.some((p) => matchesPart(r, p.text, p.substitution)) : matchesCall(r, call, env)));
+  // Deny and ask rules match every part whatever it holds, and the commands nested in substitutions and
+  // `sh -c` bodies as extra parts.
+  const strictTexts = [...parts.map((p) => p.text), ...(analysis?.nested ?? [])];
+  const strictHits = (rules: readonly Rule[]): Rule | undefined =>
+    rules.find((r) => (isBash ? strictTexts.some((t) => matchesPartStrict(r, t)) : matchesCall(r, call, env)));
 
   // 1. Never run.
   if (analysis && analysis.never.length > 0) return { kind: "block", why: `${analysis.never[0]} is never allowed` };
-  const denied = hits(ctx.rules.deny);
+  const denied = strictHits(ctx.rules.deny);
   if (denied) return { kind: "block", why: `it matches the deny rule ${denied.source}` };
 
   // 2. Always ask.
@@ -97,6 +124,17 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     const real = realish(path);
     const secret = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
     if (secret !== undefined) always.push(`reads rho's config (${basename(secret)})`);
+  }
+  // grep, find and ls over a directory that holds a protected file would hand its content (or its name) over
+  // as a search result, unless a glob provably leaves it out.
+  if (!isBash && path !== undefined && (call.tool === "grep" || call.tool === "find" || call.tool === "ls")) {
+    const glob = call.tool === "grep" ? call.input.glob : call.tool === "find" ? call.input.pattern : undefined;
+    for (const f of ctx.protectedFiles) {
+      if (searchReaches(path, f, typeof glob === "string" ? glob : undefined)) {
+        const reason = `reads rho's config (${basename(f)})`;
+        if (!always.includes(reason)) always.push(reason);
+      }
+    }
   }
   // A write or edit with no path cannot be placed, so it can be neither allowed by rule nor proven harmless.
   if (isWrite && path === undefined) always.push("a write or edit with no path");
@@ -110,7 +148,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   if (always.length > 0) return { kind: "approve", reasons: always, onceOnly: true, alwaysRules: [] };
 
   // 3. The owner's ask rules.
-  const asked = hits(ctx.rules.ask);
+  const asked = strictHits(ctx.rules.ask);
   if (asked) return { kind: "approve", reasons: [`it matches the ask rule ${asked.source}`], onceOnly: true, alwaysRules: [] };
 
   // 4. Built-in reasons.
@@ -133,9 +171,23 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   // 6. Otherwise approve.
   let alwaysRules: string[];
   if (isBash) {
-    alwaysRules = [...new Set(parts.filter((p) => p.reasons.length > 0 && !matched(p)).map((p) => `Bash(${firstTwoWords(p.text)})`))];
+    // A part with a substitution saves no rule (an argument rule never matches one); a part whose first two
+    // words are wildcards has none to offer. With no rule left, "always" is not offered.
+    alwaysRules = [
+      ...new Set(
+        parts
+          .filter((p) => p.reasons.length > 0 && !matched(p) && !p.substitution)
+          .flatMap((p) => {
+            const words = firstTwoWords(p.text);
+            return words === undefined ? [] : [`Bash(${words})`];
+          }),
+      ),
+    ];
   } else if (isWrite && path !== undefined) {
     alwaysRules = [`${call.tool === "write" ? "Write" : "Edit"}(${path})`];
+  } else if (server !== undefined) {
+    // The namespaced name, never the bare one: a bare `bash` would be an allow-all Bash rule.
+    alwaysRules = [call.tool.startsWith("mcp__") ? call.tool : `mcp__${server}__${call.tool}`];
   } else alwaysRules = [call.tool];
   return { kind: "approve", reasons, onceOnly: false, alwaysRules };
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeCall, resolveToolPath, type ToolCall } from "../src/approval/call.ts";
-import { matchesCall, matchesPart, matchesTool, parseRule, RuleFile } from "../src/approval/rules.ts";
+import { matchesCall, matchesPart, matchesPartStrict, matchesTool, parseRule, RuleFile } from "../src/approval/rules.ts";
 import { ConfigError } from "../src/config/load.ts";
 
 const env = { workspace: "/w", home: "/home/o" };
@@ -144,5 +144,26 @@ describe("RuleFile", () => {
     expect(() => new RuleFile(file, logger).load()).toThrow(/^rules\.toml:/);
     writeFileSync(file, 'allow = ["Foo(x)"]\n');
     expect(() => new RuleFile(file, logger).load()).toThrow(/^rules\.toml: /);
+  });
+});
+
+describe("deny and ask matching", () => {
+  const r = parseRule("Bash(git push*)");
+  test("matches through a substitution, where an allow rule does not", () => {
+    expect(matchesPart(r, "git push origin $(git branch --show-current)", true)).toBe(false);
+    expect(matchesPartStrict(r, "git push origin $(git branch --show-current)")).toBe(true);
+    expect(matchesPartStrict(r, "git push origin main")).toBe(true);
+    expect(matchesPartStrict(r, "git status")).toBe(false);
+  });
+  test("sees through sudo, command, exec, builtin, a backslash and an absolute path", () => {
+    for (const p of ["sudo git push", "sudo -u root git push", "command git push", "exec git push", "builtin git push", "\\git push", "/usr/bin/git push"]) {
+      expect(matchesPartStrict(r, p)).toBe(true);
+      expect(matchesPart(r, p, false)).toBe(false);
+    }
+    expect(matchesPartStrict(parseRule("Bash(curl*)"), "/usr/bin/curl https://x")).toBe(true);
+  });
+  test("a rule with no argument and a non-Bash rule", () => {
+    expect(matchesPartStrict(parseRule("Bash"), "anything")).toBe(true);
+    expect(matchesPartStrict(parseRule("Read"), "anything")).toBe(false);
   });
 });
