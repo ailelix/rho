@@ -116,6 +116,17 @@ describe("config", () => {
     expect(c.paths.dataDir).toBe("/u/.local/share/rho/data");
   });
 
+  test("loadConfig reports every variable name .env defines, including one the process already had", () => {
+    const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
+    writeFileSync(join(home, "config.toml"), base);
+    writeFileSync(join(home, ".env"), `# c\nA=1\nexport B="2"\nA=3\nHAD=old\n`);
+    const c = loadConfig(join(home, "config.toml"), { HOME: "/u", HAD: "x" });
+    expect(c.dotenvNames).toEqual(["A", "B", "HAD"]);
+    const none = mkdtempSync(join(tmpdir(), "rho-cfg-"));
+    writeFileSync(join(none, "config.toml"), base);
+    expect(loadConfig(join(none, "config.toml"), { HOME: "/u" }).dotenvNames).toEqual([]);
+  });
+
   test(".env: a quoted value keeps its content and drops a trailing comment", () => {
     const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
     writeFileSync(join(home, "config.toml"), base);

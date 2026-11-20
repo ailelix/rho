@@ -23,6 +23,8 @@ export interface RhoConfig {
   cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
   memory: { enabled: boolean; memoryBytes: number; userBytes: number; nudgeEveryTurns: number; nudgeEveryMinutes: number; idleRefreshMinutes: number };
   reflect: { maxChars: number; withheldResults: string[]; timeoutSeconds: number };
+  /** The variable names `.env` defines, whether or not the process already had them: the agent's shell must not see these. */
+  dotenvNames: string[];
 }
 
 type Env = Record<string, string | undefined>;
@@ -267,11 +269,14 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     cron: parseCronSection(doc.cron),
     memory: parseMemorySection(doc.memory),
     reflect: parseReflectSection(doc.reflect),
+    dotenvNames: [],
   };
 }
 
-function loadDotenv(path: string, env: Env): void {
-  if (!existsSync(path)) return;
+/** Loads `.env` into env without overwriting; returns every variable name the file defines. */
+function loadDotenv(path: string, env: Env): string[] {
+  const names: string[] = [];
+  if (!existsSync(path)) return names;
   for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
@@ -280,8 +285,10 @@ function loadDotenv(path: string, env: Env): void {
     const quoted = /^(["'])(.*?)\1\s*(?:#.*)?$/.exec(value);
     if (quoted) value = quoted[2]!;
     else value = value.replace(/\s+#.*$/, "");
+    if (!names.includes(m[1]!)) names.push(m[1]!);
     if (env[m[1]!] === undefined) env[m[1]!] = value;
   }
+  return names;
 }
 
 /**
@@ -289,7 +296,7 @@ function loadDotenv(path: string, env: Env): void {
  * pi reads provider keys from process.env, so serve passes process.env; tests pass their own.
  */
 export function loadConfig(configFile: string, env: Env = process.env): RhoConfig {
-  loadDotenv(join(dirname(configFile), ".env"), env);
+  const dotenvNames = loadDotenv(join(dirname(configFile), ".env"), env);
   if (!existsSync(configFile)) throw new ConfigError(`${configFile} not found (run rho setup)`);
-  return parseConfig(readFileSync(configFile, "utf8"), env, configFile);
+  return { ...parseConfig(readFileSync(configFile, "utf8"), env, configFile), dotenvNames };
 }

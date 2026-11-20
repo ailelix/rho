@@ -31,6 +31,12 @@ check("agent-session.js routes nested calls through _beforeToolCall with the par
 check("extensions/runner.js stops tool_call at the first block", has("dist/core/extensions/runner.js", "if (result.block) {"));
 const agentLoop = join(root, "..", "pi-agent-core", "dist", "agent-loop.js");
 check("pi-agent-core agent-loop.js turns a block reason into an error tool result", existsSync(agentLoop) && readFileSync(agentLoop, "utf8").includes("createErrorToolResult(beforeResult.reason"));
+// The agent's shell and the workspace's pi resources rest on these: a custom tool named bash replaces the built-in one,
+// the bash tool applies spawnHook to the child's env, and an untrusted project loads no project resources.
+check("agent-session.js lets a custom tool replace a built-in by name", has("dist/core/agent-session.js", "definitionRegistry.set(tool.definition.name, {"));
+check("tools/bash.js applies spawnHook to the spawn context", has("dist/core/tools/bash.js", "return spawnHook ? spawnHook(baseContext) : baseContext;"));
+check("resource-loader.js gates project resources on isProjectTrusted()", has("dist/core/resource-loader.js", "this.settingsManager.isProjectTrusted()"));
+check("package-manager.js skips project-scope resources when the project is untrusted", has("dist/core/package-manager.js", 'scope === "project" && !this.settingsManager.isProjectTrusted()'));
 let version = "";
 try { version = JSON.parse(read("package.json")).version; } catch {}
 check(`pi-coding-agent version is 1.5.2 (found ${version || "none"})`, version === "1.5.2");

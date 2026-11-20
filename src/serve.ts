@@ -8,6 +8,7 @@ import { RuleFile } from "./approval/rules.ts";
 import { Approvals } from "./approval/service.ts";
 import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
+import { hiddenEnvNames } from "./engine/shell.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
 import { placeId, type ApprovalView, type Outgoing, type Place, type Platform } from "./gateway/platform.ts";
@@ -119,8 +120,11 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const describeImages = visionDescriber(runtime, visionRole.primary);
 
   const envFile = join(cfg.paths.configDir, ".env");
-  const common = { agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary };
-  const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary });
+  const hiddenEnv = hiddenEnvNames(cfg, runtime);
+  const common = { agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary, hiddenEnv };
+  // The startup probe runs no tools, but it is a session like any other: it gets a hook that denies every call.
+  const denyAll = { check: async () => ({ allow: false as const, why: "this session runs no tools", endRun: true }) };
+  const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary, approval: denyAll });
   await probe.dispose();
 
   const store = new PlaceStore(db);

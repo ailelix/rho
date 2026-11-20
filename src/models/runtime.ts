@@ -74,3 +74,16 @@ export function findModel(rt: ModelRuntime, ref: ModelRef): Model<any> {
 export function supportsImages(model: Model<any>): boolean {
   return model.input.includes("image");
 }
+
+/**
+ * The environment variables pi reads provider keys from, for providers that are authenticated through the
+ * environment right now: pi names the variable in the provider's auth status (label).
+ */
+export function providerKeyEnvNames(rt: ModelRuntime): string[] {
+  const names = new Set<string>();
+  for (const p of rt.getProviders()) {
+    const st = rt.getProviderAuthStatus(p.id);
+    if (st.source === "environment" && st.label && /^[A-Za-z_][A-Za-z0-9_]*$/.test(st.label)) names.add(st.label);
+  }
+  return [...names];
+}

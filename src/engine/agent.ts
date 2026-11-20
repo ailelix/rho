@@ -11,6 +11,7 @@ import { findModel } from "../models/runtime.ts";
 import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, type ApprovalHook } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
 import { nudgeLine } from "../memory/nudge.ts";
+import { agentBashTool } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 
 export interface RunEvents {
@@ -96,8 +97,10 @@ export interface OpenAgentOptions {
   sessionFile?: string;
   ephemeral?: boolean;
   customTools?: ToolDefinition[];
-  /** When set, every tool call goes through it before it runs. */
-  approval?: ApprovalHook;
+  /** Every tool call goes through it before it runs; there is no session without one. */
+  approval: ApprovalHook;
+  /** Variable names the agent's shell must not see (secrets from .env, provider keys, the Discord token). */
+  hiddenEnv: readonly string[];
   /** The session's memory snapshot; refreshed at the session's first run, after a compaction, and after an idle gap. */
   memory?: {
     snap: Snapshots;
@@ -153,9 +156,13 @@ function toolResultText(result: unknown): string {
 export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   const model = resolveModel(o.runtime, o.model, o.envFile);
 
+  // The workspace is where the agent writes: nothing in it (<workspace>/.pi extensions, skills, prompts,
+  // settings) may become code or instructions at the next session. Only the agent dir's resources load.
+  const settingsManager = SettingsManager.create(o.workspace, o.agentDir, { projectTrusted: false });
   const resourceLoader = new DefaultResourceLoader({
     cwd: o.workspace,
     agentDir: o.agentDir,
+    settingsManager,
     noContextFiles: true,
     systemPromptOverride: () => RHO_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
@@ -181,7 +188,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       createToolSearchExtension(),
       createMcpExtension(),
       // Last, so MCP's own tool_call handler registers late tools first.
-      ...(o.approval ? [approvalExtension(o.approval)] : []),
+      approvalExtension(o.approval),
     ],
   });
   await resourceLoader.reload();
@@ -192,7 +199,6 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       ? SessionManager.open(o.sessionFile, o.sessionDir)
       : SessionManager.create(o.workspace, o.sessionDir);
 
-  const settingsManager = SettingsManager.create(o.workspace, o.agentDir);
   const { session } = await createAgentSession({
     cwd: o.workspace,
     agentDir: o.agentDir,
@@ -201,7 +207,11 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     resourceLoader,
     sessionManager,
     settingsManager,
-    customTools: o.customTools,
+    // A custom tool named bash replaces pi's own: this one runs commands without the secrets in its environment.
+    customTools: [
+      agentBashTool(o.workspace, o.hiddenEnv, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }),
+      ...(o.customTools ?? []),
+    ],
   });
   // The thinking level follows the ref: its own level, else the one pi gives the model when none is asked for.
   // pi alone would keep the previous level across a model switch (/model x:high, then /model reset).

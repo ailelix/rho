@@ -219,3 +219,5 @@ The agent has the same power through tools: `cron_add` and `cron_control` (which
 ## Security
 
 rho does not sandbox anything. The agent's shell commands and MCP servers run with every right of the Linux user rho runs as. Run rho as a dedicated user, on a machine you are prepared to have the agent use freely.
+
+The agent's shell does not see the values in `.env`: rho removes every variable `.env` defines, every provider's `api_key_env`, the variable pi reads each provider's key from, and `discord.token_env` from the environment of the commands the agent runs. A script that needs one must be given it explicitly. rho itself still reads them. A session also loads no pi extensions, skills or prompt templates from the workspace (`<workspace>/.pi`); only the agent dir's resources load.

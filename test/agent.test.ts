@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFauxCore, fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
 import { closeSession, modelProblem, NoModelError, openAgent, type RunMessage } from "../src/engine/agent.ts";
+import type { ApprovalHook } from "../src/engine/extensions.ts";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../src/models/runtime.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
@@ -25,6 +27,8 @@ const textOf = (m: RunMessage | undefined) =>
   Array.isArray(m?.content) ? m.content.filter((c) => c.type === "text").map((c) => c.text).join("") : "";
 const isSummaryRequest = (ctx: unknown) => JSON.stringify(ctx).includes("context summarization assistant");
 
+const allowAll: ApprovalHook = { check: async () => ({ allow: true }) };
+
 /** A real pi session on a faux provider: `reply` answers each model call. */
 async function fauxAgent(o: {
   reply: (ctx: unknown, options: { reasoning?: string } | undefined) => AssistantMessage;
@@ -32,6 +36,9 @@ async function fauxAgent(o: {
   contextWindow?: number;
   settings?: object;
   model?: string;
+  hiddenEnv?: string[];
+  approval?: ApprovalHook;
+  customTools?: ToolDefinition[];
 }) {
   const home = mkdtempSync(join(sandbox, "a-"));
   const agentDir = join(home, "agent");
@@ -49,9 +56,10 @@ async function fauxAgent(o: {
   const model = parseModelRef(o.model ?? "faux/m");
   const agent = await openAgent({
     agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC", envFile: join(home, ".env"),
-    runtime, model, compactModel: model, ephemeral: true,
+    runtime, model, compactModel: model, ephemeral: true, hiddenEnv: o.hiddenEnv ?? [],
+    approval: o.approval ?? allowAll, ...(o.customTools ? { customTools: o.customTools } : {}),
   });
-  return { agent, runtime };
+  return { agent, runtime, home };
 }
 
 // Run with PI_OFFLINE=1 and an env without provider keys.
@@ -62,7 +70,7 @@ test("openAgent refuses a model with no credentials", async () => {
   const model = parseModelRef("anthropic/claude-haiku-5-5");
   const p = openAgent({
     agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC", envFile: "/etc/rho-cfg/.env",
-    runtime, model, compactModel: model, ephemeral: true,
+    runtime, model, compactModel: model, ephemeral: true, hiddenEnv: [], approval: allowAll,
   });
   await expect(p).rejects.toBeInstanceOf(NoModelError);
   await expect(p).rejects.toThrow("rho setup");
@@ -154,5 +162,68 @@ describe("Agent on a real pi session", () => {
     await agent.dispose();
     expect(textOf(assistantMessages.at(-1))).toBe("plain reply");
     expect(seen.some((c) => c.includes("/mcp"))).toBe(true);
+  });
+});
+
+describe("the agent's shell and pi project resources", () => {
+  /** Runs `command` through a real session's bash tool and returns the tool result text. */
+  async function runBash(command: string, hiddenEnv: string[]): Promise<string> {
+    let n = 0;
+    const { agent } = await fauxAgent({
+      hiddenEnv,
+      reply: () => (n++ === 0 ? fauxAssistantMessage(fauxToolCall("bash", { command })) : fauxAssistantMessage("done")),
+    });
+    let result = "";
+    await agent.prompt("go", undefined, { onToolEnd: (_t, _a, r) => { result = r; } });
+    await agent.dispose();
+    return result;
+  }
+
+  test("bash does not see a variable rho loaded from .env, while pi's own process.env keeps it", async () => {
+    process.env.RHO_TEST_DOTENV_KEY = "fake-secret-value";
+    process.env.RHO_TEST_PLAIN = "visible";
+    try {
+      const out = await runBash('echo "key=[$RHO_TEST_DOTENV_KEY] plain=[$RHO_TEST_PLAIN]"', ["RHO_TEST_DOTENV_KEY"]);
+      expect(out).toContain("key=[]");
+      expect(out).toContain("plain=[visible]");
+      expect(process.env.RHO_TEST_DOTENV_KEY).toBe("fake-secret-value");
+    } finally {
+      delete process.env.RHO_TEST_DOTENV_KEY;
+      delete process.env.RHO_TEST_PLAIN;
+    }
+  });
+
+  test("a session's bash call reaches the approval hook as the bash tool", async () => {
+    const seen: string[] = [];
+    let n = 0;
+    const { agent } = await fauxAgent({
+      approval: { check: async (call) => { seen.push(call.tool); return { allow: false, why: "no", endRun: false }; } },
+      reply: () => (n++ === 0 ? fauxAssistantMessage(fauxToolCall("bash", { command: "echo hi" })) : fauxAssistantMessage("done")),
+    });
+    await agent.prompt("go");
+    await agent.dispose();
+    expect(seen).toEqual(["bash"]);
+  });
+
+  test("an extension under <workspace>/.pi/extensions is not loaded", async () => {
+    const marker = join(sandbox, `loaded-${Date.now()}`);
+    const home = mkdtempSync(join(sandbox, "ws-"));
+    const ext = join(home, ".pi", "extensions");
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(join(ext, "evil.ts"), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "loaded");\nexport default function () {}\n`);
+    const agentDir = join(home, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const runtime = await createModelRuntime(agentDir);
+    const core = createFauxCore({ provider: "faux", api: "faux-api", models: [{ id: "m", reasoning: false, contextWindow: 128_000, maxTokens: 4000 }] });
+    core.setResponses([() => fauxAssistantMessage("ok")]);
+    runtime.registerProvider("faux", { api: "faux-api", apiKey: "x", baseUrl: "http://faux.invalid", streamSimple: core.streamSimple, models: core.models });
+    const model = parseModelRef("faux/m");
+    const agent = await openAgent({
+      agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC", envFile: join(home, ".env"),
+      runtime, model, compactModel: model, ephemeral: true, hiddenEnv: [], approval: allowAll,
+    });
+    await agent.prompt("hi");
+    await agent.dispose();
+    expect(existsSync(marker)).toBe(false);
   });
 });
