@@ -110,6 +110,15 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     const secret = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
     if (secret !== undefined) always.push(`reads rho's config (${basename(secret)})`);
   }
+  // A process's environment holds every variable rho was started with, provider keys included.
+  if (!isBash && !isWrite && path !== undefined) {
+    const environ = /^\/proc\/[^/]+(?:\/task\/[^/]+)?\/environ$/;
+    const procDir = /^\/proc(?:\/[^/]+(?:\/task(?:\/[^/]+)?)?)?$/;
+    const spellings = [path, realish(path)];
+    if (spellings.some((p) => environ.test(p)) || (call.tool === "grep" && spellings.some((p) => procDir.test(p)))) {
+      always.push("reads a process environment");
+    }
+  }
   // grep, find and ls over a directory that holds a protected file would hand its content (or its name) over
   // as a search result, unless a glob provably leaves it out.
   if (!isBash && path !== undefined && (call.tool === "grep" || call.tool === "find" || call.tool === "ls")) {

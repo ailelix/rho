@@ -110,3 +110,12 @@ describe("a script whose child escapes the process group", () => {
     expect(["timeout", "output"]).toContain(r.kind);
   }, 30_000);
 });
+
+describe("hiddenEnv", () => {
+  test("a job script does not see .env, api_key_env or Discord token variables; ordinary ones stay", async () => {
+    const out = script("env.sh", 'echo "d=[$T_DOTENV] k=[$T_APIKEY] t=[$T_DISCORD] h=[$HOME] p=[${PATH:+set}]"');
+    const env = { ...process.env, HOME: "/home/x", T_DOTENV: "s1", T_APIKEY: "s2", T_DISCORD: "s3" };
+    const r = await runJob({ script: out, workspace: ws, timeoutSeconds: 10, env, hiddenEnv: ["T_DOTENV", "T_APIKEY", "T_DISCORD"] });
+    expect(r).toEqual({ kind: "output", text: "d=[] k=[] t=[] h=[/home/x] p=[set]" });
+  });
+});

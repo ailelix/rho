@@ -742,6 +742,9 @@ const KILL_RHO = (pid: number) => [
   `\\bsystemctl\\b${NOT_SEP}*\\b(?:stop|kill|restart)\\b${NOT_SEP}*\\brho\\b`,
 ];
 
+/** A path to some process's environment: `/proc/self/environ`, `/proc/$PPID/environ`, `/proc/1234/environ`, a glob over the pids. */
+const PROC_ENVIRON = /\/proc\/[^\s'"|;&<>]*\/environ(?![\w.-])/;
+
 /** Analyze a shell command: its parts with reasons, and the hard limits it hits. */
 export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis {
   const raw = scan(command);
@@ -759,6 +762,8 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   // Lexical hard limits run on the whole command (a fork bomb spans separators) and on every part, as written
   // and as the shell would see it.
   for (const text of [command, canonical(command, env.home), ...texts, ...canons]) {
+    // /proc/<pid>/environ holds every variable rho was started with, provider keys included.
+    if (PROC_ENVIRON.test(text)) alwaysAsk.add("reads a process environment");
     for (const r of neverReasons(text)) never.add(r);
     if (stops.some((re) => re.test(text))) alwaysAsk.add("stops or kills rho");
   }

@@ -68,7 +68,7 @@ export class Approvals implements ApprovalControl {
   beginRun(place: string, run: RunInfo): void {
     // A run still registered under this key is over: settle its prompt rather than leave it live.
     if (this.runs.has(place)) this.shown.get(place)?.resolve("abort");
-    this.runs.set(place, { info: run, ownerMessages: [run.ownerText], denials: 0, warned: new Set() });
+    this.runs.set(place, { info: run, ownerMessages: run.attended ? [run.ownerText] : [], denials: 0, warned: new Set() });
   }
   noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
   endRun(place: string): void {
@@ -163,7 +163,7 @@ export class Approvals implements ApprovalControl {
     let d: Decision;
     try {
       d = await this.o.decider.decide(
-        { ownerMessages: [...run.ownerMessages], tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
+        { ownerMessages: [...run.ownerMessages], ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }), tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
         o.signal,
       );
     } catch (e) {

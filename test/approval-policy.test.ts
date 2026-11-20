@@ -397,3 +397,31 @@ describe("deny and ask rules see through control flow and xargs", () => {
     }
   });
 });
+
+describe("reading a process environment", () => {
+  const once = { kind: "approve", reasons: ["reads a process environment"], onceOnly: true, alwaysRules: [] };
+  test("shell reads of /proc/<pid>/environ are always-ask", () => {
+    for (const c of [
+      "cat /proc/$PPID/environ",
+      "cat /proc/${PPID}/environ",
+      "cat /proc/$$/environ",
+      "tr '\\0' '\\n' < /proc/self/environ",
+      "strings /proc/1234/environ",
+      "xargs -0 -n1 < /proc/self/environ",
+      "head -c 100 /proc/*/environ",
+      "grep KEY /proc/self/task/1/environ",
+      "cp /proc/self/environ /tmp/e",
+      "tar cf /tmp/e.tar /proc/self/environ",
+    ]) expect(evaluate(bash(c), wsCtx())).toMatchObject(once);
+  });
+  test("read, grep and find on an environ path ask once; ordinary /proc files run", () => {
+    expect(evaluate(call("read", { path: "/proc/self/environ" }), wsCtx())).toMatchObject(once);
+    expect(evaluate(call("read", { path: "/proc/1234/environ" }), wsCtx())).toMatchObject(once);
+    expect(evaluate(call("read", { path: "/proc/*/environ" }), wsCtx())).toMatchObject(once);
+    expect(evaluate(call("grep", { pattern: "KEY", path: "/proc/self/environ" }), wsCtx())).toMatchObject(once);
+    expect(evaluate(call("grep", { pattern: "KEY", path: "/proc/self" }), wsCtx())).toMatchObject(once);
+    expect(evaluate(call("find", { pattern: "environ", path: "/proc/1234/environ" }), wsCtx())).toMatchObject(once);
+    for (const c of ["cat /proc/cpuinfo", "cat /proc/$PPID/status", "cat /proc/self/cmdline"]) expect(evaluate(bash(c), wsCtx())).toEqual({ kind: "run" });
+    expect(evaluate(call("read", { path: "/proc/cpuinfo" }), wsCtx())).toEqual({ kind: "run" });
+  });
+});

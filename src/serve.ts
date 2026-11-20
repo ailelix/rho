@@ -316,6 +316,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
       timeZone: cfg.timezone,
       everyMs: cfg.cron.tickSeconds * 1000,
       env: io.env,
+      hiddenEnv,
     })
     : undefined;
   cronScheduler.current = scheduler;

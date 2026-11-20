@@ -28,6 +28,8 @@ export interface SchedulerOptions {
   now?(): Date;
   everyMs?: number;
   env?: Record<string, string | undefined>;
+  /** Removed from a job script's environment, as from the agent's shell. */
+  hiddenEnv: readonly string[];
 }
 
 const DEFAULT_TICK_MS = 30_000;
@@ -164,6 +166,7 @@ export class Scheduler {
       workspace: this.o.workspace,
       timeoutSeconds: entry.timeoutSeconds,
       env: this.o.env ?? process.env,
+      hiddenEnv: this.o.hiddenEnv,
     });
     switch (r.kind) {
       case "silent": return undefined;

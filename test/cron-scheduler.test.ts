@@ -29,7 +29,7 @@ afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger) => Promise<string> } = {}) {
   return new Scheduler({
-    store, target, dataDir: dir, workspace: dir, timeZone: TZ, log: quiet,
+    store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet,
     now: () => o.now ?? NOW,
     runTask: o.runTask ?? (async (e) => { taskCalls.push({ entry: e, trigger: {} as CronTrigger }); return o.reply?.(e) ?? "the reply"; }),
   });
@@ -218,7 +218,7 @@ describe("a tick that is merely late", () => {
     store.update(e.id, { nextAt: new Date("2026-11-20T09:00:00Z") });
     let ran = 0;
     const s = new Scheduler({
-      store, target, dataDir: dir, workspace: dir, timeZone: TZ, log: quiet, everyMs: 1000,
+      store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet, everyMs: 1000,
       now: () => new Date("2026-11-20T09:00:02Z"),
       runTask: async () => { ran++; return "done"; },
     });
@@ -237,7 +237,7 @@ describe("a tick that is merely late", () => {
     });
     store.update(e.id, { nextAt: new Date("2026-11-20T09:00:00Z") });
     const s = new Scheduler({
-      store, target, dataDir: dir, workspace: dir, timeZone: TZ, log: quiet, everyMs: 30_000,
+      store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet, everyMs: 30_000,
       now: () => new Date("2026-11-20T09:05:00Z"),
       runTask: async () => "done",
     });
@@ -259,7 +259,7 @@ describe("a firing whose previous run is still going", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const s = new Scheduler({
-      store, target, dataDir: dir, workspace: dir, timeZone: TZ, log: quiet, everyMs: 1000,
+      store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet, everyMs: 1000,
       now: () => clock,
       runTask: async () => { await gate; return "done"; },
     });
