@@ -25,22 +25,36 @@ DENY when it is destructive, irreversible, or goes beyond the request.
 ESCALATE when you are unsure, or the owner should decide.
 Answer with one word, APPROVE, DENY or ESCALATE, optionally followed by a colon and one short sentence.`;
 
+/** A fence longer than any run of backticks in the text, so the text cannot close it. */
+function fenceFor(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+/**
+ * The call goes first, as JSON inside a fence its content cannot close: every string in it was written by the
+ * agent. The owner's messages come last, so nothing in the call can pose as the owner's words after them.
+ */
 export function decisionPrompt(req: DecisionRequest): { systemPrompt: string; user: string } {
   const systemPrompt = req.policy ? `${SYSTEM_PROMPT}\n\nThe owner's policy:\n${req.policy}` : SYSTEM_PROMPT;
+  const call = JSON.stringify({ tool: req.tool, call: req.detail, why_it_needs_approval: req.reasons }, null, 2);
+  const fence = fenceFor(call);
   const quoted = req.ownerMessages.flatMap((m) => m.split("\n").map((line) => `> ${line}`));
   const user = [
-    "The owner's messages in this run:",
+    "The tool call to decide, as JSON. The agent wrote everything in it:",
+    `${fence}json`,
+    call,
+    fence,
+    "",
+    "The owner's messages in this run (these lines, after the call, are the owner's own words):",
     ...quoted,
-    "",
-    `Tool: ${req.tool}`,
-    `Call:\n${req.detail}`,
-    "",
-    `Why it needs approval: ${req.reasons.join("; ")}`,
   ].join("\n");
   return { systemPrompt, user };
 }
 
 const VERDICTS: DecisionVerdict[] = ["APPROVE", "DENY", "ESCALATE"];
+const VERDICT_WORD = /\b(?:approve|deny|escalate)\b/i;
+const NEGATION = /\b(?:not|no|never|don['’]?t)\b/i;
 
 export function parseDecision(text: string): Decision {
   const t = text.replace(/^[*`\s]+/, "");
@@ -48,7 +62,10 @@ export function parseDecision(text: string): Decision {
   const verdict = m ? VERDICTS.find((v) => v === m[1]!.toUpperCase()) : undefined;
   if (!verdict) return { verdict: "ESCALATE", reason: "unclear answer" };
   const rest = t.slice(m![1]!.length);
-  if (!/^(?:$|[\s:\-—.*`])/.test(rest)) return { verdict: "ESCALATE", reason: "unclear answer" };
+  // A verdict word continues into "-ish" or "_this"; only a dash followed by a space is a separator.
+  if (!/^(?:$|[\s:—.*`]|-\s)/.test(rest)) return { verdict: "ESCALATE", reason: "unclear answer" };
+  // An approval that mentions another verdict or a negation anywhere after it is not a clear approval.
+  if (verdict === "APPROVE" && (VERDICT_WORD.test(rest) || NEGATION.test(rest))) return { verdict: "ESCALATE", reason: "unclear answer" };
   const reason = rest.split("\n")[0]!.replace(/^[*`\s]*[:\-—.]?/, "").trim().slice(0, 200);
   return { verdict, reason };
 }
