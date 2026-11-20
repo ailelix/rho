@@ -145,7 +145,10 @@ export class Approvals implements ApprovalControl {
     if (!run) return deny(NOBODY);
     if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
     if (v.onceOnly) return this.prompt(place, run, out as Outgoing, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
-    const choices: ApprovalChoice[] = o.sessionFile ? ["once", "session", "always", "deny"] : ["once", "always", "deny"];
+    // With no rule to save there is nothing to remember: a session grant stores the same rules as "always".
+    const choices: ApprovalChoice[] = v.alwaysRules.length === 0
+      ? ["once", "deny"]
+      : o.sessionFile ? ["once", "session", "always", "deny"] : ["once", "always", "deny"];
     const view = { ...base, alwaysRules: v.alwaysRules, choices };
     if (this.o.config.mode === "ask") return this.prompt(place, run, out as Outgoing, o, view);
 

@@ -53,14 +53,13 @@ function outsideWorkspace(path: string, workspace: string): boolean {
 }
 
 /**
- * The saved rule for a part: its first two words. A word with a wildcard would become a wildcard in the rule,
- * so the rule is cut at the word before it; with nothing before it there is no rule to offer.
+ * The saved rule for a part: its first two words. A part whose first two words hold a glob character
+ * (`*`, `?`, `[`) saves no rule at all: a rule cut before the glob (`Bash(find*)`) is as broad as `Bash(find **)`.
  */
 function firstTwoWords(part: string): string | undefined {
   const words = part.split(/\s+/).filter(Boolean).slice(0, 2);
-  const wild = words.findIndex((w) => /[*?[]/.test(w));
-  const kept = wild === -1 ? words : words.slice(0, wild);
-  return kept.length === 0 ? undefined : `${kept.join(" ")}*`;
+  if (words.length === 0 || words.some((w) => /[*?[]/.test(w))) return undefined;
+  return `${words.join(" ")}*`;
 }
 
 /** Whether a search of `searched` could return a protected file's content, unless `glob` provably excludes it. */
@@ -168,7 +167,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let alwaysRules: string[];
   if (isBash) {
     // A part with a substitution saves no rule (an argument rule never matches one); a part whose first two
-    // words are wildcards has none to offer. With no rule left, "always" is not offered.
+    // words hold a glob character has none to offer. With no rule left, neither "always" nor "session" is offered.
     alwaysRules = [
       ...new Set(
         parts

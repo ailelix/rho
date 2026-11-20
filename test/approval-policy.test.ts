@@ -299,10 +299,13 @@ describe("I4: grep, find and ls over a directory holding a protected file", () =
 });
 
 describe("I9 and M3: the saved always rule", () => {
-  test("a wildcard in the first two words cuts the rule", () => {
-    expect(evaluate(bash("find * -delete"), wsCtx())).toMatchObject({ kind: "approve", alwaysRules: ["Bash(find*)"] });
-    expect(evaluate(bash("cp * /etc/"), wsCtx())).toMatchObject({ alwaysRules: ["Bash(cp*)"] });
-    expect(evaluate(bash("rm *.log -r"), wsCtx())).toMatchObject({ alwaysRules: ["Bash(rm*)"] });
+  test("a glob character in the first two words saves no rule at all, not one cut before it", () => {
+    expect(evaluate(bash("find * -delete"), wsCtx())).toMatchObject({ kind: "approve", alwaysRules: [] });
+    expect(evaluate(bash("cp * /etc/"), wsCtx())).toMatchObject({ alwaysRules: [] });
+    expect(evaluate(bash("rm *.log -r"), wsCtx())).toMatchObject({ alwaysRules: [] });
+    expect(evaluate(bash("rm -rf [a]*"), wsCtx())).toMatchObject({ alwaysRules: ["Bash(rm -rf*)"] });
+    expect(evaluate(bash("find ? -delete"), wsCtx())).toMatchObject({ alwaysRules: [] });
+    expect(evaluate(bash("find [ab] -delete"), wsCtx())).toMatchObject({ alwaysRules: [] });
     expect(evaluate(bash("git push -f"), wsCtx())).toMatchObject({ alwaysRules: ["Bash(git push*)"] });
   });
   test("a wildcard in the first word leaves nothing to offer", () => {

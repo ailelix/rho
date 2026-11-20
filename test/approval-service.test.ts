@@ -418,6 +418,32 @@ test("denialMessage", () => {
   );
 });
 
+describe("the offer when no rule is left", () => {
+  for (const [name, cmd, choices] of [
+    ["find * -delete", "find * -delete", ["once", "deny"]],
+    ["cat $(rm -rf build)", "cat $(rm -rf build)", ["once", "deny"]],
+    ["rm -rf build", "rm -rf build", ["once", "session", "always", "deny"]],
+  ] as const) {
+    test(`${name} offers ${choices.join(", ")}`, async () => {
+      const { svc, out } = setup();
+      const p = svc.check(P, bash(cmd), { sessionFile: SF });
+      await tick();
+      expect(out.approvals[0]!.choices).toEqual([...choices]);
+      await svc.answer(P, "deny");
+      await p;
+    });
+  }
+  test("a session answer is refused when it is not offered", async () => {
+    const { svc } = setup();
+    const p = svc.check(P, bash("find * -delete"), { sessionFile: SF });
+    await tick();
+    expect(await svc.answer(P, "session")).toBe("not-offered");
+    expect(await svc.answer(P, "always")).toBe("not-offered");
+    await svc.answer(P, "deny");
+    await p;
+  });
+});
+
 describe("an unattended run beside the owner's run at the same place", () => {
   const K = cronApprovalKey(P, "t1");
   const ls = bash("ls");
