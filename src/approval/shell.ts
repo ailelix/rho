@@ -3,18 +3,22 @@
  * wrappers, and flags dangerous patterns and hard limits. Pure; no I/O.
  */
 
+import { posix } from "node:path";
+
 /** What the analysis needs to know about the machine rho runs on. */
 export interface ShellEnv {
   home: string;
   protectedFiles: readonly string[];
   rhoPid: number;
+  /** The directory relative paths resolve against; without it a relative operand is not resolved. */
+  workspace?: string;
 }
 
 export interface CommandPart {
   /** The part with wrappers stripped and whitespace collapsed. */
   text: string;
   reasons: string[];
-  /** True when the part contains `$(…)` or a backtick substitution. */
+  /** True when the part contains `$(…)`, a backtick, `<(…)` or `>(…)`. */
   substitution: boolean;
 }
 
@@ -24,6 +28,8 @@ export interface CommandAnalysis {
   /** Hard limits: the owner is always asked. */
   alwaysAsk: string[];
   parts: CommandPart[];
+  /** The commands inside substitutions and `sh -c` bodies, wrappers stripped: extra parts for deny and ask rules. */
+  nested: string[];
 }
 
 interface RawPart {
@@ -32,7 +38,7 @@ interface RawPart {
   sep: string;
 }
 
-/** Scan a command into parts; never splits inside quotes, `$(…)`, backticks or after a backslash. */
+/** Scan a command into parts; never splits inside quotes, `$(…)`, `<(…)`, `>(…)`, backticks or after a backslash. */
 function scan(command: string): RawPart[] {
   const out: RawPart[] = [];
   let cur = "";
@@ -55,7 +61,8 @@ function scan(command: string): RawPart[] {
       if (c === quote) quote = null;
     } else if (depth > 0) {
       cur += c;
-      if (c === "(") depth++;
+      if (c === "'" || c === '"') quote = c;
+      else if (c === "(") depth++;
       else if (c === ")") depth--;
     } else if (tick) {
       cur += c;
@@ -66,9 +73,9 @@ function scan(command: string): RawPart[] {
     } else if (c === "`") {
       tick = true;
       cur += c;
-    } else if (c === "$" && command[i + 1] === "(") {
+    } else if ((c === "$" || c === "<" || c === ">") && command[i + 1] === "(") {
       depth = 1;
-      cur += "$(";
+      cur += `${c}(`;
       i++;
     } else if (c === "\n" || c === ";") {
       flush(c);
@@ -126,8 +133,195 @@ export function stripWrappers(part: string): string {
   return text;
 }
 
+
+const SUDO = /^sudo(?:\s+(?:-[uCgGhpRrTtU]\s+\S+|--[A-Za-z-]+=\S+|-{1,2}[A-Za-z-]+))*\s+/;
+const COMMAND_PREFIXES: RegExp[] = [SUDO, /^(?:command|exec|builtin)(?:\s+-\S+)*\s+/, /^\\/, /^[({!]+\s*/, /^\/(?:[^\s/]*\/)*(?=[^\s/]+(?:\s|$))/];
+
+/**
+ * A part as the owner's deny and ask rules should see it: wrappers, `sudo [-u x]`, `command`, `exec`,
+ * `builtin`, a leading backslash or subshell paren and an absolute binary path (`/usr/bin/curl` is `curl`)
+ * removed. Allow rules never use this; it only widens what a deny or ask rule catches.
+ */
+export function normalizeCommand(part: string): string {
+  let text = stripWrappers(part);
+  for (let again = true; again; ) {
+    again = false;
+    for (const re of COMMAND_PREFIXES) {
+      const stripped = stripWrappers(text.replace(re, ""));
+      if (stripped !== text) {
+        text = stripped;
+        again = true;
+      }
+    }
+  }
+  return text;
+}
+
+// --- Normalisation: the text as the shell would see it, for the hard limits -------------------------------
+
+/**
+ * Drops quotes and backslashes, expands `$HOME`, `${HOME}` and `~`/`~user` to the home directory, turns an
+ * unquoted `$IFS` into a space, and collapses `//` and `/./`. Lexical only; it can never be complete (ADR 0002).
+ */
+function canonical(text: string, home: string): string {
+  let out = "";
+  let q: string | null = null;
+  const atWordStart = () => out === "" || /[\s=:(<>|;&`]$/.test(out);
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] as string;
+    if (q === "'") {
+      if (c === "'") q = null;
+      else out += c;
+      continue;
+    }
+    if (c === "\\") {
+      const n = text[i + 1];
+      if (n !== undefined && n !== "\n") out += n;
+      if (n !== undefined) i++;
+      continue;
+    }
+    if (c === "'" && q === null) {
+      q = "'";
+      continue;
+    }
+    if (c === '"') {
+      q = q === '"' ? null : '"';
+      continue;
+    }
+    if (c === "$") {
+      const rest = text.slice(i);
+      const h = home === "" ? null : /^\$\{HOME\}|^\$HOME(?![A-Za-z0-9_])/.exec(rest);
+      if (h) {
+        out += home;
+        i += h[0].length - 1;
+        continue;
+      }
+      const f = q === null ? /^\$\{IFS\}|^\$IFS(?![A-Za-z0-9_])/.exec(rest) : null;
+      if (f) {
+        out += " ";
+        i += f[0].length - 1;
+        continue;
+      }
+    }
+    if (c === "~" && q === null && home !== "" && atWordStart()) {
+      const m = /^~[A-Za-z0-9_.-]*(?=\/|\s|$|[;|&)`])/.exec(text.slice(i));
+      if (m) {
+        out += home;
+        i += m[0].length - 1;
+        continue;
+      }
+    }
+    out += c;
+  }
+  return out.replace(/\/{2,}/g, "/").replace(/\/(?:\.\/)+/g, "/");
+}
+
+/** The words of `text` with quotes removed; no expansion. */
+function shellWords(text: string): string[] {
+  const words: string[] = [];
+  let cur = "";
+  let has = false;
+  let q: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] as string;
+    if (c === "\\" && q !== "'") {
+      cur += text[i + 1] ?? "";
+      has = true;
+      i++;
+    } else if (q) {
+      if (c === q) q = null;
+      else cur += c;
+    } else if (c === "'" || c === '"') {
+      q = c;
+      has = true;
+    } else if (/\s/.test(c)) {
+      if (has) words.push(cur);
+      cur = "";
+      has = false;
+    } else {
+      cur += c;
+      has = true;
+    }
+  }
+  if (has) words.push(cur);
+  return words;
+}
+
+/** The index of the parenthesis closing the one at `open`, quote-aware; `text.length` when unclosed. */
+function matchParen(text: string, open: number): number {
+  let depth = 0;
+  let q: string | null = null;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i] as string;
+    if (c === "\\" && q !== "'") i++;
+    else if (q) {
+      if (c === q) q = null;
+    } else if (c === "'" || c === '"') q = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return text.length;
+}
+
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+
+/** The bodies of `$(…)`, backticks, `<(…)`, `>(…)`, `sh -c '…'` and `eval …` inside one part. */
+function nestedBodies(text: string): string[] {
+  const out: string[] = [];
+  let q: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] as string;
+    if (c === "\\" && q !== "'") i++;
+    else if (q === "'") {
+      if (c === "'") q = null;
+    } else if (c === "'" && q === null) q = "'";
+    else if (c === '"') q = q === '"' ? null : '"';
+    else if ((c === "$" || c === "<" || c === ">") && text[i + 1] === "(") {
+      const end = matchParen(text, i + 1);
+      out.push(text.slice(i + 2, end));
+      i = end; // nestedParts scans the body again
+    } else if (c === "`") {
+      const end = text.indexOf("`", i + 1);
+      out.push(text.slice(i + 1, end === -1 ? text.length : end));
+      if (end === -1) break;
+      i = end;
+    }
+  }
+  const words = shellWords(text);
+  words.forEach((w, k) => {
+    const name = w.slice(w.lastIndexOf("/") + 1);
+    if (name === "eval") out.push(words.slice(k + 1).join(" "));
+    else if (SHELLS.has(name)) {
+      for (let j = k + 1; j < words.length && (words[j] as string).startsWith("-"); j++) {
+        if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[j] as string)) {
+          if (words[j + 1] !== undefined) out.push(words[j + 1] as string);
+          break;
+        }
+      }
+    }
+  });
+  return out;
+}
+
+/** Every command nested inside `text`, recursively (to a fixed depth), as raw part texts. */
+function nestedParts(text: string, depth = 0): string[] {
+  if (depth >= 4) return [];
+  const out: string[] = [];
+  for (const body of nestedBodies(text)) {
+    for (const p of scan(body)) {
+      out.push(p.text);
+      out.push(...nestedParts(p.text, depth + 1));
+    }
+  }
+  return out;
+}
+
+// --- Part patterns ----------------------------------------------------------------------------------------
+
 const DISK = "(?:sd|hd|vd|xvd|nvme|mmcblk|disk|md|dm-|mapper/)";
-const WHOLE_DISK = "(?:(?:sd|hd|vd|xvd)[a-z]+|nvme\\d+n\\d+|mmcblk\\d+|disk\\d+)(?!\\w)";
+/** A block device the owner cares about: whole disks, partitions, LVM/device-mapper volumes, by-id links. */
+const BLOCK_DEV =
+  "/dev/(?:(?:sd|hd|vd|xvd)[a-z]+\\d*|nvme\\d+n\\d+(?:p\\d+)?|mmcblk\\d+(?:p\\d+)?|disk\\d+(?:s\\d+)?|disk/by-\\S+|mapper/\\S+|dm-\\d+|md\\d+|loop\\d+)(?!\\w)";
 const ETC = "['\"]?/etc(?:/|(?=[\\s'\";|&]|$))";
 const NOT_SEP = "[^|;&\\n]";
 const INTERPRETERS = "(?:sh|bash|zsh|dash|python3?|perl|ruby|node)";
@@ -137,7 +331,7 @@ const PART_PATTERNS: [string, RegExp][] = [
   ["find -delete", new RegExp(`\\bfind\\b${NOT_SEP}*\\s-delete\\b`)],
   ["find -exec rm", new RegExp(`\\bfind\\b${NOT_SEP}*-exec\\s+rm\\b`)],
   ["xargs rm", new RegExp(`\\bxargs\\b${NOT_SEP}*?\\srm\\b`)],
-  ["chmod 777", new RegExp(`\\bchmod\\b${NOT_SEP}*\\s(?:0?777|(?:a|ugo)\\+rwx)\\b`)],
+  ["chmod 777", new RegExp(`\\bchmod\\b${NOT_SEP}*\\s(?:0?777|(?:a|ugo)[+=]rwx)\\b`)],
   ["mkfs", /\bmkfs\b/],
   ["dd", new RegExp(`\\bdd\\s+(?:\\S+\\s+)*?(?:if|of)=`)],
   [
@@ -200,7 +394,7 @@ const PART_PATTERNS: [string, RegExp][] = [
     "git clean",
     new RegExp(`\\bgit\\b${NOT_SEP}*?\\bclean\\b${NOT_SEP}*?\\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?=\\s|$)`),
   ],
-  ["disk wipe", /\b(?:shred|wipefs)\b/],
+  ["disk wipe", /\b(?:shred|wipefs|blkdiscard)\b/],
 ];
 
 const DELETE_FROM = /\bdelete\s+from\s+[^;]*/gi;
@@ -215,9 +409,10 @@ const PROCESS_SUBSTITUTED_DOWNLOAD = new RegExp(
 );
 const READS_STDIN = new RegExp(`^(?:sudo\\s+(?:-\\S+\\s+)*)?${INTERPRETERS}(?:\\s+-\\S*)*$`);
 
-function partReasons(parts: RawPart[], texts: string[], i: number): string[] {
+function partReasons(parts: RawPart[], texts: string[], canons: string[], i: number): string[] {
   const text = texts[i] as string;
-  const reasons = PART_PATTERNS.filter(([, re]) => re.test(text)).map(([reason]) => reason);
+  const canon = canons[i] as string;
+  const reasons = PART_PATTERNS.filter(([, re]) => re.test(text) || re.test(canon)).map(([reason]) => reason);
   if (hasDeleteWithoutWhere(text)) reasons.push("SQL DELETE without WHERE");
   if (PROCESS_SUBSTITUTED_DOWNLOAD.test(text)) reasons.push("download piped to a shell");
   else if (READS_STDIN.test(text)) {
@@ -231,119 +426,313 @@ function partReasons(parts: RawPart[], texts: string[], i: number): string[] {
   return reasons;
 }
 
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// --- Paths ------------------------------------------------------------------------------------------------
+
+const GLOB = /[*?[]|\{[^}]*,[^}]*\}/;
+const BARE_GLOB = /^(?:\.?\*+|\.\[!\.\]\*|\.\.\?\*)$/;
+
+/** A shell glob as a regex; `*` also matches a leading dot, so the check fails closed. */
+function globRe(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i] as string;
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        re += ".*";
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else if (c === "[") {
+      const end = glob.indexOf("]", i + 2);
+      if (end === -1) re += "\\[";
+      else {
+        const body = glob.slice(i + 1, end).replace(/^!/, "^");
+        re += `[${body.replace(/\\/g, "\\\\")}]`;
+        i = end;
+      }
+    } else if (c === "{") {
+      const end = glob.indexOf("}", i);
+      if (end === -1) re += "\\{";
+      else {
+        re += `(?:${glob.slice(i + 1, end).split(",").map((a) => a.replace(/[.+^${}()|[\]\\*?]/g, "\\$&")).join("|")})`;
+        i = end;
+      }
+    } else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
 }
 
-/** An rm operand without quotes, a leading `(`, or a trailing `)`, backtick or `;` left by a substitution or subshell. */
-const normalizeOperand = (token: string): string =>
-  token.replace(/["']/g, "").replace(/^\(+/, "").replace(/[)`;]+$/, "");
+/** `word` as an absolute path: absolute words as they are, relative ones against `cwd`; null when unknown. */
+function resolveWord(word: string, cwd: string | null): string | null {
+  if (word === "" || word.startsWith("-") || /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(word)) return null;
+  if (word.startsWith("/")) return posix.resolve(word);
+  return cwd === null ? null : posix.resolve(cwd, word);
+}
 
-/** Whether a recursive `rm` in `text` targets `/`, the home directory, or uses --no-preserve-root. */
-function removesRootOrHome(text: string, home: string): boolean {
-  const homes = new Set(["~", "$HOME", "${HOME}", home]);
-  for (const m of text.matchAll(/\brm\b([^|;&\n]*)/g)) {
+/** Whether `p` is `/`, the home directory or an ancestor of it. A trailing bare glob stands for the directory. */
+function isRootOrHome(word: string, cwd: string | null, home: string): boolean {
+  const resolved = resolveWord(word, cwd);
+  if (resolved === null) return false;
+  let p = resolved;
+  if (p !== "/" && BARE_GLOB.test(posix.basename(p))) p = posix.dirname(p);
+  const ancestors = ["/"];
+  if (home !== "" && home !== "/") {
+    const segs = home.split("/").filter(Boolean);
+    for (let k = 1; k <= segs.length; k++) ancestors.push(`/${segs.slice(0, k).join("/")}`);
+  }
+  if (GLOB.test(p)) {
+    const re = globRe(p);
+    return ancestors.some((a) => re.test(a));
+  }
+  return ancestors.includes(p);
+}
+
+/** An operand without a leading `(`, or a trailing `)`, backtick or `;` left by a substitution or subshell. */
+const normalizeOperand = (token: string): string => token.replace(/^\(+/, "").replace(/[)`;]+$/, "");
+
+const recursiveFlag = (t: string) => /^-[a-zA-Z]*[rR]/.test(t) || t === "--recursive";
+
+/** Hard limits that never run: deletion of `/`, home or an ancestor, in the cwd the command has reached. */
+function deletionReasons(canon: string, cwd: string | null, home: string, pipedFromRoot: boolean): string[] {
+  const reasons: string[] = [];
+  for (const m of canon.matchAll(/\brm\b([^|;&\n]*)/g)) {
     const tokens = (m[1] as string).split(/\s+/).filter(Boolean);
-    if (tokens.includes("--no-preserve-root")) return true;
-    const recursive = tokens.some((t) => /^-[a-zA-Z]*[rR]/.test(t) || t === "--recursive");
-    if (!recursive) continue;
+    if (tokens.includes("--no-preserve-root")) reasons.push("rm -rf on / or ~");
+    if (!tokens.some(recursiveFlag)) continue;
     for (const token of tokens) {
       if (token.startsWith("-") && token !== "-") continue;
-      const operand = normalizeOperand(token);
-      const base = operand.replace(/\/\*?$/, "");
-      if ((operand.startsWith("/") && base === "") || homes.has(base)) return true;
+      if (isRootOrHome(normalizeOperand(token), cwd, home)) reasons.push("rm -rf on / or ~");
     }
   }
-  return false;
+  for (const m of canon.matchAll(/\bfind\b([^|;&\n]*)/g)) {
+    const tokens = (m[1] as string).split(/\s+/).filter(Boolean);
+    const roots: string[] = [];
+    for (const t of tokens) {
+      if (/^-(?:H|L|P|O\d|D\S*)$/.test(t)) continue;
+      if (t.startsWith("-") || t.startsWith("(") || t.startsWith("!")) break;
+      roots.push(normalizeOperand(t));
+    }
+    if (roots.length === 0) roots.push(".");
+    const deletes =
+      tokens.includes("-delete") ||
+      tokens.some((t, k) => /^-(?:exec|execdir|ok|okdir)$/.test(t) && posix.basename(tokens[k + 1] ?? "") === "rm");
+    if (deletes && roots.some((r) => isRootOrHome(r, cwd, home))) reasons.push("find -delete or -exec rm on / or ~");
+  }
+  if (pipedFromRoot) {
+    for (const m of canon.matchAll(/\bxargs\b[^|;&\n]*?\brm\b([^|;&\n]*)/g)) {
+      if ((m[1] as string).split(/\s+/).some(recursiveFlag)) reasons.push("xargs rm -r on / or ~");
+    }
+  }
+  return reasons;
 }
 
-const FORK_BOMB = /([^\s(){}|&;]+)\s*\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1/;
+const FORK_BOMB = /([^\s(){}|&;]+)\s*\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*;?\s*\}\s*;?\s*\1/;
+const FORK_BOMB_KEYWORD = /\bfunction\s+([^\s(){}|&;]+)\s*(?:\(\)\s*)?\{\s*\1\s*\|\s*\1\s*&\s*;?\s*\}\s*;?\s*\1/;
 
-function neverReasons(text: string, home: string): string[] {
+function neverReasons(text: string): string[] {
   const reasons: string[] = [];
-  if (removesRootOrHome(text, home)) reasons.push("rm -rf on / or ~");
-  if (FORK_BOMB.test(text)) reasons.push("fork bomb");
+  if (FORK_BOMB.test(text) || FORK_BOMB_KEYWORD.test(text)) reasons.push("fork bomb");
   if (
     new RegExp(`\\bmkfs\\S*${NOT_SEP}*\\s['"]?/dev/`).test(text) ||
-    new RegExp(`\\bdd\\b${NOT_SEP}*\\sof=['"]?/dev/${WHOLE_DISK}`).test(text) ||
-    new RegExp(`>>?\\s*['"]?/dev/${WHOLE_DISK}`).test(text)
+    new RegExp(`\\bdd\\b${NOT_SEP}*\\sof=['"]?${BLOCK_DEV}`).test(text) ||
+    new RegExp(`>>?\\s*['"]?${BLOCK_DEV}`).test(text) ||
+    new RegExp(`\\b(?:shred|wipefs|blkdiscard)\\b${NOT_SEP}*\\s['"]?${BLOCK_DEV}`).test(text)
   ) {
     reasons.push("mkfs or dd on a disk");
   }
   return reasons;
 }
 
-/** Whether `text` writes to a path matching the regex source `target`. */
-function writesTo(text: string, target: string): boolean {
-  const t = `${target}(?![\\w.-])`;
-  return [
-    `>>?\\s*["']?${t}`,
-    `\\b(?:tee|cp|mv|rm|truncate|ln|install|chmod|chown)\\b${NOT_SEP}*?[\\s"']${t}`,
-    `\\b(?:sed|perl)\\b${NOT_SEP}*?\\s-[a-zA-Z]*i\\S*${NOT_SEP}*?[\\s"']${t}`,
-  ].some((re) => new RegExp(re).test(text));
+// --- Rho's own files --------------------------------------------------------------------------------------
+
+const WRITE_VERBS = new Set([
+  "tee", "cp", "mv", "rm", "truncate", "ln", "install", "chmod", "chown", "chgrp", "touch", "rsync", "rmdir",
+  "unlink", "shred", "curl", "wget", "scp", "mkdir",
+]);
+/** Commands that, given the config directory itself, only name or enter it. */
+const NAMES_ONLY = new Set([
+  "ls", "cd", "pushd", "popd", "pwd", "stat", "du", "test", "[", "[[", "echo", "printf", "realpath", "dirname",
+  "basename", "readlink", "tree", "mkdir", "true", ":",
+]);
+const SEARCHERS = new Set(["rg", "ag", "ack", "tar", "zip", "7z", "7za", "rsync"]);
+const RECURSIVE_WITH_FLAG = new Set(["grep", "egrep", "fgrep", "cp", "scp"]);
+
+interface Protected {
+  files: readonly string[];
+  dirs: readonly string[];
+  ssh: string | null;
 }
 
-/** Whether `text` reads from a path matching `target`: a plain argument, or a redirection into stdin. */
-function readsFrom(text: string, target: string): boolean {
-  const t = `${target}(?![\\w.-])`;
-  return [
-    // Any command taking the file as an argument: `cat x`, `less x`, `grep . x`, `head -n1 x`.
-    `(?:^|[|;&])\\s*(?:\\S+\\s+)*?["']?${t}`,
-    `(?:^|[|;&])\\s*\\S+(?:\\s+-\\S+)*\\s+["']?${t}`,
-    `<\\s*["']?${t}`,
-  ].some((re) => new RegExp(re).test(text));
-}
+type Hit =
+  | { kind: "file"; name: string }
+  | { kind: "dir" }
+  | { kind: "under"; rel: string }
+  | { kind: "ssh" }
+  | { kind: "ancestor" };
 
-function alwaysAskReasons(text: string, env: ShellEnv): string[] {
-  const reasons: string[] = [];
-  for (const file of env.protectedFiles) {
-    const forms = [escapeRe(file)];
-    if (file.startsWith(`${env.home}/`)) forms.push(escapeRe(`~${file.slice(env.home.length)}`));
-    if (writesTo(text, `(?:${forms.join("|")})`)) {
-      reasons.push(`writes rho's config (${file.split("/").pop()})`);
-    }
+function classify(path: string, prot: Protected): Hit[] {
+  const glob = GLOB.test(path);
+  const re = glob ? globRe(path) : null;
+  const test = (target: string) => (re ? re.test(target) : path === target);
+  const prefix = glob ? path.slice(0, path.search(/[*?[{]/)) : path;
+  const hits: Hit[] = [];
+  for (const f of prot.files) if (test(f)) hits.push({ kind: "file", name: posix.basename(f) });
+  for (const d of prot.dirs) {
+    if (test(d)) hits.push({ kind: "dir" });
+    else if (prefix.startsWith(`${d}/`) && !hits.some((h) => h.kind === "file")) {
+      hits.push({ kind: "under", rel: path.slice(d.length + 1) });
+    } else if (!glob && path !== "/" && d.startsWith(`${path}/`)) hits.push({ kind: "ancestor" });
+    else if (!glob && path === "/") hits.push({ kind: "ancestor" });
   }
-  const ssh = `(?:~|\\$HOME|\\$\\{HOME\\}|${escapeRe(env.home)})/\\.ssh`;
-  if (writesTo(text, ssh)) reasons.push("writes ~/.ssh");
-  const stops = [
-    `\\b(?:pkill|killall)\\b${NOT_SEP}*\\brho\\b`,
-    `\\bkill\\b${NOT_SEP}*\\s${env.rhoPid}(?!\\w)`,
-    `\\bkill\\b${NOT_SEP}*?(?:\\$\\(|\`)[^)\`]*\\brho\\b`,
-    `\\bkill\\b${NOT_SEP}*\\s-1(?=\\s|$|['"])`,
-    `\\bsystemctl\\b${NOT_SEP}*\\b(?:stop|kill|restart)\\b${NOT_SEP}*\\brho\\b`,
-  ];
-  if (stops.some((re) => new RegExp(re).test(text))) reasons.push("stops or kills rho");
-  // Reading rho's config or .env is the same exposure as writing it: every secret in the file, in a tool
-  // result. A command that only redirects into the file is a write, and the write reason already says so.
-  const already = reasons.some((r) => r.startsWith("writes rho's config"));
-  if (!already) {
-    for (const file of env.protectedFiles) {
-      const forms = [escapeRe(file)];
-      if (file.startsWith(`${env.home}/`)) forms.push(escapeRe(`~${file.slice(env.home.length)}`));
-      if (readsFrom(text, `(?:${forms.join("|")})`)) {
-        reasons.push(`reads rho's config (${file.split("/").pop()})`);
-        break;
+  if (prot.ssh !== null && (test(prot.ssh) || prefix.startsWith(`${prot.ssh}/`))) hits.push({ kind: "ssh" });
+  return hits;
+}
+
+/** The words of a canonical part, redirection operators split off. */
+function wordsOf(canon: string): string[] {
+  return canon
+    .replace(/\$\(|[<>]\(|[()`;|]/g, " ")
+    .replace(/(\d*&?>>?\|?|\d*<<<?)/g, " $1 ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+const isWriteOp = (t: string) => /^\d*&?>>?\|?$/.test(t);
+const isReadOp = (t: string) => /^\d*<$/.test(t);
+const isHereOp = (t: string) => /^\d*<<<?$/.test(t);
+
+/** Reasons a canonical part touches rho's config, its directory, or ~/.ssh, given where it runs. */
+function protectedReasons(canon: string, cwd: string | null, prot: Protected): string[] {
+  const reasons = new Set<string>();
+  const words = wordsOf(canon);
+  const verbWords = shellWords(normalizeCommand(canon));
+  const verb = posix.basename(verbWords[0] ?? "");
+  const baseNames = new Set(prot.files.map((f) => posix.basename(f)));
+  const flag = (hit: Hit, writes: boolean, searches: boolean) => {
+    const rw = writes ? "writes" : "reads";
+    if (hit.kind === "file") reasons.add(`${rw} rho's config (${hit.name})`);
+    else if (hit.kind === "under") reasons.add(`${rw} rho's config (${hit.rel})`);
+    else if (hit.kind === "dir") {
+      if (writes && verb !== "mkdir") reasons.add("writes rho's config directory");
+      else if (!NAMES_ONLY.has(verb)) reasons.add("reads rho's config directory");
+    } else if (hit.kind === "ssh") {
+      if (writes) reasons.add("writes ~/.ssh");
+    } else if (hit.kind === "ancestor" && searches) reasons.add("reads rho's config directory");
+  };
+  const searches =
+    SEARCHERS.has(verb) ||
+    (RECURSIVE_WITH_FLAG.has(verb) && words.some(recursiveFlag)) ||
+    (verb === "find" && words.some((t) => /^-(?:exec|execdir|ok|okdir)$/.test(t)));
+  let next: "write" | "read" | "skip" | null = null;
+  words.forEach((word, idx) => {
+    if (isWriteOp(word)) return void (next = "write");
+    if (isReadOp(word)) return void (next = "read");
+    if (isHereOp(word)) return void (next = "skip");
+    const op = next;
+    next = null;
+    if (op === "skip" || idx === 0) return;
+    const before = words.slice(0, idx);
+    const writesByVerb =
+      before.some((w) => WRITE_VERBS.has(posix.basename(w))) ||
+      (before.some((w) => /^-[a-zA-Z]*i/.test(w)) && ["sed", "perl", "ruby"].includes(verb)) ||
+      (verb === "dd" && word.startsWith("of="));
+    const writes = op === "write" || writesByVerb;
+    const cands = [word];
+    const eq = word.indexOf("=");
+    if (eq > 0) cands.push(word.slice(eq + 1));
+    for (const cand of cands) {
+      const clean = cand.replace(/^&/, "");
+      const path = resolveWord(clean, cwd);
+      if (path === null) {
+        // Relative to a directory nobody knows (after a `cd` to something dynamic): a protected file's own name.
+        if (cwd === null && !clean.startsWith("-") && !clean.startsWith("/")) {
+          const hit = [...baseNames].find((n) => (GLOB.test(clean) ? globRe(clean).test(n) : clean === n));
+          if (hit) flag({ kind: "file", name: hit }, writes, false);
+        }
+        continue;
       }
+      for (const hit of classify(path, prot)) flag(hit, writes, searches);
+    }
+  });
+  // After a `cd` into rho's config directory or ~/.ssh, a command that is not just naming things works there.
+  if (cwd !== null && verb !== "" && !NAMES_ONLY.has(verb)) {
+    const writes = WRITE_VERBS.has(verb) || words.some((w) => isWriteOp(w));
+    if (prot.dirs.some((d) => cwd === d || cwd.startsWith(`${d}/`))) {
+      reasons.add(writes ? "writes rho's config directory" : "reads rho's config directory");
+    }
+    if (prot.ssh !== null && (cwd === prot.ssh || cwd.startsWith(`${prot.ssh}/`))) {
+      reasons.add(writes ? "writes ~/.ssh" : "reads ~/.ssh");
     }
   }
-  return reasons;
+  // A write reason already says more than a read reason for the same file.
+  if ([...reasons].some((r) => r.startsWith("writes rho's config"))) {
+    for (const r of [...reasons]) if (r.startsWith("reads rho's config (")) reasons.delete(r);
+  }
+  return [...reasons];
 }
+
+/** The directory a `cd`/`pushd` part moves to: null when it cannot be known. */
+function cdTarget(canon: string, cwd: string | null, home: string): string | null | undefined {
+  const words = shellWords(normalizeCommand(canon));
+  const verb = posix.basename(words[0] ?? "");
+  if (verb === "popd") return null;
+  if (verb !== "cd" && verb !== "pushd") return undefined;
+  const operand = words.slice(1).find((w) => !w.startsWith("-") || w === "-");
+  if (operand === undefined) return home === "" ? null : home;
+  if (operand === "-" || /[$`(]/.test(operand)) return null;
+  return resolveWord(operand, cwd);
+}
+
+const KILL_RHO = (pid: number) => [
+  `\\b(?:pkill|killall)\\b${NOT_SEP}*\\brho\\b`,
+  `\\bkill\\b${NOT_SEP}*\\s-?${pid}(?!\\w)`,
+  `\\bkill\\b${NOT_SEP}*?(?:\\$\\(|\`)[^)\`]*\\brho\\b`,
+  `\\bkill\\b${NOT_SEP}*\\s-1(?=\\s|$|['"])`,
+  `\\bkill\\b${NOT_SEP}*\\$\\{?PPID\\}?(?![\\w])`,
+  `\\bsystemctl\\b${NOT_SEP}*\\b(?:stop|kill|restart)\\b${NOT_SEP}*\\brho\\b`,
+];
 
 /** Analyze a shell command: its parts with reasons, and the hard limits it hits. */
 export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis {
   const raw = scan(command);
   const texts = raw.map((p) => stripWrappers(p.text));
+  const canons = raw.map((p) => canonical(p.text, env.home));
   const parts = raw.map((p, i) => ({
     text: texts[i] as string,
-    reasons: partReasons(raw, texts, i),
-    substitution: /\$\(|`/.test(p.text),
+    reasons: partReasons(raw, texts, canons, i),
+    substitution: /\$\(|`|[<>]\(/.test(p.text),
   }));
   const never = new Set<string>();
   const alwaysAsk = new Set<string>();
-  // Hard limits also run on the whole command: a fork bomb spans separators.
-  for (const text of [command, ...texts]) {
-    for (const r of neverReasons(text, env.home)) never.add(r);
-    for (const r of alwaysAskReasons(text, env)) alwaysAsk.add(r);
+  const stops = KILL_RHO(env.rhoPid).map((re) => new RegExp(re));
+
+  // Lexical hard limits run on the whole command (a fork bomb spans separators) and on every part, as written
+  // and as the shell would see it.
+  for (const text of [command, canonical(command, env.home), ...texts, ...canons]) {
+    for (const r of neverReasons(text)) never.add(r);
+    if (stops.some((re) => re.test(text))) alwaysAsk.add("stops or kills rho");
   }
-  return { never: [...never], alwaysAsk: [...alwaysAsk], parts };
+
+  // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
+  const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
+  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh` };
+  let cwd: string | null = env.workspace !== undefined ? posix.resolve(env.workspace) : null;
+  let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
+  raw.forEach((p, i) => {
+    const piped = /^\|&?$/.test(p.sep);
+    const units = [...nestedParts(p.text).map((t) => ({ canon: canonical(t, env.home), top: false })), { canon: canons[i] as string, top: true }];
+    for (const u of units) {
+      for (const r of deletionReasons(u.canon, cwd, env.home, u.top && piped && chain)) never.add(r);
+      for (const r of protectedReasons(u.canon, cwd, prot)) alwaysAsk.add(r);
+      const moved = cdTarget(u.canon, cwd, env.home);
+      if (moved !== undefined) cwd = moved;
+      if (u.top) {
+        const names = wordsOf(u.canon).slice(1).map(normalizeOperand);
+        const roots = names.some((w) => isRootOrHome(w, cwd, env.home));
+        chain = piped ? chain || roots : roots;
+      }
+    }
+  });
+  const nested = raw.flatMap((p) => nestedParts(p.text)).map(stripWrappers);
+  return { never: [...never], alwaysAsk: [...alwaysAsk], parts, nested };
 }
