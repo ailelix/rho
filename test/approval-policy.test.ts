@@ -45,6 +45,28 @@ describe("tierOf", () => {
   });
 });
 
+describe("cron tools", () => {
+  const add = (pre_grants?: string[]) => call("cron_add", { kind: "task", body: "x", schedule: "0 9 * * *", ...(pre_grants ? { pre_grants } : {}) });
+  test("cron_add and cron_control are write tier and need approval with the cron reason", () => {
+    expect(tierOf(call("cron_add"))).toBe("write");
+    expect(tierOf(call("cron_control"))).toBe("write");
+    expect(evaluate(add(), ctx())).toEqual({ kind: "approve", reasons: ["creates or changes a cron entry"], onceOnly: false, alwaysRules: ["cron_add"] });
+    expect(evaluate(call("cron_control", { id: "a", action: "delete" }), ctx())).toMatchObject({ kind: "approve", reasons: ["creates or changes a cron entry"] });
+    expect(evaluate(call("cron_list"), ctx())).toEqual({ kind: "run" });
+  });
+  test("a cron_add with pre-grants is once-only and lists them, even with an allow rule or a session grant", () => {
+    const v = evaluate(add(["Bash(rm -r*)", "Write(/home/o/x/**)"]), ctx({ allow: ["cron_add"], grants: ["cron_add"] }));
+    expect(v).toEqual({
+      kind: "approve", onceOnly: true, alwaysRules: [],
+      reasons: ["creates a cron entry with pre-grants: Bash(rm -r*), Write(/home/o/x/**)"],
+    });
+  });
+  test("an empty pre_grants list is an ordinary cron_add", () => {
+    expect(evaluate(add([]), ctx())).toMatchObject({ kind: "approve", onceOnly: false });
+    expect(evaluate(add([]), ctx({ allow: ["cron_add"] }))).toEqual({ kind: "run" });
+  });
+});
+
 describe("run", () => {
   test("safe calls", () => {
     expect(evaluate(call("write", { path: "notes.md" }), ctx())).toEqual({ kind: "run" });

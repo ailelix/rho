@@ -29,6 +29,9 @@ export type Verdict =
 
 const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search"]);
 
+/** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
+const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control"]);
+
 /** From the namespace "mcp__<s>", else from the tool name "mcp__<s>__<tool>". */
 export function mcpServer(call: ToolCall): string | undefined {
   if (call.namespace?.startsWith("mcp__") && call.namespace.length > 5) return call.namespace.slice(5);
@@ -40,7 +43,7 @@ export function tierOf(call: ToolCall): Tier | "unknown" {
   if (call.annotations?.readOnlyHint === true) return "read";
   if (mcpServer(call) !== undefined) return "write";
   if (READ_TOOLS.has(call.tool)) return "read";
-  if (call.tool === "write" || call.tool === "edit") return "write";
+  if (call.tool === "write" || call.tool === "edit" || CRON_WRITE_TOOLS.has(call.tool)) return "write";
   if (call.tool === "bash") return "exec";
   return "unknown";
 }
@@ -136,6 +139,15 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
       }
     }
   }
+  // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
+  // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.
+  if (server === undefined && call.tool === "cron_add") {
+    const grants = call.input.pre_grants;
+    if (Array.isArray(grants) && grants.length > 0) {
+      const list = grants.map((g) => (typeof g === "string" ? g : JSON.stringify(g))).join(", ");
+      always.push(`creates a cron entry with pre-grants: ${list.length > 300 ? `${list.slice(0, 299)}…` : list}`);
+    }
+  }
   // A write or edit with no path cannot be placed, so it can be neither allowed by rule nor proven harmless.
   if (isWrite && path === undefined) always.push("a write or edit with no path");
   if (isWrite && path !== undefined) {
@@ -158,6 +170,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   if (server !== undefined && call.annotations?.readOnlyHint !== true && !ctx.trustedMcp.includes(server)) {
     reasons.push(`MCP call that may change things (server ${server})`);
   }
+  if (server === undefined && CRON_WRITE_TOOLS.has(call.tool)) reasons.push("creates or changes a cron entry");
   if (tierOf(call) === "unknown") reasons.push(`unknown tool ${call.tool}`);
   if (reasons.length === 0) return { kind: "run" };
 

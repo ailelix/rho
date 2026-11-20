@@ -100,6 +100,7 @@ What needs approval:
 - a `write` or `edit` outside the workspace;
 - a shell command that matches a dangerous pattern: recursive deletion, `chmod 777`, `mkfs`/`dd`, writes into `/etc` or `~/.ssh`, `curl | sh`, killing processes or services, SQL `DROP`/`TRUNCATE`, container rm and prune, and similar;
 - an MCP tool that is not read-only, unless its server is in `trusted_mcp`;
+- `cron_add` and `cron_control` (a cron entry outlives the run that makes it); a `cron_add` with pre-grants is asked once, never saved as "always", and the prompt lists them;
 - a tool rho does not know.
 
 Everything else runs without asking.
@@ -204,11 +205,11 @@ Talk to rho about it, or use the command:
 
 The agent has the same power through tools: `cron_add` and `cron_control` (which need approval, as any write does), and `cron_list` and `cron_history` (read only).
 
-**Pre-grants** are allow rules you agreed to when the entry was made; they apply only to that entry's runs. They can raise what an unattended run may do, and they can never override a hard limit.
+**Pre-grants** are allow rules you agreed to when the entry was made; they apply only to that entry's runs. They can raise what an unattended run may do, and they can never override a hard limit. `cron_add` refuses broad ones (a bare `Bash`, `Bash(*)`, a bare `Write`, `Write(/**)`, a wildcard tool name) and a stored one of that shape, or a malformed one, is dropped with a warning when the run starts.
 
 **Output stays out of sessions.** A job's output is posted as a message. It enters a session only when you reply to that message, and then only for that run.
 
-**Unattended runs.** A cron run has nobody watching: in `ask` mode every call that needs approval is denied, and in `auto` mode the approval role decides (an escalation is a denial). A trigger that was interrupted by a restart is recorded as `interrupted` and never retried silently; a repeating entry that missed its time while rho was down records a skip and moves to the next time; a one-off that missed its time fires at startup.
+**Unattended runs.** A cron run has its own approval run, separate from your chat in the same place: its pre-grants, prompts and denial count never touch yours, and the reverse. It has nobody watching: in `ask` mode every call that needs approval is denied, and in `auto` mode the approval role decides (an escalation is a denial). A trigger that was interrupted by a restart is recorded as `interrupted` and never retried silently; a repeating entry that missed its time while rho was down records a skip and moves to the next time; a one-off that missed its time fires at startup.
 
 **Scripts are not sandboxed** (ADR 0002). A job has every right rho has.
 

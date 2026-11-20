@@ -22,6 +22,31 @@ export function parseRule(s: string): Rule {
   return { source: s, tool, arg: m[2] };
 }
 
+/**
+ * Why a rule may not be a cron pre-grant, or undefined when it may. A pre-grant is a standing allow the owner
+ * is not asked about again, so it must be a narrow rule: it parses, names one tool, and does not match every
+ * command or every path.
+ */
+export function preGrantProblem(s: string): string | undefined {
+  let rule: Rule;
+  try {
+    rule = parseRule(s);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  if (rule.tool.includes("*")) return "a tool name with a wildcard would allow many tools";
+  if (rule.tool === "bash") {
+    if (rule.arg === undefined) return "a bare Bash rule would allow every shell command";
+    if (/^[*?]/.test(rule.arg.trim())) return "a Bash pre-grant must start with the command it allows, not a wildcard";
+  }
+  if (rule.tool === "write" || rule.tool === "edit") {
+    if (rule.arg === undefined) return `a bare ${rule.tool === "write" ? "Write" : "Edit"} rule would allow writing any file`;
+    if (/^(?:~|\/)?\/?\*+(?:\/\*+)*\/?$/.test(rule.arg.trim()) || /^\*/.test(rule.arg.trim()))
+      return "a Write or Edit pre-grant must name a narrow path, not every file";
+  }
+  return undefined;
+}
+
 const escape = (s: string) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
 
 /** `*` matches anything. */

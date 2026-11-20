@@ -45,8 +45,28 @@ describe("tiers", () => {
     expect(tierOf({ tool: "cron_history", input: {} })).toBe("read");
     expect(tierOf({ tool: "cron_list", input: {} })).toBe("read");
     for (const tool of ["cron_add", "cron_control"]) {
-      expect(tierOf({ tool, input: {} })).toBe("unknown");
+      expect(tierOf({ tool, input: {} })).toBe("write");
     }
+  });
+});
+
+describe("cron_add pre-grants", () => {
+  const add = () => cronTools(ctx()).find((t) => t.name === "cron_add")!;
+  const args = (pre_grants: string[]) => ({ kind: "task", body: "x", schedule: "0 9 * * *", pre_grants });
+
+  test("a narrow pre-grant is stored", async () => {
+    const r = (await run(add(), args(["Bash(npm test*)", "Write(/home/o/notes/**)"]))) as { isError?: boolean };
+    expect(r.isError).toBeUndefined();
+    expect(store.list()[0]!.preGrants).toEqual(["Bash(npm test*)", "Write(/home/o/notes/**)"]);
+  });
+
+  test("a bare Bash, Bash(*), Write(/**) or malformed pre-grant is refused with a clear error and nothing is stored", async () => {
+    for (const bad of ["Bash", "Bash(*)", "bash(* )", "Write(/**)", "Write", "Edit(**)", "Write(~/**)", "*", "mcp__*", "Bash(rm", "Nope(x)"]) {
+      const r = (await run(add(), args(["Bash(ls*)", bad]))) as { isError?: boolean; content: { text: string }[] };
+      expect(r.isError).toBe(true);
+      expect(r.content[0]!.text).toStartWith(`Not created: the pre-grant ${bad} is refused: `);
+    }
+    expect(store.list()).toEqual([]);
   });
 });
 

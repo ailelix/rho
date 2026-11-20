@@ -10,7 +10,7 @@ import type { GrantStore } from "../store/db.ts";
 import { describeCall, type ToolCall } from "./call.ts";
 import type { ApprovalDecider, Decision } from "./decider.ts";
 import { evaluate, type PolicyContext } from "./policy.ts";
-import { parseRule, type Rule, type RuleFile } from "./rules.ts";
+import { parseRule, preGrantProblem, type Rule, type RuleFile } from "./rules.ts";
 
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.`;
@@ -39,7 +39,7 @@ export interface ApprovalsOptions {
 const MAX_AUTO_DENIALS = 3;
 const NOBODY = "approval is needed and nobody is present to give it";
 
-interface RunState { info: RunInfo; ownerMessages: string[]; denials: number }
+interface RunState { info: RunInfo; ownerMessages: string[]; denials: number; warned: Set<string> }
 type Signal = ApprovalChoice | "timeout" | "abort";
 interface Shown { view: ApprovalView; resolve(s: Signal): void }
 interface Outcome { result: CheckResult; log: string }
@@ -68,7 +68,7 @@ export class Approvals implements ApprovalControl {
   beginRun(place: string, run: RunInfo): void {
     // A run still registered under this key is over: settle its prompt rather than leave it live.
     if (this.runs.has(place)) this.shown.get(place)?.resolve("abort");
-    this.runs.set(place, { info: run, ownerMessages: [run.ownerText], denials: 0 });
+    this.runs.set(place, { info: run, ownerMessages: [run.ownerText], denials: 0, warned: new Set() });
   }
   noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
   endRun(place: string): void {
@@ -107,7 +107,7 @@ export class Approvals implements ApprovalControl {
           ask: [...this.configRules.ask, ...ruleFileRules.ask],
           deny: [...this.configRules.deny, ...ruleFileRules.deny],
         },
-        grants: [...(o.sessionFile ? this.o.grants.list(o.sessionFile) : []), ...(run?.info.preGrants ?? [])].map(parseRule),
+        grants: [...(o.sessionFile ? this.o.grants.list(o.sessionFile) : []).map(parseRule), ...this.preGrants(run, place)],
       };
       const v = evaluate(call, policy);
       if (v.kind === "run") {
@@ -120,6 +120,20 @@ export class Approvals implements ApprovalControl {
     }
     if (!ran) this.log.info(`approval ${call.tool}: ${outcome.log}`, place);
     return outcome.result;
+  }
+
+  /** The run's pre-grants as rules. One that is malformed or too broad is dropped with a warning, not made to deny the whole run. */
+  private preGrants(run: RunState | undefined, place: string): Rule[] {
+    const out: Rule[] = [];
+    for (const g of run?.info.preGrants ?? []) {
+      const problem = preGrantProblem(g);
+      if (problem !== undefined) {
+        if (!run!.warned.has(g)) { run!.warned.add(g); this.log.warn(`dropping the pre-grant ${g}: ${problem}`, place); }
+        continue;
+      }
+      out.push(parseRule(g));
+    }
+    return out;
   }
 
   private async approve(

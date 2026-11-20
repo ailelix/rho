@@ -246,6 +246,18 @@ describe("unattended", () => {
     expect(await svc.check(P, rmrf, { sessionFile: SF })).toEqual({ allow: true });
     expect(out.approvals).toHaveLength(0);
   });
+  test("a malformed or too-broad stored pre-grant is dropped with a warning; the others still apply", async () => {
+    const warns: string[] = [];
+    const { svc, begin } = setup();
+    (svc as unknown as { log: { warn(m: string): void } }).log = { ...(svc as unknown as { log: object }).log, warn: (m: string) => void warns.push(m) } as never;
+    begin({ attended: false, out: undefined, preGrants: ["Bash(rm -rf", "Bash(*)", "Bash(rm -rf*)"] });
+    expect(await svc.check(P, rmrf, {})).toEqual({ allow: true });
+    expect(await svc.check(P, rmrf, {})).toEqual({ allow: true });
+    expect(warns).toHaveLength(2); // once per dropped pre-grant, not per call
+    expect(warns[0]).toStartWith("dropping the pre-grant Bash(rm -rf: ");
+    expect(warns[1]).toStartWith("dropping the pre-grant Bash(*): ");
+    expect(await svc.check(P, kill, {})).toMatchObject({ allow: false }); // Bash(*) did not become an allow-all
+  });
   test("a check with no run denies", async () => {
     const { svc } = setup();
     svc.endRun(P);

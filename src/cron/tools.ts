@@ -1,9 +1,11 @@
 /**
- * The cron tools and `/cron`. `cron_history` is read tier: it shows rho's own triggers and never needs approval.
- * Creating, pausing, resuming and deleting are write tier, so plan 3 asks the owner before any of them.
+ * The cron tools and `/cron`. `cron_history` and `cron_list` are read tier: they show rho's own entries and
+ * triggers and never need approval. `cron_add` and `cron_control` are write tier: approval asks the owner before
+ * any of them ("creates or changes a cron entry"), and a `cron_add` with pre-grants is once-only.
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { preGrantProblem } from "../approval/rules.ts";
 import { ConfigError } from "../config/load.ts";
 import type { Command, CommandContext } from "../gateway/commands.ts";
 import type { Place } from "../gateway/platform.ts";
@@ -90,6 +92,10 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
     parameters: addParams,
     async execute(_id, args) {
       try {
+        for (const g of args.pre_grants ?? []) {
+          const problem = preGrantProblem(g);
+          if (problem !== undefined) return result(`Not created: the pre-grant ${g} is refused: ${problem}. Give a narrow rule such as Bash(npm test*) or Write(/path/to/dir/**).`, true);
+        }
         const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
         const entry = c.store.add({
           kind: args.kind,
