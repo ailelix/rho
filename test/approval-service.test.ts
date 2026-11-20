@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ToolCall } from "../src/approval/call.ts";
 import type { ApprovalDecider, Decision, DecisionRequest } from "../src/approval/decider.ts";
 import { RuleFile } from "../src/approval/rules.ts";
-import { Approvals, denialMessage, type RunInfo } from "../src/approval/service.ts";
+import { Approvals, cronApprovalKey, denialMessage, type RunInfo } from "../src/approval/service.ts";
 import type { RhoConfig } from "../src/config/load.ts";
 import { GrantStore, openDb } from "../src/store/db.ts";
 import { recorder, type Recorder } from "./fakes.ts";
@@ -404,4 +404,99 @@ test("denialMessage", () => {
   expect(denialMessage("the owner denied it")).toBe(
     "Not run: the owner denied it. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.",
   );
+});
+
+describe("an unattended run beside the owner's run at the same place", () => {
+  const K = cronApprovalKey(P, "t1");
+  const ls = bash("ls");
+  void ls;
+
+  test("probe 1: a pre-grant on the cron run does not apply to the owner's run", async () => {
+    const { svc, out, begin } = setup();
+    begin();
+    svc.beginRun(K, { out: undefined, ownerText: "check feed", attended: false, preGrants: ["Bash(rm -rf*)"] });
+    expect(await svc.check(K, rmrf, {})).toEqual({ allow: true });
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1); // the owner is asked; the cron pre-grant did not leak
+    await svc.answer(P, "deny");
+    expect(await p).toMatchObject({ allow: false });
+  });
+
+  test("probe 1b: ending the cron run leaves the owner's run and its pending prompt alone", async () => {
+    const { svc, out, begin } = setup();
+    begin();
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    svc.beginRun(K, { out: undefined, ownerText: "check feed", attended: false });
+    svc.endRun(K);
+    expect(svc.pending(P)).toBe(true);
+    expect(out.settled).toEqual([]);
+    await svc.answer(P, "once");
+    expect(await p).toEqual({ allow: true });
+    const next = svc.check(P, bash("kill 4242"), { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(2); // asked, not "nobody is present"
+    await svc.answer(P, "deny");
+    await next;
+  });
+
+  test("probe 2: in auto mode the cron run's decider sees the cron body, not the owner's later message", async () => {
+    const { svc, decider, begin } = setup("auto");
+    begin();
+    svc.beginRun(K, { out: undefined, ownerText: "check the feed", attended: false });
+    svc.noteOwnerMessage(P, "please clean up build dirs");
+    await svc.check(K, rmrf, {});
+    expect(decider.reqs[0]!.ownerMessages).toEqual(["check the feed"]);
+    await svc.check(P, rmrf, {});
+    expect(decider.reqs[1]!.ownerMessages).toEqual(["clean up", "please clean up build dirs"]);
+  });
+
+  test("probe 2b: in ask mode the cron run's gated call is denied and never shown to the owner", async () => {
+    const { svc, out, begin } = setup();
+    begin();
+    svc.beginRun(K, { out: undefined, ownerText: "check feed", attended: false });
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, why: "approval is needed and nobody is present to give it" });
+    expect(out.approvals).toHaveLength(0);
+  });
+
+  test("denials count per run: a cron run's 3 denials do not end the owner's run", async () => {
+    const { svc, decider, begin } = setup("auto");
+    begin();
+    svc.beginRun(K, { out: undefined, ownerText: "check feed", attended: false });
+    decider.next = { verdict: "DENY", reason: "no" };
+    for (let i = 0; i < 3; i++) await svc.check(K, rmrf, {});
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: true });
+    decider.next = { verdict: "APPROVE", reason: "" };
+    expect(await svc.check(P, rmrf, {})).toEqual({ allow: true });
+  });
+
+  test("beginRun over a run with a shown prompt settles that prompt as stopped", async () => {
+    const { svc, out, begin } = setup();
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(svc.pending(P)).toBe(true);
+    begin();
+    expect(await p).toMatchObject({ allow: false, why: "the run was stopped" });
+    expect(svc.pending(P)).toBe(false);
+    expect(out.settled.length).toBe(1);
+  });
+
+  test("unattended: every ESCALATE counts toward the stop, and the third ends the run", async () => {
+    const { svc, decider } = setup("auto");
+    svc.beginRun(K, { out: undefined, ownerText: "check feed", attended: false });
+    decider.next = { verdict: "ESCALATE", reason: "approval model failed: timed out" };
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: false });
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: false });
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: true });
+  });
+
+  test("unattended: a decider that throws counts toward the stop", async () => {
+    const { svc, decider } = setup("auto");
+    svc.beginRun(K, { out: undefined, ownerText: "check feed", attended: false });
+    decider.next = new Error("model down");
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: false });
+    await svc.check(K, rmrf, {});
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: true });
+  });
 });

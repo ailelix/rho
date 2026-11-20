@@ -1,6 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync } from "node:fs";
-import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
+import { cronApprovalKey, type AnswerResult, type ApprovalControl } from "../approval/service.ts";
 import type { Agent, RunMessage } from "../engine/agent.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
@@ -19,7 +19,11 @@ import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 
 export interface RouterOptions {
   store: PlaceStore;
-  open(place: Place, sessionFile: string | undefined, modelOverride: string | null, out: Outgoing): Promise<Agent>;
+  /**
+   * approvalKey names the approval run the session's tool calls belong to; a place's own sessions use the place
+   * (the default), an unattended run its own key, so the two never share prompts, grants or denials.
+   */
+  open(place: Place, sessionFile: string | undefined, modelOverride: string | null, out: Outgoing, approvalKey?: string): Promise<Agent>;
   defaultRole: ResolvedRole;
   runs: RhoConfig["runs"];
   sessions: RhoConfig["sessions"];
@@ -69,6 +73,8 @@ interface PlaceState {
 const TYPING_MS = 8000;
 /** What started a run, for the log: a message on an idle place, /steer on an idle place, or input that waited its turn. */
 type Trigger = "message" | "steer" | "queue" | "cron";
+/** What the approval run is told when the owner replies to a cron output; the output itself is never shown to it. */
+const CRON_REPLY_NOTE = "(The owner is replying to an earlier cron trigger's output, not shown here.)";
 const RESTART_NOTICE = "rho is restarting; this run was interrupted.";
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -113,9 +119,9 @@ export class Router implements Gateway, RouterApi {
    * afterwards, so it never shares the place's agent, chain, approval run or session file with the owner's
    * conversation; `attended: false` applies plan 3's unattended approval rules, plus the entry's pre-grants.
    */
-  async unattended(place: Place, out: Outgoing, text: string, preGrants: string[]): Promise<string> {
-    const ctx = placeId(place);
-    const agent = await this.o.open(place, undefined, null, out);
+  async unattended(place: Place, out: Outgoing, text: string, preGrants: string[], triggerId: string = crypto.randomUUID()): Promise<string> {
+    const ctx = cronApprovalKey(placeId(place), triggerId);
+    const agent = await this.o.open(place, undefined, null, out, ctx);
     const collected: RunMessage[] = [];
     const transcript: RunItem[] = [];
     let turns = 0;
@@ -170,13 +176,18 @@ export class Router implements Gateway, RouterApi {
     }
     const s = this.state(place);
     s.lastActive = this.now();
-    // A reply to a cron output carries that output into this run as quoted context.
-    if (quoted) text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
+    // A reply to a cron output carries that output into this run as quoted context. The approval run is told only
+    // the owner's own words, plus a fixed line: cron output is a page or a script's stdout, never the owner's voice.
+    let ownerText = text;
+    if (quoted) {
+      ownerText = `${text}\n\n${CRON_REPLY_NOTE}`;
+      text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
+    }
     if (!s.agent?.isStreaming) {
       // While a run is between its last turn and its reply (reflect holds that window open), the message waits:
       // say so, rather than leaving the owner with silence for the length of a review.
       const waiting = s.pending > 0 || s.running;
-      this.enqueue(s, out, text, images, waiting ? "queue" : "message");
+      this.enqueue(s, out, text, images, waiting ? "queue" : "message", ownerText);
       if (waiting) await out.ack("queued");
       return;
     }
@@ -189,7 +200,7 @@ export class Router implements Gateway, RouterApi {
         // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
         if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
           this.log.info("steered into the running run", placeId(place));
-          this.o.approvals?.noteOwnerMessage(placeId(place), text);
+          this.o.approvals?.noteOwnerMessage(placeId(place), ownerText);
           await out.ack("steered");
           return;
         }
@@ -198,7 +209,7 @@ export class Router implements Gateway, RouterApi {
       }
     }
     this.log.info(`queued as the next run (${why})`, placeId(place));
-    this.enqueue(s, out, text, images, "queue");
+    this.enqueue(s, out, text, images, "queue", ownerText);
     await out.ack("queued");
   }
 
@@ -235,10 +246,10 @@ export class Router implements Gateway, RouterApi {
     return { text: text ? `${text}\n\n${note}` : note };
   }
 
-  private enqueue(s: PlaceState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger): void {
+  private enqueue(s: PlaceState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
     s.pending++;
     s.chain = s.chain
-      .then(() => this.run(s, out, text, images, trigger))
+      .then(() => this.run(s, out, text, images, trigger, ownerText === undefined ? {} : { ownerText }))
       .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, placeId(s.place)))
       .finally(() => { s.pending--; });
   }
@@ -259,7 +270,7 @@ export class Router implements Gateway, RouterApi {
     text: string,
     images: ImageContent[] | undefined,
     trigger: Trigger,
-    o: { attended?: boolean; preGrants?: string[]; collect?: RunMessage[] } = {},
+    o: { attended?: boolean; preGrants?: string[]; collect?: RunMessage[]; ownerText?: string } = {},
   ): Promise<void> {
     if (this.shuttingDown) return;
     const ctx = placeId(s.place);
@@ -270,7 +281,7 @@ export class Router implements Gateway, RouterApi {
     s.abortRequested = false;
     s.out = out;
     this.o.approvals?.beginRun(ctx, {
-      out, ownerText: text, attended: o.attended ?? true, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
+      out, ownerText: o.ownerText ?? text, attended: o.attended ?? true, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
     });
     const { runs, sessions, store } = this.o;
     const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);

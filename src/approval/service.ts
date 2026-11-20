@@ -8,12 +8,15 @@ import type { ApprovalChoice, ApprovalView, Outgoing } from "../gateway/platform
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
 import { describeCall, type ToolCall } from "./call.ts";
-import type { ApprovalDecider } from "./decider.ts";
+import type { ApprovalDecider, Decision } from "./decider.ts";
 import { evaluate, type PolicyContext } from "./policy.ts";
 import { parseRule, type Rule, type RuleFile } from "./rules.ts";
 
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.`;
+
+/** An unattended run's own approval key: its prompts, grants and denials never touch the place's run. */
+export const cronApprovalKey = (placeKey: string, triggerId: string): string => `${placeKey}#cron:${triggerId}`;
 
 export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
 export interface RunInfo { out: Outgoing | undefined; ownerText: string; attended: boolean; preGrants?: string[] }
@@ -63,6 +66,8 @@ export class Approvals implements ApprovalControl {
   }
 
   beginRun(place: string, run: RunInfo): void {
+    // A run still registered under this key is over: settle its prompt rather than leave it live.
+    if (this.runs.has(place)) this.shown.get(place)?.resolve("abort");
     this.runs.set(place, { info: run, ownerMessages: [run.ownerText], denials: 0 });
   }
   noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
@@ -132,10 +137,21 @@ export class Approvals implements ApprovalControl {
 
     // auto mode
     if (run.denials >= MAX_AUTO_DENIALS) return out ? this.prompt(place, run, out, o, view) : deny(NOBODY, undefined, true);
-    const d = await this.o.decider.decide(
-      { ownerMessages: [...run.ownerMessages], tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
-      o.signal,
-    );
+    // In an unattended run every answer but APPROVE counts toward the stop, so a dead approval model cannot keep a run going.
+    const refused = (why: string, log?: string): Outcome => {
+      if (run.info.attended) return deny(why, log);
+      run.denials++;
+      return deny(why, log, run.denials >= MAX_AUTO_DENIALS);
+    };
+    let d: Decision;
+    try {
+      d = await this.o.decider.decide(
+        { ownerMessages: [...run.ownerMessages], tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
+        o.signal,
+      );
+    } catch (e) {
+      return refused(`approval failed: ${errMsg(e)}`);
+    }
     if (d.verdict === "APPROVE") {
       run.denials = 0;
       return allow("approved by the approval model");
@@ -145,7 +161,7 @@ export class Approvals implements ApprovalControl {
       const why = `the approval model denied it${d.reason ? `: ${d.reason}` : ""}`;
       return deny(why, "denied by the approval model", run.denials >= MAX_AUTO_DENIALS && !run.info.attended);
     }
-    if (!out) return deny("the approval model escalated and nobody is present to decide");
+    if (!out) return refused("the approval model escalated and nobody is present to decide");
     this.log.info(`approval ${call.tool}: escalated to the owner`, place);
     return this.prompt(place, run, out, o, { ...view, escalated: d.reason });
   }

@@ -229,7 +229,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
     },
     checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
-    open: (place, sessionFile, modelOverride, out) =>
+    open: (place, sessionFile, modelOverride, out, approvalKey) =>
       openAgent({
         ...common,
         sessionDir: sessionDirFor(place.platform),
@@ -248,7 +248,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
           check: async (call, o) => {
             // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
             const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits }) : undefined;
-            return denied ?? approvals.check(placeId(place), call, o);
+            return denied ?? approvals.check(approvalKey ?? placeId(place), call, o);
           },
         },
         ...(cfg.memory.enabled
@@ -296,7 +296,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
           return platform.post(place, text);
         },
       },
-      runTask: async (entry) => {
+      runTask: async (entry, trigger) => {
         const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
         if (!parsed) throw new Error(`cron entry ${entry.id}: ${entry.place} is not a place`);
         const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
@@ -308,7 +308,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
             throw new Error(`approval is needed and nobody is present to give it (${v.tool})`);
           },
         };
-        return router.unattended(p, quiet, entry.body, entry.preGrants);
+        return router.unattended(p, quiet, entry.body, entry.preGrants, trigger.id);
       },
       dataDir,
       workspace,
