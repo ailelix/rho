@@ -2,9 +2,8 @@
  * The approval policy: one tool call in, a verdict out (run, block, or needs
  * approval). Pure apart from realpath lookups.
  */
-import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { callPath, type ToolCall } from "./call.ts";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { callPath, realish, type ToolCall } from "./call.ts";
 import { matchesCall, matchesPart, matchesPartStrict, type Rule, type RuleSet } from "./rules.ts";
 import { analyzeCommand, type CommandAnalysis } from "./shell.ts";
 
@@ -46,22 +45,6 @@ export function tierOf(call: ToolCall): Tier | "unknown" {
   if (call.tool === "write" || call.tool === "edit" || CRON_WRITE_TOOLS.has(call.tool)) return "write";
   if (call.tool === "bash") return "exec";
   return "unknown";
-}
-
-/** Symlinks resolved on the deepest existing ancestor; the remaining segments are re-appended. */
-function realish(p: string): string {
-  const rest: string[] = [];
-  let cur = resolve(p);
-  for (;;) {
-    try {
-      return join(realpathSync(cur), ...rest);
-    } catch {
-      const parent = dirname(cur);
-      if (parent === cur) return join(cur, ...rest);
-      rest.unshift(basename(cur));
-      cur = parent;
-    }
-  }
 }
 
 function outsideWorkspace(path: string, workspace: string): boolean {

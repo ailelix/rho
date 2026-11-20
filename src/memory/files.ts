@@ -82,7 +82,11 @@ function cutTo(s: string, bytes: number): string {
 
 /** Whether this content may replace the file. The cap is UTF-8 bytes, and the message says what to do. */
 export function fits(name: MemoryName, content: string, limits: MemoryLimits): { ok: true } | { ok: false; why: string } {
-  const bytes = Buffer.byteLength(content, "utf8");
+  return fitsBytes(name, Buffer.byteLength(content, "utf8"), limits);
+}
+
+/** Whether a file of this many bytes fits; the same message as fits(). */
+export function fitsBytes(name: MemoryName, bytes: number, limits: MemoryLimits): { ok: true } | { ok: false; why: string } {
   const max = cap(name, limits);
   if (bytes <= max) return { ok: true };
   return {

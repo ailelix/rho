@@ -1,10 +1,27 @@
-import { isAbsolute, join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export interface ToolCall {
   tool: string; // pi's tool name: "bash", "write", "mcp__gmail__send_email", …
   input: Record<string, unknown>;
   annotations?: { readOnlyHint?: boolean };
   namespace?: string; // pi's namespace name, e.g. "mcp__gmail"
+}
+
+/** Symlinks resolved on the deepest existing ancestor; the remaining segments are re-appended. */
+export function realish(p: string): string {
+  const rest: string[] = [];
+  let cur = resolve(p);
+  for (;;) {
+    try {
+      return join(realpathSync(cur), ...rest);
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return join(cur, ...rest);
+      rest.unshift(basename(cur));
+      cur = parent;
+    }
+  }
 }
 
 export interface PathEnv { workspace: string; home: string }

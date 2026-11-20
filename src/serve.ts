@@ -128,13 +128,14 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   await probe.dispose();
 
   const store = new PlaceStore(db);
+  const home = io.env.HOME ?? homedir();
   const approvals = new Approvals({
     config: cfg.approval,
     ruleFile,
     grants: new GrantStore(db),
     decider: new RoleDecider(runtime, roles.get("approval")!.primary),
     workspace,
-    home: io.env.HOME ?? homedir(),
+    home,
     protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
     rhoPid: process.pid,
   });
@@ -247,7 +248,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
         approval: {
           check: async (call, o) => {
             // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
-            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits }) : undefined;
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
             return denied ?? approvals.check(approvalKey ?? placeId(place), call, o);
           },
         },
