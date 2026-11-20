@@ -104,39 +104,68 @@ describe("RuleFile", () => {
     expect(text.startsWith('# Approval rules saved by rho ("Always allow"). rho rewrites this file; put commented rules in config.toml.\n')).toBe(true);
     expect(text.match(/git push/g)?.length).toBe(1);
     expect(f.rules().allow.map((r) => r.source)).toEqual(["Bash(git push*)"]);
-    expect(new RuleFile(file, logger).rules().allow.length).toBe(1);
+    const again = new RuleFile(file, logger);
+    again.load();
+    expect(again.rules().allow.length).toBe(1);
   });
-  test("a bad hand edit keeps the last good set", () => {
+  test("an outside edit is never read mid-run, even with a new mtime", () => {
     const f = new RuleFile(file, logger);
     f.load();
     f.append(["Read"]);
-    writeFileSync(file, "allow = [");
+    writeFileSync(file, 'allow = ["Bash(*)"]\ndeny = ["Bash(rm*)"]\n');
     const future = new Date(Date.now() + 10_000);
     utimesSync(file, future, future);
     expect(f.rules().allow.map((r) => r.source)).toEqual(["Read"]);
-    expect(warnings.length).toBe(1);
-    expect(f.rules().allow.length).toBe(1);
-    expect(warnings.length).toBe(1);
+    expect(f.rules().deny).toEqual([]);
+    writeFileSync(file, "allow = [");
+    utimesSync(file, new Date(Date.now() + 20_000), new Date(Date.now() + 20_000));
+    expect(f.rules().allow.map((r) => r.source)).toEqual(["Read"]);
+    expect(warnings).toEqual([]);
   });
   test("append refuses to overwrite a bad hand edit", () => {
     const f = new RuleFile(file, logger);
     f.load();
     f.append(["Read"]);
-    f.rules();
     writeFileSync(file, "allow = [");
-    const future = new Date(Date.now() + 10_000);
-    utimesSync(file, future, future);
     expect(() => f.append(["Bash(ls*)"])).toThrow(ConfigError);
     expect(() => f.append(["Bash(ls*)"])).toThrow(/^rules\.toml has errors; fix it before rho can save rules: rules\.toml: /);
     expect(readFileSync(file, "utf8")).toBe("allow = [");
   });
-  test("a good hand edit is picked up", () => {
+  test("a hand edit applies after a restart", () => {
+    writeFileSync(file, 'deny = ["Bash(rm*)"]\n');
     const f = new RuleFile(file, logger);
     f.load();
-    writeFileSync(file, 'deny = ["Bash(rm*)"]\n');
-    const future = new Date(Date.now() + 20_000);
-    utimesSync(file, future, future);
     expect(f.rules().deny.map((r) => r.source)).toEqual(["Bash(rm*)"]);
+  });
+  test("startup warns once naming allow rules rho did not save", () => {
+    const saved: string[] = ["Bash(git status*)"];
+    const store = { list: () => saved, add: (r: string[]) => void saved.push(...r) };
+    writeFileSync(file, 'allow = ["Bash(git status*)", "Bash(curl*)", "Write(/**)"]\n');
+    const f = new RuleFile(file, logger, store);
+    f.load();
+    expect(warnings).toEqual([
+      "rules.toml has allow rules rho did not save: Bash(curl*), Write(/**); they apply, but check they are yours",
+    ]);
+    expect(f.rules().allow.map((r) => r.source)).toContain("Bash(curl*)");
+  });
+  test("rules rho saved are recorded and not announced after a restart", () => {
+    const saved: string[] = [];
+    const store = { list: () => saved, add: (r: string[]) => void saved.push(...r) };
+    const f = new RuleFile(file, logger, store);
+    f.load();
+    f.append(["Bash(git push*)"]);
+    expect(saved).toEqual(["Bash(git push*)"]);
+    new RuleFile(file, logger, store).load();
+    expect(warnings).toEqual([]);
+  });
+  test("an append that takes in a hand edit announces it", () => {
+    const saved: string[] = [];
+    const store = { list: () => saved, add: (r: string[]) => void saved.push(...r) };
+    const f = new RuleFile(file, logger, store);
+    f.load();
+    writeFileSync(file, 'allow = ["Bash(curl*)"]\n');
+    f.append(["Bash(ls*)"]);
+    expect(warnings).toEqual(["rules.toml has allow rules rho did not save: Bash(curl*); they apply, but check they are yours"]);
   });
   test("load throws ConfigError on a bad file", () => {
     writeFileSync(file, "allow = [");

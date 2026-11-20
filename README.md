@@ -116,7 +116,7 @@ allow = ["Bash(git push*)"]
 deny = ["Bash(rm -rf ~*)"]
 ```
 
-"Always allow" saves a rule in `rules.toml` next to `config.toml`. rho rewrites that file whole, so comments in it are lost (keep commented rules in `config.toml`). It is re-read when it changes; a bad hand edit keeps the last good rules and logs a warning, a bad file at startup stops `rho serve`, and rho will not save to it while it is invalid.
+"Always allow" saves a rule in `rules.toml` next to `config.toml`. rho rewrites that file whole, so comments in it are lost (keep commented rules in `config.toml`). rho reads it at startup and after its own writes, never because the file changed: a hand edit applies after a restart, and rho will not save to it while it is invalid. rho records every rule it saves in `rho.db`; at startup it logs one warning naming any allow rule in `rules.toml` that it did not save (`rules.toml has allow rules rho did not save: …; they apply, but check they are yours`). A bad file at startup stops `rho serve`.
 
 ### Hard limits
 

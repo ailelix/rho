@@ -21,6 +21,8 @@ const MIGRATIONS: string[] = [
      id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
      output TEXT NOT NULL DEFAULT '', message_ids TEXT NOT NULL DEFAULT '[]')`,
   `CREATE INDEX cron_triggers_entry ON cron_triggers(entry_id, at DESC)`,
+  // Every allow rule rho itself saved to rules.toml; any other allow rule in the file is a hand edit.
+  `CREATE TABLE saved_rules(rule TEXT PRIMARY KEY)`,
 ];
 
 export function openDb(path: string): Database {
@@ -77,6 +79,19 @@ export class GrantStore {
 
   clear(sessionFile: string): void {
     this.db.query("DELETE FROM grants WHERE session_file = ?").run(sessionFile);
+  }
+}
+
+/** The allow rules rho saved to rules.toml ("Always allow"), so a hand edit can be told from them. */
+export class SavedRuleStore {
+  constructor(private readonly db: Database) {}
+
+  list(): string[] {
+    return (this.db.query("SELECT rule FROM saved_rules ORDER BY rowid").all() as { rule: string }[]).map((r) => r.rule);
+  }
+
+  add(rules: string[]): void {
+    for (const r of rules) this.db.query("INSERT OR IGNORE INTO saved_rules(rule) VALUES(?)").run(r);
   }
 }
 

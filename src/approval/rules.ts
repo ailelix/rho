@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ConfigError } from "../config/error.ts";
@@ -111,71 +111,65 @@ function parseFile(text: string): { raw: Raw; set: RuleSet } {
   return { raw, set };
 }
 
+/** Where rho records the allow rules it saved. */
+export interface SavedRules { list(): string[]; add(rules: string[]): void }
+
+/**
+ * rules.toml, read at startup and after rho's own write, never because the file changed underneath: a silent
+ * edit by the agent must not widen the rules mid-run. A hand edit therefore applies after a restart, and rho
+ * announces any allow rule it did not save itself.
+ */
 export class RuleFile {
   private raw: Raw = { allow: [], ask: [], deny: [] };
   private set: RuleSet = { allow: [], ask: [], deny: [] };
-  private mtime = -1;
+  private readonly announced = new Set<string>();
 
-  constructor(private path: string, private logger: Logger = log) {}
+  constructor(private path: string, private logger: Logger = log, private saved?: SavedRules) {}
 
-  private mtimeNow(): number {
-    return existsSync(this.path) ? statSync(this.path).mtimeMs : -1;
+  private parse(): { raw: Raw; set: RuleSet } {
+    if (!existsSync(this.path)) return { raw: { allow: [], ask: [], deny: [] }, set: { allow: [], ask: [], deny: [] } };
+    return parseFile(readFileSync(this.path, "utf8"));
   }
 
-  private read(): void {
-    const mtime = this.mtimeNow();
-    if (mtime === -1) {
-      this.raw = { allow: [], ask: [], deny: [] };
-      this.set = { allow: [], ask: [], deny: [] };
-    } else {
-      const { raw, set } = parseFile(readFileSync(this.path, "utf8"));
-      this.raw = raw;
-      this.set = set;
-    }
-    this.mtime = mtime;
+  /** Warns once per rule about allow rules in the loaded file that rho did not save. */
+  private announceStrangers(): void {
+    if (!this.saved) return;
+    const mine = new Set(this.saved.list());
+    const strangers = this.raw.allow.filter((r) => !mine.has(r) && !this.announced.has(r));
+    if (strangers.length === 0) return;
+    for (const r of strangers) this.announced.add(r);
+    this.logger.warn(`rules.toml has allow rules rho did not save: ${strangers.join(", ")}; they apply, but check they are yours`, "approval");
   }
 
   /** Startup: reads the file if it exists; throws ConfigError when it is bad. */
   load(): void {
-    this.read();
+    ({ raw: this.raw, set: this.set } = this.parse());
+    this.announceStrangers();
   }
 
-  /** Re-reads when the mtime changed; a bad edit keeps the last good set and logs a warning. */
+  /** The rules as loaded at startup or after rho's last write. */
   rules(): RuleSet {
-    let now: number;
-    try {
-      now = this.mtimeNow();
-    } catch (e) {
-      this.logger.warn(`${this.path}: ${(e as Error).message}; keeping the last good rules`, "approval");
-      return this.set;
-    }
-    if (now !== this.mtime) {
-      try {
-        this.read();
-      } catch (e) {
-        this.mtime = now; // warn once per edit
-        this.logger.warn(`${(e as Error).message}; keeping the last good rules`, "approval");
-      }
-    }
     return this.set;
   }
 
   /** Adds new rules to allow (deduped); writes the whole file via temp file + rename. */
   append(allow: string[]): void {
+    let disk: Raw;
     try {
-      this.read(); // the file on disk, never the last good set: a broken hand edit must not be overwritten
+      disk = this.parse().raw; // the file on disk, never the last good set: a broken hand edit must not be overwritten
     } catch (e) {
       throw new ConfigError(`rules.toml has errors; fix it before rho can save rules: ${(e as Error).message}`);
     }
-    const next: Raw = { ...this.raw, allow: [...this.raw.allow] };
+    const next: Raw = { ...disk, allow: [...disk.allow] };
     for (const s of allow) if (!next.allow.includes(s)) next.allow.push(s);
     const set = parseFile(stringifyToml(next)).set; // reject unparseable rules before writing
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, HEADER + stringifyToml(next) + "\n");
     renameSync(tmp, this.path);
+    this.saved?.add(allow);
     this.raw = next;
     this.set = set;
-    this.mtime = this.mtimeNow();
+    this.announceStrangers(); // the file just read also took in any hand edit made since startup
   }
 }

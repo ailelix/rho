@@ -19,7 +19,7 @@ import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
-import { GrantStore, openDb, PlaceStore, TitleStore } from "./store/db.ts";
+import { GrantStore, openDb, PlaceStore, SavedRuleStore, TitleStore } from "./store/db.ts";
 import { RoleTitler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
@@ -73,10 +73,17 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   // serve is the gateway for Discord; the private `rho tui` engine supplies its own platform instead.
   if (!cfg.discord && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
 
-  // A bad rules.toml stops serve here, before anything is opened or connected.
+  // The data dir holds rho.db, which records the rules rho saved; a bad rules.toml still stops serve before anything is connected.
+  mkdirSync(dataDir, { recursive: true });
+  const db = openDb(join(dataDir, "rho.db"));
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
-  const ruleFile = new RuleFile(rulesFile);
-  ruleFile.load();
+  const ruleFile = new RuleFile(rulesFile, log, new SavedRuleStore(db));
+  try {
+    ruleFile.load();
+  } catch (e) {
+    db.close();
+    throw e;
+  }
 
   const agentDir = join(dataDir, "agent");
   /** Each platform keeps its sessions in its own directory; a place's platform decides which. */
@@ -116,7 +123,6 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary });
   await probe.dispose();
 
-  const db = openDb(join(dataDir, "rho.db"));
   const store = new PlaceStore(db);
   const approvals = new Approvals({
     config: cfg.approval,
