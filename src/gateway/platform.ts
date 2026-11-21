@@ -26,6 +26,8 @@ export interface ApprovalView {
   choices: ApprovalChoice[];
   /** The approval model's reason when it escalated. */
   escalated?: string;
+  /** Set when the session is detached from this place: which session is asking. Platforms show it when present. */
+  session?: { short: string; title: string };
 }
 export interface ApprovalHandle { settle(outcome: string): Promise<void> }
 
