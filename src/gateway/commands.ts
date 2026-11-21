@@ -4,14 +4,18 @@ export interface CommandContext { place: Place; out: Outgoing; args: string; rou
 
 /** Implemented by Router (Task 9). */
 export interface RouterApi {
-  newSession(place: Place): Promise<void>;
-  stop(place: Place): Promise<boolean>;
+  /** Detaches the place's session (it keeps running and reports here) so the place starts fresh; returns the reply text. */
+  offload(place: Place, out: Outgoing): Promise<string>;
+  /** Starts a detached session running `text`, reporting to this place. */
+  background(place: Place, text: string): Promise<string>;
+  /** Stops the attached session's run, or the session `id`'s; returns the reply text. */
+  stop(place: Place, id?: string): Promise<string>;
   steer(place: Place, out: Outgoing, text: string): Promise<void>;
   queue(place: Place, out: Outgoing, text: string): Promise<void>;
   compact(place: Place): Promise<"compacted" | "nothing">;
   model(place: Place, arg: string): Promise<string>;
-  approve(place: Place, scope: "once" | "session" | "always"): Promise<string | void>;
-  deny(place: Place): Promise<string | void>;
+  approve(place: Place, scope: "once" | "session" | "always", id?: string): Promise<string | void>;
+  deny(place: Place, id?: string): Promise<string | void>;
 }
 
 export interface Command {
@@ -61,11 +65,11 @@ export function v1Commands(): Command[] {
   const commands: Command[] = [
     {
       name: "new", aliases: [], usage: "", description: "Start a fresh session",
-      async run(c) { await c.router.newSession(c.place); return "Started a fresh session."; },
+      run: (c) => c.router.offload(c.place, c.out),
     },
     {
-      name: "stop", aliases: [], usage: "", description: "Stop the current run",
-      async run(c) { return (await c.router.stop(c.place)) ? "Stopped." : "Nothing is running."; },
+      name: "stop", aliases: [], usage: "[id]", description: "Stop the current run",
+      run: (c) => c.router.stop(c.place, c.args || undefined),
     },
     textCommand("steer", [], "Redirect the current run", (c, t) => c.router.steer(c.place, c.out, t)),
     textCommand("queue", ["q"], "Run this after the current run finishes", (c, t) => c.router.queue(c.place, c.out, t)),

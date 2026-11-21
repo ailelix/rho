@@ -89,6 +89,7 @@ function fakeApprovals() {
   const f = {
     calls,
     pending: false,
+    pendingFor: undefined as ((id: string) => boolean) | undefined,
     result: "answered" as AnswerResult,
     byId: true,
     ctl: undefined as unknown as ApprovalControl,
@@ -97,7 +98,7 @@ function fakeApprovals() {
     beginRun: (pl, r) => { calls.push(`begin:${pl}:${r.ownerText}:${r.attended}`); },
     noteOwnerMessage: (pl, t) => { calls.push(`note:${pl}:${t}`); },
     endRun: (pl) => { calls.push(`end:${pl}`); },
-    pending: () => f.pending,
+    pending: (id) => (f.pendingFor ? f.pendingFor(id) : f.pending),
     answer: async (pl, c: ApprovalChoice) => { calls.push(`answer:${pl}:${c}`); return f.result; },
     answerById: async (id, c) => { calls.push(`byId:${id}:${c}`); return f.byId; },
     clearSession: (file) => { calls.push(`clear:${file}`); },
@@ -520,7 +521,7 @@ describe("Router", () => {
     expect(h.store.attached(storeKey(place))?.modelOverride ?? null).toBeNull();
   });
 
-  test("/new disposes and clears store", async () => {
+  test("/new detaches the session and the place starts fresh", async () => {
     const h = setup();
     const a = h.next();
     const out = recorder();
@@ -529,8 +530,8 @@ describe("Router", () => {
     const old = h.sid();
     await h.router.message(place, out, "/model q/z");
     await h.router.message(place, out, "/new");
-    expect(a.disposed).toBe(true);
-    // The place holds no session (no file, no override); the old one is detached and reports here.
+    // The place holds no session (no file, no override); the old one is detached and reports here, agent still open.
+    expect(a.disposed).toBe(false);
     expect(h.store.attached(storeKey(place))).toBeUndefined();
     expect(h.store.get(old)).toMatchObject({ attachedPlace: null, reportPlace: storeKey(place) });
     expect(out.replies.at(-1)).toBe("Started a fresh session.");
@@ -1164,14 +1165,14 @@ describe("Router approvals", () => {
     expect(await setup().router.answerApproval("id1", "once")).toBe(false);
   });
 
-  test("/new clears the old session's grants", async () => {
+  test("/new keeps the old session's grants", async () => {
     const f = fakeApprovals();
     const h = setup({ opts: { approvals: f.ctl } });
     h.next().replyWith("x");
     await h.router.message(place, recorder(), "hi");
     await h.router.whenIdle(place);
     await h.router.message(place, recorder(), "/new");
-    expect(f.calls).toContain("clear:/virtual/session.jsonl");
+    expect(f.calls.some((c) => c.startsWith("clear:"))).toBe(false);
   });
 
   test("/stop while a prompt is pending ends with a single Stopped.", async () => {
@@ -1186,6 +1187,149 @@ describe("Router approvals", () => {
     await h.router.message(place, out, "/stop");
     await h.router.whenIdle(place);
     expect(out.replies).toEqual(["Stopped."]);
+  });
+});
+
+describe("detaching and background sessions", () => {
+  test("offload detaches a running session and its reply comes with a header", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    const id = h.sid();
+    const report = recorder();
+    h.outs.set(storeKey(place), report);
+    await h.router.message(place, out, "/new");
+    const short = shortIds(h.store.ids()).get(id)!;
+    expect(out.progressLines.at(-1)).toBe(`↪ Detached (${short}).`);
+    expect(out.finished.at(-1)).toBe(true);
+    expect(out.replies.at(-1)).toBe("Started a fresh session.");
+    hold.release("done");
+    await waitFor(() => report.replies.length === 1);
+    expect(report.replies).toEqual([`**(untitled)** (${short})\n\ndone`]);
+    expect(out.replies).toEqual(["Started a fresh session."]);
+    h.next().replyWith("fresh");
+    await h.router.message(place, out, "again");
+    await h.router.whenIdle(place);
+    expect(h.openCalls.at(-1)!.file).toBeUndefined();
+    expect(h.sid()).not.toBe(id);
+  });
+
+  test("a detached run replies through outgoingFor, not the command's out", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    const report = recorder();
+    h.outs.set(storeKey(place), report);
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    const cmdOut = recorder();
+    expect(await h.router.offload(place, cmdOut)).toBe("Started a fresh session.");
+    hold.release("done");
+    await waitFor(() => report.replies.length === 1);
+    expect(report.replies[0]).toMatch(/^\*\*\(untitled\)\*\* \(/);
+    expect(cmdOut.replies).toEqual([]);
+    expect(out.replies).toEqual([]);
+  });
+
+  test("a run queued before an offload runs detached too", async () => {
+    const h = setup({ runs: { busyInput: "queue" } });
+    const a = h.next();
+    const hold = a.hold();
+    a.replyWith("second");
+    const out = recorder();
+    const report = recorder();
+    h.outs.set(storeKey(place), report);
+    await h.router.message(place, out, "first");
+    await waitFor(() => a.isStreaming);
+    await h.router.message(place, out, "second");
+    await h.router.offload(place, out);
+    hold.release("one");
+    await waitFor(() => report.replies.length === 2);
+    const short = shortIds(h.store.ids()).get(h.store.get(h.store.ids()[0]!)!.id)!;
+    expect(report.replies).toEqual([`**(untitled)** (${short})\n\none`, `**(untitled)** (${short})\n\nsecond`]);
+    expect(out.replies).toEqual([]);
+  });
+
+  test("offload with nothing attached says Started a fresh session.", async () => {
+    const h = setup();
+    expect(await h.router.offload(place, recorder())).toBe("Started a fresh session.");
+    expect(h.store.ids()).toEqual([]);
+  });
+
+  test("background starts a detached run that reports here", async () => {
+    const h = setup();
+    h.next().replyWith("bg done");
+    const report = recorder();
+    h.outs.set(storeKey(place), report);
+    const text = await h.router.background(place, "do it");
+    const id = h.store.ids()[0]!;
+    const short = shortIds(h.store.ids()).get(id)!;
+    expect(text).toBe(`Started ${short} in the background; its reply will come here.`);
+    expect(h.store.get(id)).toMatchObject({ attachedPlace: null, reportPlace: storeKey(place), platform: "discord" });
+    await waitFor(() => report.replies.length === 1);
+    expect(report.replies).toEqual([`**(untitled)** (${short})\n\nbg done`]);
+    expect(h.opened[0]!.prompts).toEqual(["do it"]);
+  });
+
+  test("stop by id stops a detached run", async () => {
+    const h = setup();
+    const a = h.next();
+    a.hold();
+    await h.router.background(place, "long");
+    await waitFor(() => a.isStreaming);
+    const id = h.store.ids()[0]!;
+    expect(await h.router.stop(place, id.slice(0, 4))).toBe("Stopped.");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await h.router.stop(place, id.slice(0, 4))).toBe("Nothing is running.");
+    expect(await h.router.stop(place, "zz")).toBe("Give at least 4 characters of the session id.");
+    expect(await h.router.stop(place)).toBe("Nothing is running.");
+  });
+
+  test("a plain yes answers only the attached session", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const detached = attachSession(h.store, other);
+    h.store.detach(detached, storeKey(other), "t2");
+    const att = attachSession(h.store, place);
+    f.pendingFor = (id) => id === detached;
+    const a = h.next();
+    a.replyWith("ok");
+    const out = recorder();
+    await h.router.message(place, out, "好");
+    await h.router.whenIdle(place);
+    expect(a.prompts).toEqual(["好"]);
+    expect(f.calls.some((c) => c.startsWith("answer:"))).toBe(false);
+    expect(att).toBe(h.sid());
+  });
+
+  test("offload keeps a pending prompt answerable by id", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const a = h.next();
+    a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    const old = h.sid();
+    await h.router.offload(place, out);
+    const short = shortIds(h.store.ids()).get(old)!;
+    expect(await h.router.approve(place, "once", short)).toBeUndefined();
+    expect(f.calls).toContain(`answer:${old}:once`);
+    expect(await h.router.deny(place, short)).toBeUndefined();
+    expect(f.calls).toContain(`answer:${old}:deny`);
+    expect(await h.router.approve(place, "once", "nope")).toBe("No session nope.");
+    await h.router.stop(place, short);
+  });
+
+  test("approve with no id and nothing pending says so", async () => {
+    const f = fakeApprovals();
+    f.result = "nothing";
+    const h = setup({ opts: { approvals: f.ctl } });
+    expect(await h.router.approve(place, "once")).toBe("Nothing is waiting for approval.");
   });
 });
 

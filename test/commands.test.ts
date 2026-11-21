@@ -8,13 +8,14 @@ const out = {} as Outgoing;
 function fakeRouter(over: Partial<RouterApi> = {}) {
   const calls: string[] = [];
   const router: RouterApi = {
-    newSession: async () => { calls.push("new"); },
-    stop: async () => { calls.push("stop"); return true; },
+    offload: async () => { calls.push("new"); return "Started a fresh session."; },
+    background: async (_p, t) => { calls.push(`bg:${t}`); return "bg"; },
+    stop: async (_p, id) => { calls.push(id ? `stop:${id}` : "stop"); return "Stopped."; },
     steer: async (_p, _o, t) => { calls.push(`steer:${t}`); },
     queue: async (_p, _o, t) => { calls.push(`queue:${t}`); },
     compact: async () => { calls.push("compact"); return "compacted"; },
     model: async (_p, a) => { calls.push(`model:${a}`); return `model says ${a}`; },
-    approve: async (_p, scope) => { calls.push(`approve:${scope}`); },
+    approve: async (_p, scope, id) => { calls.push(id ? `approve:${scope}:${id}` : `approve:${scope}`); },
     deny: async () => { calls.push("deny"); },
     ...over,
   };
@@ -78,7 +79,12 @@ describe("v1 commands", () => {
   });
   test("stop", async () => {
     expect(await run("stop", "", fakeRouter().router)).toBe("Stopped.");
-    expect(await run("stop", "", fakeRouter({ stop: async () => false }).router)).toBe("Nothing is running.");
+    expect(await run("stop", "", fakeRouter({ stop: async () => "Nothing is running." }).router)).toBe("Nothing is running.");
+  });
+  test("stop passes an id argument through", async () => {
+    const { router, calls } = fakeRouter();
+    await run("stop", "a3f9", router);
+    expect(calls).toEqual(["stop:a3f9"]);
   });
   test("compact", async () => {
     expect(await run("compact", "", fakeRouter().router)).toBe("Compacted.");

@@ -13,7 +13,7 @@ import { shouldReflect } from "../reflect/reflect.ts";
 import { asideLine, type Verdict } from "../reflect/verdict.ts";
 import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
 import { plainApprovalAnswer, type CommandRegistry, type RouterApi } from "./commands.ts";
-import { newSessionId, shortIds } from "./ids.ts";
+import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
@@ -172,10 +172,26 @@ export class Router implements Gateway, RouterApi {
     }
     const id = newSessionId();
     store.create({ id, platform: place.platform, attachedPlace: key, attachedTitle: place.title, reportPlace: key, reportTitle: place.title, now });
-    // A new id can lengthen the short ids of the sessions it shares a prefix with.
-    const shorts = shortIds(store.ids());
-    for (const s of this.sessions.values()) if (s.persist) s.short = shorts.get(s.id) ?? s.short;
+    this.refreshShorts();
     return this.stateOf(id, place.platform);
+  }
+
+  /** A new id can lengthen the short ids of the sessions it shares a prefix with. */
+  private refreshShorts(): void {
+    const shorts = shortIds(this.o.store.ids());
+    for (const s of this.sessions.values()) if (s.persist) s.short = shorts.get(s.id) ?? s.short;
+  }
+
+  /** Points the session's sink at where it reports, headed; its short and title are read when used. */
+  private pointDetached(s: SessionState): void {
+    const { store } = this.o;
+    const r = store.get(s.id);
+    const out = r && this.o.outgoingFor(r.reportPlace);
+    if (!out) {
+      this.log.warn("no way to post to the report place", this.ctx(s));
+      return;
+    }
+    s.sink.point({ kind: "detached", out, short: () => s.short, title: () => store.get(s.id)?.title ?? UNTITLED });
   }
 
   /** The state of the session attached to a place, when it has one in memory. */
@@ -268,7 +284,7 @@ export class Router implements Gateway, RouterApi {
       // While a run is between its last turn and its reply (reflect holds that window open), the message waits:
       // say so, rather than leaving the owner with silence for the length of a review.
       const waiting = s.pending > 0 || s.running;
-      this.enqueue(s, out, text, images, waiting ? "queue" : "message", ownerText);
+      this.enqueue(s, place, out, text, images, waiting ? "queue" : "message", ownerText);
       if (waiting) await out.ack("queued");
       return;
     }
@@ -290,7 +306,7 @@ export class Router implements Gateway, RouterApi {
       }
     }
     this.log.info(`queued as the next run (${why})`, placeId(place));
-    this.enqueue(s, out, text, images, "queue", ownerText);
+    this.enqueue(s, place, out, text, images, "queue", ownerText);
     await out.ack("queued");
   }
 
@@ -327,10 +343,10 @@ export class Router implements Gateway, RouterApi {
     return { text: text ? `${text}\n\n${note}` : note };
   }
 
-  private enqueue(s: SessionState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
+  private enqueue(s: SessionState, place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
     s.pending++;
     s.chain = s.chain
-      .then(() => this.run(s, out, text, images, trigger, ownerText))
+      .then(() => this.run(s, placeId(place), out, text, images, trigger, ownerText))
       .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, this.ctx(s)))
       .finally(() => { s.pending--; });
   }
@@ -346,13 +362,16 @@ export class Router implements Gateway, RouterApi {
   }
 
   /**
-   * An owner's run: the sink points at the place whose message started it, and the run's typing, reply,
+   * An owner's run: while the session is attached there, the sink points at the place whose message started it, and the run's typing, reply,
    * progress finish, session file, title and compaction go through or onto the session.
    */
-  private async run(s: SessionState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): Promise<void> {
+  private async run(s: SessionState, placeKey: string, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): Promise<void> {
     if (this.shuttingDown) return;
     const { sink } = s;
-    sink.point({ kind: "attached", out });
+    // Only while the session is still attached to the place whose message started this run does the sink point
+    // at that place's out; a session offloaded since stays pointed at its report place.
+    if (this.o.store.get(s.id)?.attachedPlace === placeKey) sink.point({ kind: "attached", out });
+    else this.pointDetached(s);
     s.running = true;
     const ctx = this.ctx(s);
     const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
@@ -616,30 +635,61 @@ export class Router implements Gateway, RouterApi {
 
   // --- RouterApi ---
 
-  /** /new: the place's session is stopped and detached (it reports here), its agent closed and its grants cleared. */
-  async newSession(place: Place): Promise<void> {
-    const rec = this.o.store.attached(placeId(place));
-    if (!rec) return;
-    await this.stop(place);
-    await this.whenIdle(place);
-    const s = this.sessions.get(rec.id);
-    const file = this.o.store.get(rec.id)?.file ?? s?.agent?.sessionFile;
-    this.o.store.detach(rec.id, placeId(place), place.title);
-    if (s) await this.closeAgent(s);
-    if (file) this.o.approvals?.clearSession(file);
+  /**
+   * /new: the place's session is detached and keeps running (its reply and approval prompts come here, headed),
+   * and the place starts fresh. It keeps its grants and model override.
+   */
+  async offload(place: Place, out: Outgoing): Promise<string> {
+    const { store } = this.o;
+    const key = placeId(place);
+    const rec = store.attached(key);
+    if (!rec) return "Started a fresh session.";
+    const s = this.stateOf(rec.id, rec.platform);
+    if (s.running) {
+      await out.progress(`↪ Detached (${s.short}).`);
+      await out.finishProgress(true);
+    }
+    store.detach(rec.id, key, place.title);
+    this.pointDetached(s);
+    return "Started a fresh session.";
   }
 
-  async approve(place: Place, scope: "once" | "session" | "always"): Promise<string | void> {
-    return this.answered(await this.answerAttached(place, scope));
+  /** A detached session that runs `text` and reports to this place. */
+  async background(place: Place, text: string): Promise<string> {
+    const { store } = this.o;
+    const key = placeId(place);
+    const id = newSessionId();
+    store.create({ id, platform: place.platform, attachedPlace: null, attachedTitle: null, reportPlace: key, reportTitle: place.title, now: this.now() });
+    this.refreshShorts();
+    const s = this.stateOf(id, place.platform);
+    this.pointDetached(s);
+    this.enqueue(s, place, s.sink, text, undefined, "message");
+    return `Started ${s.short} in the background; its reply will come here.`;
   }
 
-  async deny(place: Place): Promise<string | void> {
-    return this.answered(await this.answerAttached(place, "deny"));
+  /** The state of a session named by id (any length of prefix), or the error text. */
+  private byId(id: string): { id: string } | { error: string } {
+    return resolveId(id, this.o.store.ids());
   }
 
-  private async answerAttached(place: Place, choice: ApprovalChoice): Promise<AnswerResult> {
-    const rec = this.o.store.attached(placeId(place));
-    return rec ? ((await this.o.approvals?.answer(rec.id, choice)) ?? "nothing") : "nothing";
+  async approve(place: Place, scope: "once" | "session" | "always", id?: string): Promise<string | void> {
+    return this.answerFor(place, scope, id);
+  }
+
+  async deny(place: Place, id?: string): Promise<string | void> {
+    return this.answerFor(place, "deny", id);
+  }
+
+  private async answerFor(place: Place, choice: ApprovalChoice, id?: string): Promise<string | void> {
+    let sid: string | undefined;
+    if (id) {
+      const r = this.byId(id);
+      if ("error" in r) return r.error;
+      sid = r.id;
+    } else {
+      sid = this.o.store.attached(placeId(place))?.id;
+    }
+    return this.answered(sid ? ((await this.o.approvals?.answer(sid, choice)) ?? "nothing") : "nothing");
   }
 
   private answered(r: AnswerResult): string | void {
@@ -647,19 +697,26 @@ export class Router implements Gateway, RouterApi {
     if (r === "not-offered") return "This call can only be allowed once or denied.";
   }
 
-  async stop(place: Place): Promise<boolean> {
-    const s = this.attachedState(place);
-    if (!s || !(s.running || s.agent?.isStreaming)) return false;
+  async stop(place: Place, id?: string): Promise<string> {
+    let s: SessionState | undefined;
+    if (id) {
+      const r = this.byId(id);
+      if ("error" in r) return r.error;
+      s = this.sessions.get(r.id);
+    } else {
+      s = this.attachedState(place);
+    }
+    if (!s || !(s.running || s.agent?.isStreaming)) return "Nothing is running.";
     s.stopRequested = true;
     s.abortRequested = true;
     await s.agent?.abort();
-    return true;
+    return "Stopped.";
   }
 
   async steer(place: Place, out: Outgoing, text: string): Promise<void> {
     const s = this.sessionFor(place);
     if (!s.agent?.isStreaming) {
-      this.enqueue(s, out, text, undefined, s.pending > 0 ? "queue" : "steer");
+      this.enqueue(s, place, out, text, undefined, s.pending > 0 ? "queue" : "steer");
       return;
     }
     const stopping = !this.steerable(s, s.agent);
@@ -670,7 +727,7 @@ export class Router implements Gateway, RouterApi {
       return;
     }
     this.log.info(`queued as the next run (${stopping ? "the run is being stopped" : "pi refused the steer"})`, placeId(place));
-    this.enqueue(s, out, text, undefined, "queue");
+    this.enqueue(s, place, out, text, undefined, "queue");
     await out.ack("queued");
   }
 
@@ -678,7 +735,7 @@ export class Router implements Gateway, RouterApi {
     const s = this.sessionFor(place);
     const busy = s.pending > 0;
     if (busy) this.log.info("queued as the next run (/queue)", placeId(place));
-    this.enqueue(s, out, text, undefined, "queue");
+    this.enqueue(s, place, out, text, undefined, "queue");
     if (busy) await out.ack("queued");
   }
 

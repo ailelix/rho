@@ -2,7 +2,7 @@ import type { ApprovalHandle, ApprovalView, Outgoing } from "./platform";
 
 export type SinkMode =
   | { kind: "attached"; out: Outgoing }
-  | { kind: "detached"; out: Outgoing; short: string; title: () => string };
+  | { kind: "detached"; out: Outgoing; short: () => string; title: () => string };
 
 /**
  * The one stable Outgoing a session owns. The Router points it at a place's channel; attached it forwards
@@ -18,7 +18,7 @@ export class SessionSink implements Outgoing {
     const m = this.current;
     if (!m) return;
     if (m.kind === "attached") return m.out.reply(text);
-    return m.out.reply(`**${m.title()}** (${m.short})\n\n${text}`);
+    return m.out.reply(`**${m.title()}** (${m.short()})\n\n${text}`);
   }
   async typing(): Promise<void> {
     if (this.current?.kind === "attached") return this.current.out.typing();
@@ -36,12 +36,12 @@ export class SessionSink implements Outgoing {
     return this.current?.out.attach(path, caption);
   }
   sessionTitle(title: string): void {
-    this.current?.out.sessionTitle?.(title);
+    if (this.current?.kind === "attached") this.current.out.sessionTitle?.(title);
   }
   async approval(view: ApprovalView): Promise<ApprovalHandle> {
     const m = this.current;
     if (!m) throw new Error("nobody is present to give it");
     if (m.kind === "attached") return m.out.approval(view);
-    return m.out.approval({ ...view, session: { short: m.short, title: m.title() } });
+    return m.out.approval({ ...view, session: { short: m.short(), title: m.title() } });
   }
 }

@@ -30,7 +30,7 @@ test("attached forwards everything", async () => {
 test("detached drops progress and typing, heads the reply", async () => {
   const r = recorder();
   const s = new SessionSink();
-  s.point({ kind: "detached", out: r, short: "a3f9", title: () => "整理日程" });
+  s.point({ kind: "detached", out: r, short: () => "a3f9", title: () => "整理日程" });
   await s.typing();
   await s.progress("p");
   await s.finishProgress(true);
@@ -46,7 +46,7 @@ test("detached drops progress and typing, heads the reply", async () => {
 test("detached labels approval views", async () => {
   const r = recorder();
   const s = new SessionSink();
-  s.point({ kind: "detached", out: r, short: "a3f9", title: () => "整理日程" });
+  s.point({ kind: "detached", out: r, short: () => "a3f9", title: () => "整理日程" });
   await s.approval(view);
   expect(r.approvals[0]).toEqual({ ...view, session: { short: "a3f9", title: "整理日程" } });
 });
@@ -68,4 +68,17 @@ test("with no mode, approval throws", async () => {
   await s.reply("x");
   await s.typing();
   await expect(s.approval(view)).rejects.toThrow("nobody is present to give it");
+});
+
+test("a detached short that lengthens later shows the new value", async () => {
+  const r = recorder();
+  const s = new SessionSink();
+  let short = "a3f9";
+  s.point({ kind: "detached", out: r, short: () => short, title: () => "T" });
+  await s.reply("one");
+  short = "a3f9c";
+  await s.reply("two");
+  await s.approval(view);
+  expect(r.replies).toEqual(["**T** (a3f9)\n\none", "**T** (a3f9c)\n\ntwo"]);
+  expect(r.approvals[0]!.session).toEqual({ short: "a3f9c", title: "T" });
 });
