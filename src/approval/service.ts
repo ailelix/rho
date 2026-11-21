@@ -15,9 +15,6 @@ import { parseRule, preGrantProblem, type Rule, type RuleFile } from "./rules.ts
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.`;
 
-/** An unattended run's own approval key: its prompts, grants and denials never touch the place's run. */
-export const cronApprovalKey = (placeKey: string, triggerId: string): string => `${placeKey}#cron:${triggerId}`;
-
 export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
 export interface RunInfo { out: Outgoing | undefined; ownerText: string; attended: boolean; preGrants?: string[] }
 export type AnswerResult = "answered" | "nothing" | "not-offered";

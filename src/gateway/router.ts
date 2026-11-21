@@ -1,32 +1,44 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync } from "node:fs";
-import { cronApprovalKey, type AnswerResult, type ApprovalControl } from "../approval/service.ts";
+import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
 import type { Agent, RunMessage } from "../engine/agent.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
-import type { PlaceStore, TitleStore } from "../store/db.ts";
+import type { SessionStore } from "../store/db.ts";
 import type { Titler } from "../tui/title.ts";
 import type { Reflector } from "../reflect/reflect.ts";
 import { shouldReflect } from "../reflect/reflect.ts";
 import { asideLine, type Verdict } from "../reflect/verdict.ts";
 import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
 import { plainApprovalAnswer, type CommandRegistry, type RouterApi } from "./commands.ts";
+import { newSessionId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
+import { SessionSink } from "./sink.ts";
+
+export interface OpenRequest {
+  sessionId: string;
+  platform: string;
+  /** Where cron entries made in this session fire, and the Place given to messageTools: the attached place, else the report place. */
+  place(): Place;
+  file: string | undefined;
+  model: ModelRef;
+  sink: Outgoing;
+  approvalKey: string;
+  /** false for cron tasks: an in-memory session. */
+  persist: boolean;
+}
 
 export interface RouterOptions {
-  store: PlaceStore;
-  /**
-   * approvalKey names the approval run the session's tool calls belong to; a place's own sessions use the place
-   * (the default), an unattended run its own key, so the two never share prompts, grants or denials.
-   */
-  open(place: Place, sessionFile: string | undefined, modelOverride: string | null, out: Outgoing, approvalKey?: string): Promise<Agent>;
+  store: SessionStore;
+  /** Opens a session's agent: its message tools and approval prompts go through `sink`, its tool calls are checked under `approvalKey`. */
+  open(r: OpenRequest): Promise<Agent>;
+  /** An Outgoing for a place by its Router id, for detached sessions and moves; undefined when the platform cannot post there. */
+  outgoingFor(placeId: string): Outgoing | undefined;
   defaultRole: ResolvedRole;
-  /** Task triggers run on this role; serve passes [roles] cron (which defaults to @default). */
-  cronRole?: ResolvedRole;
   runs: RhoConfig["runs"];
   sessions: RhoConfig["sessions"];
   commands: CommandRegistry;
@@ -38,8 +50,6 @@ export interface RouterOptions {
   checkModel?(ref: string): string | undefined;
   /** Names the run's session once, after its first successful run; never delays the reply. */
   titler?: Titler;
-  /** The stored title per place and session file. */
-  titles?: TitleStore;
   now?(): number;
   /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
   reflect?: {
@@ -58,8 +68,19 @@ export interface RouterOptions {
   log?: Logger;
 }
 
-interface PlaceState {
-  place: Place;
+/** One session's run state. Where it is (attached, or where it reports) lives in the store, not here. */
+interface SessionState {
+  id: string;
+  /** The id as the owner sees it: the shortest unique prefix among the stored sessions. */
+  short: string;
+  /** The session's one Outgoing: its agent's message tools, approval prompts and replies all go through it. */
+  sink: SessionSink;
+  /** The platform the agent opens on: its session directory and message tools. */
+  platform: string;
+  /** false for a cron task's session: in memory only, never stored. */
+  persist: boolean;
+  /** The agent closes once the current run ends, so the next run opens it again (with the new platform's tools). */
+  reopenAfterRun: boolean;
   agent: Agent | undefined;
   chain: Promise<void>;
   pending: number;
@@ -68,24 +89,44 @@ interface PlaceState {
   stopRequested: boolean;
   /** rho asked pi to abort the current run (a stop or a limit); pi keeps streaming until it settles. */
   abortRequested: boolean;
-  out: Outgoing | undefined;
   lastActive: number;
 }
 
-const TYPING_MS = 8000;
-/** What started a run, for the log: a message on an idle place, /steer on an idle place, or input that waited its turn. */
+/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, or a cron task. */
 type Trigger = "message" | "steer" | "queue" | "cron";
+
+interface RunInput {
+  text: string;
+  images?: ImageContent[];
+  /** The model the agent opens on (unless the session has an override), and the fallback chain. */
+  role: ResolvedRole;
+  /** false only for a cron task: plan 3's unattended approval rules apply. */
+  attended: boolean;
+  preGrants?: string[];
+  trigger: Trigger;
+  /** What the approval run is told the owner said; the prompt text when absent. */
+  ownerText?: string;
+}
+
+interface RunResult {
+  rendered: string;
+  ok: boolean;
+  outcome: string;
+  /** The reply's text when the run succeeded. */
+  replyText?: string;
+  /** The text the agent was prompted with, after any image description. */
+  prompted: string;
+}
+
+const TYPING_MS = 8000;
 /** What the approval run is told when the owner replies to a cron output; the output itself is never shown to it. */
 const CRON_REPLY_NOTE = "(The owner is replying to an earlier cron trigger's output, not shown here.)";
-const RESTART_NOTICE = "rho is restarting; this run was interrupted.";
+const UNTITLED = "(untitled)";
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** A place without a PlaceState: an unattended run has no state of its own to review against. */
-const placeStateFor = (place: Place): { place: Place } => ({ place });
-
 export class Router implements Gateway, RouterApi {
-  private readonly places = new Map<string, PlaceState>();
+  private readonly sessions = new Map<string, SessionState>();
   private readonly now: () => number;
   private readonly after: (fn: () => void, ms: number) => () => void;
   private readonly log: Logger;
@@ -97,19 +138,75 @@ export class Router implements Gateway, RouterApi {
     this.log = o.log ?? defaultLog;
   }
 
-  private state(place: Place): PlaceState {
-    const k = placeId(place);
-    let s = this.places.get(k);
+  private newState(id: string, short: string, platform: string, persist: boolean): SessionState {
+    return {
+      id, short, sink: new SessionSink(), platform, persist, reopenAfterRun: false,
+      agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false,
+      lastActive: this.now(),
+    };
+  }
+
+  /** A stored session's state, made on first use. */
+  private stateOf(id: string, platform: string): SessionState {
+    let s = this.sessions.get(id);
     if (!s) {
-      s = { place, agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, out: undefined, lastActive: this.now() };
-      this.places.set(k, s);
+      s = this.newState(id, shortIds(this.o.store.ids()).get(id) ?? id, platform, true);
+      this.sessions.set(id, s);
     }
     return s;
   }
 
-  /** The platform's viewer went away: the run's pending approval settles as stopped. */
+  /**
+   * The place's attached session, or a new one attached there. Each call keeps the record current: the
+   * place's title (a channel can be renamed) and the session's last activity.
+   */
+  private sessionFor(place: Place): SessionState {
+    const { store } = this.o;
+    const key = placeId(place);
+    const now = this.now();
+    const rec = store.attached(key);
+    if (rec) {
+      store.attach(rec.id, key, place.title);
+      store.touch(rec.id, now);
+      return this.stateOf(rec.id, rec.platform);
+    }
+    const id = newSessionId();
+    store.create({ id, platform: place.platform, attachedPlace: key, attachedTitle: place.title, reportPlace: key, reportTitle: place.title, now });
+    // A new id can lengthen the short ids of the sessions it shares a prefix with.
+    const shorts = shortIds(store.ids());
+    for (const s of this.sessions.values()) if (s.persist) s.short = shorts.get(s.id) ?? s.short;
+    return this.stateOf(id, place.platform);
+  }
+
+  /** The state of the session attached to a place, when it has one in memory. */
+  private attachedState(place: Place): SessionState | undefined {
+    const rec = this.o.store.attached(placeId(place));
+    return rec && this.sessions.get(rec.id);
+  }
+
+  /** A stored session's place: the one it is attached to, else the one it reports to. */
+  private placeOf(id: string): Place {
+    const r = this.o.store.get(id);
+    if (!r) throw new Error(`session ${id} is not stored`);
+    const [key, title] = r.attachedPlace ? [r.attachedPlace, r.attachedTitle ?? r.reportTitle] : [r.reportPlace, r.reportTitle];
+    const i = key.indexOf(":");
+    return { platform: key.slice(0, i), key: key.slice(i + 1), title };
+  }
+
+  /** What a session's log lines carry: its place, or for a session never stored (a cron task) its short id. */
+  private ctx(s: SessionState): string {
+    const r = this.o.store.get(s.id);
+    return r ? (r.attachedPlace ?? r.reportPlace) : s.short;
+  }
+
+  private request(s: SessionState, place: () => Place, file: string | undefined, model: ModelRef): OpenRequest {
+    return { sessionId: s.id, platform: s.platform, place, file, model, sink: s.sink, approvalKey: s.id, persist: s.persist };
+  }
+
+  /** The platform's viewer went away: the attached session's pending approval settles as stopped. */
   endRun(place: Place): void {
-    this.o.approvals?.endRun(placeId(place));
+    const rec = this.o.store.attached(placeId(place));
+    if (rec) this.o.approvals?.endRun(rec.id);
   }
 
   async answerApproval(id: string, choice: ApprovalChoice): Promise<boolean> {
@@ -117,91 +214,26 @@ export class Router implements Gateway, RouterApi {
   }
 
   /**
-   * A run nobody is watching: a cron task. It gets its own fresh session, opened for this trigger and disposed
-   * afterwards, so it never shares the place's agent, chain, approval run or session file with the owner's
-   * conversation; `attended: false` applies plan 3's unattended approval rules, plus the entry's pre-grants.
+   * A run nobody is watching: a cron task. It gets its own session, in memory only, opened for this trigger and
+   * disposed afterwards, so it never shares the place's agent, chain, approval run or session file with the owner's
+   * conversation. Its sink has no mode, so nothing but the returned reply leaves it; `attended: false` applies
+   * plan 3's unattended approval rules, plus the entry's pre-grants.
    */
-  async unattended(place: Place, out: Outgoing, text: string, preGrants: string[], triggerId: string = crypto.randomUUID()): Promise<string> {
-    const ctx = cronApprovalKey(placeId(place), triggerId);
-    // A task trigger runs on the cron role (spec: "The `cron` role serves task triggers"), with its fallback chain.
-    const role = this.o.cronRole ?? this.o.defaultRole;
-    const agent = await this.o.open(place, undefined, refString(role.primary), out, ctx);
-    const collected: RunMessage[] = [];
-    const transcript: RunItem[] = [];
-    let turns = 0;
-    const quiet = {
-      reply: async () => {}, typing: async () => {}, progress: async () => {}, finishProgress: async () => {},
-      ack: async () => {}, attach: async () => {}, approval: out.approval.bind(out),
-    };
-    this.o.approvals?.beginRun(ctx, { out: quiet, ownerText: text, attended: false, preGrants });
-    let replyText: string;
-    let cancelLimit: (() => void) | undefined;
+  async unattended(place: Place, text: string, preGrants: string[], role: ResolvedRole): Promise<string> {
+    const id = newSessionId();
+    const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, place.platform, false);
+    this.sessions.set(id, s);
+    s.running = true;
     try {
-      // The same limits as an attended run (spec: "Task triggers have the same limits"): the stop is
-      // posted, so the entry's output says why the work ended early.
-      const { runs } = this.o;
-      let limitNote: string | undefined;
-      let stop = false;
-      const atLimit = (note: string) => {
-        if (limitNote) return;
-        limitNote = note;
-        stop = true;
-        void agent.abort();
-      };
-      if (runs.maxMinutes > 0) {
-        cancelLimit = this.after(() => atLimit(`⏹️ Stopped: reached ${runs.maxMinutes} minutes.`), runs.maxMinutes * 60_000);
-      }
-      let turnBase = 0;
-      const promptOnce = async (t: string) => {
-        const r = await agent.prompt(t, undefined, {
-          onTurnEnd: (n) => {
-            turns = turnBase + n;
-            if (runs.maxTurns > 0 && turns >= runs.maxTurns) atLimit(`⏹️ Stopped: reached ${runs.maxTurns} turns.`);
-          },
-          onToolStart: (tool, args) => { transcript.push({ tool, args }); },
-          onToolEnd: (tool, args, result) => {
-            const last = [...transcript].reverse().find((i) => i.tool === tool && i.result === undefined);
-            if (last) last.result = result; else transcript.push({ tool, args, result });
-          },
-        });
-        collected.push(...r.assistantMessages);
-        turnBase = turns;
-      };
-      await promptOnce(text);
-      let reply = replyFromMessages(collected);
-      for (let i = 0; reply.kind === "error" && !limitNote && i < role.fallback.length; i++) {
-        const next = role.fallback[i]!;
-        try {
-          await agent.setModel(next);
-        } catch (e) {
-          this.log.warn(`fallback ${refString(next)} skipped: ${errMsg(e)}`, ctx);
-          continue;
-        }
-        await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
-        reply = replyFromMessages(collected);
-      }
-      // pi ends an aborted run with an empty aborted message; show the last message that has text.
-      let body = reply.kind === "text" ? reply.text : renderReply(reply);
-      if (limitNote) {
-        const msgs = collected.map((m) => ({ ...m, stopReason: undefined }));
-        for (let i = msgs.length - 1; i >= 0; i--) {
-          const one = replyFromMessages([msgs[i]!]);
-          if (one.kind === "text") { body = one.text; break; }
-        }
-      }
-      // A cron run is a run: with reflect configured it is reviewed like any other, before the scheduler posts it.
-      if (reply.kind === "text" && !stop && this.o.reflect) {
-        const decided = await this.review(placeStateFor(place), agent, text, reply.text, transcript, turns, this.o.reflect);
-        if (decided?.revised) body = renderReply({ kind: "text", text: decided.revised });
-        else if (decided?.aside) body = `${body}\n\n${decided.aside}`;
-      }
-      replyText = limitNote ? `${body}\n\n${limitNote}` : body;
+      s.agent = await this.o.open(this.request(s, () => place, undefined, role.primary));
+      const run = this.runLoop(s, { text, role, attended: false, preGrants, trigger: "cron" });
+      s.chain = run.then(() => {}, () => {});
+      return (await run).rendered;
     } finally {
-      cancelLimit?.();
-      this.o.approvals?.endRun(ctx);
-      await agent.dispose().catch((e) => this.log.warn(`could not close the cron session: ${errMsg(e)}`, ctx));
+      s.running = false;
+      this.sessions.delete(id);
+      await this.closeAgent(s);
     }
-    return replyText;
   }
 
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void> {
@@ -217,12 +249,13 @@ export class Router implements Gateway, RouterApi {
       return;
     }
     const approvals = this.o.approvals;
-    if (approvals?.pending(placeId(place))) {
+    const attached = this.o.store.attached(placeId(place));
+    if (attached && approvals?.pending(attached.id)) {
       const choice = plainApprovalAnswer(text);
       // "nothing" means the prompt settled (timeout, stop) between the check and the answer: keep the text as input.
-      if (choice && (await approvals.answer(placeId(place), choice)) !== "nothing") return;
+      if (choice && (await approvals.answer(attached.id, choice)) !== "nothing") return;
     }
-    const s = this.state(place);
+    const s = this.sessionFor(place);
     s.lastActive = this.now();
     // A reply to a cron output carries that output into this run as quoted context. The approval run is told only
     // the owner's own words, plus a fixed line: cron output is a page or a script's stdout, never the owner's voice.
@@ -248,7 +281,7 @@ export class Router implements Gateway, RouterApi {
         // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
         if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
           this.log.info("steered into the running run", placeId(place));
-          this.o.approvals?.noteOwnerMessage(placeId(place), ownerText);
+          this.o.approvals?.noteOwnerMessage(s.id, ownerText);
           await out.ack("steered");
           return;
         }
@@ -262,48 +295,48 @@ export class Router implements Gateway, RouterApi {
   }
 
   /**
-   * Whether input can still join the place's running run. A run rho asked to abort keeps streaming until
+   * Whether input can still join the session's running run. A run rho asked to abort keeps streaming until
    * pi settles, and pi's abort() keeps its steering queue for the next run, so such input becomes a new run.
    */
-  private steerable(s: PlaceState, agent: Agent): boolean {
+  private steerable(s: SessionState, agent: Agent): boolean {
     return s.agent === agent && agent.isStreaming && !s.abortRequested;
   }
 
   /** Steers the running run; false when pi refuses (for example an extension command), so the caller queues instead. */
-  private async trySteer(s: PlaceState, agent: Agent, text: string, images?: ImageContent[]): Promise<boolean> {
+  private async trySteer(s: SessionState, agent: Agent, text: string, images?: ImageContent[]): Promise<boolean> {
     try {
       await agent.steer(text, images);
       return true;
     } catch (e) {
-      this.log.warn(`steer refused, queueing instead: ${errMsg(e)}`, placeId(s.place));
+      this.log.warn(`steer refused, queueing instead: ${errMsg(e)}`, this.ctx(s));
       return false;
     }
   }
 
   /** For an agent that cannot see images: describe them, append the description to the text, drop the images. */
-  private async prepare(s: PlaceState, agent: Agent, text: string, images?: ImageContent[]): Promise<{ text: string; images?: ImageContent[] }> {
+  private async prepare(s: SessionState, agent: Agent, text: string, images?: ImageContent[]): Promise<{ text: string; images?: ImageContent[] }> {
     const { describeImages, agentSeesImages } = this.o;
     if (!images?.length || !describeImages || !agentSeesImages || agentSeesImages(agent)) return { text, images };
     let note: string;
     try {
       note = await describeImages(images);
     } catch (e) {
-      this.log.warn(`image description failed: ${errMsg(e)}`, placeId(s.place));
+      this.log.warn(`image description failed: ${errMsg(e)}`, this.ctx(s));
       note = `[Images could not be described: ${errMsg(e)}]`;
     }
     return { text: text ? `${text}\n\n${note}` : note };
   }
 
-  private enqueue(s: PlaceState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
+  private enqueue(s: SessionState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
     s.pending++;
     s.chain = s.chain
-      .then(() => this.run(s, out, text, images, trigger, ownerText === undefined ? {} : { ownerText }))
-      .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, placeId(s.place)))
+      .then(() => this.run(s, out, text, images, trigger, ownerText))
+      .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, this.ctx(s)))
       .finally(() => { s.pending--; });
   }
 
   async whenIdle(place: Place): Promise<void> {
-    const s = this.places.get(placeId(place));
+    const s = this.attachedState(place);
     if (!s) return;
     for (;;) {
       const c = s.chain;
@@ -312,45 +345,87 @@ export class Router implements Gateway, RouterApi {
     }
   }
 
-  private async run(
-    s: PlaceState,
-    out: Outgoing,
-    text: string,
-    images: ImageContent[] | undefined,
-    trigger: Trigger,
-    o: { attended?: boolean; preGrants?: string[]; collect?: RunMessage[]; ownerText?: string } = {},
-  ): Promise<void> {
+  /**
+   * An owner's run: the sink points at the place whose message started it, and the run's typing, reply,
+   * progress finish, session file, title and compaction go through or onto the session.
+   */
+  private async run(s: SessionState, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): Promise<void> {
     if (this.shuttingDown) return;
-    const ctx = placeId(s.place);
-    const started = this.now();
-    this.log.info(`run start (trigger: ${trigger})`, ctx);
+    const { sink } = s;
+    sink.point({ kind: "attached", out });
     s.running = true;
-    s.stopRequested = false;
-    s.abortRequested = false;
-    s.out = out;
-    this.o.approvals?.beginRun(ctx, {
-      out, ownerText: o.ownerText ?? text, attended: o.attended ?? true, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
-    });
-    const { runs, sessions, store } = this.o;
+    const ctx = this.ctx(s);
     const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
     const typing = () => {
       // Typing is best effort and repeats every few seconds, so its failures are only debug lines.
-      try { out.typing().catch((e) => this.log.debug(`typing failed: ${errMsg(e)}`, ctx)); } catch { /* best effort */ }
+      try { sink.typing().catch((e) => this.log.debug(`typing failed: ${errMsg(e)}`, ctx)); } catch { /* best effort */ }
     };
     typing();
     const typingTimer = setInterval(typing, TYPING_MS);
+    try {
+      const r = await this.runLoop(s, {
+        text, role: this.o.defaultRole, attended: true, trigger,
+        ...(images ? { images } : {}), ...(ownerText === undefined ? {} : { ownerText }),
+      });
+      // A run stopped by /stop (or /new) ends silently: the command itself replies.
+      const stoppedByRequest = r.outcome === "aborted" && s.stopRequested;
+      if (!this.shuttingDown && !stoppedByRequest) await sink.reply(r.rendered);
+      await sink.finishProgress(r.ok).catch(sendFailed("progress finish"));
+      const agent = s.agent;
+      if (agent?.sessionFile) this.o.store.setFile(s.id, agent.sessionFile);
+      if (r.replyText !== undefined) this.nameSession(s, r.prompted, r.replyText);
+      const tokens = agent?.contextTokens() ?? null;
+      const { compactAtTokens } = this.o.sessions;
+      if (agent && compactAtTokens > 0 && tokens !== null && tokens > compactAtTokens) {
+        await agent.compact().catch((e) => this.log.warn(`compact failed: ${errMsg(e)}`, ctx));
+      }
+    } catch (e) {
+      this.log.error(`run failed: ${errMsg(e)}`, ctx);
+      try {
+        await sink.reply(renderReply({ kind: "error", message: errMsg(e) }));
+        await sink.finishProgress(false);
+      } catch (e2) {
+        this.log.error(`could not report run failure: ${errMsg(e2)}`, ctx);
+      }
+    } finally {
+      clearInterval(typingTimer);
+      s.running = false;
+      s.lastActive = this.now();
+    }
+    if (s.reopenAfterRun) {
+      s.reopenAfterRun = false;
+      await this.closeAgent(s);
+    }
+  }
+
+  /**
+   * The one run loop every session's run goes through: the approval run, the turn and minute limits, the
+   * fallback over the role's chain, and reflect. It renders the result; the caller decides where it goes.
+   */
+  private async runLoop(s: SessionState, o: RunInput): Promise<RunResult> {
+    const ctx = this.ctx(s);
+    const started = this.now();
+    this.log.info(`run start (trigger: ${o.trigger})`, ctx);
+    s.stopRequested = false;
+    s.abortRequested = false;
+    const { sink } = s;
+    this.o.approvals?.beginRun(s.id, {
+      out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
+    });
+    const { runs, store } = this.o;
+    const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
     let cancelLimit: (() => void) | undefined;
-    let ok = false;
     let turns = 0;
     let outcome = "failed";
     try {
-      const rec = store.get(placeId(s.place));
       if (!s.agent) {
-        const file = rec?.sessionFile && existsSync(rec.sessionFile) ? rec.sessionFile : undefined;
-        s.agent = await this.o.open(s.place, file, rec?.modelOverride ?? null, out);
+        const rec = store.get(s.id);
+        const file = rec?.file && existsSync(rec.file) ? rec.file : undefined;
+        const model = rec?.modelOverride ? parseModelRef(rec.modelOverride) : o.role.primary;
+        s.agent = await this.o.open(this.request(s, () => this.placeOf(s.id), file, model));
       }
       const agent = s.agent;
-      ({ text, images } = await this.prepare(s, agent, text, images));
+      const { text, images } = await this.prepare(s, agent, o.text, o.images);
 
       let limitNote: string | undefined;
       let lastTool = "";
@@ -379,12 +454,11 @@ export class Router implements Gateway, RouterApi {
               void agent.abort();
             }
             if (runs.progressEvery > 0 && turns % runs.progressEvery === 0) {
-              out.progress(progressLine(turns, runs.maxTurns, lastTool, lastArgs)).catch(sendFailed("progress update"));
+              sink.progress(progressLine(turns, runs.maxTurns, lastTool, lastArgs)).catch(sendFailed("progress update"));
             }
           },
         });
         said.push(...r.assistantMessages);
-        o.collect?.push(...r.assistantMessages);
         turnBase = turns;
       };
       if (runs.maxMinutes > 0) {
@@ -400,7 +474,7 @@ export class Router implements Gateway, RouterApi {
       if (!s.stopRequested) {
         await promptOnce(text, images);
         reply = replyFromMessages(said);
-        const chain = this.o.defaultRole.fallback;
+        const chain = o.role.fallback;
         for (let i = 0; reply.kind === "error" && !limitNote && i < chain.length; i++) {
           if (s.stopRequested) { reply = { kind: "aborted" }; break; }
           const next = chain[i]!;
@@ -408,7 +482,7 @@ export class Router implements Gateway, RouterApi {
             await agent.setModel(next);
           } catch (e) {
             // An unusable fallback (no key, say) is skipped; the notice keeps the last real model error.
-            this.log.warn(`fallback ${refString(next)} skipped: ${errMsg(e)}`, placeId(s.place));
+            this.log.warn(`fallback ${refString(next)} skipped: ${errMsg(e)}`, ctx);
             continue;
           }
           usedFallback = true;
@@ -418,16 +492,15 @@ export class Router implements Gateway, RouterApi {
       }
       if (usedFallback) {
         // The fallback is for this run only; later runs start on the session's own model.
-        const override = store.get(placeId(s.place))?.modelOverride;
-        await agent.setModel(override ? parseModelRef(override) : this.o.defaultRole.primary)
-          .catch((e) => this.log.warn(`could not restore model: ${errMsg(e)}`, placeId(s.place)));
+        const override = store.get(s.id)?.modelOverride;
+        await agent.setModel(override ? parseModelRef(override) : o.role.primary)
+          .catch((e) => this.log.warn(`could not restore model: ${errMsg(e)}`, ctx));
       }
 
       // Reflect: a second model reads the run and may force one revision, before anything is posted.
       let aside: string | undefined;
       if (reply.kind === "text" && this.o.reflect && !limitNote && !s.stopRequested) {
-        const cfg = this.o.reflect;
-        const decided = await this.review(s, agent, text, reply.text, transcript, turns, cfg);
+        const decided = await this.review(ctx, agent, text, reply.text, transcript, turns, this.o.reflect);
         if (decided) {
           aside = decided.aside;
           // An empty revision is no revision: a model that answers with nothing must not blank the reply.
@@ -449,36 +522,12 @@ export class Router implements Gateway, RouterApi {
         rendered = renderReply(reply);
         if (aside) rendered = `${rendered}\n\n${aside}`;
       }
-      ok = reply.kind === "text" && !limitNote;
+      const ok = reply.kind === "text" && !limitNote;
       outcome = limitNote ? "limit" : reply.kind;
-      // A run stopped by /stop (or /new) ends silently: the command itself replies. An unattended run's
-      // caller posts the result itself, so the reply is not sent from here.
-      const stoppedByRequest = reply.kind === "aborted" && s.stopRequested && !limitNote;
-      if (!this.shuttingDown && !stoppedByRequest && o.collect === undefined) await out.reply(rendered);
-      cancelLimit?.();
-      cancelLimit = undefined;
-      await out.finishProgress(ok).catch(sendFailed("progress finish"));
-      if (agent.sessionFile) store.setSession(placeId(s.place), agent.sessionFile);
-      if (ok && reply.kind === "text" && agent.sessionFile) this.nameSession(s, agent.sessionFile, text, reply.text);
-      const tokens = agent.contextTokens();
-      if (sessions.compactAtTokens > 0 && tokens !== null && tokens > sessions.compactAtTokens) {
-        await agent.compact().catch((e) => this.log.warn(`compact failed: ${errMsg(e)}`, placeId(s.place)));
-      }
-    } catch (e) {
-      outcome = "failed";
-      this.log.error(`run failed: ${errMsg(e)}`, placeId(s.place));
-      try {
-        await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
-        await out.finishProgress(false);
-      } catch (e2) {
-        this.log.error(`could not report run failure: ${errMsg(e2)}`, placeId(s.place));
-      }
+      return { rendered, ok, outcome, prompted: text, ...(ok && reply.kind === "text" ? { replyText: reply.text } : {}) };
     } finally {
-      this.o.approvals?.endRun(ctx);
-      clearInterval(typingTimer);
+      this.o.approvals?.endRun(s.id);
       cancelLimit?.();
-      s.running = false;
-      s.lastActive = this.now();
       this.log.info(`run end: ${turns} turns, ${outcome}, ${this.now() - started} ms`, ctx);
     }
   }
@@ -488,10 +537,9 @@ export class Router implements Gateway, RouterApi {
    * A reviewer that throws or a revision that fails leaves the reply as the agent wrote it.
    */
   private async review(
-    s: { place: Place }, agent: Agent, ownerText: string, reply: string, transcript: RunItem[], turns: number,
+    ctx: string, agent: Agent, ownerText: string, reply: string, transcript: RunItem[], turns: number,
     cfg: NonNullable<RouterOptions["reflect"]>,
   ): Promise<{ aside?: string; revised?: string } | undefined> {
-    const ctx = placeId(s.place);
     if (!shouldReflect({ reply, toolCalls: transcript.length, failed: false, stopped: false })) return undefined;
     try {
       const view = buildView({
@@ -513,51 +561,54 @@ export class Router implements Gateway, RouterApi {
   }
 
   /**
-   * Asks the title role for the session's name, once per session file. It runs on the place's chain, so it
+   * Asks the title role for the session's name, once per session. It runs on the session's chain, so it
    * never delays the reply and never overlaps the next run, and any failure only logs.
    */
-  private nameSession(s: PlaceState, sessionFile: string, ownerText: string, reply: string): void {
-    const { titler, titles } = this.o;
-    if (!titler || !titles) return;
-    const key = placeId(s.place);
-    if (titles.get(key, sessionFile) !== undefined) return;
+  private nameSession(s: SessionState, ownerText: string, reply: string): void {
+    const { titler, store } = this.o;
+    if (!titler || store.get(s.id)?.title != null) return;
+    const ctx = this.ctx(s);
     s.chain = s.chain.then(async () => {
       const title = await titler.title({ ownerText, reply });
       if (title === undefined) return;
-      titles.set(key, sessionFile, title);
-      s.out?.sessionTitle?.(title);
-      this.log.info(`session title: ${title}`, key);
-    }).catch((e) => this.log.warn(`could not name the session: ${errMsg(e)}`, key));
+      store.setTitle(s.id, title);
+      s.sink.sessionTitle(title);
+      this.log.info(`session title: ${title}`, ctx);
+    }).catch((e) => this.log.warn(`could not name the session: ${errMsg(e)}`, ctx));
   }
 
-  /** Closes agents idle for longer than idle_dispose_minutes; their places reopen the session on the next message. */
+  /** Closes agents idle for longer than idle_dispose_minutes; their sessions reopen on the next run. */
   async sweepIdle(): Promise<void> {
     const minutes = this.o.sessions.idleDisposeMinutes;
     if (minutes <= 0) return;
     const closing: Promise<void>[] = [];
-    for (const s of this.places.values()) {
+    for (const s of this.sessions.values()) {
       if (!s.agent || s.pending > 0 || s.running) continue;
       if (this.now() - s.lastActive > minutes * 60_000) {
-        this.log.info(`closed idle agent (idle over ${minutes} min)`, placeId(s.place));
+        this.log.info(`closed idle agent (idle over ${minutes} min)`, this.ctx(s));
         closing.push(this.closeAgent(s));
       }
     }
     await Promise.all(closing);
   }
 
-  /** Detaches the place's agent first, so a message meanwhile opens a fresh one, then closes it. */
-  private async closeAgent(s: PlaceState): Promise<void> {
+  /** Detaches the session's agent first, so a run meanwhile opens a fresh one, then closes it. */
+  private async closeAgent(s: SessionState): Promise<void> {
     const agent = s.agent;
     s.agent = undefined;
-    await agent?.dispose().catch((e) => this.log.warn(`closing the agent failed: ${errMsg(e)}`, placeId(s.place)));
+    await agent?.dispose().catch((e) => this.log.warn(`closing the agent failed: ${errMsg(e)}`, this.ctx(s)));
+  }
+
+  private restartNotice(s: SessionState): string {
+    return `rho is restarting; this run was interrupted (${this.o.store.get(s.id)?.title ?? UNTITLED}, ${s.short}).`;
   }
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
-    const states = [...this.places.values()];
+    const states = [...this.sessions.values()];
     for (const s of states) if (s.running) s.stopRequested = true;
-    await Promise.all(states.filter((s) => s.running && s.out).map((s) =>
-      s.out!.reply(RESTART_NOTICE).catch((e) => this.log.warn(`restart notice failed: ${errMsg(e)}`, placeId(s.place)))));
+    await Promise.all(states.filter((s) => s.running).map((s) =>
+      s.sink.reply(this.restartNotice(s)).catch((e) => this.log.warn(`restart notice failed: ${errMsg(e)}`, this.ctx(s)))));
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
     await Promise.all(states.map((s) => this.closeAgent(s)));
@@ -565,23 +616,30 @@ export class Router implements Gateway, RouterApi {
 
   // --- RouterApi ---
 
+  /** /new: the place's session is stopped and detached (it reports here), its agent closed and its grants cleared. */
   async newSession(place: Place): Promise<void> {
-    const s = this.state(place);
+    const rec = this.o.store.attached(placeId(place));
+    if (!rec) return;
     await this.stop(place);
     await this.whenIdle(place);
-    const file = this.o.store.get(placeId(place))?.sessionFile ?? s.agent?.sessionFile;
-    this.o.store.setSession(placeId(place), null);
-    this.o.store.setModelOverride(placeId(place), null);
-    await this.closeAgent(s);
+    const s = this.sessions.get(rec.id);
+    const file = this.o.store.get(rec.id)?.file ?? s?.agent?.sessionFile;
+    this.o.store.detach(rec.id, placeId(place), place.title);
+    if (s) await this.closeAgent(s);
     if (file) this.o.approvals?.clearSession(file);
   }
 
   async approve(place: Place, scope: "once" | "session" | "always"): Promise<string | void> {
-    return this.answered(await this.o.approvals?.answer(placeId(place), scope) ?? "nothing");
+    return this.answered(await this.answerAttached(place, scope));
   }
 
   async deny(place: Place): Promise<string | void> {
-    return this.answered(await this.o.approvals?.answer(placeId(place), "deny") ?? "nothing");
+    return this.answered(await this.answerAttached(place, "deny"));
+  }
+
+  private async answerAttached(place: Place, choice: ApprovalChoice): Promise<AnswerResult> {
+    const rec = this.o.store.attached(placeId(place));
+    return rec ? ((await this.o.approvals?.answer(rec.id, choice)) ?? "nothing") : "nothing";
   }
 
   private answered(r: AnswerResult): string | void {
@@ -590,7 +648,7 @@ export class Router implements Gateway, RouterApi {
   }
 
   async stop(place: Place): Promise<boolean> {
-    const s = this.places.get(placeId(place));
+    const s = this.attachedState(place);
     if (!s || !(s.running || s.agent?.isStreaming)) return false;
     s.stopRequested = true;
     s.abortRequested = true;
@@ -599,7 +657,7 @@ export class Router implements Gateway, RouterApi {
   }
 
   async steer(place: Place, out: Outgoing, text: string): Promise<void> {
-    const s = this.state(place);
+    const s = this.sessionFor(place);
     if (!s.agent?.isStreaming) {
       this.enqueue(s, out, text, undefined, s.pending > 0 ? "queue" : "steer");
       return;
@@ -607,7 +665,7 @@ export class Router implements Gateway, RouterApi {
     const stopping = !this.steerable(s, s.agent);
     if (!stopping && (await this.trySteer(s, s.agent, text))) {
       this.log.info("steered into the running run", placeId(place));
-      this.o.approvals?.noteOwnerMessage(placeId(place), text);
+      this.o.approvals?.noteOwnerMessage(s.id, text);
       await out.ack("steered");
       return;
     }
@@ -617,7 +675,7 @@ export class Router implements Gateway, RouterApi {
   }
 
   async queue(place: Place, out: Outgoing, text: string): Promise<void> {
-    const s = this.state(place);
+    const s = this.sessionFor(place);
     const busy = s.pending > 0;
     if (busy) this.log.info("queued as the next run (/queue)", placeId(place));
     this.enqueue(s, out, text, undefined, "queue");
@@ -625,46 +683,51 @@ export class Router implements Gateway, RouterApi {
   }
 
   async compact(place: Place): Promise<"compacted" | "nothing"> {
-    const s = this.places.get(placeId(place));
+    const s = this.attachedState(place);
     if (!s) return "nothing";
-    // Always on the place's queue: pi's compact() aborts a running prompt, and pi refuses a prompt during compaction.
+    // Always on the session's queue: pi's compact() aborts a running prompt, and pi refuses a prompt during compaction.
     s.pending++;
     const done = s.chain.then(() => this.compactNow(s));
     s.chain = done.then(() => {}, () => {}).finally(() => { s.pending--; });
     return done;
   }
 
-  private async compactNow(s: PlaceState): Promise<"compacted" | "nothing"> {
+  private async compactNow(s: SessionState): Promise<"compacted" | "nothing"> {
     if (!s.agent) return "nothing";
     try {
       await s.agent.compact();
       return "compacted";
     } catch (e) {
       if (/nothing to compact|already compacted/i.test(errMsg(e))) return "nothing";
-      this.log.error(`compact failed: ${errMsg(e)}`, placeId(s.place));
+      this.log.error(`compact failed: ${errMsg(e)}`, this.ctx(s));
       throw e;
     }
   }
 
+  /** Shows, sets or resets the attached session's model; setting one gives the place a session if it has none. */
   async model(place: Place, arg: string): Promise<string> {
-    const key = placeId(place);
-    const s = this.state(place);
+    const { store } = this.o;
     const primary = this.o.defaultRole.primary;
     try {
       if (!arg) {
-        const override = this.o.store.get(key)?.modelOverride;
-        return override ? `Model: ${override} (session override)` : `Model: ${s.agent?.modelRef ?? refString(primary)}`;
+        const rec = store.attached(placeId(place));
+        if (rec?.modelOverride) return `Model: ${rec.modelOverride} (session override)`;
+        return `Model: ${this.attachedState(place)?.agent?.modelRef ?? refString(primary)}`;
       }
       if (arg === "reset") {
-        await s.agent?.setModel(primary);
-        this.o.store.setModelOverride(key, null);
+        const rec = store.attached(placeId(place));
+        if (rec) {
+          await this.sessions.get(rec.id)?.agent?.setModel(primary);
+          store.setModelOverride(rec.id, null);
+        }
         return `Model reset to ${refString(primary)}`;
       }
       const ref = parseModelRef(arg);
       const problem = this.o.checkModel?.(arg);
       if (problem) return problem;
+      const s = this.sessionFor(place);
       await s.agent?.setModel(ref);
-      this.o.store.setModelOverride(key, arg);
+      store.setModelOverride(s.id, arg);
       return `Model for this session: ${arg}`;
     } catch (e) {
       return errMsg(e);

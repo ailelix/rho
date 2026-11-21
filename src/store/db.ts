@@ -1,11 +1,5 @@
 import { Database } from "bun:sqlite";
 
-export interface PlaceRecord {
-  key: string;
-  sessionFile: string | null;
-  modelOverride: string | null;
-}
-
 /** Ordered migrations; index + 1 is the PRAGMA user_version after applying. Append only. */
 const MIGRATIONS: string[] = [
   `CREATE TABLE places(key TEXT PRIMARY KEY, session_file TEXT, model_override TEXT)`,
@@ -24,6 +18,9 @@ const MIGRATIONS: string[] = [
   // Every allow rule rho itself saved to rules.toml; any other allow rule in the file is a hand edit.
   `CREATE TABLE saved_rules(rule TEXT PRIMARY KEY)`,
   `CREATE TABLE sessions(id TEXT PRIMARY KEY, file TEXT, platform TEXT NOT NULL, attached_place TEXT UNIQUE, attached_title TEXT, report_place TEXT NOT NULL, report_title TEXT NOT NULL, title TEXT, model_override TEXT, created_at INTEGER NOT NULL, last_active INTEGER NOT NULL)`,
+  // v1's per-place session and title records; sessions replaces both, and nothing is carried over.
+  `DROP TABLE places`,
+  `DROP TABLE titles`,
 ];
 
 export function openDb(path: string): Database {
@@ -37,33 +34,6 @@ export function openDb(path: string): Database {
     })();
   }
   return db;
-}
-
-interface PlaceRow {
-  key: string;
-  session_file: string | null;
-  model_override: string | null;
-}
-
-export class PlaceStore {
-  constructor(private readonly db: Database) {}
-
-  get(key: string): PlaceRecord | undefined {
-    const r = this.db.query("SELECT key, session_file, model_override FROM places WHERE key = ?").get(key) as PlaceRow | null;
-    return r ? { key: r.key, sessionFile: r.session_file, modelOverride: r.model_override } : undefined;
-  }
-
-  setSession(key: string, sessionFile: string | null): void {
-    this.db
-      .query("INSERT INTO places(key, session_file) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET session_file = excluded.session_file")
-      .run(key, sessionFile);
-  }
-
-  setModelOverride(key: string, ref: string | null): void {
-    this.db
-      .query("INSERT INTO places(key, model_override) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET model_override = excluded.model_override")
-      .run(key, ref);
-  }
 }
 
 export class GrantStore {
@@ -93,27 +63,6 @@ export class SavedRuleStore {
 
   add(rules: string[]): void {
     for (const r of rules) this.db.query("INSERT OR IGNORE INTO saved_rules(rule) VALUES(?)").run(r);
-  }
-}
-
-/**
- * The short title the title role gave a session. Keyed by place and session file, so a session keeps its
- * title across restarts and /new starts without one; an unset session file is its own key.
- */
-export class TitleStore {
-  constructor(private readonly db: Database) {}
-
-  get(place: string, sessionFile: string | null): string | undefined {
-    const r = this.db
-      .query("SELECT title FROM titles WHERE place = ? AND session_file = ?")
-      .get(place, sessionFile ?? "") as { title: string } | null;
-    return r?.title;
-  }
-
-  set(place: string, sessionFile: string | null, title: string): void {
-    this.db
-      .query("INSERT INTO titles(place, session_file, title) VALUES(?, ?, ?) ON CONFLICT(place, session_file) DO UPDATE SET title = excluded.title")
-      .run(place, sessionFile ?? "", title);
   }
 }
 

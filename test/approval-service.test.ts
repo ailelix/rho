@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ToolCall } from "../src/approval/call.ts";
 import type { ApprovalDecider, Decision, DecisionRequest } from "../src/approval/decider.ts";
 import { RuleFile } from "../src/approval/rules.ts";
-import { Approvals, cronApprovalKey, denialMessage, type RunInfo } from "../src/approval/service.ts";
+import { Approvals, denialMessage, type RunInfo } from "../src/approval/service.ts";
 import type { RhoConfig } from "../src/config/load.ts";
 import { GrantStore, openDb } from "../src/store/db.ts";
 import { recorder, type Recorder } from "./fakes.ts";
@@ -484,7 +484,8 @@ describe("the offer when no rule is left", () => {
 });
 
 describe("an unattended run beside the owner's run at the same place", () => {
-  const K = cronApprovalKey(P, "t1");
+  // A cron task's own session, so its own approval key.
+  const K = "c7a1d0f2e5b84c39a6d1f0e2b3c4d5e6";
   const ls = bash("ls");
   void ls;
 
