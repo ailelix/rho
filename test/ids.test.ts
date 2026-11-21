@@ -20,6 +20,6 @@ test("resolveId accepts a unique prefix of 4 or more", () => {
 
 test("newSessionId is unique hex", () => {
   const a = newSessionId();
-  expect(a).toMatch(/^[0-9a-f]{16}$/);
+  expect(a).toMatch(/^[0-9a-f]{32}$/);
   expect(newSessionId()).not.toBe(a);
 });

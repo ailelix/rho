@@ -1,7 +1,7 @@
 const MIN = 4;
 
 export function newSessionId(): string {
-  return crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+  return crypto.randomUUID().replaceAll("-", "");
 }
 
 /** Each id's shortest prefix of at least 4 characters that no other id shares. */
