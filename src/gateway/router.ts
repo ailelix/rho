@@ -25,6 +25,8 @@ export interface RouterOptions {
    */
   open(place: Place, sessionFile: string | undefined, modelOverride: string | null, out: Outgoing, approvalKey?: string): Promise<Agent>;
   defaultRole: ResolvedRole;
+  /** Task triggers run on this role; serve passes [roles] cron (which defaults to @default). */
+  cronRole?: ResolvedRole;
   runs: RhoConfig["runs"];
   sessions: RhoConfig["sessions"];
   commands: CommandRegistry;
@@ -121,7 +123,9 @@ export class Router implements Gateway, RouterApi {
    */
   async unattended(place: Place, out: Outgoing, text: string, preGrants: string[], triggerId: string = crypto.randomUUID()): Promise<string> {
     const ctx = cronApprovalKey(placeId(place), triggerId);
-    const agent = await this.o.open(place, undefined, null, out, ctx);
+    // A task trigger runs on the cron role (spec: "The `cron` role serves task triggers"), with its fallback chain.
+    const role = this.o.cronRole ?? this.o.defaultRole;
+    const agent = await this.o.open(place, undefined, refString(role.primary), out, ctx);
     const collected: RunMessage[] = [];
     const transcript: RunItem[] = [];
     let turns = 0;
@@ -131,25 +135,69 @@ export class Router implements Gateway, RouterApi {
     };
     this.o.approvals?.beginRun(ctx, { out: quiet, ownerText: text, attended: false, preGrants });
     let replyText: string;
+    let cancelLimit: (() => void) | undefined;
     try {
-      const r = await agent.prompt(text, undefined, {
-        onTurnEnd: () => { turns++; },
-        onToolStart: (tool, args) => { transcript.push({ tool, args }); },
-        onToolEnd: (tool, args, result) => {
-          const last = [...transcript].reverse().find((i) => i.tool === tool && i.result === undefined);
-          if (last) last.result = result; else transcript.push({ tool, args, result });
-        },
-      });
-      collected.push(...r.assistantMessages);
-      const reply = replyFromMessages(collected);
-      replyText = renderReply(reply);
-      // A cron run is a run: with reflect configured it is reviewed like any other, before the scheduler posts it.
-      if (reply.kind === "text" && this.o.reflect) {
-        const decided = await this.review(placeStateFor(place), agent, text, reply.text, transcript, turns, this.o.reflect);
-        if (decided?.revised) replyText = renderReply({ kind: "text", text: decided.revised });
-        else if (decided?.aside) replyText = `${replyText}\n\n${decided.aside}`;
+      // The same limits as an attended run (spec: "Task triggers have the same limits"): the stop is
+      // posted, so the entry's output says why the work ended early.
+      const { runs } = this.o;
+      let limitNote: string | undefined;
+      let stop = false;
+      const atLimit = (note: string) => {
+        if (limitNote) return;
+        limitNote = note;
+        stop = true;
+        void agent.abort();
+      };
+      if (runs.maxMinutes > 0) {
+        cancelLimit = this.after(() => atLimit(`⏹️ Stopped: reached ${runs.maxMinutes} minutes.`), runs.maxMinutes * 60_000);
       }
+      let turnBase = 0;
+      const promptOnce = async (t: string) => {
+        const r = await agent.prompt(t, undefined, {
+          onTurnEnd: (n) => {
+            turns = turnBase + n;
+            if (runs.maxTurns > 0 && turns >= runs.maxTurns) atLimit(`⏹️ Stopped: reached ${runs.maxTurns} turns.`);
+          },
+          onToolStart: (tool, args) => { transcript.push({ tool, args }); },
+          onToolEnd: (tool, args, result) => {
+            const last = [...transcript].reverse().find((i) => i.tool === tool && i.result === undefined);
+            if (last) last.result = result; else transcript.push({ tool, args, result });
+          },
+        });
+        collected.push(...r.assistantMessages);
+        turnBase = turns;
+      };
+      await promptOnce(text);
+      let reply = replyFromMessages(collected);
+      for (let i = 0; reply.kind === "error" && !limitNote && i < role.fallback.length; i++) {
+        const next = role.fallback[i]!;
+        try {
+          await agent.setModel(next);
+        } catch (e) {
+          this.log.warn(`fallback ${refString(next)} skipped: ${errMsg(e)}`, ctx);
+          continue;
+        }
+        await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
+        reply = replyFromMessages(collected);
+      }
+      // pi ends an aborted run with an empty aborted message; show the last message that has text.
+      let body = reply.kind === "text" ? reply.text : renderReply(reply);
+      if (limitNote) {
+        const msgs = collected.map((m) => ({ ...m, stopReason: undefined }));
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const one = replyFromMessages([msgs[i]!]);
+          if (one.kind === "text") { body = one.text; break; }
+        }
+      }
+      // A cron run is a run: with reflect configured it is reviewed like any other, before the scheduler posts it.
+      if (reply.kind === "text" && !stop && this.o.reflect) {
+        const decided = await this.review(placeStateFor(place), agent, text, reply.text, transcript, turns, this.o.reflect);
+        if (decided?.revised) body = renderReply({ kind: "text", text: decided.revised });
+        else if (decided?.aside) body = `${body}\n\n${decided.aside}`;
+      }
+      replyText = limitNote ? `${body}\n\n${limitNote}` : body;
     } finally {
+      cancelLimit?.();
       this.o.approvals?.endRun(ctx);
       await agent.dispose().catch((e) => this.log.warn(`could not close the cron session: ${errMsg(e)}`, ctx));
     }

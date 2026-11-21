@@ -9,6 +9,11 @@ import { parseModelRef } from "../src/models/ref.ts";
 import { log } from "../src/log.ts";
 import { serve, startGateway, visionDescriber, type ServeIo } from "../src/serve.ts";
 import type { Gateway } from "../src/gateway/platform.ts";
+import { CronStore } from "../src/cron/store.ts";
+import { openDb } from "../src/store/db.ts";
+
+/** Real time, not fake timers: the scheduler's tick loop is a setTimeout the test cannot advance itself. */
+const sleep = (ms: number) => { const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve, ms); return promise; };
 
 let home: string;
 /** Where data would land if serve read paths from process.env instead of io.env: it must stay empty. */
@@ -258,4 +263,86 @@ test("a good config registers 11 command names (aliases included), approval, den
     expect(names).toContain("deny");
     expect(names).toContain("cron");
   } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+/** The counterpoint to the test above: the private engine (`rho tui` with no serve) registers no cron. */
+test("with noPlatforms the same config registers the same commands minus cron", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
+  let names: string[] = [];
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        noPlatforms: true,
+        createPlatform: (a) => { names = a.commands.list().flatMap((c) => [c.name, ...c.aliases]); return fakePlatform(async () => {})!(a); },
+      });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(names).toHaveLength(10);
+    expect(names).not.toContain("cron");
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+/** Seeds rho.db with a one-off job that is already due. */
+function seedDueOneOff() {
+  mkdirSync(join(home, ".local", "share", "rho", "data"), { recursive: true });
+  const db = openDb(join(home, ".local", "share", "rho", "data", "rho.db"));
+  const store = new CronStore(db);
+  store.add({
+    kind: "job", body: "no-such-script", schedule: { kind: "once", at: new Date(0) },
+    place: "discord:dm-1", preGrants: [], paused: false, timeoutSeconds: 5,
+    now: new Date(), timeZone: "UTC",
+  });
+  const history = () => new CronStore(db).history({ limit: 1000 }).length;
+  return { db, history };
+}
+
+test("a normal serve runs a due one-off entry", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), `${base(`default = "${TEXT_ONLY}"`)}[cron]\ntick_seconds = 1\n`);
+  const { db, history } = seedDueOneOff();
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatform: fakePlatform(async () => {}),
+      });
+      // A tick at most every second; give it two before giving up on the claim.
+      for (let i = 0; i < 20 && history() === 0; i++) await sleep(100);
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(history()).toBeGreaterThan(0);   // claimed and recorded
+  } finally {
+    db.close();
+    delete process.env.OPENROUTER_API_KEY;
+  }
+});
+
+test("the private engine never runs cron: a due one-off entry is left untouched", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), `${base(`default = "${TEXT_ONLY}"`)}[cron]\ntick_seconds = 1\n`);
+  const { db, history } = seedDueOneOff();
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        noPlatforms: true, noTuiSocket: true,
+        createPlatform: fakePlatform(async () => {}),
+      });
+      // Absence has no event to await: a real 2.5s window — several 1s ticks — in which a healthy
+      // scheduler would certainly have claimed the entry. This is the one place real time is needed.
+      await sleep(2500);
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    // No scheduler was ever started: no trigger recorded for the overdue entry.
+    expect(history()).toBe(0);
+    expect(new CronStore(db).due(new Date())).toHaveLength(1);   // still due, still unclaimed
+  } finally {
+    db.close();
+    delete process.env.OPENROUTER_API_KEY;
+  }
 });

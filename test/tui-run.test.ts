@@ -33,6 +33,9 @@ describe("rho tui", () => {
       commandNames: ["help", "new"],
       // The private engine, stood up with a fake platform so no model or socket is needed.
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
+        // The private engine must shut cron off: no scheduler, no /cron, no cron tools.
+        expect(io.noPlatforms).toBe(true);
+        expect(io.noTuiSocket).toBe(true);
         const platform = io.createPlatform!({
           discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
           inbox: join(dir, "work", "inbox"), isNewPlace: () => true,

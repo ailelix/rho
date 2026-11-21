@@ -1244,6 +1244,70 @@ describe("an unattended run", () => {
     expect(placeAgent.prompts).toEqual(["owner message"]);
     expect(cronAgent.prompts).toEqual(["cron work"]);
   });
+
+  test("max_turns stops the run with the partial text and the notice", async () => {
+    const h = setup({ runs: { maxTurns: 5 } });
+    const a = h.next();
+    a.turns(50, "bash", { command: "ls" }, "partial");
+    const reply = await h.router.unattended(place, recorder(), "cron work", []);
+    expect(reply).toBe("partial\n\n⏹️ Stopped: reached 5 turns.");
+    expect(a.aborted).toBe(1);
+  });
+
+  test("max_minutes aborts via the injected timer; 0 sets no timer", async () => {
+    const h = setup();
+    const a = h.next();
+    a.hold();
+    const run = h.router.unattended(place, recorder(), "cron work", []);
+    await waitFor(() => a.isStreaming);
+    expect(h.timers.map((t) => t.ms)).toEqual([20 * 60_000]);
+    h.timers[0]!.fn();
+    // The abort settles pi's empty aborted message; with no text left, the stop note is the point.
+    expect(await run).toContain("⏹️ Stopped: reached 20 minutes.");
+    expect(a.aborted).toBe(1);
+
+    const z = setup({ runs: { maxMinutes: 0 } });
+    const za = z.next();
+    const held = za.hold();
+    const zero = z.router.unattended(place, recorder(), "cron work", []);
+    await waitFor(() => za.isStreaming);
+    expect(z.timers).toEqual([]);
+    held.release("done");
+    expect(await zero).toBe("done");
+  });
+
+  test("opens the session on the cron role's primary, or the default role's", async () => {
+    const h = setup({ opts: { cronRole: { primary: { provider: "p", model: "cronm" }, fallback: [] } } });
+    h.next().replyWith("ok");
+    await h.router.unattended(place, recorder(), "cron work", []);
+    expect(h.openCalls[0]!.override).toBe("p/cronm");
+
+    const z = setup();
+    z.next().replyWith("ok");
+    await z.router.unattended(place, recorder(), "cron work", []);
+    expect(z.openCalls[0]!.override).toBe("p/a");
+  });
+
+  test("a failing model falls back along the cron role's chain", async () => {
+    const h = setup({ opts: { cronRole: { primary: { provider: "p", model: "cronm" }, fallback: [{ provider: "p", model: "b" }] } } });
+    const a = h.next();
+    a.failWith("boom").replyWith("recovered");
+    const reply = await h.router.unattended(place, recorder(), "cron work", []);
+    expect(reply).toBe("recovered");
+    expect(a.prompts[1]).toBe("The previous model failed (boom). Continue the task.");
+    expect(a.models).toContain("p/b");
+  });
+
+  test("a limit stop does not fall back", async () => {
+    const h = setup({ runs: { maxTurns: 1 }, opts: { cronRole: { primary: { provider: "p", model: "cronm" }, fallback: [{ provider: "p", model: "b" }] } } });
+    const a = h.next();
+    // The failWith script stays queued: a run stopped by the limit is not retried on a fallback.
+    a.turns(1, "bash", { command: "ls" }, "partial").failWith("boom");
+    const reply = await h.router.unattended(place, recorder(), "cron work", []);
+    expect(reply).toBe("partial\n\n⏹️ Stopped: reached 1 turns.");
+    expect(a.prompts).toEqual(["cron work"]);
+    expect(a.models).toEqual([]);
+  });
 });
 
 describe("an unattended run under reflect", () => {

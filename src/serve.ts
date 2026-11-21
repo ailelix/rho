@@ -41,7 +41,7 @@ export interface ServeIo {
   stderr(line: string): void;
   /** Platform factory, replaceable so tests need not connect to Discord. */
   createPlatform?(a: { discord: NonNullable<ReturnType<typeof loadConfig>["discord"]> | undefined; runs: ReturnType<typeof loadConfig>["runs"]; commands: CommandRegistry; inbox: string; isNewPlace(key: string): boolean }): Platform;
-  /** Build only the platform the factory makes: for `rho tui`'s private engine, which has no Discord. */
+  /** Build only the platform the factory makes, and run no cron: `rho tui`'s private engine is this terminal's agent alone. */
   noPlatforms?: boolean;
   /** Skip the tui socket: the private engine talks to its renderer in-process. */
   noTuiSocket?: boolean;
@@ -115,7 +115,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const defaultRole = roles.get("default");
   const compactRole = roles.get("compact");
   const visionRole = roles.get("vision");
-  if (!defaultRole || !compactRole || !visionRole) throw new ConfigError("roles.default is required");
+  const cronRole = roles.get("cron");
+  if (!defaultRole || !compactRole || !visionRole || !cronRole) throw new ConfigError("roles.default is required");
 
   const describeImages = visionDescriber(runtime, visionRole.primary);
 
@@ -167,7 +168,10 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     now: () => new Date(),
     scheduler: { nudge: () => cronScheduler.current?.nudge() },
   };
-  if (cfg.cron.enabled) commands.register(cronCommand(cronCtx));
+  // The private engine is one terminal's agent: no scheduler to fire entries whose output it cannot post,
+  // and no cron tools or /cron to create entries nothing would run (spec: "with only the TUI platform and without cron").
+  const cronOn = cfg.cron.enabled && !io.noPlatforms;
+  if (cronOn) commands.register(cronCommand(cronCtx));
   commands.register(helpCommand(commands));
 
   const isNewPlace = (k: string) => !store.get(k)?.sessionFile;
@@ -221,6 +225,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
     titles,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
     defaultRole,
+    cronRole,
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
@@ -238,7 +243,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
         sessionFile,
         customTools: [
           ...toolsFor(place, out),
-          ...(cfg.cron.enabled
+          ...(cronOn
             ? [...cronTools({ ...cronCtx, ownPlace: () => place }), cronHistoryTool(cronStore)]
             : []),
           ...(cfg.memory.enabled
@@ -280,7 +285,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   }
   // Cron: a task runs through the same Router, unattended; a job runs a script. Its output is posted by the
   // platform, never sent into a session by itself.
-  const scheduler = cfg.cron.enabled
+  const scheduler = cronOn
     ? new Scheduler({
       store: cronStore,
       // Cron output goes to the platform that place lives on, not always Discord.
