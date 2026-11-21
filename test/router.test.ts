@@ -1436,6 +1436,30 @@ describe("loading, redirecting, listing and deleting", () => {
     expect(h.store.attached(storeKey(other))).toBeUndefined();
   });
 
+  test("a run queued before its session was loaded elsewhere runs attached where it is now", async () => {
+    const h = setup({ runs: { busyInput: "queue" } });
+    const a = h.next("c2");
+    const hold = a.hold();
+    a.replyWith("second");
+    const out = recorder();
+    await h.router.message(other, out, "first");
+    await waitFor(() => a.isStreaming);
+    await h.router.message(other, out, "second");
+    const id = h.sid(other);
+    const here = recorder();
+    h.outs.set(storeKey(place), here);
+    const report = recorder();
+    h.outs.set(storeKey(other), report);
+    await h.router.load(place, recorder(), id);
+    hold.release("one");
+    await waitFor(() => here.replies.length === 2);
+    // Both replies come here unheaded, with the queued run's progress finish: the session is attached here.
+    expect(here.replies).toEqual(["one", "second"]);
+    expect(here.finished).toEqual([true, true]);
+    expect(out.replies).toEqual([]);
+    expect(report.replies).toEqual([`↪ (untitled) (${shortIds(h.store.ids()).get(id)}) moved to t.`]);
+  });
+
   test("loading an idle session onto another platform reopens it once", async () => {
     const h = setup();
     const id = attachSession(h.store, tuiPlace);

@@ -196,6 +196,16 @@ export class Router implements Gateway, RouterApi {
     s.sink.point({ kind: "detached", out, short: () => s.short, title: () => store.get(s.id)?.title ?? UNTITLED });
   }
 
+  /** Points the session's sink at the place it is attached to, by its Router id, for a run that started elsewhere. */
+  private pointAttached(s: SessionState, key: string): void {
+    const out = this.o.outgoingFor(key);
+    if (!out) {
+      this.log.warn("no way to post to the attached place", this.ctx(s));
+      return;
+    }
+    s.sink.point({ kind: "attached", out });
+  }
+
   /** The state of the session attached to a place, when it has one in memory. */
   private attachedState(place: Place): SessionState | undefined {
     const rec = this.o.store.attached(placeId(place));
@@ -370,8 +380,11 @@ export class Router implements Gateway, RouterApi {
     if (this.shuttingDown) return;
     const { sink } = s;
     // Only while the session is still attached to the place whose message started this run does the sink point
-    // at that place's out; a session offloaded since stays pointed at its report place.
-    if (this.o.store.get(s.id)?.attachedPlace === placeKey) sink.point({ kind: "attached", out });
+    // at that place's out. A session offloaded since stays pointed at its report place, and one loaded into
+    // another place since runs attached there.
+    const attachedPlace = this.o.store.get(s.id)?.attachedPlace;
+    if (attachedPlace === placeKey) sink.point({ kind: "attached", out });
+    else if (attachedPlace) this.pointAttached(s, attachedPlace);
     else this.pointDetached(s);
     s.running = true;
     const ctx = this.ctx(s);
