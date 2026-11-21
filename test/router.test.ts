@@ -81,6 +81,7 @@ function fakeApprovals() {
     answer: async (pl, c: ApprovalChoice) => { calls.push(`answer:${pl}:${c}`); return f.result; },
     answerById: async (id, c) => { calls.push(`byId:${id}:${c}`); return f.byId; },
     clearSession: (file) => { calls.push(`clear:${file}`); },
+    move: async (key, _out, line) => { calls.push(`move:${key}:${line}`); return true; },
   };
   return f;
 }

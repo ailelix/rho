@@ -4,7 +4,7 @@
  * the approval-role decider in auto mode. Any error blocks the call.
  */
 import type { RhoConfig } from "../config/load.ts";
-import type { ApprovalChoice, ApprovalView, Outgoing } from "../gateway/platform.ts";
+import type { ApprovalChoice, ApprovalHandle, ApprovalView, Outgoing } from "../gateway/platform.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
 import { describeCall, type ToolCall } from "./call.ts";
@@ -29,6 +29,8 @@ export interface ApprovalControl {
   answer(place: string, choice: ApprovalChoice): Promise<AnswerResult>;
   answerById(id: string, choice: ApprovalChoice): Promise<boolean>;
   clearSession(sessionFile: string): void;
+  /** Settles the key's shown prompt with `line`, posts the same view through `out`, and keeps the call waiting. False when nothing is shown. */
+  move(key: string, out: Outgoing, line: string): Promise<boolean>;
 }
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
@@ -41,7 +43,7 @@ const NOBODY = "approval is needed and nobody is present to give it";
 
 interface RunState { info: RunInfo; ownerMessages: string[]; denials: number; warned: Set<string> }
 type Signal = ApprovalChoice | "timeout" | "abort";
-interface Shown { view: ApprovalView; resolve(s: Signal): void }
+interface Shown { view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle }
 interface Outcome { result: CheckResult; log: string }
 
 const deny = (why: string, log = `denied (${why})`, endRun = false): Outcome => ({ result: { allow: false, why, endRun }, log });
@@ -84,6 +86,14 @@ export class Approvals implements ApprovalControl {
     if (!s.view.choices.includes(choice)) return "not-offered";
     s.resolve(choice);
     return "answered";
+  }
+  async move(key: string, out: Outgoing, line: string): Promise<boolean> {
+    const s = this.shown.get(key);
+    if (!s?.handle) return false;
+    const old = s.handle;
+    s.handle = await out.approval(s.view);
+    await Promise.resolve().then(() => old.settle(line)).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, key));
+    return true;
   }
   async answerById(id: string, choice: ApprovalChoice): Promise<boolean> {
     const place = this.byId.get(id);
@@ -207,8 +217,9 @@ export class Approvals implements ApprovalControl {
       } catch (e) {
         return deny(`could not ask the owner: ${errMsg(e)}`);
       }
+      let entry: Shown | undefined; // the shown entry outlives wait(); a move changes its handle
       const settle = (line: string) =>
-        Promise.resolve().then(() => handle.settle(line)).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, place));
+        Promise.resolve().then(() => (entry?.handle ?? handle).settle(line)).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, place));
       if (this.runs.get(place) !== run) {
         await settle("⏹️ Not run: the run was stopped.");
         return stopped;
@@ -216,7 +227,9 @@ export class Approvals implements ApprovalControl {
       let outcome: Outcome;
       let line: string;
       try {
-        const choice = await this.wait(place, view, signal);
+        const waiting = this.wait(place, view, signal, handle);
+        entry = this.shown.get(place);
+        const choice = await waiting;
         switch (choice) {
           case "once": outcome = allow("allowed once"); line = "✅ Allowed once."; break;
           case "session":
@@ -253,7 +266,7 @@ export class Approvals implements ApprovalControl {
     });
   }
 
-  private wait(place: string, view: ApprovalView, signal: AbortSignal | undefined): Promise<Signal> {
+  private wait(place: string, view: ApprovalView, signal: AbortSignal | undefined, handle: ApprovalHandle): Promise<Signal> {
     return new Promise<Signal>((resolve) => {
       let done = false;
       let cancel = () => {};
@@ -268,7 +281,7 @@ export class Approvals implements ApprovalControl {
         resolve(s);
       };
       cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
-      this.shown.set(place, { view, resolve: finish });
+      this.shown.set(place, { view, resolve: finish, handle });
       this.byId.set(view.id, place);
       if (signal?.aborted) finish("abort");
       else signal?.addEventListener("abort", onAbort, { once: true });

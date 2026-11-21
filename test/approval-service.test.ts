@@ -190,6 +190,26 @@ describe("choices and stale answers", () => {
     expect(await svc.answerById(id, "once")).toBe(false);
   });
 
+  test("move settles the old prompt and reposts it, still answerable", async () => {
+    const { svc, out } = setup();
+    const b = recorder();
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    const id = out.approvals[0]!.id;
+    expect(await svc.move(P, b, "↪ Moved to DM.")).toBe(true);
+    expect(out.settled).toEqual(["↪ Moved to DM."]);
+    expect(b.approvals.map((v) => v.id)).toEqual([id]);
+    expect(await svc.answerById(id, "once")).toBe(true);
+    expect(await p).toEqual({ allow: true });
+    expect(b.settled).toEqual(["✅ Allowed once."]);
+    expect(out.settled).toEqual(["↪ Moved to DM."]);
+  });
+
+  test("move with nothing shown returns false", async () => {
+    const { svc } = setup();
+    expect(await svc.move(P, recorder(), "↪ Moved to DM.")).toBe(false);
+  });
+
   test("one prompt at a time per place", async () => {
     const { svc, out, timers } = setup();
     const a = svc.check(P, rmrf, { sessionFile: SF });
