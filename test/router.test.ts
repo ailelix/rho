@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AnswerResult, ApprovalControl } from "../src/approval/service.ts";
+import { RuleFile } from "../src/approval/rules.ts";
+import { Approvals, type AnswerResult, type ApprovalControl } from "../src/approval/service.ts";
 import type { ApprovalChoice } from "../src/gateway/platform.ts";
 import { approvalCommands, CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
 import type { Place } from "../src/gateway/platform.ts";
@@ -11,7 +12,7 @@ import type { Agent } from "../src/engine/agent.ts";
 import { newSessionId, shortIds } from "../src/gateway/ids.ts";
 import { Router, type OpenRequest, type RouterOptions } from "../src/gateway/router.ts";
 import type { ModelRef } from "../src/models/ref.ts";
-import type { SessionStore } from "../src/store/db.ts";
+import { GrantStore, openDb, type SessionStore } from "../src/store/db.ts";
 import { FakeAgent, memSessions, recorder, type Recorder } from "./fakes.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -107,6 +108,34 @@ function fakeApprovals() {
     move: async (key, _out, line) => { calls.push(`move:${key}:${line}`); return true; },
   };
   return f;
+}
+
+/** The real Approvals service in ask mode: prompt ids p1, p2, …; its timeout never fires. */
+function realApprovals(): Approvals {
+  const dir = mkdtempSync(join(tmpdir(), "rho-router-approvals-"));
+  let n = 0;
+  return new Approvals({
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] },
+    ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
+    grants: new GrantStore(openDb(":memory:")),
+    decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
+    workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
+    after: () => () => {},
+    log: quiet,
+    newId: () => `p${++n}`,
+  });
+}
+
+/**
+ * The agent's next run asks approval for `rm -rf build` under its session's key, as serve's tool hook does,
+ * then replies "ran it" or "not run".
+ */
+function gatedCall(h: ReturnType<typeof setup>, svc: Approvals, a: FakeAgent): void {
+  a.script(async (ag) => {
+    const key = h.requests[h.opened.indexOf(ag)]!.approvalKey;
+    const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl" });
+    ag.emit({ role: "assistant", content: [{ type: "text", text: r.allow ? "ran it" : "not run" }], stopReason: "stop" });
+  });
 }
 
 describe("Router", () => {
@@ -1434,6 +1463,65 @@ describe("loading, redirecting, listing and deleting", () => {
     expect(told.replies).toEqual([`↪ Plans (${short}) moved to t.`]);
     expect(h.store.attached(storeKey(place))?.id).toBe(id);
     expect(h.store.attached(storeKey(other))).toBeUndefined();
+  });
+
+  test("load brings a detached session's pending prompt here, where a plain yes then answers it", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    gatedCall(h, svc, h.next("c2"));
+    const there = recorder();
+    h.outs.set(storeKey(other), there);
+    const here = recorder();
+    h.outs.set(storeKey(place), here);
+    await h.router.background(other, "clean up");
+    await waitFor(() => there.approvals.length === 1);
+    const id = h.store.ids()[0]!;
+    const short = shortIds(h.store.ids()).get(id)!;
+    expect(there.approvals[0]!.session).toEqual({ short, title: "(untitled)" });
+    expect(await h.router.load(place, recorder(), short)).toBe(`Loaded (untitled) (${short}) here.`);
+    // Settled where it was shown, and posted here with the same id and no label: it is the attached session's now.
+    expect(there.settled).toEqual(["↪ Moved to t."]);
+    expect(here.approvals.map((v) => [v.id, v.session])).toEqual([[there.approvals[0]!.id, undefined]]);
+    await h.router.message(place, recorder(), "好");
+    await waitFor(() => here.replies.length === 1);
+    expect(here.settled).toEqual(["✅ Allowed once."]);
+    expect(here.replies).toEqual(["ran it"]);
+    expect(there.replies).toEqual([]);
+  });
+
+  test("load from another place brings its pending prompt too", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const id = attachSession(h.store, other);
+    f.pendingFor = (k) => k === id;
+    await h.router.load(place, recorder(), id);
+    expect(f.calls.filter((c) => c.startsWith("move:"))).toEqual([`move:${id}:↪ Moved to t.`]);
+  });
+
+  test("load leaves a prompt already shown here where it is", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const id = attachSession(h.store, place);
+    h.store.detach(id, storeKey(place), place.title);
+    f.pendingFor = (k) => k === id;
+    expect(await h.router.load(place, recorder(), id)).toBe(`Loaded (untitled) (${shortIds(h.store.ids()).get(id)}) here.`);
+    expect(f.calls.filter((c) => c.startsWith("move:"))).toEqual([]);
+    expect(h.sid()).toBe(id);
+  });
+
+  test("load changes nothing when the prompt cannot be posted here", async () => {
+    const f = fakeApprovals();
+    f.ctl.move = async () => { throw new Error("no way"); };
+    const h = setup({ opts: { approvals: f.ctl } });
+    const cur = attachSession(h.store, place);
+    const id = attachSession(h.store, other);
+    f.pendingFor = (k) => k === id;
+    const told = recorder();
+    h.outs.set(storeKey(other), told);
+    expect(await h.router.load(place, recorder(), id)).toBe("Could not move the prompt: no way");
+    expect(h.sid()).toBe(cur);
+    expect(h.sid(other)).toBe(id);
+    expect(told.replies).toEqual([]);
   });
 
   test("a run queued before its session was loaded elsewhere runs attached where it is now", async () => {

@@ -849,9 +849,12 @@ export class Router implements Gateway, RouterApi {
     return `detached → ${r.reportTitle}`;
   }
 
-  /** Attaches a stored session to this place; the place's own session is detached and the session's old place told. */
+  /**
+   * Attaches a stored session to this place, with its pending prompt; the place's own session is detached and
+   * the session's old place told.
+   */
   async load(place: Place, out: Outgoing, id: string): Promise<string> {
-    const { store } = this.o;
+    const { store, approvals } = this.o;
     const r = this.byId(id);
     if ("error" in r) return r.error;
     const key = placeId(place);
@@ -859,11 +862,23 @@ export class Router implements Gateway, RouterApi {
     if (rec.attachedPlace === key) return "Already here.";
     const s = this.stateOf(rec.id, rec.platform);
     const title = rec.title ?? UNTITLED;
+    const here = this.o.outgoingFor(key) ?? out;
+    // Its pending prompt comes here first, as on redirect, unless it is already shown here (a detached session
+    // reporting here). It is posted through the Outgoing the sink is about to point at, which gives the handle
+    // the attached sink would; so a post that fails changes nothing, and the prompt stays answerable where it is.
+    const shownHere = rec.attachedPlace === null && rec.reportPlace === key;
+    if (approvals?.pending(rec.id) && !shownHere) {
+      try {
+        await approvals.move(rec.id, here, `↪ Moved to ${place.title}.`);
+      } catch (e) {
+        return `Could not move the prompt: ${errMsg(e)}`;
+      }
+    }
     const old = await this.detachCurrent(place);
     // A running session taken from another place: its progress message there is finished once it points here.
     const runOut = rec.attachedPlace ? this.runOut(s) : undefined;
     store.attach(rec.id, key, place.title);
-    s.sink.point({ kind: "attached", out: this.o.outgoingFor(key) ?? out });
+    s.sink.point({ kind: "attached", out: here });
     if (rec.attachedPlace) {
       await this.finishDetached(s, runOut);
       const oldOut = this.o.outgoingFor(rec.attachedPlace);
