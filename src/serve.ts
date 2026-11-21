@@ -10,6 +10,7 @@ import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { hiddenEnvNames } from "./engine/shell.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
+import { sessionCommands } from "./gateway/session-commands.ts";
 import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
 import { placeId, type Outgoing, type Place, type Platform } from "./gateway/platform.ts";
 import { TUI_PLACE } from "./tui/platform.ts";
@@ -143,6 +144,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   log.info(`approval mode ${cfg.approval.mode}`, "serve");
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
   // The cron command needs the store and a scheduler; both arrive below, so the command is created there.
 

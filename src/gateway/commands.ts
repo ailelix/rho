@@ -35,6 +35,8 @@ export interface Command {
   usage: string;
   description: string;
   run(c: CommandContext): Promise<string | void>;
+  /** Autocomplete: `value` is the full argument text the command would receive. */
+  complete?(args: string, router: RouterApi): { value: string; label: string }[];
 }
 
 export class CommandRegistry {
@@ -75,12 +77,9 @@ function textCommand(name: string, aliases: string[], description: string, call:
 export function v1Commands(): Command[] {
   const commands: Command[] = [
     {
-      name: "new", aliases: [], usage: "", description: "Start a fresh session",
-      run: (c) => c.router.offload(c.place, c.out),
-    },
-    {
       name: "stop", aliases: [], usage: "[id]", description: "Stop the current run",
       run: (c) => c.router.stop(c.place, c.args || undefined),
+      complete: (args, router) => router.sessionChoices(args.trim()),
     },
     textCommand("steer", [], "Redirect the current run", (c, t) => c.router.steer(c.place, c.out, t)),
     textCommand("queue", ["q"], "Run this after the current run finishes", (c, t) => c.router.queue(c.place, c.out, t)),
@@ -96,21 +95,34 @@ export function v1Commands(): Command[] {
   return commands;
 }
 
+const APPROVAL_USAGE = "Usage: /approval [once|session|always] [<id>]";
+const SCOPES = ["once", "session", "always"] as const;
+const ID = /^[0-9a-f]{4,32}$/i;
+
 export function approvalCommands(): Command[] {
-  const scopes = ["once", "session", "always"] as const;
   return [
     {
-      name: "approval", aliases: [], usage: "[once|session|always]", description: "Approve the pending call",
+      name: "approval", aliases: [], usage: "[once|session|always] [<id>]", description: "Approve the pending call",
       async run(c) {
-        const arg = (c.args || "once").toLowerCase();
-        const scope = scopes.find((s) => s === arg);
-        if (!scope) return "Usage: /approval [once|session|always]";
-        return c.router.approve(c.place, scope);
+        const parts = c.args.split(/\s+/).filter(Boolean);
+        const scope = SCOPES.find((s) => s === parts[0]?.toLowerCase());
+        if (scope) parts.shift();
+        const [id, ...extra] = parts;
+        if (extra.length || (id !== undefined && !ID.test(id))) return APPROVAL_USAGE;
+        return c.router.approve(c.place, scope ?? "once", id?.toLowerCase());
+      },
+      complete(args, router) {
+        const m = /^(?:(once|session|always)\s+)?(\S*)$/i.exec(args.trimStart());
+        if (!m) return [];
+        const head = m[1] ? `${m[1]} ` : "";
+        const scopes = m[1] ? [] : SCOPES.filter((s) => s.startsWith(m[2]!.toLowerCase())).map((s) => ({ value: s, label: s }));
+        return [...scopes, ...router.sessionChoices(m[2]!).map((s) => ({ value: head + s.value, label: s.label }))];
       },
     },
     {
-      name: "deny", aliases: [], usage: "", description: "Deny the pending call",
-      run: (c) => c.router.deny(c.place),
+      name: "deny", aliases: [], usage: "[id]", description: "Deny the pending call",
+      run: (c) => c.router.deny(c.place, c.args.trim() || undefined),
+      complete: (args, router) => router.sessionChoices(args.trim()),
     },
   ];
 }

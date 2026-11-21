@@ -1,3 +1,4 @@
+import { sessionCommands } from "../src/gateway/session-commands.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,6 +53,7 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
   const gate = { open: Promise.resolve() as Promise<void> };
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
   commands.register(helpCommand(commands));
   const router = new Router({

@@ -1,3 +1,4 @@
+import { sessionCommands } from "../src/gateway/session-commands.ts";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
 import type { Gateway, Outgoing, Place } from "../src/gateway/platform.ts";
@@ -37,6 +38,7 @@ function platform(
 ) {
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  for (const c of sessionCommands()) commands.register(c);
   commands.register(helpCommand(commands));
   const p = new DiscordPlatform({ tokenEnv: "T", token: "t", ownerId: OWNER, channels: ["10"] }, runs, commands, "/nonexistent/inbox", isNewPlace, cron);
   const received: Received[] = [];
