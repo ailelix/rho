@@ -56,11 +56,16 @@ export class CommandRegistry {
     return [...this.commands];
   }
 
-  match(text: string): { command: Command; args: string } | null {
-    const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  /**
+   * The command a line names, and its arguments, trimmed. `keepTrailing` keeps the arguments' trailing
+   * whitespace, for completion: in `/session load ` the space says the next word starts here.
+   */
+  match(text: string, o: { keepTrailing?: boolean } = {}): { command: Command; args: string } | null {
+    const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.keepTrailing ? text.trimStart() : text.trim());
     if (!m) return null;
     const command = this.byKey.get(m[1]!.toLowerCase());
-    return command ? { command, args: (m[2] ?? "").trim() } : null;
+    const args = m[2] ?? "";
+    return command ? { command, args: o.keepTrailing ? args : args.trim() } : null;
   }
 }
 

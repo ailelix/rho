@@ -58,6 +58,12 @@ describe("CommandRegistry.match", () => {
     expect(r.match("/unknown x")).toBeNull();
     expect(r.match("hello")).toBeNull();
   });
+  test("args are trimmed, unless the trailing whitespace is kept for completion", () => {
+    expect(r.match("/session load ")!.args).toBe("load");
+    expect(r.match("/session load ", { keepTrailing: true })!.args).toBe("load ");
+    expect(r.match("/session ", { keepTrailing: true })!.args).toBe("");
+    expect(r.match("  /approval  session  ", { keepTrailing: true })!.args).toBe("session  ");
+  });
   test("no args", () => {
     const m = r.match("/new")!;
     expect(m.command.name).toBe("new");

@@ -1713,6 +1713,41 @@ describe("loading, redirecting, listing and deleting", () => {
   });
 });
 
+describe("completion", () => {
+  /** Two stored sessions: "a3f9…" titled Plans (the newer) and "7c21…" titled NAS. */
+  function two() {
+    const h = setup();
+    const a = h.store.create({ id: "a3f9" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(place), reportTitle: "t", now: 2 });
+    h.store.setTitle(a.id, "Plans");
+    const b = h.store.create({ id: "7c21" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(place), reportTitle: "t", now: 1 });
+    h.store.setTitle(b.id, "NAS");
+    return h;
+  }
+
+  test("ids complete after a partial id", () => {
+    expect(two().router.complete("/session load a3")).toEqual([{ value: "load a3f9", label: "a3f9  Plans" }]);
+  });
+
+  test("ids complete right after the space that ends a subcommand or a scope", () => {
+    const h = two();
+    expect(h.router.complete("/session load ")).toEqual([
+      { value: "load a3f9", label: "a3f9  Plans" }, { value: "load 7c21", label: "7c21  NAS" },
+    ]);
+    expect(h.router.complete("/approval session ")).toEqual([
+      { value: "session a3f9", label: "a3f9  Plans" }, { value: "session 7c21", label: "7c21  NAS" },
+    ]);
+    expect(h.router.complete("/stop ")).toEqual([{ value: "a3f9", label: "a3f9  Plans" }, { value: "7c21", label: "7c21  NAS" }]);
+  });
+
+  test("a subcommand still being typed, a finished id, and plain text complete nothing", () => {
+    const h = two();
+    expect(h.router.complete("/session load")).toEqual([]);
+    expect(h.router.complete("/session load a3f9 ")).toEqual([]);
+    expect(h.router.complete("hello ")).toEqual([]);
+    expect(h.router.complete("/help ")).toEqual([]);
+  });
+});
+
 describe("quoted cron output", () => {
   test("a reply carrying cron output puts it first in the run's prompt, once", async () => {
     const h = setup();

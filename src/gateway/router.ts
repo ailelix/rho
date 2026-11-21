@@ -232,7 +232,8 @@ export class Router implements Gateway, RouterApi {
   }
 
   complete(text: string): { value: string; label: string }[] {
-    const m = this.o.commands.match(text);
+    // A command's complete() reads a trailing space as "the next word starts here"; running a command trims it.
+    const m = this.o.commands.match(text, { keepTrailing: true });
     return m?.command.complete?.(m.args, this) ?? [];
   }
 
