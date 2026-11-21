@@ -1624,7 +1624,7 @@ describe("loading, redirecting, listing and deleting", () => {
     const id = h.sid();
     await h.router.offload(place, recorder());
     const text = await h.router.redirect({ ...dm }, id);
-    expect(f.calls).toContain(`move:${id}:↪ Moved to DM.`);
+    expect(f.calls.filter((c) => c.startsWith("move:"))).toEqual([`move:${id}:↪ Moved to DM.`]);
     expect(h.store.get(id)).toMatchObject({ reportPlace: storeKey(dm), reportTitle: "DM", attachedPlace: null });
     expect(text).toBe(`(untitled) (${shortIds(h.store.ids()).get(id)}) will report here.`);
     await h.router.stop(place, id);

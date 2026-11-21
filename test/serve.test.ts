@@ -356,7 +356,7 @@ test("serve releases the lock on stop", async () => {
     const io = (): ServeIo => ({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
     const stop = await startGateway(io());
     expect(readFileSync(join(data, "rho.lock"), "utf8")).toBe(`serve ${process.pid}`);
-    await expect(startGateway(io())).rejects.toThrow(`rho serve is running on this data dir (pid ${process.pid})`);
+    expect(await startGateway(io()).then(() => undefined, (e: Error) => e.message)).toBe(`rho serve is running on this data dir (pid ${process.pid})`);
     await stop();
     expect(existsSync(join(data, "rho.lock"))).toBe(false);
     await (await startGateway(io()))();

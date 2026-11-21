@@ -24,7 +24,7 @@ describe("approvalText", () => {
   });
   test("approval text names the session when it is not the attached one", () => {
     const t = approvalText(view({ session: { short: "ab12", title: "Tidy the repo" } }));
-    expect(t.startsWith("**Tidy the repo** (ab12)\n🔐")).toBe(true);
+    expect(t.split("\n").slice(0, 2)).toEqual(["**Tidy the repo** (ab12)", "🔐 **Approval needed:** `bash`"]);
     expect(approvalText(view({ session: { short: "ab12", title: "x".repeat(900) }, detail: "y".repeat(5000) })).length).toBeLessThanOrEqual(2000);
   });
   test("escalated", () => {
