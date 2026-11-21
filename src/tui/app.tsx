@@ -16,6 +16,8 @@ const APPROVAL_KEYS: Record<string, "once" | "session" | "always" | "deny"> = {
 const KEY_LABEL: Record<"once" | "session" | "always" | "deny", string> = {
   once: "a allow once", session: "s allow for session", always: "w always allow", deny: "d deny",
 };
+/** The approval keys answer only once the owner has paused typing this long (and the editor is empty). */
+const TYPING_PAUSE_MS = 1000;
 
 interface Line { role: "you" | "rho" | "system"; text: string; streaming: boolean }
 interface Prompt { id: string; tool: string; detail: string; reasons: string[]; choices: string[]; session?: { short: string; title: string } }
@@ -34,9 +36,11 @@ function App(o: AppOptions) {
   );
   const [lines, setLines] = createSignal<Line[]>([]);
   const [status, setStatus] = createSignal(HINT);
-  // Prompts wait in a queue, oldest first; the oldest is the one shown and the one a/s/w/d answers.
+  // Prompts wait in a queue, oldest first. The attached session's (unlabelled) are shown before other sessions'
+  // (labelled), oldest first within each: a plain yes answers the attached session's prompt, so the one shown,
+  // and the one a/s/w/d answers, is never a different call from the one a yes would approve.
   const [prompts, setPrompts] = createSignal<Prompt[]>([]);
-  const prompt = () => prompts()[0];
+  const prompt = () => prompts().find((p) => !p.session) ?? prompts()[0];
   // The first completion of the argument being typed, as the full text it would send.
   const [argHint, setArgHint] = createSignal<string | undefined>();
   const [title, setTitle] = createSignal("");
@@ -90,6 +94,8 @@ function App(o: AppOptions) {
     o.view.subscribe(onFrame);
   });
 
+  /** When the owner last pressed a key that went to the editor. */
+  let lastKeyAt = 0;
   useKeyboard((k) => {
     if (k.ctrl && k.name === "c") {
       o.view.quit();
@@ -97,14 +103,19 @@ function App(o: AppOptions) {
       return;
     }
     const p = prompt();
-    if (p && k.name && !k.shift && !k.meta) {
-      const choice = APPROVAL_KEYS[k.name];
-      // Only keys for offered choices are live: a hard limit offers once and deny, nothing more.
-      if (choice && p.choices.includes(choice)) {
-        o.view.answer(p.id, choice);
-        setStatus("answering…");
-      }
+    const choice = k.name && !k.ctrl && !k.shift && !k.meta ? APPROVAL_KEYS[k.name] : undefined;
+    // The editor is always focused, and this handler runs before it: a/s/w/d answer the shown prompt only while
+    // the owner is not typing (the editor is empty and no key was pressed for a moment), so a word typed while a
+    // prompt arrives never answers it. Only keys for offered choices are live: a hard limit offers once and deny.
+    const typing = (editor?.plainText ?? "") !== "" || Date.now() - lastKeyAt < TYPING_PAUSE_MS;
+    if (p && choice && p.choices.includes(choice) && !typing) {
+      // The answer key is not also typed into the editor.
+      k.preventDefault();
+      o.view.answer(p.id, choice);
+      setStatus("answering…");
+      return;
     }
+    lastKeyAt = Date.now();
   });
 
   /**
@@ -160,7 +171,8 @@ function App(o: AppOptions) {
               <text fg="#e5c07b">{`🔐 approval needed: ${p.tool}`}</text>
               <text>{p.detail}</text>
               <text fg="#888888">{`why: ${p.reasons.join("; ")}`}</text>
-              <text>{p.choices.map((c) => KEY_LABEL[c as keyof typeof KEY_LABEL] ?? c).join("  ")}</text>
+              <text>{p.choices.map((c) => KEY_LABEL[c as keyof typeof KEY_LABEL] ?? c).join("  ") + (typed() ? "  (empty the editor to answer)" : "")}</text>
+              {prompts().length > 1 ? <text fg="#888888">{`+${prompts().length - 1} more waiting`}</text> : null}
             </box>
           ) : null;
         })()}
