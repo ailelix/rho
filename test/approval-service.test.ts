@@ -205,6 +205,25 @@ describe("choices and stale answers", () => {
     expect(out.settled).toEqual(["↪ Moved to DM."]);
   });
 
+  test("move that loses a race with the outcome leaves the real outcome and settles the new prompt", async () => {
+    const { svc, out, timers } = setup();
+    const b = recorder();
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const realApproval = b.approval.bind(b);
+    b.approval = async (v) => { const h = await realApproval(v); await gate; return h; };
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    const moving = svc.move(P, b, "↪ Moved to DM.");
+    await tick();
+    timers.find((t) => !t.cancelled)!.fn();
+    expect(await p).toMatchObject({ allow: false });
+    open();
+    expect(await moving).toBe(false);
+    expect(out.settled).toEqual(["⌛ Timed out; not run"]);
+    expect(b.settled).toEqual(["⌛ Timed out; not run"]);
+  });
+
   test("move with nothing shown returns false", async () => {
     const { svc } = setup();
     expect(await svc.move(P, recorder(), "↪ Moved to DM.")).toBe(false);

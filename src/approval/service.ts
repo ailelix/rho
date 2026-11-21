@@ -43,7 +43,7 @@ const NOBODY = "approval is needed and nobody is present to give it";
 
 interface RunState { info: RunInfo; ownerMessages: string[]; denials: number; warned: Set<string> }
 type Signal = ApprovalChoice | "timeout" | "abort";
-interface Shown { view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle }
+interface Shown { view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle; outcome: Promise<string>; settled(line: string): void }
 interface Outcome { result: CheckResult; log: string }
 
 const deny = (why: string, log = `denied (${why})`, endRun = false): Outcome => ({ result: { allow: false, why, endRun }, log });
@@ -91,7 +91,14 @@ export class Approvals implements ApprovalControl {
     const s = this.shown.get(key);
     if (!s?.handle) return false;
     const old = s.handle;
-    s.handle = await out.approval(s.view);
+    const fresh = await out.approval(s.view);
+    if (this.shown.get(key) !== s) {
+      // The prompt ended while the new one was being posted: the old place keeps its real outcome, the new one gets the same.
+      const line = await s.outcome;
+      await Promise.resolve().then(() => fresh.settle(line)).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, key));
+      return false;
+    }
+    s.handle = fresh;
     await Promise.resolve().then(() => old.settle(line)).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, key));
     return true;
   }
@@ -249,6 +256,7 @@ export class Approvals implements ApprovalControl {
         outcome = deny(`approval failed: ${errMsg(e)}`);
         line = `🚫 Not run: ${(outcome.result as { why: string }).why}`;
       }
+      entry?.settled(line);
       await settle(line);
       return outcome;
     } finally {
@@ -281,7 +289,9 @@ export class Approvals implements ApprovalControl {
         resolve(s);
       };
       cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
-      this.shown.set(place, { view, resolve: finish, handle });
+      let settled!: (line: string) => void;
+      const outcome = new Promise<string>((r) => { settled = r; });
+      this.shown.set(place, { view, resolve: finish, handle, outcome, settled });
       this.byId.set(view.id, place);
       if (signal?.aborted) finish("abort");
       else signal?.addEventListener("abort", onAbort, { once: true });
