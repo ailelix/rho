@@ -80,9 +80,9 @@ rho tui
 `rho tui` gives you the same agent in a terminal. It is a client of a running `rho serve`:
 
 - with a serve running, it attaches to `<data_dir>/rho.sock` and shares that gateway: same commands, same approvals, its own session;
-- with none running, it starts a private engine in-process for this terminal and says so. Nothing is listening on the socket, so a serve started later is not locked out.
+- with none running, it starts a private engine in-process for this terminal and says so. It binds no socket; a lock file keeps a `rho serve` out while it runs (see "Sessions").
 
-The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, with one session that survives restarts; `/new` starts another.
+The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, and shows one session at a time; `/session load` brings another here. Output produced while no terminal is connected is held (up to 256 frames) and shown when it reconnects.
 
 In the editor, Enter sends and Shift+Enter (or Alt+Enter, or Ctrl+J) starts a new line. Typing a command prefix (`/hel`) shows the command it matches on the status line, and Enter runs it. Replies stream as markdown, progress is a status line, and an approval prompt appears inline with `a` allow once, `s` allow for session, `w` always allow, `d` deny — only the keys the prompt offers are live. A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
 
@@ -215,9 +215,34 @@ The agent has the same power through tools: `cron_add` and `cron_control` (which
 
 **Scripts are not sandboxed** (ADR 0002). A job has every right rho has.
 
-## Commands (v1)
+## Sessions
 
-`/new`, `/stop`, `/queue` (`/q`), `/steer`, `/compact`, `/model`, `/approval`, `/deny`, `/cron`, `/help`. Run `/help` for the exact list. `/model <provider/model>` overrides the model for a place; `/model reset` reverts.
+A session is a conversation with its history; a place (a Discord DM or channel, the terminal) only shows one. A place has at most one *attached* session, the one its messages go to. A session with no place is *detached*: it keeps running, and its reply is posted to its *report place* with a `**<title>** (<short>)` header. Each session has an id; any prefix of at least 4 characters that is unique works wherever an id is asked for.
+
+- `/new` (same as `/session offload`) detaches the current session, running or not, and the next message starts a fresh one.
+- `/bg <text>` runs the text in a new background session that reports here.
+- `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` attaches it here (moving it from another place, which is told); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
+- Detached runs are attended: the same limits apply, but there is no progress display and no typing indicator.
+- A prompt for approval names its session when it is not the attached one. A button answers its own prompt. `/approval [scope] <id>` and `/deny <id>` answer session `<id>`'s oldest prompt; without an id they answer the attached session's. A plain yes or no answers only the attached session's prompt.
+- One engine per data directory: `<data_dir>/rho.lock` holds the owner's pid. `rho serve` refuses to start while a private `rho tui` engine is running (`a private rho tui is running on this data dir (pid <n>)`), and a private engine refuses while serve runs. A lock left by a dead process is replaced.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/new` | Detach this session; the next message starts a fresh one |
+| `/bg <text>` | Run this in a background session that reports here |
+| `/session list \| info <id> \| load <id> \| offload \| redirect <id> \| delete <id>` | Manage sessions (see "Sessions") |
+| `/stop [id]` | Stop the current run, or session `<id>`'s |
+| `/queue` (`/q`) | Queue a message for after the current run |
+| `/steer` | Steer the current run |
+| `/compact` | Compact the session |
+| `/model <provider/model>` | Override the model for a place; `/model reset` reverts |
+| `/approval [scope] [id]`, `/deny [id]` | Answer an approval prompt |
+| `/cron` | Manage scheduled entries |
+| `/help` | List the commands |
+
+Run `/help` for the exact list.
 
 ## Security
 

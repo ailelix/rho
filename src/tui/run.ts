@@ -163,7 +163,7 @@ async function runPrivate(
     stderr: o.stderr ?? ((l: string) => process.stderr.write(`${l}\n`)),
     signals: false,
     noPlatforms: true,
-    // The private engine is this process alone: binding the socket would lock out a serve started later.
+    // The private engine binds no socket: the data dir lock keeps a serve (or a second engine) out while it runs.
     noTuiSocket: true,
     createPlatform: () => new LoopbackPlatform({
       workspace: cfg.paths.workDir,

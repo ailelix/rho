@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -346,4 +346,27 @@ test("the private engine never runs cron: a due one-off entry is left untouched"
     db.close();
     delete process.env.OPENROUTER_API_KEY;
   }
+});
+
+test("serve releases the lock on stop", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  const data = join(home, "d"), work = join(home, "w");
+  writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\nwork_dir = "${work}"\n${base(`default = "${TEXT_ONLY}"`)}`);
+  try {
+    const io = (): ServeIo => ({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+    const stop = await startGateway(io());
+    expect(readFileSync(join(data, "rho.lock"), "utf8")).toBe(`serve ${process.pid}`);
+    await expect(startGateway(io())).rejects.toThrow(`rho serve is running on this data dir (pid ${process.pid})`);
+    await stop();
+    expect(existsSync(join(data, "rho.lock"))).toBe(false);
+    await (await startGateway(io()))();
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("a failed startup releases the lock", async () => {
+  const data = join(home, "d");
+  writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\n${base(`default = "nope/none"`)}`);
+  const io: ServeIo = { env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) };
+  await expect(startGateway(io)).rejects.toThrow();
+  expect(existsSync(join(data, "rho.lock"))).toBe(false);
 });

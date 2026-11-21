@@ -21,6 +21,7 @@ import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
+import { acquireDataDirLock } from "./store/lock.ts";
 import { GrantStore, openDb, SavedRuleStore, SessionStore } from "./store/db.ts";
 import { RoleTitler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
@@ -71,12 +72,27 @@ export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: 
 /** Builds and starts the gateway; throws ConfigError / NoModelError on startup problems. Returns a stop function. */
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
-  const { dataDir, workDir } = cfg.paths;
   // serve is the gateway for Discord; the private `rho tui` engine supplies its own platform instead.
   if (!cfg.discord && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
+  // One engine per data dir: the lock is taken before anything else touches it and released on every way out.
+  mkdirSync(cfg.paths.dataDir, { recursive: true });
+  const release = acquireDataDirLock(cfg.paths.dataDir, io.noPlatforms ? "tui" : "serve");
+  let stop: () => Promise<void>;
+  try {
+    stop = await buildGateway(io, cfg);
+  } catch (e) {
+    release();
+    throw e;
+  }
+  return async () => {
+    try { await stop(); } finally { release(); }
+  };
+}
+
+async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Promise<() => Promise<void>> {
+  const { dataDir, workDir } = cfg.paths;
 
   // The data dir holds rho.db, which records the rules rho saved; a bad rules.toml still stops serve before anything is connected.
-  mkdirSync(dataDir, { recursive: true });
   const db = openDb(join(dataDir, "rho.db"));
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
   const ruleFile = new RuleFile(rulesFile, log, new SavedRuleStore(db));
@@ -274,8 +290,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
           : {}),
       });
     },
-    // Detached sessions and moves need to post to a place no message came from; wired in a later task.
-    outgoingFor: () => undefined,
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
   });
 
   // The TUI is bound first and only warns: a terminal that cannot be reached must not stop Discord.
