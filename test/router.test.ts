@@ -1353,22 +1353,53 @@ describe("detaching and background sessions", () => {
   });
 
   test("offload keeps a pending prompt answerable by id", async () => {
-    const f = fakeApprovals();
-    const h = setup({ opts: { approvals: f.ctl } });
-    const a = h.next();
-    a.hold();
-    const out = recorder();
-    await h.router.message(place, out, "go");
-    await waitFor(() => a.isStreaming);
-    const old = h.sid();
-    await h.router.offload(place, out);
-    const short = shortIds(h.store.ids()).get(old)!;
-    expect(await h.router.approve(place, "once", short)).toBeUndefined();
-    expect(f.calls).toContain(`answer:${old}:once`);
-    expect(await h.router.deny(place, short)).toBeUndefined();
-    expect(f.calls).toContain(`answer:${old}:deny`);
-    expect(await h.router.approve(place, "once", "nope")).toBe("No session nope.");
-    await h.router.stop(place, short);
+    // Review Focus 3, on the real Approvals service: once for each way of answering the old prompt.
+    for (const by of ["button", "/approval once <short>", "/deny <short>"] as const) {
+      const svc = realApprovals();
+      const h = setup({ opts: { approvals: svc } });
+      gatedCall(h, svc, h.next());
+      const runOut = recorder();
+      const report = recorder();
+      h.outs.set(storeKey(place), report);
+      await h.router.message(place, runOut, "clean up");
+      await waitFor(() => runOut.approvals.length === 1);
+      const old = h.sid();
+      const short = shortIds(h.store.ids()).get(old)!;
+      const shown = runOut.approvals[0]!;
+      const cmdOut = recorder();
+      await h.router.message(place, cmdOut, "/new");
+      expect(cmdOut.replies).toEqual([`Detached (untitled) (${short}). Your next message starts a fresh session.`]);
+
+      // The next plain yes in the place goes to the new session as a message; the old prompt stays pending.
+      const fresh = h.next();
+      fresh.replyWith("fresh");
+      const out = recorder();
+      await h.router.message(place, out, "好");
+      await h.router.whenIdle(place);
+      expect(fresh.prompts).toEqual(["好"]);
+      expect(out.replies).toEqual(["fresh"]);
+      expect(h.sid()).not.toBe(old);
+      expect(svc.pending(old)).toBe(true);
+      expect(runOut.settled).toEqual([]);
+      // So does a plain yes to the new session once it is attached and has nothing pending.
+      fresh.replyWith("fresh again");
+      await h.router.message(place, out, "yes");
+      await h.router.whenIdle(place);
+      expect(fresh.prompts).toEqual(["好", "yes"]);
+      expect(svc.pending(old)).toBe(true);
+
+      // The old prompt is still answerable where it was shown: by its button, or by the session's id.
+      const answerOut = recorder();
+      if (by === "button") expect(await h.router.answerApproval(shown.id, "once")).toBe(true);
+      else await h.router.message(place, answerOut, by === "/deny <short>" ? `/deny ${short}` : `/approval once ${short}`);
+      expect(answerOut.replies).toEqual([]);
+      await waitFor(() => report.replies.length === 1);
+      const allowed = by !== "/deny <short>";
+      expect(runOut.settled).toEqual([allowed ? "✅ Allowed once." : "🚫 Denied."]);
+      expect(report.replies).toEqual([`**(untitled)** (${short})\n\n${allowed ? "ran it" : "not run"}`]);
+      expect(svc.pending(old)).toBe(false);
+      expect(await h.router.approve(place, "once", "nope")).toBe("No session nope.");
+    }
   });
 
   test("approve with no id and nothing pending says so", async () => {
