@@ -530,12 +530,17 @@ describe("Router", () => {
     await h.router.message(place, out, "hi");
     await h.router.whenIdle(place);
     const old = h.sid();
+    h.store.setTitle(old, "Plans");
     await h.router.message(place, out, "/model q/z");
     await h.router.message(place, out, "/new");
     // The place holds no session (no file, no override); the old one is detached and reports here, agent still open.
     expect(a.disposed).toBe(false);
     expect(h.store.attached(storeKey(place))).toBeUndefined();
     expect(h.store.get(old)).toMatchObject({ attachedPlace: null, reportPlace: storeKey(place) });
+    // An idle session has no progress message to finish.
+    expect(out.progressLines).toEqual([]);
+    expect(out.replies.at(-1)).toBe(`Detached Plans (${shortIds(h.store.ids()).get(old)}). Your next message starts a fresh session.`);
+    await h.router.message(place, out, "/new");
     expect(out.replies.at(-1)).toBe("Started a fresh session.");
     await h.router.message(place, out, "again");
     await h.router.whenIdle(place);
@@ -1197,22 +1202,31 @@ describe("detaching and background sessions", () => {
     const h = setup();
     const a = h.next();
     const hold = a.hold();
-    const out = recorder();
-    await h.router.message(place, out, "go");
+    // The run's own out (the message that started it) and the command's out are different, as on Discord.
+    const runOut = recorder();
+    const cmdOut = recorder();
+    await h.router.message(place, runOut, "go");
     await waitFor(() => a.isStreaming);
     const id = h.sid();
     const report = recorder();
     h.outs.set(storeKey(place), report);
-    await h.router.message(place, out, "/new");
+    await h.router.message(place, cmdOut, "/new");
     const short = shortIds(h.store.ids()).get(id)!;
-    expect(out.progressLines.at(-1)).toBe(`↪ Detached (${short}).`);
-    expect(out.finished.at(-1)).toBe(true);
-    expect(out.replies.at(-1)).toBe("Started a fresh session.");
+    // The progress message the run has been editing is the one finished.
+    expect(runOut.progressLines).toEqual([`↪ Detached (${short}).`]);
+    expect(runOut.finished).toEqual([true]);
+    expect(cmdOut.progressLines).toEqual([]);
+    expect(cmdOut.finished).toEqual([]);
+    expect(cmdOut.replies).toEqual([`Detached (untitled) (${short}). Your next message starts a fresh session.`]);
     hold.release("done");
     await waitFor(() => report.replies.length === 1);
     expect(report.replies).toEqual([`**(untitled)** (${short})\n\ndone`]);
-    expect(out.replies).toEqual(["Started a fresh session."]);
+    // The detached run's own end touches neither out.
+    expect(runOut.replies).toEqual([]);
+    expect(runOut.finished).toEqual([true]);
+    expect(cmdOut.replies).toEqual([`Detached (untitled) (${short}). Your next message starts a fresh session.`]);
     h.next().replyWith("fresh");
+    const out = recorder();
     await h.router.message(place, out, "again");
     await h.router.whenIdle(place);
     expect(h.openCalls.at(-1)!.file).toBeUndefined();
@@ -1229,10 +1243,11 @@ describe("detaching and background sessions", () => {
     await h.router.message(place, out, "go");
     await waitFor(() => a.isStreaming);
     const cmdOut = recorder();
-    expect(await h.router.offload(place, cmdOut)).toBe("Started a fresh session.");
+    const short = shortIds(h.store.ids()).get(h.sid())!;
+    expect(await h.router.offload(place, cmdOut)).toBe(`Detached (untitled) (${short}). Your next message starts a fresh session.`);
     hold.release("done");
     await waitFor(() => report.replies.length === 1);
-    expect(report.replies[0]).toMatch(/^\*\*\(untitled\)\*\* \(/);
+    expect(report.replies).toEqual([`**(untitled)** (${short})\n\ndone`]);
     expect(cmdOut.replies).toEqual([]);
     expect(out.replies).toEqual([]);
   });
@@ -1351,21 +1366,55 @@ describe("loading, redirecting, listing and deleting", () => {
     const h = setup();
     const a = h.next();
     const hold = a.hold();
-    const out = recorder();
-    await h.router.message(place, out, "go");
+    const runOut = recorder();
+    await h.router.message(place, runOut, "go");
     await waitFor(() => a.isStreaming);
     const cur = h.sid();
     const target = detached(h, { title: "Target" });
     const report = recorder();
     h.outs.set(storeKey(place), report);
     const shorts = shortIds(h.store.ids());
-    const text = await h.router.load(place, out, target);
+    const cmdOut = recorder();
+    const text = await h.router.load(place, cmdOut, target);
     expect(text).toBe(`Loaded Target (${shorts.get(target)}) here. (untitled) (${shorts.get(cur)}) keeps running in the background.`);
     expect(h.sid()).toBe(target);
     expect(h.store.get(cur)).toMatchObject({ attachedPlace: null, reportPlace: storeKey(place) });
+    // The detached run's own progress message is the one finished, not a new one on the command's out.
+    expect(runOut.progressLines).toEqual([`↪ Detached (${shorts.get(cur)}).`]);
+    expect(runOut.finished).toEqual([true]);
+    expect(cmdOut.progressLines).toEqual([]);
+    expect(cmdOut.finished).toEqual([]);
     hold.release("old reply");
     await waitFor(() => report.replies.length === 1);
     expect(report.replies).toEqual([`**(untitled)** (${shorts.get(cur)})\n\nold reply`]);
+  });
+
+  test("loading a running session from another place finishes its progress message there", async () => {
+    const h = setup();
+    const a = h.next("c2");
+    const hold = a.hold();
+    const runOut = recorder();
+    await h.router.message(other, runOut, "go");
+    await waitFor(() => a.isStreaming);
+    const id = h.sid(other);
+    const told = recorder();
+    h.outs.set(storeKey(other), told);
+    const here = recorder();
+    h.outs.set(storeKey(place), here);
+    const cmdOut = recorder();
+    const short = shortIds(h.store.ids()).get(id)!;
+    expect(await h.router.load(place, cmdOut, id)).toBe(`Loaded (untitled) (${short}) here.`);
+    expect(runOut.progressLines).toEqual([`↪ Detached (${short}).`]);
+    expect(runOut.finished).toEqual([true]);
+    expect(told.replies).toEqual([`↪ (untitled) (${short}) moved to t.`]);
+    expect(cmdOut.progressLines).toEqual([]);
+    expect(cmdOut.finished).toEqual([]);
+    // From then on the run's output comes here, unheaded: it is attached here.
+    hold.release("done");
+    await waitFor(() => here.replies.length === 1);
+    expect(here.replies).toEqual(["done"]);
+    expect(here.finished).toEqual([true]);
+    expect(runOut.replies).toEqual([]);
   });
 
   test("load says Already here.", async () => {

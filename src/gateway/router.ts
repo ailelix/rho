@@ -642,25 +642,48 @@ export class Router implements Gateway, RouterApi {
    * /new: the place's session is detached and keeps running (its reply and approval prompts come here, headed),
    * and the place starts fresh. It keeps its grants and model override.
    */
-  async offload(place: Place, out: Outgoing): Promise<string> {
-    await this.detachCurrent(place, out);
-    return "Started a fresh session.";
+  async offload(place: Place, _out: Outgoing): Promise<string> {
+    const s = await this.detachCurrent(place);
+    if (!s) return "Started a fresh session.";
+    return `Detached ${this.o.store.get(s.id)?.title ?? UNTITLED} (${s.short}). Your next message starts a fresh session.`;
   }
 
   /** Detaches the place's session, if any, reporting here; it keeps running. Returns it. */
-  private async detachCurrent(place: Place, out: Outgoing): Promise<SessionState | undefined> {
+  private async detachCurrent(place: Place): Promise<SessionState | undefined> {
     const { store } = this.o;
     const key = placeId(place);
     const rec = store.attached(key);
     if (!rec) return undefined;
     const s = this.stateOf(rec.id, rec.platform);
-    if (s.running) {
-      await out.progress(`↪ Detached (${s.short}).`);
-      await out.finishProgress(true);
-    }
+    const runOut = this.runOut(s);
     store.detach(rec.id, key, place.title);
     this.pointDetached(s);
+    await this.finishDetached(s, runOut);
     return s;
+  }
+
+  /**
+   * The Outgoing a running attached session's run has been writing its progress to. A command's own out is a
+   * different one (on Discord every message and interaction has its own progress message), so a session leaving
+   * its place mid-run must finish this one.
+   */
+  private runOut(s: SessionState): Outgoing | undefined {
+    const m = s.sink.mode;
+    return s.running && m?.kind === "attached" ? m.out : undefined;
+  }
+
+  /**
+   * Ends the progress message of a run whose session has left its place. Called after the sink is repointed,
+   * so the run cannot write to the message after its closing line.
+   */
+  private async finishDetached(s: SessionState, runOut: Outgoing | undefined): Promise<void> {
+    if (!runOut) return;
+    try {
+      await runOut.progress(`↪ Detached (${s.short}).`);
+      await runOut.finishProgress(true);
+    } catch (e) {
+      this.log.warn(`progress finish failed: ${errMsg(e)}`, this.ctx(s));
+    }
   }
 
   /** A detached session that runs `text` and reports to this place. */
@@ -823,14 +846,17 @@ export class Router implements Gateway, RouterApi {
     if (rec.attachedPlace === key) return "Already here.";
     const s = this.stateOf(rec.id, rec.platform);
     const title = rec.title ?? UNTITLED;
-    const old = await this.detachCurrent(place, out);
+    const old = await this.detachCurrent(place);
+    // A running session taken from another place: its progress message there is finished once it points here.
+    const runOut = rec.attachedPlace ? this.runOut(s) : undefined;
+    store.attach(rec.id, key, place.title);
+    s.sink.point({ kind: "attached", out: this.o.outgoingFor(key) ?? out });
     if (rec.attachedPlace) {
+      await this.finishDetached(s, runOut);
       const oldOut = this.o.outgoingFor(rec.attachedPlace);
       await oldOut?.reply(`↪ ${title} (${s.short}) moved to ${place.title}.`)
         .catch((e) => this.log.warn(`move notice failed: ${errMsg(e)}`, rec.attachedPlace!));
     }
-    store.attach(rec.id, key, place.title);
-    s.sink.point({ kind: "attached", out: this.o.outgoingFor(key) ?? out });
     if (s.agent && s.platform !== place.platform) {
       if (this.isRunning(s)) s.reopenAfterRun = true;
       else await this.closeAgent(s);

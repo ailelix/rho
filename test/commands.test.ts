@@ -9,7 +9,7 @@ const out = {} as Outgoing;
 function fakeRouter(over: Partial<RouterApi> = {}) {
   const calls: string[] = [];
   const router: RouterApi = {
-    offload: async () => { calls.push("new"); return "Started a fresh session."; },
+    offload: async () => { calls.push("new"); return "offloaded"; },
     background: async (_p, t) => { calls.push(`bg:${t}`); return "bg"; },
     stop: async (_p, id) => { calls.push(id ? `stop:${id}` : "stop"); return "Stopped."; },
     steer: async (_p, _o, t) => { calls.push(`steer:${t}`); },
@@ -82,7 +82,7 @@ describe("register", () => {
 describe("v1 commands", () => {
   test("new", async () => {
     const { router, calls } = fakeRouter();
-    expect(await run("new", "", router)).toBe("Started a fresh session.");
+    expect(await run("new", "", router)).toBe("offloaded");
     expect(calls).toEqual(["new"]);
   });
   test("stop", async () => {
@@ -163,7 +163,7 @@ describe("session commands", () => {
     expect(await run("session", "list", router)).toBe("list");
     expect(await run("session", "info a3f9", router)).toBe("info");
     expect(await run("session", "load a3f9", router)).toBe("loaded");
-    expect(await run("session", "offload", router)).toBe("Started a fresh session.");
+    expect(await run("session", "offload", router)).toBe("offloaded");
     expect(await run("session", "redirect a3f9", router)).toBe("redirected");
     expect(await run("session", "delete a3f9", router)).toBe("deleted");
     expect(await run("session", "delete a3f9 confirm", router)).toBe("deleted");
@@ -176,7 +176,7 @@ describe("session commands", () => {
   });
   test("/new is the same as /session offload", async () => {
     const { router, calls } = fakeRouter();
-    expect(await run("new", "", router)).toBe("Started a fresh session.");
+    expect(await run("new", "", router)).toBe("offloaded");
     expect(calls).toEqual(["new"]);
     expect(registry().match("/new")!.command.description).toBe("Same as /session offload");
   });
