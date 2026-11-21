@@ -23,6 +23,8 @@ export interface ApprovalControl {
   noteOwnerMessage(place: string, text: string): void;
   endRun(place: string): void;
   pending(place: string): boolean;
+  /** The tool a key's shown prompt asks about, when one is shown. */
+  pendingTool?(place: string): string | undefined;
   answer(place: string, choice: ApprovalChoice): Promise<AnswerResult>;
   answerById(id: string, choice: ApprovalChoice): Promise<boolean>;
   clearSession(sessionFile: string): void;
@@ -75,6 +77,7 @@ export class Approvals implements ApprovalControl {
     this.shown.get(place)?.resolve("abort");
   }
   pending(place: string): boolean { return this.shown.has(place); }
+  pendingTool(place: string): string | undefined { return this.shown.get(place)?.view.tool; }
   clearSession(sessionFile: string): void { this.o.grants.clear(sessionFile); }
 
   async answer(place: string, choice: ApprovalChoice): Promise<AnswerResult> {

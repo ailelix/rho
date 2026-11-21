@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AnswerResult, ApprovalControl } from "../src/approval/service.ts";
@@ -1330,6 +1330,221 @@ describe("detaching and background sessions", () => {
     f.result = "nothing";
     const h = setup({ opts: { approvals: f.ctl } });
     expect(await h.router.approve(place, "once")).toBe("Nothing is waiting for approval.");
+  });
+});
+
+describe("loading, redirecting, listing and deleting", () => {
+  const dm: Place = { platform: "discord", key: "dm", title: "DM" };
+  const tuiPlace: Place = { platform: "tui", key: "main", title: "TUI" };
+
+  /** A detached idle session, reporting to `other`. */
+  function detached(h: ReturnType<typeof setup>, over: { title?: string } = {}): string {
+    const id = attachSession(h.store, other);
+    h.store.detach(id, storeKey(other), other.title);
+    if (over.title) h.store.setTitle(id, over.title);
+    return id;
+  }
+
+  test("load attaches a detached session and detaches the running current one", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    const cur = h.sid();
+    const target = detached(h, { title: "Target" });
+    const report = recorder();
+    h.outs.set(storeKey(place), report);
+    const shorts = shortIds(h.store.ids());
+    const text = await h.router.load(place, out, target);
+    expect(text).toBe(`Loaded Target (${shorts.get(target)}) here. (untitled) (${shorts.get(cur)}) keeps running in the background.`);
+    expect(h.sid()).toBe(target);
+    expect(h.store.get(cur)).toMatchObject({ attachedPlace: null, reportPlace: storeKey(place) });
+    hold.release("old reply");
+    await waitFor(() => report.replies.length === 1);
+    expect(report.replies).toEqual([`**(untitled)** (${shorts.get(cur)})\n\nold reply`]);
+  });
+
+  test("load says Already here.", async () => {
+    const h = setup();
+    const id = attachSession(h.store, place);
+    expect(await h.router.load(place, recorder(), id)).toBe("Already here.");
+  });
+
+  test("load from another place moves it and tells that place", async () => {
+    const h = setup();
+    const id = attachSession(h.store, other);
+    h.store.setTitle(id, "Plans");
+    const told = recorder();
+    h.outs.set(storeKey(other), told);
+    const short = shortIds(h.store.ids()).get(id)!;
+    await h.router.load(place, recorder(), id);
+    expect(told.replies).toEqual([`↪ Plans (${short}) moved to t.`]);
+    expect(h.store.attached(storeKey(place))?.id).toBe(id);
+    expect(h.store.attached(storeKey(other))).toBeUndefined();
+  });
+
+  test("loading an idle session onto another platform reopens it once", async () => {
+    const h = setup();
+    const id = attachSession(h.store, tuiPlace);
+    const a = h.next("main");
+    a.replyWith("one");
+    const b = h.next("dm");
+    b.replyWith("two");
+    const out = recorder();
+    await h.router.message(tuiPlace, out, "hi");
+    await h.router.whenIdle(tuiPlace);
+    expect(h.requests[0]!.platform).toBe("tui");
+    await h.router.load(dm, out, id);
+    expect(a.disposed).toBe(true);
+    await h.router.message(dm, out, "again");
+    await h.router.whenIdle(dm);
+    expect(h.requests).toHaveLength(2);
+    expect(h.requests[1]!.platform).toBe("discord");
+    expect(h.openCalls).toHaveLength(2);
+    expect(b.prompts).toEqual(["again"]);
+  });
+
+  test("a running session loaded onto another platform reopens after its run", async () => {
+    const h = setup();
+    const a = h.next("main");
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(tuiPlace, out, "go");
+    await waitFor(() => a.isStreaming);
+    const id = h.sid(tuiPlace);
+    await h.router.load(dm, out, id);
+    expect(a.disposed).toBe(false);
+    hold.release("done");
+    await waitFor(() => a.disposed);
+  });
+
+  test("redirect moves the pending prompt here", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const a = h.next();
+    a.hold();
+    await h.router.message(place, recorder(), "go");
+    await waitFor(() => a.isStreaming);
+    const id = h.sid();
+    await h.router.offload(place, recorder());
+    const text = await h.router.redirect({ ...dm }, id);
+    expect(f.calls).toContain(`move:${id}:↪ Moved to DM.`);
+    expect(h.store.get(id)).toMatchObject({ reportPlace: storeKey(dm), reportTitle: "DM", attachedPlace: null });
+    expect(text).toContain("Redirected");
+    await h.router.stop(place, id);
+  });
+
+  test("redirect keeps the old report place when the move fails", async () => {
+    const f = fakeApprovals();
+    f.ctl.move = async () => { throw new Error("no way"); };
+    const h = setup({ opts: { approvals: f.ctl } });
+    const a = h.next();
+    a.hold();
+    await h.router.message(place, recorder(), "go");
+    await waitFor(() => a.isStreaming);
+    const id = h.sid();
+    await h.router.offload(place, recorder());
+    expect(await h.router.redirect(dm, id)).toBe("Could not move the prompt: no way");
+    expect(h.store.get(id)).toMatchObject({ reportPlace: storeKey(place) });
+    await h.router.stop(place, id);
+  });
+
+  test("redirect refuses an idle session", async () => {
+    const h = setup();
+    const id = detached(h);
+    const short = shortIds(h.store.ids()).get(id)!;
+    expect(await h.router.redirect(dm, id)).toStartWith(`${short} is not running;`);
+    expect(h.store.get(id)!.reportPlace).toBe(storeKey(other));
+  });
+
+  test("redirect refuses an attached session", async () => {
+    const h = setup();
+    const a = h.next();
+    a.hold();
+    await h.router.message(place, recorder(), "go");
+    await waitFor(() => a.isStreaming);
+    const id = h.sid();
+    expect(await h.router.redirect(dm, id)).toContain("is attached to t");
+    await h.router.stop(place);
+  });
+
+  test("list shows where each session is", async () => {
+    const h = setup();
+    const a = h.store.create({ id: "a3f9" + "0".repeat(28), platform: "discord", attachedPlace: storeKey(other), attachedTitle: "t2", reportPlace: storeKey(other), reportTitle: "t2", now: h.clock.t - 2 * 3600_000 });
+    h.store.setTitle(a.id, "Plans");
+    const b = h.store.create({ id: "7c21" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(place), reportTitle: "t", now: h.clock.t - 12 * 60_000 });
+    h.store.setTitle(b.id, "NAS");
+    const c = h.store.create({ id: "e04b" + "0".repeat(28), platform: "discord", attachedPlace: storeKey(place), attachedTitle: "t", reportPlace: storeKey(place), reportTitle: "t", now: h.clock.t });
+    h.store.setTitle(c.id, "Talk");
+    expect(await h.router.listSessions(place)).toBe([
+      "e04b  Talk  t (here)  idle  now",
+      "7c21  NAS  detached → t  idle  12m ago",
+      "a3f9  Plans  t2  idle  2h ago",
+    ].join("\n"));
+  });
+
+  test("list with no sessions", async () => {
+    expect(await setup().router.listSessions(place)).toBe("No sessions yet.");
+  });
+
+  test("info lists the session's facts", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const id = detached(h, { title: "Plans" });
+    const text = await h.router.sessionInfo(place, id);
+    expect(text).toBe([
+      "Title: Plans", `Id: ${id}`, "Where: detached → t2", "Model: p/a", "Context tokens: unknown", "State: idle", "Pending approval: none",
+    ].join("\n"));
+  });
+
+  test("choices list recent sessions by short id and title", () => {
+    const h = setup();
+    const id = detached(h, { title: "Plans" });
+    expect(h.router.sessionChoices("")).toEqual([{ value: id.slice(0, 4), label: `${id.slice(0, 4)}  Plans` }]);
+    expect(h.router.sessionChoices("zzzz")).toEqual([]);
+  });
+
+  test("delete asks first, then deletes", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl } });
+    const dir = mkdtempSync(join(tmpdir(), "rho-del-"));
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, "x");
+    const id = detached(h, { title: "Plans" });
+    h.store.setFile(id, file);
+    expect(await h.router.deleteSession(place, id, false)).toContain("Delete Plans");
+    expect(h.store.get(id)).toBeDefined();
+    expect(await h.router.deleteSession(place, id, true)).toContain("Deleted Plans");
+    expect(existsSync(file)).toBe(false);
+    expect(h.store.get(id)).toBeUndefined();
+    expect(f.calls).toContain(`clear:${file}`);
+    expect(await h.router.deleteSession(place, id, true)).toStartWith("No session");
+  });
+
+  test("delete drops the in-memory state and disposes the agent", async () => {
+    const h = setup();
+    const a = h.next();
+    a.replyWith("hi");
+    await h.router.message(place, recorder(), "go");
+    await h.router.whenIdle(place);
+    const id = h.sid();
+    await h.router.deleteSession(place, id, true);
+    expect(a.disposed).toBe(true);
+    expect(h.store.attached(storeKey(place))).toBeUndefined();
+  });
+
+  test("delete refuses a running session", async () => {
+    const h = setup();
+    const a = h.next();
+    a.hold();
+    await h.router.message(place, recorder(), "go");
+    await waitFor(() => a.isStreaming);
+    const id = h.sid();
+    expect(await h.router.deleteSession(place, id, true)).toContain("is running; stop it first");
+    expect(h.store.get(id)).toBeDefined();
+    await h.router.stop(place);
   });
 });
 

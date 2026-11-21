@@ -17,6 +17,12 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
     model: async (_p, a) => { calls.push(`model:${a}`); return `model says ${a}`; },
     approve: async (_p, scope, id) => { calls.push(id ? `approve:${scope}:${id}` : `approve:${scope}`); },
     deny: async () => { calls.push("deny"); },
+    load: async () => "loaded",
+    redirect: async () => "redirected",
+    deleteSession: async () => "deleted",
+    listSessions: async () => "list",
+    sessionInfo: async () => "info",
+    sessionChoices: () => [],
     ...over,
   };
   return { router, calls };

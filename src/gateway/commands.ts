@@ -16,6 +16,17 @@ export interface RouterApi {
   model(place: Place, arg: string): Promise<string>;
   approve(place: Place, scope: "once" | "session" | "always", id?: string): Promise<string | void>;
   deny(place: Place, id?: string): Promise<string | void>;
+  /** Attaches session `id` to this place (detaching the place's own); returns the reply text. */
+  load(place: Place, out: Outgoing, id: string): Promise<string>;
+  /** Makes this place the report place of a running detached session. */
+  redirect(place: Place, id: string): Promise<string>;
+  /** Asks first; with `confirm`, deletes an idle session. */
+  deleteSession(place: Place, id: string, confirm: boolean): Promise<string>;
+  /** The formatted /session list text. */
+  listSessions(place: Place): Promise<string>;
+  sessionInfo(place: Place, id: string): Promise<string>;
+  /** For autocomplete: "<short>  <title>" per recent session, newest first. */
+  sessionChoices(prefix: string): { value: string; label: string }[];
 }
 
 export interface Command {

@@ -1,12 +1,12 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
 import type { Agent, RunMessage } from "../engine/agent.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
-import type { SessionStore } from "../store/db.ts";
+import type { SessionRecord, SessionStore } from "../store/db.ts";
 import type { Titler } from "../tui/title.ts";
 import type { Reflector } from "../reflect/reflect.ts";
 import { shouldReflect } from "../reflect/reflect.ts";
@@ -89,6 +89,8 @@ interface SessionState {
   stopRequested: boolean;
   /** rho asked pi to abort the current run (a stop or a limit); pi keeps streaming until it settles. */
   abortRequested: boolean;
+  /** Turns taken by the current (or last) run, for /session list and info. */
+  turns: number;
   lastActive: number;
 }
 
@@ -141,7 +143,7 @@ export class Router implements Gateway, RouterApi {
   private newState(id: string, short: string, platform: string, persist: boolean): SessionState {
     return {
       id, short, sink: new SessionSink(), platform, persist, reopenAfterRun: false,
-      agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false,
+      agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0,
       lastActive: this.now(),
     };
   }
@@ -427,6 +429,7 @@ export class Router implements Gateway, RouterApi {
     this.log.info(`run start (trigger: ${o.trigger})`, ctx);
     s.stopRequested = false;
     s.abortRequested = false;
+    s.turns = 0;
     const { sink } = s;
     this.o.approvals?.beginRun(s.id, {
       out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
@@ -467,6 +470,7 @@ export class Router implements Gateway, RouterApi {
           ...events,
           onTurnEnd: (n) => {
             turns = turnBase + n;
+            s.turns = turns;
             if (runs.maxTurns > 0 && turns >= runs.maxTurns && !limitNote) {
               limitNote = `⏹️ Stopped: reached ${runs.maxTurns} turns.`;
               s.abortRequested = true;
@@ -640,10 +644,16 @@ export class Router implements Gateway, RouterApi {
    * and the place starts fresh. It keeps its grants and model override.
    */
   async offload(place: Place, out: Outgoing): Promise<string> {
+    await this.detachCurrent(place, out);
+    return "Started a fresh session.";
+  }
+
+  /** Detaches the place's session, if any, reporting here; it keeps running. Returns it. */
+  private async detachCurrent(place: Place, out: Outgoing): Promise<SessionState | undefined> {
     const { store } = this.o;
     const key = placeId(place);
     const rec = store.attached(key);
-    if (!rec) return "Started a fresh session.";
+    if (!rec) return undefined;
     const s = this.stateOf(rec.id, rec.platform);
     if (s.running) {
       await out.progress(`↪ Detached (${s.short}).`);
@@ -651,7 +661,7 @@ export class Router implements Gateway, RouterApi {
     }
     store.detach(rec.id, key, place.title);
     this.pointDetached(s);
-    return "Started a fresh session.";
+    return s;
   }
 
   /** A detached session that runs `text` and reports to this place. */
@@ -790,4 +800,141 @@ export class Router implements Gateway, RouterApi {
       return errMsg(e);
     }
   }
+
+  private isRunning(s: SessionState | undefined): boolean {
+    return !!s && (s.running || s.pending > 0 || !!s.agent?.isStreaming);
+  }
+
+  private stateText(s: SessionState | undefined): string {
+    return this.isRunning(s) ? `running ${s!.turns}/${this.o.runs.maxTurns}` : "idle";
+  }
+
+  private whereText(r: SessionRecord, key: string): string {
+    if (r.attachedPlace) return `${r.attachedTitle ?? r.reportTitle}${r.attachedPlace === key ? " (here)" : ""}`;
+    return `detached → ${r.reportTitle}`;
+  }
+
+  /** Attaches a stored session to this place; the place's own session is detached and the session's old place told. */
+  async load(place: Place, out: Outgoing, id: string): Promise<string> {
+    const { store } = this.o;
+    const r = this.byId(id);
+    if ("error" in r) return r.error;
+    const key = placeId(place);
+    const rec = store.get(r.id)!;
+    if (rec.attachedPlace === key) return "Already here.";
+    const s = this.stateOf(rec.id, rec.platform);
+    const title = rec.title ?? UNTITLED;
+    const old = await this.detachCurrent(place, out);
+    if (rec.attachedPlace) {
+      const oldOut = this.o.outgoingFor(rec.attachedPlace);
+      await oldOut?.reply(`↪ ${title} (${s.short}) moved to ${place.title}.`)
+        .catch((e) => this.log.warn(`move notice failed: ${errMsg(e)}`, rec.attachedPlace!));
+    }
+    store.attach(rec.id, key, place.title);
+    s.sink.point({ kind: "attached", out: this.o.outgoingFor(key) ?? out });
+    if (s.agent && s.platform !== place.platform) {
+      if (this.isRunning(s)) s.reopenAfterRun = true;
+      else await this.closeAgent(s);
+    }
+    s.platform = place.platform;
+    let text = `Loaded ${title} (${s.short}) here.`;
+    if (old && this.isRunning(old)) text += ` ${store.get(old.id)?.title ?? UNTITLED} (${old.short}) keeps running in the background.`;
+    return text;
+  }
+
+  /** Makes this place the report place of a running detached session. */
+  async redirect(place: Place, id: string): Promise<string> {
+    const { store } = this.o;
+    const r = this.byId(id);
+    if ("error" in r) return r.error;
+    const rec = store.get(r.id)!;
+    const s = this.sessions.get(rec.id);
+    const short = shortIds(store.ids()).get(rec.id) ?? rec.id;
+    if (!this.isRunning(s)) return `${short} is not running; there is nothing to redirect. Use /session load ${short} to attach it.`;
+    if (rec.attachedPlace) return `${short} is attached to ${rec.attachedTitle ?? rec.reportTitle}; use /session load ${short}.`;
+    const key = placeId(place);
+    if (!this.o.outgoingFor(key)) return "Cannot post here.";
+    const prev = s!.sink.mode;
+    store.setReport(rec.id, key, place.title);
+    this.pointDetached(s!);
+    try {
+      await this.o.approvals?.move(rec.id, s!.sink, `↪ Moved to ${place.title}.`);
+    } catch (e) {
+      store.setReport(rec.id, rec.reportPlace, rec.reportTitle);
+      if (prev) s!.sink.point(prev);
+      return `Could not move the prompt: ${errMsg(e)}`;
+    }
+    return `Redirected ${short} here; its replies and approvals will come to ${place.title}.`;
+  }
+
+  async listSessions(place: Place): Promise<string> {
+    const recs = this.o.store.recent(20);
+    if (recs.length === 0) return "No sessions yet.";
+    const shorts = shortIds(this.o.store.ids());
+    const key = placeId(place);
+    const now = this.now();
+    return recs.map((r) => [
+      shorts.get(r.id) ?? r.id, r.title ?? UNTITLED, this.whereText(r, key), this.stateText(this.sessions.get(r.id)), age(now - r.lastActive),
+    ].join("  ")).join("\n");
+  }
+
+  async sessionInfo(place: Place, id: string): Promise<string> {
+    const r = this.byId(id);
+    if ("error" in r) return r.error;
+    const rec = this.o.store.get(r.id)!;
+    const s = this.sessions.get(rec.id);
+    const tokens = s?.agent?.contextTokens() ?? null;
+    const model = rec.modelOverride ?? s?.agent?.modelRef ?? refString(this.o.defaultRole.primary);
+    const ap = this.o.approvals;
+    const pending = ap?.pending(rec.id) ? (ap.pendingTool?.(rec.id) ?? "yes") : "none";
+    return [
+      `Title: ${rec.title ?? UNTITLED}`,
+      `Id: ${rec.id}`,
+      `Where: ${this.whereText(rec, placeId(place))}`,
+      `Model: ${model}`,
+      `Context tokens: ${tokens ?? "unknown"}`,
+      `State: ${this.stateText(s)}`,
+      `Pending approval: ${pending}`,
+    ].join("\n");
+  }
+
+  /** For autocomplete: "<short>  <title>" per recent session, newest first. */
+  sessionChoices(prefix: string): { value: string; label: string }[] {
+    const shorts = shortIds(this.o.store.ids());
+    return this.o.store.recent(20)
+      .filter((r) => r.id.startsWith(prefix))
+      .map((r) => { const short = shorts.get(r.id) ?? r.id; return { value: short, label: `${short}  ${r.title ?? UNTITLED}` }; });
+  }
+
+  async deleteSession(_place: Place, id: string, confirm: boolean): Promise<string> {
+    const { store } = this.o;
+    const r = this.byId(id);
+    if ("error" in r) return r.error;
+    const rec = store.get(r.id)!;
+    const s = this.sessions.get(rec.id);
+    const short = s?.short ?? shortIds(store.ids()).get(rec.id) ?? rec.id;
+    const title = rec.title ?? UNTITLED;
+    if (!confirm) return `Delete ${title} (${short})? This removes its history and cannot be undone.`;
+    if (this.isRunning(s)) return `${short} is running; stop it first.`;
+    if (s) {
+      await this.closeAgent(s);
+      this.sessions.delete(rec.id);
+    }
+    if (rec.file) {
+      rmSync(rec.file, { force: true });
+      this.o.approvals?.clearSession(rec.file);
+    }
+    store.delete(rec.id);
+    this.refreshShorts();
+    return `Deleted ${title} (${short}).`;
+  }
+}
+
+/** "now" under a minute, then minutes, hours, days. */
+function age(ms: number): string {
+  const m = Math.floor(ms / 60_000);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
 }
