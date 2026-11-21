@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import type { Agent, RunEvents } from "../src/engine/agent.ts";
 import type { ApprovalView, Outgoing } from "../src/gateway/platform.ts";
 import type { ModelRef } from "../src/models/ref.ts";
-import { openDb, PlaceStore } from "../src/store/db.ts";
+import { openDb, PlaceStore, SessionStore } from "../src/store/db.ts";
 
 type Msg = { role: string; content?: unknown; stopReason?: string; errorMessage?: string };
 type Script = (agent: FakeAgent, text: string, events?: RunEvents) => Promise<void> | void;
@@ -183,6 +183,10 @@ export function recorder(): Recorder {
     },
   };
   return r as unknown as Recorder;
+}
+
+export function memSessions(): SessionStore {
+  return new SessionStore(openDb(":memory:") as Database);
 }
 
 export function memStore(): PlaceStore {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GrantStore, openDb, PlaceStore, SavedRuleStore, TitleStore } from "../src/store/db";
+import { GrantStore, openDb, PlaceStore, SavedRuleStore, SessionStore, TitleStore } from "../src/store/db";
 
 let dir: string;
 let path: string;
@@ -36,7 +36,7 @@ test("/new forgets session and override", () => {
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 8 });
   db.close();
 });
 
@@ -46,7 +46,7 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 8 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
 });
@@ -83,4 +83,37 @@ test("saved rules persist across reopen", () => {
   new SavedRuleStore(db).add(["Bash(ls*)", "Bash(ls*)", "Read"]);
   db.close();
   expect(new SavedRuleStore(openDb(path)).list()).toEqual(["Bash(ls*)", "Read"]);
+});
+
+const mk = (id: string, place: string | null, now = 1) => ({
+  id, platform: "discord", attachedPlace: place, attachedTitle: place ? "DM" : null,
+  reportPlace: place ?? "discord:dm-9", reportTitle: "DM", now,
+});
+
+test("migrations create sessions", () => {
+  const db = openDb(":memory:");
+  expect(db.query("SELECT name FROM sqlite_master WHERE name = 'sessions'").get()).not.toBeNull();
+});
+
+test("attach detaches whoever was attached there", () => {
+  const s = new SessionStore(openDb(":memory:"));
+  s.create(mk("A", "discord:dm-1"));
+  s.create(mk("B", null));
+  s.attach("B", "discord:dm-1", "DM");
+  expect(s.attached("discord:dm-1")!.id).toBe("B");
+  const a = s.get("A")!;
+  expect(a.attachedPlace).toBeNull();
+  expect(a.reportPlace).toBe("discord:dm-1");
+});
+
+test("recent orders by last_active and limits", () => {
+  const s = new SessionStore(openDb(":memory:"));
+  s.create(mk("A", null, 1));
+  s.create(mk("B", null, 2));
+  s.create(mk("C", null, 3));
+  s.touch("A", 10);
+  expect(s.recent(2).map((r) => r.id)).toEqual(["A", "C"]);
+  expect(s.ids().sort()).toEqual(["A", "B", "C"]);
+  s.delete("A");
+  expect(s.get("A")).toBeUndefined();
 });
