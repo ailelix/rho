@@ -1432,7 +1432,7 @@ describe("loading, redirecting, listing and deleting", () => {
     const text = await h.router.redirect({ ...dm }, id);
     expect(f.calls).toContain(`move:${id}:↪ Moved to DM.`);
     expect(h.store.get(id)).toMatchObject({ reportPlace: storeKey(dm), reportTitle: "DM", attachedPlace: null });
-    expect(text).toContain("Redirected");
+    expect(text).toBe(`(untitled) (${shortIds(h.store.ids()).get(id)}) will report here.`);
     await h.router.stop(place, id);
   });
 
@@ -1455,7 +1455,7 @@ describe("loading, redirecting, listing and deleting", () => {
     const h = setup();
     const id = detached(h);
     const short = shortIds(h.store.ids()).get(id)!;
-    expect(await h.router.redirect(dm, id)).toStartWith(`${short} is not running;`);
+    expect(await h.router.redirect(dm, id)).toBe(`${short} is not running; use /session load ${short} to bring it here.`);
     expect(h.store.get(id)!.reportPlace).toBe(storeKey(other));
   });
 
@@ -1466,7 +1466,7 @@ describe("loading, redirecting, listing and deleting", () => {
     await h.router.message(place, recorder(), "go");
     await waitFor(() => a.isStreaming);
     const id = h.sid();
-    expect(await h.router.redirect(dm, id)).toContain("is attached to t");
+    expect(await h.router.redirect(dm, id)).toBe(`(untitled) (${shortIds(h.store.ids()).get(id)}) is attached to t; use /session load ${shortIds(h.store.ids()).get(id)}.`);
     await h.router.stop(place);
   });
 
@@ -1514,13 +1514,14 @@ describe("loading, redirecting, listing and deleting", () => {
     writeFileSync(file, "x");
     const id = detached(h, { title: "Plans" });
     h.store.setFile(id, file);
-    expect(await h.router.deleteSession(place, id, false)).toContain("Delete Plans");
+    const sh = shortIds(h.store.ids()).get(id)!;
+    expect(await h.router.deleteSession(place, id, false)).toBe(`Delete Plans (${sh})? This cannot be undone. Send /session delete ${sh} confirm to delete it.`);
     expect(h.store.get(id)).toBeDefined();
-    expect(await h.router.deleteSession(place, id, true)).toContain("Deleted Plans");
+    expect(await h.router.deleteSession(place, id, true)).toBe(`Deleted Plans (${sh}).`);
     expect(existsSync(file)).toBe(false);
     expect(h.store.get(id)).toBeUndefined();
     expect(f.calls).toContain(`clear:${file}`);
-    expect(await h.router.deleteSession(place, id, true)).toStartWith("No session");
+    expect(await h.router.deleteSession(place, id, true)).toBe(`No session ${id}.`);
   });
 
   test("delete drops the in-memory state and disposes the agent", async () => {
@@ -1542,7 +1543,8 @@ describe("loading, redirecting, listing and deleting", () => {
     await h.router.message(place, recorder(), "go");
     await waitFor(() => a.isStreaming);
     const id = h.sid();
-    expect(await h.router.deleteSession(place, id, true)).toContain("is running; stop it first");
+    const sh = shortIds(h.store.ids()).get(id)!;
+    expect(await h.router.deleteSession(place, id, true)).toBe(`(untitled) (${sh}) is running; /stop ${sh} first.`);
     expect(h.store.get(id)).toBeDefined();
     await h.router.stop(place);
   });

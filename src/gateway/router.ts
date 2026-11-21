@@ -850,8 +850,8 @@ export class Router implements Gateway, RouterApi {
     const rec = store.get(r.id)!;
     const s = this.sessions.get(rec.id);
     const short = shortIds(store.ids()).get(rec.id) ?? rec.id;
-    if (!this.isRunning(s)) return `${short} is not running; there is nothing to redirect. Use /session load ${short} to attach it.`;
-    if (rec.attachedPlace) return `${short} is attached to ${rec.attachedTitle ?? rec.reportTitle}; use /session load ${short}.`;
+    if (!this.isRunning(s)) return `${short} is not running; use /session load ${short} to bring it here.`;
+    if (rec.attachedPlace) return `${rec.title ?? UNTITLED} (${short}) is attached to ${rec.attachedTitle ?? rec.reportTitle}; use /session load ${short}.`;
     const key = placeId(place);
     if (!this.o.outgoingFor(key)) return "Cannot post here.";
     const prev = s!.sink.mode;
@@ -864,7 +864,7 @@ export class Router implements Gateway, RouterApi {
       if (prev) s!.sink.point(prev);
       return `Could not move the prompt: ${errMsg(e)}`;
     }
-    return `Redirected ${short} here; its replies and approvals will come to ${place.title}.`;
+    return `${rec.title ?? UNTITLED} (${short}) will report here.`;
   }
 
   async listSessions(place: Place): Promise<string> {
@@ -914,8 +914,8 @@ export class Router implements Gateway, RouterApi {
     const s = this.sessions.get(rec.id);
     const short = s?.short ?? shortIds(store.ids()).get(rec.id) ?? rec.id;
     const title = rec.title ?? UNTITLED;
-    if (!confirm) return `Delete ${title} (${short})? This removes its history and cannot be undone.`;
-    if (this.isRunning(s)) return `${short} is running; stop it first.`;
+    if (!confirm) return `Delete ${title} (${short})? This cannot be undone. Send /session delete ${short} confirm to delete it.`;
+    if (this.isRunning(s)) return `${title} (${short}) is running; /stop ${short} first.`;
     if (s) {
       await this.closeAgent(s);
       this.sessions.delete(rec.id);
