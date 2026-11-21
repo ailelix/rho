@@ -4,7 +4,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
-  type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
+  type AutocompleteInteraction, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
 import { plainApprovalAnswer, type CommandRegistry } from "../../gateway/commands.ts";
@@ -18,7 +18,7 @@ import { planReply, type LongReply } from "./split.ts";
 
 const NO_PING = { parse: [] as never[] };
 const IMAGE_LIMIT = 20 * 1024 * 1024;
-const NO_TEXT_OPTION = new Set(["new", "stop", "compact", "help", "deny"]);
+const NO_TEXT_OPTION = new Set(["new", "compact", "help"]);
 const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
 /** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
 const RUN_COMMANDS = new Set(["steer", "queue"]);
@@ -74,6 +74,7 @@ export class DiscordPlatform implements Platform {
     client.on("messageCreate", (m) => { this.onMessage(m).catch((e) => log.error(`message handler failed: ${errMsg(e)}`, "discord")); });
     client.on("interactionCreate", (i) => {
       if (i.isChatInputCommand()) this.onInteraction(i).catch((e) => log.error(`interaction handler failed: ${errMsg(e)}`, "discord"));
+      else if (i.isAutocomplete()) this.onAutocomplete(i).catch((e) => log.error(`autocomplete handler failed: ${errMsg(e)}`, "discord"));
       else if (i.isButton()) this.onButton(i).catch((e) => log.error(`button handler failed: ${errMsg(e)}`, "discord"));
     });
     client.on("error", (e) => log.error(`client error: ${errMsg(e)}`, "discord"));
@@ -87,13 +88,18 @@ export class DiscordPlatform implements Platform {
     log.info(`connected as ${client.user?.tag ?? "?"}`, "discord");
   }
 
+  /** The channel a Router place id names, fetched when needed; undefined when it is gone or not sendable. */
+  private async channelFor(place: string): Promise<SendableChannels | undefined> {
+    const id = /^(?:dm|channel|thread)-(.+)$/.exec(place.slice("discord:".length))?.[1];
+    if (!id) return undefined;
+    const channel = await this.client?.channels.fetch(id).catch(() => null);
+    return channel && channel.isSendable() ? channel : undefined;
+  }
+
   /** Posts text into a place by its Router id, for cron; the ids come back so a reply can be attributed. */
   async post(place: string, text: string): Promise<string[]> {
-    const key = place.slice("discord:".length);
-    const id = /^(?:dm|channel|thread)-(.+)$/.exec(key)?.[1];
-    if (!id) return [];
-    const channel = await this.client?.channels.fetch(id).catch(() => null);
-    if (!channel || !channel.isSendable()) {
+    const channel = await this.channelFor(place);
+    if (!channel) {
       log.warn(`cron output for ${place}: the channel is gone`, "discord");
       return [];
     }
@@ -103,6 +109,36 @@ export class DiscordPlatform implements Platform {
       ids.push(sent.id);
     }
     return ids;
+  }
+
+  /** An Outgoing for any place by its Router id; the channel is resolved when each method is called. */
+  outgoing(place: string): Outgoing | undefined {
+    if (!place.startsWith("discord:") || !/^(?:dm|channel|thread)-.+$/.test(place.slice("discord:".length))) return undefined;
+    // Resolved on first use and kept, so a progress line and its finish share one message.
+    let resolved: Outgoing | undefined;
+    const via = async <T>(f: (o: Outgoing) => Promise<T>): Promise<T | undefined> => {
+      if (!resolved) {
+        const channel = await this.channelFor(place);
+        if (!channel) {
+          log.warn(`output for ${place}: the channel is gone`, "discord");
+          return undefined;
+        }
+        resolved = this.channelOutgoing(channel);
+      }
+      return f(resolved);
+    };
+    return {
+      reply: async (t) => { await via((o) => o.reply(t)); },
+      typing: async () => { await via((o) => o.typing()); },
+      progress: async (l) => { await via((o) => o.progress(l)); },
+      finishProgress: async (ok) => { await via((o) => o.finishProgress(ok)); },
+      ack: async () => {},
+      attach: async (path, caption) => { await via((o) => o.attach(path, caption)); },
+      approval: async (v) => {
+        const h = await via((o) => o.approval(v));
+        return h ?? { settle: async () => {} };
+      },
+    };
   }
 
   async stop(): Promise<void> {
@@ -122,9 +158,7 @@ export class DiscordPlatform implements Platform {
         contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
         options: NO_TEXT_OPTION.has(c.name) ? [] : [{
           name: "text", description: c.usage || "Text", type: ApplicationCommandOptionType.String as const, required: false,
-          ...(c.name === "approval"
-            ? { choices: ["once", "session", "always"].map((v) => ({ name: v, value: v })) }
-            : {}),
+          ...(c.complete ? { autocomplete: true } : {}),
         }],
       })));
     await this.client?.application?.commands.set(defs);
@@ -216,6 +250,13 @@ export class DiscordPlatform implements Platform {
     if (!ref) return undefined;
     const t = this.cron?.byMessageId(ref);
     return t?.output.trim() ? t.output : undefined;
+  }
+
+  private async onAutocomplete(i: AutocompleteInteraction): Promise<void> {
+    if (!this.gateway || i.user.id !== this.cfg.ownerId) return;
+    const focused = i.options.getFocused();
+    const items = this.gateway.complete(`/${i.commandName} ${focused}`);
+    await i.respond(items.slice(0, 25).map(({ value, label }) => ({ name: label.slice(0, 100), value })));
   }
 
   private async onButton(i: ButtonInteraction): Promise<void> {

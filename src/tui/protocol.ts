@@ -5,7 +5,7 @@
  */
 import type { ApprovalChoice, ApprovalView } from "../gateway/platform.ts";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 /** A line longer than this is refused before it is parsed. */
 export const MAX_LINE = 1024 * 1024;
 
@@ -13,6 +13,7 @@ export type ClientFrame =
   | { t: "hello"; v: number }
   | { t: "message"; text: string; images?: { mime: string; data: string }[] }
   | { t: "approval"; id: string; choice: ApprovalChoice }
+  | { t: "complete"; id: string; text: string }
   | { t: "bye" };
 
 export type ServerFrame =
@@ -25,6 +26,7 @@ export type ServerFrame =
   | { t: "approval"; view: ApprovalView }
   | { t: "settle"; id: string; outcome: string }
   | { t: "title"; title: string }
+  | { t: "completions"; id: string; items: { value: string; label: string }[] }
   | { t: "attach"; path: string; caption?: string };
 
 export interface FrameError { error: string }
@@ -52,7 +54,8 @@ function isView(v: unknown): v is ApprovalView {
   if (!Array.isArray(v.reasons) || !v.reasons.every(str)) return false;
   if (!Array.isArray(v.alwaysRules) || !v.alwaysRules.every(str)) return false;
   if (!Array.isArray(v.choices) || !v.choices.every(isChoice)) return false;
-  return v.escalated === undefined || str(v.escalated);
+  if (v.escalated !== undefined && !str(v.escalated)) return false;
+  return v.session === undefined || (isObject(v.session) && str(v.session.short) && str(v.session.title));
 }
 
 const decode = (line: string): unknown | FrameError => {
@@ -79,6 +82,8 @@ export function parseClientFrame(line: string): ClientFrame | FrameError {
       if (!str(doc.id)) return err("approval.id must be a string");
       if (!isChoice(doc.choice)) return err(`approval.choice must be one of ${CHOICES.join(", ")}`);
       return { t: "approval", id: doc.id, choice: doc.choice };
+    case "complete":
+      return str(doc.id) && str(doc.text) ? { t: "complete", id: doc.id, text: doc.text } : err("complete needs an id and a text");
     case "bye":
       return { t: "bye" };
     default:
@@ -109,6 +114,12 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       return str(doc.id) && str(doc.outcome) ? { t: "settle", id: doc.id, outcome: doc.outcome } : err("settle needs an id and an outcome");
     case "title":
       return str(doc.title) ? { t: "title", title: doc.title } : err("title.title must be a string");
+    case "completions":
+      if (!str(doc.id)) return err("completions.id must be a string");
+      if (!Array.isArray(doc.items) || !doc.items.every((i) => isObject(i) && str(i.value) && str(i.label))) {
+        return err("completions.items must be [{value,label}]");
+      }
+      return { t: "completions", id: doc.id, items: doc.items.map((i) => ({ value: i.value as string, label: i.label as string })) };
     case "attach":
       if (!str(doc.path)) return err("attach.path must be a string");
       if (doc.caption !== undefined && !str(doc.caption)) return err("attach.caption must be a string");

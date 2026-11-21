@@ -22,6 +22,11 @@ describe("approvalText", () => {
     expect(t).toContain("This call can only be allowed once.");
     expect(t).toContain("Buttons, `/approval`, `/deny`, or yes / no.");
   });
+  test("approval text names the session when it is not the attached one", () => {
+    const t = approvalText(view({ session: { short: "ab12", title: "Tidy the repo" } }));
+    expect(t.startsWith("**Tidy the repo** (ab12)\n🔐")).toBe(true);
+    expect(approvalText(view({ session: { short: "ab12", title: "x".repeat(900) }, detail: "y".repeat(5000) })).length).toBeLessThanOrEqual(2000);
+  });
   test("escalated", () => {
     expect(approvalText(view({ escalated: "unsure" }))).toContain("**The approval model escalated:** unsure");
   });

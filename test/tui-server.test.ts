@@ -26,6 +26,7 @@ function fakeGateway() {
   const gw: Gateway = {
     async message(_p, o, text, images) { messages.push({ text, images }); out = o; },
     async answerApproval(id, choice) { answers.push({ id, choice }); return answers.length === 1; },
+    complete: () => [],
   };
   return { gw, messages, answers, out: () => out };
 }
@@ -279,22 +280,72 @@ describe("a client that goes away", () => {
 });
 
 describe("a client that leaves while an approval is pending", () => {
-  test("the run's pending approval is settled as stopped, not left to its timeout", async () => {
-    const ends: string[] = [];
+  test("a disconnect no longer ends the run's prompt", async () => {
     const answers: string[] = [];
+    let out: Outgoing | undefined;
     const gw: Gateway = {
-      message: async () => {},
+      message: async (_p, o) => { out = o; },
       answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; },
-      endRun: (place) => { ends.push(place.key); },
+      complete: () => [],
     };
     server = await listenTui({ path: sock, gateway: gw, place, log: quiet });
+    const a = client(sock);
+    await a.hello();
+    await until(() => server!.connected(), "the handshake");
+    await a.send(encode({ t: "message", text: "go" }));
+    await until(() => out !== undefined, "an Outgoing");
+    const view = { id: "p1", tool: "bash", detail: "ls", reasons: ["r"], alwaysRules: [], choices: ["once", "deny"] as ("once" | "deny")[] };
+    await out!.approval(view);
+    await until(() => a.frames.some((f) => f.t === "approval"), "the prompt");
+    (await a.ready).end();
+    await until(() => !server!.connected(), "the disconnect");
+    expect(answers).toEqual([]);
+    const b = client(sock);
+    await b.hello();
+    await until(() => b.frames.some((f) => f.t === "approval"), "the prompt again");
+    expect(b.frames.map((f) => f.t)).toEqual(["hello", "approval"]);
+    expect(answers).toEqual([]);
+  });
+});
+
+describe("frames while nobody is connected", () => {
+  test("held frames flush in order on connect", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const out = server.outgoing();
+    const handle = await out.approval({ id: "p1", tool: "bash", detail: "ls", reasons: [], alwaysRules: [], choices: ["once", "deny"] });
+    await handle.settle("done");
+    expect(server.post("cron says")).toHaveLength(1);
+    const c = client(sock);
+    await c.hello();
+    await until(() => c.frames.length === 4, "the held frames");
+    expect(c.frames.map((f) => f.t)).toEqual(["hello", "approval", "settle", "reply"]);
+  });
+
+  test("the hold drops the oldest past 256, with one warning", async () => {
+    const g = fakeGateway();
+    const warnings: string[] = [];
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: { ...quiet, warn: (m: string) => { warnings.push(m); } } as never });
+    const out = server.outgoing();
+    for (let i = 0; i < 300; i++) await out.reply(`r${i}`);
+    expect(warnings).toHaveLength(1);
+    const c = client(sock);
+    await c.hello();
+    await until(() => c.frames.length === 257, "the held frames");
+    expect(c.frames[1]).toEqual({ t: "reply", text: "r44" });
+    expect(c.frames.at(-1)).toEqual({ t: "reply", text: "r299" });
+  });
+
+  test("a complete frame is answered with the gateway's completions", async () => {
+    const g = fakeGateway();
+    g.gw.complete = (t) => [{ value: `${t}!`, label: "l" }];
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
     const c = client(sock);
     await c.hello();
     await until(() => server!.connected(), "the handshake");
-    (await c.ready).end();
-    await until(() => ends.length > 0, "endRun to be called");
-    expect(ends).toEqual(["tui"]);
-    expect(answers).toEqual([]);
+    await c.send(encode({ t: "complete", id: "q1", text: "/stop a" }));
+    await until(() => c.frames.some((f) => f.t === "completions"), "the completions");
+    expect(c.frames.at(-1)).toEqual({ t: "completions", id: "q1", items: [{ value: "/stop a!", label: "l" }] });
   });
 });
 
@@ -305,7 +356,7 @@ describe("a client that never reads", () => {
     let out: import("../src/gateway/platform.ts").Outgoing | undefined;
     server = await listenTui({
       path: sock, place, log,
-      gateway: { message: async (_p, o) => { out = o; }, answerApproval: async () => true },
+      gateway: { message: async (_p, o) => { out = o; }, answerApproval: async () => true, complete: () => [] },
     });
     const c = client(sock);
     await c.hello();

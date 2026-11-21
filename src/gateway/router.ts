@@ -221,10 +221,9 @@ export class Router implements Gateway, RouterApi {
     return { sessionId: s.id, platform: s.platform, place, file, model, sink: s.sink, approvalKey: s.id, persist: s.persist };
   }
 
-  /** The platform's viewer went away: the attached session's pending approval settles as stopped. */
-  endRun(place: Place): void {
-    const rec = this.o.store.attached(placeId(place));
-    if (rec) this.o.approvals?.endRun(rec.id);
+  complete(text: string): { value: string; label: string }[] {
+    const m = this.o.commands.match(text);
+    return m?.command.complete?.(m.args, this) ?? [];
   }
 
   async answerApproval(id: string, choice: ApprovalChoice): Promise<boolean> {

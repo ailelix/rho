@@ -29,6 +29,8 @@ export interface TuiView {
    * without this, everything after the mount (replies, approvals, progress) never reaches the screen.
    */
   subscribe(fn: (f: ServerFrame) => void): void;
+  /** Completions for the command line being typed; `value` is the full argument text the command would receive. */
+  complete(text: string): Promise<{ value: string; label: string }[]>;
 }
 
 export interface RunTuiOptions {
@@ -51,10 +53,12 @@ export interface RunTuiOptions {
 /** The private engine's platform: it binds nothing and talks to the renderer in-process. */
 class LoopbackPlatform implements Platform {
   readonly name = "tui";
-  constructor(private readonly o: { workspace: string; commands: { match(t: string): unknown }; onGateway(g: Gateway): void }) {}
+  constructor(private readonly o: { workspace: string; commands: { match(t: string): unknown }; onGateway(g: Gateway): void; out(): Outgoing | undefined }) {}
   async start(gateway: Gateway): Promise<void> { this.o.onGateway(gateway); }
   async stop(): Promise<void> {}
   messageTools(_place: Place, out: Outgoing): ToolDefinition[] { return [sendFileTool(this.o.workspace, out)]; }
+  /** The screen reads the same sink the messages go to. */
+  outgoing(placeId: string): Outgoing | undefined { return placeId === "tui:tui" ? this.o.out() : undefined; }
 }
 
 /**
@@ -91,7 +95,10 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
     frames.push(f);
     for (const l of listeners) l(f);
   };
-  const onFrame = (f: ServerFrame) => emit(f);
+  // A completions answer belongs to the request that asked; it is not part of the screen's history.
+  const onFrame = (f: ServerFrame) => {
+    if (f.t === "completions") { for (const l of listeners) l(f); } else emit(f);
+  };
   // The screen owns the terminal: a notice during a session goes to the log sink beside the config, like every
   // other line, instead of landing in the middle of the frame.
   const notice = (line: string) => log.warn(line, "tui");
@@ -112,6 +119,18 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
         quit: () => { void client.close(); },
         commandNames: o.commandNames ?? [],
         subscribe: (fn) => listeners.add(fn),
+        complete: (text) => {
+          const id = crypto.randomUUID();
+          const done = Promise.withResolvers<{ value: string; label: string }[]>();
+          const on = (f: ServerFrame) => {
+            if (f.t !== "completions" || f.id !== id) return;
+            listeners.delete(on);
+            done.resolve(f.items);
+          };
+          listeners.add(on);
+          client.send({ t: "complete", id, text });
+          return done.promise;
+        },
       }, frames);
     } finally {
       await client.close();
@@ -137,6 +156,7 @@ async function runPrivate(
   const env = o.env ?? process.env;
   const cfg = loadConfig(findConfigFile(env, process.execPath), env);
   let gateway: Gateway | undefined;
+  const out = outgoingOver(emit);
   const io: ServeIo = {
     env,
     exit: (code) => { throw new Error(`rho: exit ${code}`); },
@@ -149,6 +169,7 @@ async function runPrivate(
       workspace: cfg.paths.workDir,
       commands: { match: () => null },
       onGateway: (g) => { gateway = g; },
+      out: () => out,
     }),
   };
   let stop: () => Promise<void>;
@@ -160,13 +181,13 @@ async function runPrivate(
   }
   try {
     if (!gateway) throw new Error("the private engine did not start");
-    const out = outgoingOver(emit);
     const view: TuiView = {
       send: (text, images) => { void gateway!.message(TUI_PLACE, out, text, images); },
       answer: (id, choice) => { void gateway!.answerApproval(id, choice); },
       quit: () => {},
       commandNames: o.commandNames ?? [],
       subscribe: (fn) => listeners.add(fn),
+      complete: async (text) => gateway!.complete(text),
     };
     await o.render(view, frames);
   } finally {

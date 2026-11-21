@@ -18,7 +18,7 @@ const KEY_LABEL: Record<"once" | "session" | "always" | "deny", string> = {
 };
 
 interface Line { role: "you" | "rho" | "system"; text: string; streaming: boolean }
-interface Prompt { id: string; tool: string; detail: string; reasons: string[]; choices: string[] }
+interface Prompt { id: string; tool: string; detail: string; reasons: string[]; choices: string[]; session?: { short: string; title: string } }
 
 export interface AppOptions {
   view: TuiView;
@@ -34,7 +34,11 @@ function App(o: AppOptions) {
   );
   const [lines, setLines] = createSignal<Line[]>([]);
   const [status, setStatus] = createSignal(HINT);
-  const [prompt, setPrompt] = createSignal<Prompt | undefined>();
+  // Prompts wait in a queue, oldest first; the oldest is the one shown and the one a/s/w/d answers.
+  const [prompts, setPrompts] = createSignal<Prompt[]>([]);
+  const prompt = () => prompts()[0];
+  // The first completion of the argument being typed, as the full text it would send.
+  const [argHint, setArgHint] = createSignal<string | undefined>();
   const [title, setTitle] = createSignal("");
   const [typed, setTyped] = createSignal("");
   let editor: { plainText: string; clear(): void; setText(t: string): void } | undefined;
@@ -42,7 +46,7 @@ function App(o: AppOptions) {
   const add = (line: Line) => setLines((ls) => [...ls, line]);
   const settle = (id: string, outcome: string) => {
     add({ role: "system", text: outcome, streaming: false });
-    if (prompt()?.id === id) setPrompt(undefined);
+    setPrompts((ps) => ps.filter((p) => p.id !== id));
     setStatus(HINT);
   };
   const onFrame = (f: ServerFrame) => {
@@ -63,7 +67,10 @@ function App(o: AppOptions) {
         add({ role: "system", text: `[file] ${f.path}${f.caption ? ` — ${f.caption}` : ""}`, streaming: false });
         return;
       case "approval":
-        setPrompt({ id: f.view.id, tool: f.view.tool, detail: f.view.detail, reasons: f.view.reasons, choices: f.view.choices });
+        setPrompts((ps) => ps.some((p) => p.id === f.view.id) ? ps : [...ps, {
+          id: f.view.id, tool: f.view.tool, detail: f.view.detail, reasons: f.view.reasons, choices: f.view.choices,
+          ...(f.view.session ? { session: f.view.session } : {}),
+        }]);
         return;
       case "settle":
         settle(f.id, f.outcome);
@@ -115,6 +122,22 @@ function App(o: AppOptions) {
     return hits.length === 1 ? hits[0] : undefined;
   };
 
+  /**
+   * `/<command> <partial>`: asks the gateway for completions of the argument and shows the first as the hint,
+   * accepted with Enter. An answer that arrives after the owner typed on is ignored.
+   */
+  const completeArgs = (text: string) => {
+    const m = /^\/(\S+)\s/.exec(text);
+    if (!m) { setArgHint(undefined); return; }
+    void o.view.complete(text).then((items) => {
+      if ((editor?.plainText ?? "") !== text) return;
+      const first = items.find((i) => `/${m[1]} ${i.value}` !== text.trim());
+      setArgHint(first ? `/${m[1]} ${first.value}` : undefined);
+      if (first) setStatus(`↵ to run ${first.label} · ${HINT}`);
+      else if (status().startsWith("↵ to run")) setStatus(HINT);
+    }).catch(() => {});
+  };
+
   return (
     <box flexDirection="column" width="100%" height="100%">
       <box paddingLeft={1}>
@@ -133,6 +156,7 @@ function App(o: AppOptions) {
           const p = prompt();
           return p ? (
             <box flexDirection="column">
+              {p.session ? <text fg="#61afef">{`${p.session.title} (${p.session.short})`}</text> : null}
               <text fg="#e5c07b">{`🔐 approval needed: ${p.tool}`}</text>
               <text>{p.detail}</text>
               <text fg="#888888">{`why: ${p.reasons.join("; ")}`}</text>
@@ -156,8 +180,10 @@ function App(o: AppOptions) {
             setTyped(t);
             // The unique match a Tab press would complete to, named before the owner commits to it.
             const done = completion(t);
+            setArgHint(undefined);
             if (done) setStatus(`↵ to run /${done} · ${HINT}`);
             else if (status() !== HINT && status().startsWith("↵ to run")) setStatus(HINT);
+            completeArgs(t);
           }}
           onSubmit={() => {
             let text = (editor?.plainText ?? "").trim();
@@ -165,6 +191,8 @@ function App(o: AppOptions) {
             // A unique command prefix runs the command it names.
             const done = completion(text);
             if (done) text = `/${done}`;
+            else if (argHint()) text = argHint()!;
+            setArgHint(undefined);
             editor?.clear();
             setTyped("");
             add({ role: "you", text, streaming: false });

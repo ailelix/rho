@@ -12,7 +12,7 @@ afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" as const };
 const commands = { list: () => [], match: () => null } as unknown as CommandRegistry;
-const gateway = { message: async () => {}, answerApproval: async () => false } satisfies Gateway;
+const gateway = { message: async () => {}, answerApproval: async () => false, complete: () => [] } satisfies Gateway;
 const out = {} as Outgoing;
 
 describe("TuiPlatform", () => {
@@ -40,15 +40,12 @@ describe("TuiPlatform", () => {
   });
 });
 
-test("cron output reaches the connected terminal, and warns when nobody is there", async () => {
+test("cron output is held while nobody is connected, and outgoing is the tui place only", async () => {
   dir = mkdtempSync(join(tmpdir(), "rho-tuip-"));
-  const warnings: string[] = [];
-  const p = new TuiPlatform({
-    path: join(dir, "rho.sock"), runs, commands, workspace: dir,
-    log: { debug() {}, info() {}, warn: (m: string) => { warnings.push(m); }, error() {}, setLevel() {} } as never,
-  });
+  const p = new TuiPlatform({ path: join(dir, "rho.sock"), runs, commands, workspace: dir, log: quiet });
   await p.start(gateway);
-  expect(await p.post("tui:tui", "a cron said something")).toEqual([]);
-  expect(warnings.join(" ")).toContain("no rho tui is connected");
+  expect(await p.post("tui:tui", "a cron said something")).toHaveLength(1);
+  expect(p.outgoing("tui:tui")).toBeDefined();
+  expect(p.outgoing("discord:dm-1")).toBeUndefined();
   await p.stop();
 });

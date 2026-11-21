@@ -57,12 +57,14 @@ export class TuiPlatform implements Platform {
     return this.server?.connected() === true;
   }
 
-  /** Cron output for the terminal: a reply frame to whoever is connected, or nothing when nobody is. */
+  /** Cron output for the terminal: a reply frame to whoever is connected, held for the next client otherwise. */
   async post(_place: string, text: string): Promise<string[]> {
-    const ids = this.server?.post(text) ?? [];
-    // The platform's own logger, so a test can see the warning.
-    if (!ids.length) (this.o.log ?? log).warn("cron output for the terminal: no rho tui is connected", "tui");
-    return ids;
+    return this.server?.post(text) ?? [];
+  }
+
+  /** The terminal's one place; frames are held while no `rho tui` is connected. */
+  outgoing(placeId: string): Outgoing | undefined {
+    return placeId === "tui:tui" ? this.server?.outgoing() : undefined;
   }
 }
 

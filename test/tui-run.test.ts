@@ -43,7 +43,7 @@ describe("rho tui", () => {
         expect(platform.name).toBe("tui");
         const gateway: Gateway = {
           message: async (_p: Place, _o: Outgoing, text: string) => { received.push(text); },
-          answerApproval: async () => true,
+          answerApproval: async () => true, complete: (t: string) => [{ value: `${t}b`, label: "ab" }],
         };
         await platform.start(gateway);
         expect(platform.messageTools(TUI_PLACE, {} as Outgoing).map((t) => t.name)).toEqual(["send_file"]);
@@ -55,6 +55,7 @@ describe("rho tui", () => {
         expect(view.commandNames).toEqual(["help", "new"]);
         expect(lines[0]).toContain("no serve running");
         expect(lines[0]).toContain("starting a private engine");
+        expect(await view.complete("/stop a")).toEqual([{ value: "/stop ab", label: "ab" }]);
         view.send("hello from the terminal");
         await new Promise((r) => setTimeout(r, 5));
       },
@@ -105,11 +106,11 @@ test("a refused handshake for 'another client' does not fall back to a private e
   const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
   const busy = await listenTui({
     path: sock, place: { platform: "tui", key: "tui", title: "tui" }, log: quiet,
-    gateway: { message: async () => {}, answerApproval: async () => true },
+    gateway: { message: async () => {}, answerApproval: async () => true, complete: () => [] },
   });
   try {
     // Hold the one client slot with a bare connection.
-    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 1 }) + "\n"); } } });
+    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 2 }) + "\n"); } } });
     await new Promise((r) => setTimeout(r, 100));
     let privateStarted = false;
     await expect(runTui({

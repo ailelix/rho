@@ -44,7 +44,7 @@ function platform(
   const received: Received[] = [];
   const gateway: Gateway = {
     message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); },
-    answerApproval: async () => false,
+    answerApproval: async () => false, complete: () => [],
   };
   const internals = p as unknown as { client: unknown; gateway: Gateway; onMessage(m: unknown): Promise<void>; onInteraction(i: unknown): Promise<void> };
   internals.client = { user: { id: BOT }, channels: { fetch: async () => null } };
@@ -186,7 +186,7 @@ describe("cron output", () => {
     });
     internals.gateway = {
       message: async (_p: Place, _o: Outgoing, _t: string, _i?: unknown, quoted?: string) => { outputs.push(quoted); },
-      answerApproval: async () => false,
+      answerApproval: async () => false, complete: () => [],
     } as unknown as Gateway;
     const { channel } = fakeChannel({ dm: true });
     const reply = (messageId: string) => ({
@@ -196,6 +196,38 @@ describe("cron output", () => {
     await internals.onMessage(reply("cron-msg"));
     await internals.onMessage(reply("other-msg"));
     expect(outputs).toEqual(["the disk is full", undefined]);
+  });
+});
+
+describe("outgoing and autocomplete", () => {
+  test("outgoing posts to a dm by place id", async () => {
+    const { internals } = platform();
+    const fetched: string[] = [];
+    const sent: string[] = [];
+    internals.client = {
+      user: { id: BOT },
+      channels: { fetch: async (id: string) => { fetched.push(id); return { isSendable: () => true, send: async (m: { content: string }) => { sent.push(m.content); return { id: "s" }; } }; } },
+    };
+    const out = (internals as unknown as { outgoing(p: string): Outgoing | undefined }).outgoing("discord:dm-9")!;
+    await out.reply("x");
+    expect(fetched).toEqual(["9"]);
+    expect(sent).toEqual(["x"]);
+    expect((internals as unknown as { outgoing(p: string): Outgoing | undefined }).outgoing("tui:tui")).toBeUndefined();
+  });
+
+  test("autocomplete responds with at most 25 choices", async () => {
+    const { internals } = platform();
+    internals.gateway = {
+      message: async () => {}, answerApproval: async () => false,
+      complete: (t) => Array.from({ length: 40 }, (_, n) => ({ value: `${t}${n}`, label: "L".repeat(150) })),
+    };
+    let responded: { name: string; value: string }[] = [];
+    await (internals as unknown as { onAutocomplete(i: unknown): Promise<void> }).onAutocomplete({
+      user: { id: OWNER }, commandName: "stop", options: { getFocused: () => "a" },
+      respond: async (c: { name: string; value: string }[]) => { responded = c; },
+    });
+    expect(responded).toHaveLength(25);
+    expect(responded[0]).toEqual({ name: "L".repeat(100), value: "/stop a0" });
   });
 });
 
@@ -215,7 +247,7 @@ describe("approval buttons", () => {
   test("a stale button answers nothing and says so, ephemerally", async () => {
     const answers: string[] = [];
     const { internals } = platform();
-    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return false; } };
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return false; }, complete: () => [] };
     const b = button("rho-approval:old-id:once", OWNER);
     await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
     expect(answers).toEqual(["old-id:once"]);
@@ -225,7 +257,7 @@ describe("approval buttons", () => {
   test("a live button answers the prompt and shows no message", async () => {
     const answers: string[] = [];
     const { internals } = platform();
-    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; } };
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; }, complete: () => [] };
     const b = button("rho-approval:live-id:deny", OWNER);
     await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
     expect(answers).toEqual(["live-id:deny"]);
@@ -235,7 +267,7 @@ describe("approval buttons", () => {
   test("someone other than the owner gets Not for you", async () => {
     const answers: string[] = [];
     const { internals } = platform();
-    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; } };
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; }, complete: () => [] };
     const b = button("rho-approval:live-id:once", "999");
     await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
     expect(answers).toEqual([]);

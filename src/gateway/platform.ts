@@ -53,14 +53,16 @@ export interface Platform {
    * messages posted, or [] when the place is gone. Absent on a platform that cannot reach a place unprompted.
    */
   post?(place: string, text: string): Promise<string[]>;
+  /**
+   * An Outgoing for a place by its Router id, so a session's output can reach a place other than the one the
+   * message came from. Undefined when the place is not this platform's or cannot be reached.
+   */
+  outgoing(placeId: string): Outgoing | undefined;
 }
 
 export interface Gateway {
   message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void>;
   answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
-  /**
-   * Settles a place's pending approval as stopped, for a platform whose viewer went away: the run ends rather
-   * than waiting out the approval timeout. Optional; a platform without it simply cannot be interrupted.
-   */
-  endRun?(place: Place): void;
+  /** Completions for a partly typed command line; `value` is the full argument text the command would receive. */
+  complete(text: string): { value: string; label: string }[];
 }

@@ -86,6 +86,7 @@ test("an unknown model in a non-default role names the role", async () => {
 
 const fakePlatform = (start: (gateway: Gateway) => Promise<void>): ServeIo["createPlatform"] => () => ({
   name: "discord", start, stop: async () => {}, messageTools: () => [],
+  outgoing: () => undefined,
 });
 
 test("a text-only default with vision unset starts, with a warning", async () => {

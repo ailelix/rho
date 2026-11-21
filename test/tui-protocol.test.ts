@@ -15,6 +15,7 @@ const clientFrames: ClientFrame[] = [
   { t: "message", text: "hello\nworld" },
   { t: "message", text: "with a picture", images: [{ mime: "image/png", data: "AAAA" }] },
   { t: "approval", id: "id1", choice: "session" },
+  { t: "complete", id: "q1", text: "/stop a" },
   { t: "bye" },
 ];
 
@@ -27,6 +28,8 @@ const serverFrames: ServerFrame[] = [
   { t: "ack", kind: "steered" },
   { t: "approval", view },
   { t: "settle", id: "id1", outcome: "✅ Allowed once." },
+  { t: "completions", id: "q1", items: [{ value: "/stop ab12", label: "ab12  Tidy" }] },
+  { t: "approval", view: { ...view, session: { short: "ab12", title: "Tidy" } } },
   { t: "attach", path: "/w/notes.md" },
   { t: "attach", path: "/w/notes.md", caption: "the notes" },
 ];
@@ -75,6 +78,16 @@ describe("client frames are validated", () => {
     expect(parseClientFrame('{"t":"bye","extra":1}')).toEqual({ t: "bye" });
     expect(parseServerFrame('{"t":"reply","text":"x","seq":9}')).toEqual({ t: "reply", text: "x" });
   });
+});
+
+test("v2 frames parse; a v1 hello is refused", () => {
+  expect(PROTOCOL_VERSION).toBe(2);
+  expect(parseClientFrame('{"t":"complete","id":"q","text":"/s"}')).toEqual({ t: "complete", id: "q", text: "/s" });
+  expect(parseServerFrame('{"t":"completions","id":"q","items":[{"value":"v","label":"l"}]}')).toEqual({ t: "completions", id: "q", items: [{ value: "v", label: "l" }] });
+  expect(isFrameError(parseServerFrame('{"t":"completions","id":"q","items":[{"value":1}]}'))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "approval", view: { ...view, session: { short: "a" } } })))).toBe(true);
+  // A v1 hello still parses as a frame; the server's version check refuses it (tui-server tests).
+  expect(parseClientFrame('{"t":"hello","v":1}')).toEqual({ t: "hello", v: 1 });
 });
 
 describe("server frames are validated", () => {
