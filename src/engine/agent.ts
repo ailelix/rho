@@ -46,6 +46,8 @@ export interface Agent {
   /** The model's context window; null when unknown. */
   contextWindow(): number | null;
   compact(): Promise<void>;
+  /** Reloads skills and reconnects MCP servers (pi's AgentSession.reload). */
+  reload(): Promise<void>;
   /** Settles the run, lets extensions shut down (MCP connections and stdio servers), then frees the session. */
   dispose(): Promise<void>;
 }
@@ -282,6 +284,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       await session.compact();
       o.memory?.snap.refresh("compact");
     },
+    reload: () => session.reload(),
     dispose: () => closeSession(session),
   };
 }

@@ -57,6 +57,11 @@ export interface Outgoing {
   attach(path: string, caption?: string): Promise<void>;
   /** The place's status line, whenever it may have changed; platforms that do not show one ignore it. */
   status?(view: StatusView): void;
+  /**
+   * Asks the owner for a secret an MCP server needs (a masked field in the TUI, a modal on Discord).
+   * Resolves undefined when it is not entered or the platform cannot ask; the value never enters a model's context.
+   */
+  secret?(name: string): Promise<string | undefined>;
   approval(view: ApprovalView): Promise<ApprovalHandle>;
 }
 
