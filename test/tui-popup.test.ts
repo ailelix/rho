@@ -245,7 +245,7 @@ test("on a narrow terminal the selected button stays whole and styled", () => {
     for (let i = 0; i < 4; i++) {
       const line = popupLines(m, w, true, style).find((l) => l.includes("<[")) ?? "";
       expect(line).toContain(`<[ ${labels[i]} ]>`);
-      expect(visibleWidth(line) - 2).toBe(w); // the test style adds "<" and ">"
+      expect(visibleWidth(line)).toBe(w);
       m.key("right", empty);
     }
   }
