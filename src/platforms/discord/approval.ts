@@ -34,7 +34,7 @@ export function approvalText(view: ApprovalView, outcome?: string): string {
     always
       ? `**Always allow saves:** ${clip(view.alwaysRules.map((r) => `\`${r}\``).join(", "), RULES_MAX)}`
       : "This call can only be allowed once.",
-    `Buttons, \`/approval${scopes}\`, \`/deny\`, or yes / no.`,
+    `Buttons, \`/approval${scopes}\`, or \`/deny\`.`,
   ].join("\n");
   const end = outcome ? `\n\n${clip(outcome, OUTCOME_MAX)}` : "";
   // head + "\n```\n" + detail + "\n```\n" + tail + end. Every part but the detail has a fixed cap, and the
