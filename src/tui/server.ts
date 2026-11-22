@@ -27,8 +27,6 @@ export interface TuiServerOptions {
   gateway: Gateway;
   place: Place;
   log?: Logger;
-  /** The place's stored session title, if any; sent on the handshake so a reconnect keeps it. */
-  title?(): string | undefined;
   /** Schedules the handshake deadline; injectable so tests need not wait 5 s. */
   after?(fn: () => void, ms: number): () => void;
 }
@@ -68,8 +66,7 @@ export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
     send({ t: "approval", view });
     return { settle: async (outcome) => send({ t: "settle", id: view.id, outcome }) };
   },
-  // Until the status frame (task 4), the title frame carries the session's title.
-  status: (view) => send({ t: "title", title: view.session?.title ?? "" }),
+  status: (view) => send({ t: "status", view }),
 });
 
 /** Whether a unix socket accepts a connection, i.e. a live server is behind it. */
@@ -161,6 +158,8 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
 
   /** Sent when a client is ready; otherwise held (256 at most, oldest out first, one warning per overflow). */
   function sendOrHold(frame: ServerFrame): void {
+    // A status is a snapshot, not history: the handshake sends the current one, so none is held for later.
+    if (frame.t === "status" && !(peer?.ready && !peer.closed)) return;
     if (frame.t === "approval") pending.set(frame.view.id, frame);
     else if (frame.t === "settle") pending.delete(frame.id);
     if (peer?.ready && !peer.closed) {
@@ -188,8 +187,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         }
         p.ready = true;
         send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true });
-        const title = o.title?.();
-        if (title) send(p, { t: "title", title });
+        send(p, { t: "status", view: o.gateway.status(ctx) });
         overflowWarned = false;
         const flushed = held.splice(0);
         for (const f of pending.values()) if (!flushed.includes(f)) send(p, f);

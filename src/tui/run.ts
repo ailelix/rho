@@ -7,7 +7,7 @@ import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Gateway, Outgoing, Place, Platform } from "../gateway/platform.ts";
+import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../gateway/platform.ts";
 import { loadConfig, findConfigFile } from "../config/load.ts";
 import { log } from "../log.ts";
 import { startGateway, StartupError, type ServeIo } from "../serve.ts";
@@ -189,6 +189,8 @@ async function runPrivate(
       subscribe: (fn) => listeners.add(fn),
       complete: async (text) => gateway!.complete(text),
     };
+    // No handshake here, so the screen is given the current status the way a socket client is.
+    emit({ t: "status", view: gateway.status(placeId(TUI_PLACE)) });
     await o.render(view, frames);
   } finally {
     await stop();

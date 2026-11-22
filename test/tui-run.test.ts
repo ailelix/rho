@@ -44,6 +44,7 @@ describe("rho tui", () => {
         const gateway: Gateway = {
           message: async (_p: Place, _o: Outgoing, text: string) => { received.push(text); },
           answerApproval: async () => true, complete: (t: string) => [{ value: `${t}b`, label: "ab" }],
+          status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
         };
         await platform.start(gateway);
         expect(platform.messageTools(TUI_PLACE, {} as Outgoing).map((t) => t.name)).toEqual(["send_file"]);
@@ -51,7 +52,7 @@ describe("rho tui", () => {
       },
       render: async (view: TuiView, frames: ServerFrame[]) => {
         rendered = view;
-        expect(frames).toEqual([]);
+        expect(frames).toEqual([{ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null } }]);
         expect(view.commandNames).toEqual(["help", "new"]);
         expect(lines[0]).toContain("no serve running");
         expect(lines[0]).toContain("starting a private engine");
@@ -64,6 +65,28 @@ describe("rho tui", () => {
     expect(stopped).toBe(1);
     expect(rendered).toBeDefined();
     expect(received).toEqual(["hello from the terminal"]);
+  });
+
+  test("the private engine shows the current status at start", async () => {
+    const { env } = config();
+    const known = { session: { short: "a3f9", title: "Tidy" }, model: "p/a", contextTokens: 5, contextWindow: 100 };
+    let first: unknown;
+    await runTui({
+      env, stderr() {},
+      startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
+        const platform = io.createPlatform!({
+          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+          inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
+        });
+        await platform.start({
+          message: async () => {}, answerApproval: async () => true, complete: () => [],
+          status: (key: string) => (key === "tui:tui" ? known : { model: "other", contextTokens: null, contextWindow: null }),
+        });
+        return async () => {};
+      },
+      render: async (_v: TuiView, frames: ServerFrame[]) => { first = frames[0]; },
+    });
+    expect(first).toEqual({ t: "status", view: known });
   });
 
   test("an unreadable config fails before anything starts", async () => {
@@ -106,11 +129,11 @@ test("a refused handshake for 'another client' does not fall back to a private e
   const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
   const busy = await listenTui({
     path: sock, place: { platform: "tui", key: "tui", title: "tui" }, log: quiet,
-    gateway: { message: async () => {}, answerApproval: async () => true, complete: () => [] },
+    gateway: { message: async () => {}, answerApproval: async () => true, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) },
   });
   try {
     // Hold the one client slot with a bare connection.
-    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 2 }) + "\n"); } } });
+    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 3 }) + "\n"); } } });
     await new Promise((r) => setTimeout(r, 100));
     let privateStarted = false;
     await expect(runTui({

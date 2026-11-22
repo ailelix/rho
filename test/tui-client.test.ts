@@ -10,7 +10,7 @@ import { listenTui, type TuiServer } from "../src/tui/server.ts";
 
 const place: Place = { platform: "tui", key: "tui", title: "tui" };
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
-const gateway: Gateway = { message: async () => {}, answerApproval: async () => true, complete: () => [] };
+const gateway: Gateway = { message: async () => {}, answerApproval: async () => true, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) };
 
 let dir: string;
 let sock: string;
@@ -46,11 +46,11 @@ describe("connectTui", () => {
     const frames: ServerFrame[] = [];
     client = await connectTui({ path: sock, onFrame: (f) => frames.push(f), onClose() {} });
     expect(client.ready).toBe(true);
-    expect(frames[0]).toEqual({ t: "hello", v: 2, ok: true });
+    expect(frames[0]).toEqual({ t: "hello", v: 3, ok: true });
     await until(() => server!.connected(), "the server to see the handshake");
     client.send({ t: "message", text: "hello" });
     await new Promise((r) => setTimeout(r, 5));
-    expect(frames).toHaveLength(1);
+    expect(frames).toHaveLength(2);
   });
 
   test("a refusal surfaces as a ConnectError with the server's reason", async () => {
@@ -80,7 +80,7 @@ describe("connectTui", () => {
       socket: {
         data(s, chunk) {
           if (String(chunk).includes("hello")) {
-            s.write(encode({ t: "hello", v: 2, ok: true }));
+            s.write(encode({ t: "hello", v: 3, ok: true }));
             s.write('{"t":"not-a-frame"}\n');
           }
         },

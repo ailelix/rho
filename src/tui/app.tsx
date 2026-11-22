@@ -79,8 +79,8 @@ function App(o: AppOptions) {
       case "settle":
         settle(f.id, f.outcome);
         return;
-      case "title":
-        setTitle(f.title);
+      case "status":
+        setTitle(f.view.session?.title ?? "");
         return;
       case "refused":
         add({ role: "system", text: f.why, streaming: false });

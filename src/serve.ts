@@ -205,7 +205,6 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
-    title: () => store.attached(placeId(TUI_PLACE))?.title ?? undefined,
   });
   /** The platform a place lives on: the TUI has its own, everything else is Discord's. */
   const platformFor = (place: Place): Platform | undefined =>

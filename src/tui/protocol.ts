@@ -3,9 +3,9 @@
  * Parsing is total and strict — an unknown type, a wrong field type or an oversized line is an error,
  * never a coercion — because the other end of a socket is untrusted input.
  */
-import type { ApprovalChoice, ApprovalView } from "../gateway/platform.ts";
+import type { ApprovalChoice, ApprovalView, StatusView } from "../gateway/platform.ts";
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 /** A line longer than this is refused before it is parsed. */
 export const MAX_LINE = 1024 * 1024;
 
@@ -25,7 +25,7 @@ export type ServerFrame =
   | { t: "ack"; kind: "steered" | "queued" }
   | { t: "approval"; view: ApprovalView }
   | { t: "settle"; id: string; outcome: string }
-  | { t: "title"; title: string }
+  | { t: "status"; view: StatusView }
   | { t: "completions"; id: string; items: { value: string; label: string }[] }
   | { t: "attach"; path: string; caption?: string };
 
@@ -55,7 +55,17 @@ function isView(v: unknown): v is ApprovalView {
   if (!Array.isArray(v.alwaysRules) || !v.alwaysRules.every(str)) return false;
   if (!Array.isArray(v.choices) || !v.choices.every(isChoice)) return false;
   if (v.escalated !== undefined && !str(v.escalated)) return false;
-  return v.session === undefined || (isObject(v.session) && str(v.session.short) && str(v.session.title));
+  return isSession(v.session) && bool(v.attached);
+}
+
+const isSession = (v: unknown): v is { short: string; title: string } => isObject(v) && str(v.short) && str(v.title);
+const count = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isInteger(v) && v >= 0);
+
+/** The status line's view as it crosses the socket. */
+function isStatus(v: unknown): v is StatusView {
+  if (!isObject(v) || !str(v.model)) return false;
+  if (v.session !== undefined && !isSession(v.session)) return false;
+  return count(v.contextTokens) && count(v.contextWindow);
 }
 
 const decode = (line: string): unknown | FrameError => {
@@ -112,8 +122,8 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       return isView(doc.view) ? { t: "approval", view: doc.view } : err("approval.view is not a valid prompt");
     case "settle":
       return str(doc.id) && str(doc.outcome) ? { t: "settle", id: doc.id, outcome: doc.outcome } : err("settle needs an id and an outcome");
-    case "title":
-      return str(doc.title) ? { t: "title", title: doc.title } : err("title.title must be a string");
+    case "status":
+      return isStatus(doc.view) ? { t: "status", view: doc.view } : err("status.view is not a valid status");
     case "completions":
       if (!str(doc.id)) return err("completions.id must be a string");
       if (!Array.isArray(doc.items) || !doc.items.every((i) => isObject(i) && str(i.value) && str(i.label))) {

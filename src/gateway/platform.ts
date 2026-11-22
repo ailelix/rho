@@ -79,4 +79,6 @@ export interface Gateway {
   answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
   /** Completions for a partly typed command line; `value` is the full argument text the command would receive. */
   complete(text: string): { value: string; label: string }[];
+  /** A place's status line, by Router id ("tui:tui"). */
+  status(placeKey: string): StatusView;
 }
