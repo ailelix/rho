@@ -20,6 +20,9 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE sessions(id TEXT PRIMARY KEY, file TEXT, platform TEXT NOT NULL, attached_place TEXT UNIQUE, attached_title TEXT, report_place TEXT NOT NULL, report_title TEXT NOT NULL, title TEXT, model_override TEXT, created_at INTEGER NOT NULL, last_active INTEGER NOT NULL)`,
   // v1's per-place session and title records; sessions replaces both, and nothing is carried over.
   `DROP TABLE places`,
+  // v2 plan 3: the session's step list, shown in progress, /session info and the TUI status line.
+  `CREATE TABLE plans(session_id TEXT PRIMARY KEY, steps TEXT NOT NULL)`,
+  // Plan 1 left v1's titles table behind (its drop was in the plan, not the code); it goes now.
   `DROP TABLE titles`,
 ];
 
@@ -177,5 +180,26 @@ export class SessionStore {
 
   delete(id: string): void {
     this.db.query("DELETE FROM sessions WHERE id = ?").run(id);
+  }
+}
+
+export type PlanStep = { text: string; status: "pending" | "in_progress" | "done" };
+
+/** A session's plan: replaced whole by update_plan, deleted with the session. */
+export class PlanStore {
+  constructor(private readonly db: Database) {}
+
+  get(sessionId: string): PlanStep[] | undefined {
+    const r = this.db.query("SELECT steps FROM plans WHERE session_id = ?").get(sessionId) as { steps: string } | null;
+    return r ? JSON.parse(r.steps) as PlanStep[] : undefined;
+  }
+
+  set(sessionId: string, steps: PlanStep[]): void {
+    this.db.query("INSERT INTO plans(session_id, steps) VALUES(?, ?) ON CONFLICT(session_id) DO UPDATE SET steps = excluded.steps")
+      .run(sessionId, JSON.stringify(steps));
+  }
+
+  delete(sessionId: string): void {
+    this.db.query("DELETE FROM plans WHERE session_id = ?").run(sessionId);
   }
 }
