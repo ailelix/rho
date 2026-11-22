@@ -144,12 +144,3 @@ export function helpCommand(registry: CommandRegistry): Command {
     },
   };
 }
-
-const YES = new Set(["yes", "y", "ok", "okay", "approve", "allow", "好", "好的", "是", "是的", "可以", "行", "同意", "允许"]);
-const NO = new Set(["no", "n", "nope", "deny", "不", "不要", "不行", "否", "拒绝", "别"]);
-
-/** A plain yes or no reply to a pending approval: trimmed, lowercased, trailing `.!。！` dropped. */
-export function plainApprovalAnswer(text: string): "once" | "deny" | null {
-  const t = text.trim().toLowerCase().replace(/[.!。！]+$/, "");
-  return YES.has(t) ? "once" : NO.has(t) ? "deny" : null;
-}

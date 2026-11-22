@@ -128,7 +128,7 @@ deny = ["Bash(rm -rf ~*)"]
 
 ### On Discord
 
-A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. When there is no rule rho could save for the call (for example `find * -delete`, or a command with a `$(…)` substitution), only Allow once and Deny are offered. You can also answer with `/approval [once|session|always]`, `/deny`, or a plain yes or no (`yes`, `ok`, `好`, `no`, `不行`, ...). Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
+A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. When there is no rule rho could save for the call (for example `find * -delete`, or a command with a `$(…)` substitution), only Allow once and Deny are offered. You can also answer with `/approval [once|session|always]`, or `/deny`. Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
 
 Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
 
@@ -223,7 +223,7 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 - `/bg <text>` runs the text in a new background session that reports here.
 - `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` attaches it here (moving it from another place, which is told); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
 - Detached runs are attended: the same limits apply, but there is no progress display and no typing indicator.
-- A prompt for approval names its session when it is not the attached one. A button answers its own prompt. `/approval [scope] <id>` and `/deny <id>` answer session `<id>`'s oldest prompt; without an id they answer the attached session's. A plain yes or no answers only the attached session's prompt.
+- A prompt for approval names its session when it is not the attached one. A button answers its own prompt. `/approval [scope] <id>` and `/deny <id>` answer session `<id>`'s oldest prompt; without an id they answer the attached session's.
 - One engine per data directory: `<data_dir>/rho.lock` holds the owner's pid. `rho serve` refuses to start while a private `rho tui` engine is running (`a private rho tui is running on this data dir (pid <n>)`), and a private engine refuses while serve runs. A lock left by a dead process is replaced.
 
 ## Commands

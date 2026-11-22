@@ -7,7 +7,7 @@ import {
   type AutocompleteInteraction, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
-import { plainApprovalAnswer, type CommandRegistry } from "../../gateway/commands.ts";
+import { type CommandRegistry } from "../../gateway/commands.ts";
 import type { Gateway, Outgoing, Place, Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
@@ -231,9 +231,7 @@ export class DiscordPlatform implements Platform {
     }
 
     const key = placeKey(meta);
-    // A bare yes or no may be answering a pending prompt; the prefix would hide it from the Router.
-    const answersApproval = plainApprovalAnswer(text) !== null;
-    if (m.channel.isThread() && this.isNewPlace(key) && !answersApproval && !this.commands.match(text)) {
+    if (m.channel.isThread() && this.isNewPlace(key) && !this.commands.match(text)) {
       const starter = await m.channel.fetchStarterMessage().catch(() => null);
       if (starter?.content) text = `[Thread started from: "${starter.content}"]\n\n${text}`;
     }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionCommands } from "../src/gateway/session-commands.ts";
-import { approvalCommands, CommandRegistry, helpCommand, plainApprovalAnswer, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
+import { approvalCommands, CommandRegistry, helpCommand, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../src/gateway/platform.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -207,13 +207,5 @@ describe("session commands", () => {
     expect(ap.complete!("", api).map((c) => c.value)).toEqual(["once", "session", "always", "a3f9"]);
     expect(ap.complete!("se", api).map((c) => c.value)).toEqual(["session", "a3f9"]);
     expect(ap.complete!("session a", api)).toEqual([{ value: "session a3f9", label: "a3f9  t" }]);
-  });
-});
-
-describe("plainApprovalAnswer", () => {
-  test("yes, no and neither", () => {
-    for (const t of ["Yes.", "好", "可以！", " OK ", "好的"]) expect(plainApprovalAnswer(t)).toBe("once");
-    for (const t of ["不行", "No", "拒绝", "nope!"]) expect(plainApprovalAnswer(t)).toBe("deny");
-    for (const t of ["yes but use git", "", "maybe"]) expect(plainApprovalAnswer(t)).toBeNull();
   });
 });

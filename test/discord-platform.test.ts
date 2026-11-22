@@ -97,13 +97,11 @@ describe("messages", () => {
     expect(received.map((r) => r.text)).toEqual(["hi"]);
   });
 
-  test("a bare yes in a new thread is left alone so it can answer a pending prompt", async () => {
+  test("a bare yes in a new thread is an ordinary message and gets the starter prefix", async () => {
     const { internals, received } = platform();
     const { channel } = fakeChannel({ thread: true, starter: "original post" });
     await internals.onMessage(message(channel, "好"));
-    await internals.onMessage(message(channel, "yes"));
-    await internals.onMessage(message(channel, "please do"));
-    expect(received.map((r) => r.text)).toEqual(["好", "yes", '[Thread started from: "original post"]\n\nplease do']);
+    expect(received.map((r) => r.text)).toEqual(['[Thread started from: "original post"]\n\n好']);
   });
 
   test("the first message of a new thread gets the starter message; a typed command stays a command", async () => {

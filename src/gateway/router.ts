@@ -12,7 +12,7 @@ import type { Reflector } from "../reflect/reflect.ts";
 import { shouldReflect } from "../reflect/reflect.ts";
 import { asideLine, type Verdict } from "../reflect/verdict.ts";
 import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
-import { plainApprovalAnswer, type CommandRegistry, type RouterApi } from "./commands.ts";
+import { type CommandRegistry, type RouterApi } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place } from "./platform.ts";
 import { progressLine } from "./progress.ts";
@@ -275,13 +275,6 @@ export class Router implements Gateway, RouterApi {
         await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
       }
       return;
-    }
-    const approvals = this.o.approvals;
-    const attached = this.o.store.attached(placeId(place));
-    if (attached && approvals?.pending(attached.id)) {
-      const choice = plainApprovalAnswer(text);
-      // "nothing" means the prompt settled (timeout, stop) between the check and the answer: keep the text as input.
-      if (choice && (await approvals.answer(attached.id, choice)) !== "nothing") return;
     }
     const s = this.sessionFor(place);
     s.lastActive = this.now();

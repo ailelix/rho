@@ -1130,7 +1130,7 @@ describe("Router approvals", () => {
     expect(f.calls).toEqual([`begin:${key}:a:true`, `note:${key}:use git`, `note:${key}:and more`, `end:${key}`]);
   });
 
-  test("with a prompt pending, a plain yes answers it without ack, steer or run", async () => {
+  test("a plain yes while a prompt waits steers the run and leaves the prompt open", async () => {
     const f = fakeApprovals();
     const h = setup({ opts: { approvals: f.ctl } });
     const a = h.next();
@@ -1140,31 +1140,12 @@ describe("Router approvals", () => {
     await waitFor(() => a.isStreaming);
     f.pending = true;
     await h.router.message(place, out, "好");
-    const key = h.sid();
-    expect(f.calls).toContain(`answer:${key}:once`);
-    expect(out.acks).toEqual([]);
-    expect(a.steered).toEqual([]);
-    await h.router.message(place, out, "no.");
-    expect(f.calls).toContain(`answer:${key}:deny`);
-    await h.router.message(place, out, "yes but use git");
-    expect(a.steered).toEqual(["yes but use git"]);
+    expect(a.steered).toContain("好");
+    expect(f.pending).toBe(true);
+    expect(f.calls.some((c) => c.startsWith("answer:"))).toBe(false);
+    expect(out.acks).toContain("steered");
     hold.release("done");
     await h.router.whenIdle(place);
-    expect(h.opened).toHaveLength(1);
-  });
-
-  test("a yes that races the prompt settling becomes an ordinary message", async () => {
-    const f = fakeApprovals();
-    const h = setup({ opts: { approvals: f.ctl } });
-    attachSession(h.store, place);
-    h.next().replyWith("hi");
-    const out = recorder();
-    f.pending = true;
-    f.result = "nothing";
-    await h.router.message(place, out, "yes");
-    await h.router.whenIdle(place);
-    expect(out.replies).toEqual(["hi"]);
-    expect(f.calls.some((c) => c.startsWith("answer:"))).toBe(true);
   });
 
   test("with nothing pending, yes becomes a run", async () => {
@@ -1335,23 +1316,6 @@ describe("detaching and background sessions", () => {
     expect(await h.router.stop(place)).toBe("Nothing is running.");
   });
 
-  test("a plain yes answers only the attached session", async () => {
-    const f = fakeApprovals();
-    const h = setup({ opts: { approvals: f.ctl } });
-    const detached = attachSession(h.store, other);
-    h.store.detach(detached, storeKey(other), "t2");
-    const att = attachSession(h.store, place);
-    f.pendingFor = (id) => id === detached;
-    const a = h.next();
-    a.replyWith("ok");
-    const out = recorder();
-    await h.router.message(place, out, "好");
-    await h.router.whenIdle(place);
-    expect(a.prompts).toEqual(["好"]);
-    expect(f.calls.some((c) => c.startsWith("answer:"))).toBe(false);
-    expect(att).toBe(h.sid());
-  });
-
   test("offload keeps a pending prompt answerable by id", async () => {
     // Review Focus 3, on the real Approvals service: once for each way of answering the old prompt.
     for (const by of ["button", "/approval once <short>", "/deny <short>"] as const) {
@@ -1496,7 +1460,7 @@ describe("loading, redirecting, listing and deleting", () => {
     expect(h.store.attached(storeKey(other))).toBeUndefined();
   });
 
-  test("load brings a detached session's pending prompt here, where a plain yes then answers it", async () => {
+  test("load brings a detached session's pending prompt here, where /approval then answers it", async () => {
     const svc = realApprovals();
     const h = setup({ opts: { approvals: svc } });
     gatedCall(h, svc, h.next("c2"));
@@ -1513,7 +1477,7 @@ describe("loading, redirecting, listing and deleting", () => {
     // Settled where it was shown, and posted here with the same id and no label: it is the attached session's now.
     expect(there.settled).toEqual(["↪ Moved to t."]);
     expect(here.approvals.map((v) => [v.id, v.session])).toEqual([[there.approvals[0]!.id, undefined]]);
-    await h.router.message(place, recorder(), "好");
+    await h.router.message(place, recorder(), "/approval");
     await waitFor(() => here.replies.length === 1);
     expect(here.settled).toEqual(["✅ Allowed once."]);
     expect(here.replies).toEqual(["ran it"]);
