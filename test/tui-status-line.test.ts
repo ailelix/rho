@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import type { StatusView } from "../src/gateway/platform.ts";
 import { compactCount, statusLine } from "../src/tui/screen/status-line.ts";
 
 const view = {
@@ -93,4 +94,23 @@ test("escape codes in a title or model are shown, not obeyed", () => {
   // A style adds its own escapes; only those remain.
   const styled = statusLine(evil, 80, at, { rule: (s) => `\x1b[2m${s}\x1b[0m`, session: (s) => s, dim: (s) => s });
   expect(styled.replaceAll("\x1b[2m", "").replaceAll("\x1b[0m", "")).not.toContain("\x1b");
+});
+
+test("a plan shows its step count and in-progress step before the counts", () => {
+  const view = { session: { short: "a3f9", title: "Tidy" }, model: "p/a", contextTokens: 5, contextWindow: 100, plan: [
+    { text: "look", status: "done" }, { text: "write the report", status: "in_progress" },
+  ] } as StatusView;
+  const line = statusLine(view, 80, new Date("2026-11-22T08:00:00"));
+  expect(line).toContain("2/2 write the report");
+  expect(line).toContain(" · 5/100 · 08:00");
+});
+
+test("a plan with no in-progress step shows only the counts; a long step is cut", () => {
+  const none = statusLine({ model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a", status: "pending" }] } as StatusView, 80, new Date());
+  expect(none).not.toContain("1/1");
+  const long = statusLine({ session: { short: "a3f9", title: "T" }, model: "p/a", contextTokens: 1, contextWindow: 2, plan: [
+    { text: "x".repeat(200), status: "in_progress" },
+  ] } as StatusView, 60, new Date());
+  expect(long).toContain("…");
+  expect(long.length).toBeLessThanOrEqual(70);
 });

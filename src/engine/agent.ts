@@ -8,8 +8,9 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, type ApprovalHook } from "./extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, planExtension, subagentExtension, type ApprovalHook } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
+import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
 import { agentBashTool } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
@@ -110,6 +111,10 @@ export interface OpenAgentOptions {
     /** The nudge thresholds; the agent counts its own turns and minutes, so the reminder is real state. */
     nudge?: { everyTurns: number; everyMinutes: number };
   };
+  /** The session's plan, read per prompt build so it rides compactions; absent when there is none. */
+  plan?: () => PlanStep[] | undefined;
+  /** True for a subagent's session: the prompt says its final message is its report, and no nudge is shown. */
+  subagent?: boolean;
 }
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
@@ -170,8 +175,9 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     appendSystemPromptOverride: () => [],
     extensionFactories: [
       clockExtension(o.timezone),
+      // A subagent gets the memory section but no nudge: it is not the owner's conversation.
       ...(o.memory
-        ? [memoryExtension(o.memory.snap, o.memory.nudge
+        ? [memoryExtension(o.memory.snap, !o.subagent && o.memory.nudge
           ? {
             // Turns and minutes since the last nudge: the counters this session actually knows.
             nudge: () => {
@@ -185,6 +191,8 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
           }
           : {})]
         : []),
+      ...(o.plan ? [planExtension(o.plan)] : []),
+      ...(o.subagent ? [subagentExtension()] : []),
       compactRoleExtension(o.runtime, o.compactModel),
       createCodemodeExtension(),
       createToolSearchExtension(),

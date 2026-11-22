@@ -160,7 +160,11 @@ export class Router implements Gateway, RouterApi {
     return state;
   }
 
-  /** A stored session's state, made on first use. */
+  /** The state of a session the Router knows, for serve's tool wiring. */
+  sessionState(id: string): SessionState {
+    return this.stateOf(id, this.o.store.get(id)?.platform ?? "discord");
+  }
+
   private stateOf(id: string, platform: string): SessionState {
     let s = this.sessions.get(id);
     if (!s) {
@@ -1028,6 +1032,7 @@ export class Router implements Gateway, RouterApi {
       model,
       contextTokens: whole(s?.agent?.contextTokens() ?? null),
       contextWindow: whole(window),
+      ...(rec && this.o.plans?.get(rec.id)?.length ? { plan: this.o.plans!.get(rec.id)! } : {}),
     };
   }
 

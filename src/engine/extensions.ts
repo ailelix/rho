@@ -5,6 +5,7 @@ import type { ModelRef } from "../models/ref.ts";
 import { log } from "../log.ts";
 import { clockSection } from "./prompt.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
+import type { PlanStep } from "../store/db.ts";
 import type { ToolCall } from "../approval/call.ts";
 import { denialMessage, type CheckResult } from "../approval/service.ts";
 
@@ -13,6 +14,31 @@ export function clockExtension(timeZone: string): ExtensionFactory {
   return (pi) => {
     pi.on("before_agent_start", (event) => {
       event.systemPromptOptions.sections.clock = clockSection(new Date(), timeZone);
+    });
+  };
+}
+
+/**
+ * Adds the session's plan to the system prompt on every run. pi rebuilds the prompt per run, so the plan
+ * rides compactions and restarts by itself: the section is read from the store at each build.
+ */
+export function planExtension(plan: () => PlanStep[] | undefined): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      const steps = plan();
+      if (!steps?.length) return;
+      event.systemPromptOptions.sections.plan = `The current plan for this work:\n${steps
+        .map((s) => `- [${s.status === "in_progress" ? "~" : s.status === "done" ? "x" : " "}] ${s.text}`)
+        .join("\n")}\nKeep it current with update_plan.`;
+    });
+  };
+}
+
+/** Marks the session as a subagent's: its final message is its report, not a reply to the owner. */
+export function subagentExtension(): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      event.systemPromptOptions.sections.subagent = "You are running as a subagent inside rho. Your final message is your report to the parent agent; it is not shown to the owner.";
     });
   };
 }

@@ -22,12 +22,14 @@ import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { acquireDataDirLock } from "./store/lock.ts";
-import { GrantStore, openDb, SavedRuleStore, SessionStore } from "./store/db.ts";
+import { GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "./store/db.ts";
 import { RoleTitler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
+import { subagentTool } from "./engine/subagent.ts";
+import { updatePlanTool } from "./engine/plan.ts";
 import { ensureFiles, memoryPaths } from "./memory/files.ts";
 import { createSnapshots } from "./memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "./memory/tools.ts";
@@ -146,6 +148,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   await probe.dispose();
 
   const store = new SessionStore(db);
+  const plans = new PlanStore(db);
   const home = io.env.HOME ?? homedir();
   const approvals = new Approvals({
     config: cfg.approval,
@@ -243,10 +246,11 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     store,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
     defaultRole,
+    roles,
+    plans,
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
-    approvals,
     describeImages,
     agentSeesImages: (agent) => {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
@@ -271,6 +275,11 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
           ...(snap
             ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
             : []),
+          updatePlanTool({ get: () => plans.get(r.sessionId), set: (steps) => plans.set(r.sessionId, steps) }),
+          subagentTool({
+            run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
+            roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
+          }),
         ],
         approval: {
           check: async (call, o) => {
@@ -290,6 +299,30 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
             },
           }
           : {}),
+      });
+    },
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    openSubagent: (r) => {
+      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      // A subagent gets the parent's tools minus the subagent tool (no nesting) and the platform's message
+      // tools; its plan lives only as long as it does, so it reads the same store keyed by its own id.
+      return openAgent({
+        ...common,
+        sessionDir: sessionDirFor(r.platform),
+        model: r.model,
+        ephemeral: true,
+        customTools: [
+          ...(cronOn ? [cronHistoryTool(cronStore)] : []),
+          ...(snap ? [recallTool({ root: dataDir })] : []),
+        ],
+        approval: {
+          check: async (call, o) => {
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+            return denied ?? approvals.check(r.approvalKey, call, o);
+          },
+        },
+        ...(snap ? { memory: { snap, idleRefreshMinutes: cfg.memory.idleRefreshMinutes } } : {}),
+        subagent: true,
       });
     },
     // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.

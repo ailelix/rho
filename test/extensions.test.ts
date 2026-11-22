@@ -1,5 +1,6 @@
-import { test, expect } from "bun:test";
-import { approvalExtension, clockExtension, compactRoleExtension } from "../src/engine/extensions.ts";
+import { describe, test, expect } from "bun:test";
+import { approvalExtension, clockExtension, compactRoleExtension, planExtension, subagentExtension } from "../src/engine/extensions.ts";
+import type { PlanStep } from "../src/store/db.ts";
 import { denialMessage } from "../src/approval/service.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
@@ -129,4 +130,43 @@ test("approval: a nested call is checked the same way", async () => {
   expect(out).toEqual({ block: true, reason: denialMessage("the owner denied it") });
   expect(h.seen).toHaveLength(1);
   expect(h.seen[0]!.call.namespace).toBe("mcp__gmail");
+});
+
+describe("planExtension", () => {
+  const event = () => ({ systemPromptOptions: { sections: {} as Record<string, string> } });
+
+  test("sets the plan section when there is one, in checkbox form", () => {
+    const h = capture(planExtension(() => [{ text: "look", status: "done" }, { text: "write", status: "in_progress" }, { text: "send", status: "pending" }]));
+    const e = event();
+    h.before_agent_start!(e, {});
+    expect(e.systemPromptOptions.sections.plan).toBe(
+      "The current plan for this work:\n- [x] look\n- [~] write\n- [ ] send\nKeep it current with update_plan.",
+    );
+  });
+
+  test("no plan, or an empty one, sets no section; the plan rides compactions by being read per build", () => {
+    let steps: PlanStep[] | undefined = [{ text: "a", status: "pending" }];
+    const h = capture(planExtension(() => steps));
+    const e1 = event();
+    h.before_agent_start!(e1, {});
+    expect(e1.systemPromptOptions.sections.plan).toContain("- [ ] a");
+    steps = undefined;
+    const e2 = event();
+    h.before_agent_start!(e2, {});
+    expect(e2.systemPromptOptions.sections.plan).toBeUndefined();
+    // Read per build: a store change between builds is what makes it survive a compaction.
+    steps = [{ text: "b", status: "done" }];
+    const e3 = event();
+    h.before_agent_start!(e3, {});
+    expect(e3.systemPromptOptions.sections.plan).toContain("- [x] b");
+  });
+});
+
+describe("subagentExtension", () => {
+  test("sets the subagent section", () => {
+    const h = capture(subagentExtension());
+    const e = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    h.before_agent_start!(e, {});
+    expect(e.systemPromptOptions.sections.subagent).toContain("Your final message is your report to the parent agent");
+  });
 });

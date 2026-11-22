@@ -60,11 +60,13 @@ function isView(v: unknown): v is ApprovalView {
 
 const isSession = (v: unknown): v is { short: string; title: string } => isObject(v) && str(v.short) && str(v.title);
 const count = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isInteger(v) && v >= 0);
+const isStep = (v: unknown): v is { text: string; status: string } => isObject(v) && str(v.text) && str(v.status);
 
 /** The status line's view as it crosses the socket. */
 function isStatus(v: unknown): v is StatusView {
   if (!isObject(v) || !str(v.model)) return false;
   if (v.session !== undefined && !isSession(v.session)) return false;
+  if (v.plan !== undefined && !(Array.isArray(v.plan) && v.plan.every(isStep))) return false;
   return count(v.contextTokens) && count(v.contextWindow);
 }
 

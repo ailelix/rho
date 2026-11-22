@@ -255,6 +255,14 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 
 Run `/help` for the exact list.
 
+## Subagents and plans
+
+The agent can delegate and keep a visible plan; both are tools it calls.
+
+- **`subagent(task, role?)`** runs a self-contained task in a session of its own and returns its final reply. It defaults to the `smol` role and may name any configured role. Its approvals go wherever the parent's go (a gated call inside it prompts you in the same place, labelled with its session), it is attended exactly when the parent is, it has the same run limits counted from its own start, and a stop on the parent stops it. A subagent is never listed in `/session list`, never recalled, and cannot spawn subagents of its own.
+- **`update_plan(steps)`** replaces the session's step list (`pending`, `in_progress` — at most one — or `done`). The plan shows in the progress line (`3/7 <step> · n/max: …`), in `/session info` and in the terminal's status line, and it survives compaction and restarts: it is stored in `rho.db` keyed by the session. Deleting a session deletes its plan.
+
+
 ## Security
 
 rho does not sandbox anything. The agent's shell commands and MCP servers run with every right of the Linux user rho runs as. Run rho as a dedicated user, on a machine you are prepared to have the agent use freely.

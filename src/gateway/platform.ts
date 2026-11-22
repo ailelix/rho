@@ -1,5 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { PlanStep } from "../store/db.ts";
 
 export interface Place {
   /** The platform's name, e.g. "discord". */
@@ -43,6 +44,8 @@ export interface StatusView {
   contextTokens: number | null;
   /** The model's context window; null when unknown. */
   contextWindow: number | null;
+  /** The attached session's plan, when it has one. */
+  plan?: PlanStep[];
 }
 
 export interface Outgoing {

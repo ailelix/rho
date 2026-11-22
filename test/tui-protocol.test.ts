@@ -125,3 +125,12 @@ describe("server frames are validated", () => {
     expect(isFrameError(parseServerFrame('{"t":"hello","v":1}'))).toBe(true);
   });
 });
+
+test("a status view with a plan parses; a bad step is refused", () => {
+  const good = JSON.stringify({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a", status: "pending" }] } });
+  expect(parseServerFrame(good)).toEqual({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a", status: "pending" }] } });
+  const bad = JSON.stringify({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a" }] } });
+  expect(isFrameError(parseServerFrame(bad))).toBe(true);
+  const notArray = JSON.stringify({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: "nope" } });
+  expect(isFrameError(parseServerFrame(notArray))).toBe(true);
+});

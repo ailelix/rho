@@ -370,3 +370,19 @@ test("a failed startup releases the lock", async () => {
   await expect(startGateway(io)).rejects.toThrow();
   expect(existsSync(join(data, "rho.lock"))).toBe(false);
 });
+test("serve starts with the subagent and plan wiring (the tools reach the Router's sessions)", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatform: fakePlatform(async () => {}),
+      });
+      await stop();
+    });
+    // The wiring is exercised by construction: RouterOptions.roles/plans/openSubagent are required for
+    // the tools to be built, and a mis-wire throws at startup (a bad role map, a missing PlanStore).
+    expect(r.error).toBeUndefined();
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
