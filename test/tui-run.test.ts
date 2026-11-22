@@ -87,6 +87,7 @@ describe("rho tui", () => {
       },
       render: async (_v: TuiView, frames: ServerFrame[]) => { first = frames[0]; },
     });
+    expect(first).toEqual({ t: "status", view: known });
   });
 
   test("the private engine settles a prompt whose answer returns false", async () => {
