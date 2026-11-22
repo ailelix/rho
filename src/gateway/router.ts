@@ -52,6 +52,13 @@ export interface RouterOptions {
   contextWindow?(model: string): number | null;
   /** Names the run's session once, after its first successful run; never delays the reply. */
   titler?: Titler;
+  /** The resolved roles, for the subagent tool's role parameter; serve passes resolveRoles' result. */
+  roles?: Map<string, ResolvedRole | null>;
+  /**
+   * Opens a subagent's agent: the parent's tools minus the subagent tool (no nesting) and the platform's
+   * message tools. Absent when no session can spawn one (tests that do not exercise it).
+   */
+  openSubagent?(r: OpenRequest, parent: SessionState): Promise<Agent>;
   now?(): number;
   /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
   reflect?: {
@@ -96,8 +103,8 @@ interface SessionState {
   lastActive: number;
 }
 
-/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, or a cron task. */
-type Trigger = "message" | "steer" | "queue" | "cron";
+/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, or a parent's tool call. */
+type Trigger = "message" | "steer" | "queue" | "cron" | "subagent";
 
 interface RunInput {
   text: string;
@@ -261,6 +268,45 @@ export class Router implements Gateway, RouterApi {
       s.chain = run.then(() => {}, () => {});
       return (await run).rendered;
     } finally {
+      s.running = false;
+      this.sessions.delete(id);
+      await this.closeAgent(s);
+    }
+  }
+
+  /**
+   * A subagent's run: a session in memory only, on the named role, through the same run loop. Its approvals
+   * follow the parent — the parent's sink shows its prompts, and it is attended exactly when the parent's run
+   * is. A stop or limit on the parent stops it: the parent's abort flag is checked while it runs. Its final
+   * reply is the tool call's result; nothing else leaves it.
+   */
+  async runSubagent(parent: SessionState, task: string, role: string): Promise<string> {
+    if (!this.o.openSubagent) throw new Error("subagents are not available in this session.");
+    const resolved = this.o.roles?.get(role);
+    if (!resolved) throw new Error(`No role "${role}".`);
+    const id = newSessionId();
+    const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, parent.platform, false);
+    this.sessions.set(id, s);
+    s.running = true;
+    // The parent's stop must reach the subagent while it runs: its stop flag mirrors the parent's and its
+    // agent is aborted, so a held run settles instead of outliving the parent that asked for the stop.
+    const stopWatch = setInterval(() => {
+      if ((parent.abortRequested || parent.stopRequested) && !s.abortRequested) {
+        s.stopRequested = true;
+        s.abortRequested = true;
+        void s.agent?.abort();
+      }
+    }, 50);
+    try {
+      s.agent = await this.o.openSubagent(this.request(s, () => this.placeOf(parent.id), undefined, resolved.primary), parent);
+      // Its prompts go where the parent's go: the parent's sink, labelled with the subagent's own session.
+      const mode = parent.sink.mode;
+      if (mode) s.sink.point(mode);
+      const run = this.runLoop(s, { text: task, role: resolved, attended: true, trigger: "subagent" });
+      s.chain = run.then(() => {}, () => {});
+      return (await run).rendered;
+    } finally {
+      clearInterval(stopWatch);
       s.running = false;
       this.sessions.delete(id);
       await this.closeAgent(s);
