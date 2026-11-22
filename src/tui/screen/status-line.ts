@@ -11,6 +11,14 @@ export function compactCount(n: number): string {
   return one(n / 1_000_000, "M");
 }
 
+/**
+ * `s` cut to at most `max` columns, ending in "…" when cut. truncateToWidth brackets the ellipsis in SGR
+ * resets; plain text must stay plain, as the style owns colour.
+ */
+export function plainCut(s: string, max: number): string {
+  return truncateToWidth(s, max, "…").replaceAll("\x1b[0m", "");
+}
+
 export interface StatusStyle {
   rule(s: string): string;
   session(s: string): string;
@@ -34,9 +42,7 @@ export function statusLine(view: StatusView | undefined, width: number, now: Dat
   // "── " + left + " " + at least one fill dash + " " + right + " ──".
   const chrome = 3 + 1 + 1 + 1 + 3;
   const room = () => width - chrome - visibleWidth(prefix) - visibleWidth(title) - visibleWidth(model) - visibleWidth(tail);
-  // truncateToWidth brackets the ellipsis in SGR resets; plain text must stay plain, as the style owns colour.
-  const cut = (s: string, by: number) =>
-    truncateToWidth(s, Math.max(1, visibleWidth(s) - by), "…").replaceAll("\x1b[0m", "");
+  const cut = (s: string, by: number) => plainCut(s, Math.max(1, visibleWidth(s) - by));
 
   if (room() < 0) title = cut(title, -room());
   if (room() < 0 && model) model = cut(model, -room());
