@@ -46,16 +46,16 @@ export function buildProgram(): Command {
     .addOption(new Option("--log-level <level>", "log level").choices(["debug", "info", "warn", "error"]).default("info"))
     .action(async (opts) => {
       // OpenTUI is loaded here and nowhere else: serve and completion never pay for its native library.
-      const [{ runTui }, { runApp }, { approvalCommands, helpCommand, v1Commands }, { CommandRegistry }] = await Promise.all([
-        import("./tui/run.ts"), import("./tui/app.tsx"), import("./gateway/commands.ts"), import("./gateway/commands.ts"),
+      const [{ runTui }, { runApp }, { approvalCommands, helpCommand, v1Commands }, { CommandRegistry }, { sessionCommands }] = await Promise.all([
+        import("./tui/run.ts"), import("./tui/app.tsx"), import("./gateway/commands.ts"), import("./gateway/commands.ts"), import("./gateway/session-commands.ts"),
       ]);
       const registry = new CommandRegistry();
-      for (const c of [...v1Commands(), ...approvalCommands()]) registry.register(c);
+      for (const c of [...v1Commands(), ...approvalCommands(), ...sessionCommands()]) registry.register(c);
       registry.register(helpCommand(registry));
       try {
         await runTui({
           logLevel: opts.logLevel,
-          commandNames: registry.list().map((c) => c.name),
+          commands: registry.list().map(({ name, description, usage }) => ({ name, description, usage })),
           render: (view, frames) => runApp({ view, frames }),
         });
       } catch (e) {

@@ -17,13 +17,16 @@ import { outgoingOver } from "./server.ts";
 import { TUI_PLACE } from "./platform.ts";
 import type { ServerFrame } from "./protocol.ts";
 
+/** A command as the editor's autocomplete shows it. Lives here, not in screen/, so nothing outside screen/ imports pi-tui types. */
+export interface CommandInfo { name: string; description: string; usage: string }
+
 /** What the renderer drives: send what the owner typed, answer a prompt, and stop. */
 export interface TuiView {
   send(text: string, images?: ImageContent[]): void;
   answer(id: string, choice: "once" | "session" | "always" | "deny"): void;
   quit(): void;
-  /** The registry's command names, for the editor's Tab completion. */
-  readonly commandNames: string[];
+  /** The registry's commands, for the editor's autocomplete. */
+  readonly commands: CommandInfo[];
   /**
    * Receives every frame from now on. The renderer draws `frames` already received and then subscribes:
    * without this, everything after the mount (replies, approvals, progress) never reaches the screen.
@@ -41,8 +44,8 @@ export interface RunTuiOptions {
   stderr?: (line: string) => void;
   /** The private engine's builder; injectable so the fallback is testable without a terminal or a real model. */
   startGateway?(io: ServeIo): Promise<() => Promise<void>>;
-  /** The registry's command names, for Tab completion. */
-  commandNames?: string[];
+  /** The registry's commands, for autocomplete. */
+  commands?: CommandInfo[];
   /**
    * Where log lines go while the screen is drawn. Default: `rho.log` beside the config file. Without this,
    * a log line would be written into the middle of the terminal frame.
@@ -117,7 +120,7 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
         }),
         answer: (id, choice) => client.send({ t: "approval", id, choice }),
         quit: () => { void client.close(); },
-        commandNames: o.commandNames ?? [],
+        commands: o.commands ?? [],
         subscribe: (fn) => listeners.add(fn),
         complete: (text) => {
           const id = crypto.randomUUID();
@@ -185,7 +188,7 @@ async function runPrivate(
       send: (text, images) => { void gateway!.message(TUI_PLACE, out, text, images); },
       answer: (id, choice) => { void gateway!.answerApproval(id, choice); },
       quit: () => {},
-      commandNames: o.commandNames ?? [],
+      commands: o.commands ?? [],
       subscribe: (fn) => listeners.add(fn),
       complete: async (text) => gateway!.complete(text),
     };

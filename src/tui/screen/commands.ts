@@ -1,0 +1,42 @@
+import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
+import type { CommandInfo } from "../run.ts";
+
+/**
+ * rho's own provider for the editor: slash commands only, no file paths. Before the first space it lists
+ * commands; after `/<name> ` it asks the gateway, whose `value` is the full argument text the command would
+ * receive. No debounce here: the editor debounces its autocomplete requests itself.
+ */
+export function commandProvider(
+  commands: CommandInfo[],
+  complete: (text: string) => Promise<{ value: string; label: string }[]>,
+): AutocompleteProvider {
+  return {
+    async getSuggestions(lines, cursorLine, cursorCol, { signal }) {
+      // Commands live on the first line only.
+      if (cursorLine !== 0 || signal.aborted) return null;
+      const before = (lines[0] ?? "").slice(0, cursorCol);
+      if (!before.startsWith("/")) return null;
+
+      const space = before.indexOf(" ");
+      if (space === -1) {
+        const items: AutocompleteItem[] = commands
+          .filter((c) => `/${c.name}`.startsWith(before))
+          .map((c) => ({ value: `/${c.name}`, label: `/${c.name}`, description: c.description }));
+        return items.length > 0 ? { items, prefix: before } : null;
+      }
+
+      const hits = await complete(before);
+      if (signal.aborted || hits.length === 0) return null;
+      return { items: hits.map(({ value, label }) => ({ value, label })), prefix: before.slice(space + 1) };
+    },
+
+    // Replace the typed prefix with the value: `/se` -> `/session`, `/session load a` -> `/session load a3f2`.
+    applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
+      const line = lines[cursorLine] ?? "";
+      const head = line.slice(0, cursorCol - prefix.length) + item.value;
+      const out = [...lines];
+      out[cursorLine] = head + line.slice(cursorCol);
+      return { lines: out, cursorLine, cursorCol: head.length };
+    },
+  };
+}

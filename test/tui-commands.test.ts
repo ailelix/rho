@@ -1,0 +1,48 @@
+import { expect, test } from "bun:test";
+import { commandProvider } from "../src/tui/screen/commands.ts";
+
+const commands = [
+  { name: "help", description: "List commands", usage: "" },
+  { name: "session", description: "Manage sessions", usage: "<load|list>" },
+  { name: "new", description: "Start a new session", usage: "" },
+];
+const complete = async (text: string) => (text === "/session load a" ? [{ value: "load a3f2", label: "a3f2  Fix TUI" }] : []);
+const opts = () => ({ signal: new AbortController().signal });
+const ask = (line: string) => commandProvider(commands, complete).getSuggestions([line], 0, line.length, opts());
+
+test("typing / lists every command with its description", async () => {
+  const r = await ask("/");
+  expect(r?.prefix).toBe("/");
+  expect(r?.items).toEqual(commands.map((c) => ({ value: `/${c.name}`, label: `/${c.name}`, description: c.description })));
+});
+
+test("a prefix narrows the list", async () => {
+  const r = await ask("/se");
+  expect(r?.items.map((i) => i.value)).toEqual(["/session"]);
+  expect(r?.prefix).toBe("/se");
+});
+
+test("after a command and a space, the gateway's completions are offered", async () => {
+  const p = commandProvider(commands, complete);
+  const line = "/session load a";
+  const r = await p.getSuggestions([line], 0, line.length, opts());
+  expect(r?.prefix).toBe("load a");
+  expect(r?.items).toEqual([{ value: "load a3f2", label: "a3f2  Fix TUI" }]);
+  const done = p.applyCompletion([line], 0, line.length, r!.items[0]!, r!.prefix);
+  expect(done.lines).toEqual(["/session load a3f2"]);
+  expect(done.cursorCol).toBe("/session load a3f2".length);
+});
+
+test("text that is not a command gets no suggestions", async () => {
+  expect(await ask("hello /x")).toBeNull();
+  expect(await ask("/zzz")).toBeNull();
+  const p = commandProvider(commands, complete);
+  expect(await p.getSuggestions(["a", "/se"], 1, 3, opts())).toBeNull();
+});
+
+test("an aborted signal gives null", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const p = commandProvider(commands, complete);
+  expect(await p.getSuggestions(["/session load a"], 0, 15, { signal: ac.signal })).toBeNull();
+});

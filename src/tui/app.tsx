@@ -129,7 +129,7 @@ function App(o: AppOptions) {
    */
   const completion = (text: string): string | undefined => {
     if (!text.startsWith("/") || /\s/.test(text)) return undefined;
-    const hits = o.view.commandNames.filter((n) => `/${n}`.startsWith(text) && `/${n}` !== text);
+    const hits = o.view.commands.map((c) => c.name).filter((n) => `/${n}`.startsWith(text) && `/${n}` !== text);
     return hits.length === 1 ? hits[0] : undefined;
   };
 

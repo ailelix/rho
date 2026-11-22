@@ -30,7 +30,7 @@ describe("rho tui", () => {
     await runTui({
       env,
       stderr: (l) => lines.push(l),
-      commandNames: ["help", "new"],
+      commands: [{ name: "help", description: "List commands", usage: "" }, { name: "new", description: "New", usage: "" }],
       // The private engine, stood up with a fake platform so no model or socket is needed.
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
         // The private engine must shut cron off: no scheduler, no /cron, no cron tools.
@@ -53,7 +53,7 @@ describe("rho tui", () => {
       render: async (view: TuiView, frames: ServerFrame[]) => {
         rendered = view;
         expect(frames).toEqual([{ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null } }]);
-        expect(view.commandNames).toEqual(["help", "new"]);
+        expect(view.commands.map((c) => c.name)).toEqual(["help", "new"]);
         expect(lines[0]).toContain("no serve running");
         expect(lines[0]).toContain("starting a private engine");
         expect(await view.complete("/stop a")).toEqual([{ value: "/stop ab", label: "ab" }]);
