@@ -1,0 +1,85 @@
+import { expect, test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { compactCount, statusLine } from "../src/tui/screen/status-line.ts";
+
+const view = {
+  session: { short: "a3f2", title: "Fix TUI" },
+  model: "openai/gpt-5.5",
+  contextTokens: 12_345 as number | null,
+  contextWindow: 200_000 as number | null,
+};
+const at = new Date(2026, 10, 22, 14, 5);
+
+test("compactCount", () => {
+  expect([950, 1000, 12_345, 200_000, 999_950, 1_000_000, 1_500_000].map(compactCount)).toEqual([
+    "950",
+    "1k",
+    "12.3k",
+    "200k",
+    "1M",
+    "1M",
+    "1.5M",
+  ]);
+});
+
+test("the line is exactly the width, session left, model, context and clock right", () => {
+  const line = statusLine(view, 70, at);
+  expect(line.startsWith("── a3f2:Fix TUI ")).toBe(true);
+  expect(line.endsWith(" gpt-5.5 · 12.3k/200k · 14:05 ──")).toBe(true);
+  expect(visibleWidth(line)).toBe(70);
+});
+
+test("no session shows new session", () => {
+  const line = statusLine({ ...view, session: undefined }, 70, at);
+  expect(line.startsWith("── new session ")).toBe(true);
+});
+
+test("no status yet shows the clock alone", () => {
+  const line = statusLine(undefined, 40, at);
+  expect(line.startsWith("── new session ")).toBe(true);
+  expect(line.endsWith(" 14:05 ──")).toBe(true);
+  expect(visibleWidth(line)).toBe(40);
+});
+
+test("unknown use shows ?", () => {
+  expect(statusLine({ ...view, contextTokens: null }, 70, at)).toContain("?/200k");
+});
+
+test("the title is cut first, then the model", () => {
+  const long = { ...view, session: { short: "a3f2", title: "A long title here" } };
+  const full = visibleWidth("── a3f2:A long title here  gpt-5.5 · 12.3k/200k · 14:05 ──") + 1;
+  const a = statusLine(long, full - 4, at);
+  expect(a).toContain("…");
+  expect(a).toContain(" gpt-5.5 ");
+  expect(visibleWidth(a)).toBe(full - 4);
+
+  // "a3f2:…" plus the whole right side needs 43 columns; below that the model is cut.
+  const b = statusLine(long, 40, at);
+  expect(visibleWidth(b)).toBe(40);
+  expect(b).toContain("a3f2:…");
+  expect(b).toContain(" gpt… ");
+  expect(b).not.toContain("gpt-5.5");
+  for (const l of [a, b]) {
+    expect(l).toContain("12.3k/200k");
+    expect(l).toContain("14:05");
+  }
+});
+
+test("a CJK title truncates by display width", () => {
+  const cjk = { ...view, session: { short: "a3f2", title: "修复终端界面的状态栏显示问题" } };
+  const line = statusLine(cjk, 50, at);
+  expect(visibleWidth(line)).toBe(50);
+  expect(line).toContain("a3f2:修");
+  expect(line).not.toContain("�");
+});
+
+test("the clock is local HH:MM, 24-hour", () => {
+  expect(statusLine(view, 70, new Date(2026, 10, 22, 9, 5))).toContain("09:05");
+});
+
+test("a style wraps the parts without changing the width", () => {
+  const style = { rule: (s: string) => `<${s}>`, session: (s: string) => `[${s}]`, dim: (s: string) => `(${s})` };
+  const line = statusLine(view, 70, at, style);
+  expect(line).toContain("[a3f2:Fix TUI]");
+  expect(visibleWidth(line.replace(/[<>[\]()]/g, ""))).toBe(70);
+});
