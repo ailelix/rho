@@ -29,6 +29,7 @@ import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
 import { subagentTool } from "./engine/subagent.ts";
+import { installCommands, installTools, type InstallContext } from "./install/tools.ts";
 import { updatePlanTool } from "./engine/plan.ts";
 import { ensureFiles, memoryPaths } from "./memory/files.ts";
 import { createSnapshots } from "./memory/snapshot.ts";
@@ -165,7 +166,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   for (const c of v1Commands()) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
-  // The cron command needs the store and a scheduler; both arrive below, so the command is created there.
+  // The install commands share the tools' paths; both arrive below with the Router.
+  // (Registered after the Router is built, below, alongside /cron.)
 
   // Memory: two files rho maintains, read once per session and injected as a prompt section.
   const memPaths = memoryPaths(agentDir);
@@ -261,6 +263,10 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
     open: (r) => {
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      // The install tools ask and take secrets through this session's sink, where its owner is.
+      installSinks.set(r.sessionId, r.sink);
+      // Bounded: only the most recent sessions' sinks are kept; the tools use the last one anyway.
+      for (const k of [...installSinks.keys()].slice(0, -8)) installSinks.delete(k);
       return openAgent({
         ...common,
         sessionDir: sessionDirFor(r.platform),
@@ -276,6 +282,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
             ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
             : []),
           updatePlanTool({ get: () => plans.get(r.sessionId), set: (steps) => plans.set(r.sessionId, steps) }),
+          ...installToolList,
           subagentTool({
             run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
             roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
@@ -314,6 +321,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
         customTools: [
           ...(cronOn ? [cronHistoryTool(cronStore)] : []),
           ...(snap ? [recallTool({ root: dataDir })] : []),
+          // No install tools and no subagent tool: a subagent neither installs nor nests.
         ],
         approval: {
           check: async (call, o) => {
@@ -328,6 +336,39 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
     outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
   });
+
+  // The install tools and commands: the same paths, driven by text or by the agent. Their approvals are
+  // owner-only (the policy's onceOnly path), and a subagent's session never gets them (it cannot install).
+  // The vetting run is a subagent on the default role; its prompts and the install prompt go to the
+  // outgoing the current run is writing to, which the tools hold through the sink.
+  const installSinks = new Map<string, Outgoing>();
+  const lastSink = () => [...installSinks.values()].at(-1);
+  const installCtx: InstallContext = {
+    agentDir, dataDir, configDir: cfg.paths.configDir,
+    trustedMcp: cfg.approval.trustedMcp,
+    vet: async (task) => {
+      const parent = router.sessionState(`vet:${crypto.randomUUID()}`);
+      return router.runSubagent(parent, task, "default");
+    },
+    ask: async (prompt) => {
+      const out = lastSink();
+      if (!out) return false;
+      const handle = await out.approval({
+        id: crypto.randomUUID(), tool: "install", detail: prompt, reasons: ["installs a skill or server"],
+        alwaysRules: [], choices: ["once", "deny"],
+      });
+      return new Promise<boolean>((resolve) => { void handle.settle("").then(() => resolve(true), () => resolve(false)); });
+    },
+    secret: (name) => lastSink()?.secret?.(name) ?? Promise.resolve(undefined),
+  };
+  const installToolList = installTools(installCtx);
+  const runInstallTool = async (name: string, args: Record<string, unknown>): Promise<string> => {
+    const tool = installToolList.find((t) => t.name === name);
+    if (!tool) return `No tool ${name}.`;
+    const r = await tool.execute("cmd", args, undefined, undefined, undefined as never);
+    return r.content.map((p) => ("text" in p ? p.text : "")).join("");
+  };
+  for (const c of installCommands({ tools: installToolList, runTool: runInstallTool })) commands.register(c);
 
   // The TUI is bound first and only warns: a terminal that cannot be reached must not stop Discord.
   await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
