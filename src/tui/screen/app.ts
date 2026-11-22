@@ -31,7 +31,7 @@ import type { StatusView } from "../../gateway/platform.ts";
 import type { ServerFrame } from "../protocol.ts";
 import type { TuiView } from "../run.ts";
 import { commandProvider } from "./commands.ts";
-import { classifyKey, PopupModel, popupLines, type PopupStyle, visible } from "./popup.ts";
+import { classifyKey, type KeyContext, PopupModel, popupLines, type PopupStyle, visible } from "./popup.ts";
 import { type StatusStyle, statusLine } from "./status-line.ts";
 
 export interface ScreenOptions {
@@ -100,6 +100,9 @@ const EDITOR: EditorTheme = {
   },
 };
 
+/** `/approval [scope]` or `/deny` with no id: the Router answers the attached session's prompt with it. */
+const BARE_ANSWER = /^\/(?:approval(?:\s+(?:once|session|always))?|deny)$/i;
+
 /** A zero-width APC string no editor line can equal: the bottom edge the editor does not draw. */
 const NO_EDGE = "\x1b_rho:no-edge\x07";
 
@@ -149,11 +152,15 @@ export function startScreen(o: ScreenOptions): Screen {
   let status: StatusView | undefined;
   const editor = new InputEditor(tui, (width) => statusLine(status, width, now(), STATUS));
   editor.setAutocompleteProvider(commandProvider(o.view.commands, (text) => o.view.complete(text)));
-  const editorEmpty = () => editor.getText() === "";
+  // A draft the Router would run as a command (it trims the text) counts as one, so Tab stays the editor's there.
+  const editorCtx = (): KeyContext => {
+    const text = editor.getText();
+    return { editorEmpty: text === "", slashDraft: text.trimStart().startsWith("/"), menuOpen: editor.capturesViewportInput };
+  };
 
   const messages = new Container();
   const progressSlot = new Container();
-  const popup: Component = { render: (width) => popupLines(model, width, editorEmpty(), POPUP), invalidate() {} };
+  const popup: Component = { render: (width) => popupLines(model, width, editorCtx(), POPUP), invalidate() {} };
   tui.addChild(messages);
   tui.addChild(progressSlot);
   tui.addChild(popup);
@@ -243,10 +250,14 @@ export function startScreen(o: ScreenOptions): Screen {
 
   // The editor has already cleared itself when this runs.
   editor.onSubmit = (text) => {
-    const t = text.trim();
-    if (!t) return;
+    const typed = text.trim();
+    if (!typed) return;
+    // The popup shows the oldest prompt of any session, so a bare answer names the shown prompt's session:
+    // otherwise it would answer the attached session's, which may be one the owner cannot see.
+    const short = model.shown?.session?.short;
+    const t = short && BARE_ANSWER.test(typed) ? `${typed.replace(/\s+/g, " ")} ${short}` : typed;
     add("you", t);
-    editor.addToHistory(t);
+    editor.addToHistory(typed);
     o.view.send(t);
   };
 
@@ -285,10 +296,12 @@ export function startScreen(o: ScreenOptions): Screen {
       quit();
       return { consume: true };
     }
-    const empty = editorEmpty();
-    // The popup takes keys only while it is drawn: a prompt too wide for the terminal is never answered unseen.
-    if (popupLines(model, terminal.columns, empty).length === 0) return undefined;
-    const action = model.key(classifyKey(data), { editorEmpty: empty, menuOpen: editor.capturesViewportInput });
+    const ctx = editorCtx();
+    // The popup takes keys only while all of it is on screen: it is drawn (not too narrow), and it, the status line
+    // and the editor fit the terminal's rows, so its top is not scrolled away. A prompt is never answered unseen.
+    const lines = popupLines(model, terminal.columns, ctx).length;
+    if (lines === 0 || lines + editor.render(terminal.columns).length > terminal.rows) return undefined;
+    const action = model.key(classifyKey(data), ctx);
     if (action.kind === "pass") return undefined;
     if (action.kind === "answer") o.view.answer(action.id, action.choice);
     tui.requestRender();

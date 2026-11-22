@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { stripTerminalSequences, type Terminal } from "@earendil-works/pi-tui";
 import type { ApprovalView, StatusView } from "../src/gateway/platform.ts";
 import type { ServerFrame } from "../src/tui/protocol.ts";
-import type { TuiView } from "../src/tui/run.ts";
+import type { CommandInfo, TuiView } from "../src/tui/run.ts";
 import { type Screen, startScreen } from "../src/tui/screen/app.ts";
 
 /** pi-tui's Terminal with nothing behind it: input is fed by the test and writes are kept. */
@@ -52,7 +52,13 @@ afterEach(() => {
   screens = [];
 });
 
-function setup(frames: ServerFrame[] = []) {
+const commands: CommandInfo[] = [
+  { name: "deny", description: "Deny the pending call", usage: "[id]" },
+  { name: "model", description: "Show or switch the model", usage: "[model]" },
+  { name: "session", description: "Manage sessions", usage: "<load|list>" },
+];
+
+function setup(frames: ServerFrame[] = [], o: { commands?: CommandInfo[] } = {}) {
   const term = new FakeTerminal();
   const clock = { t: 0 };
   const sent: string[] = [];
@@ -63,7 +69,7 @@ function setup(frames: ServerFrame[] = []) {
     send: (text) => { sent.push(text); },
     answer: (id, choice) => { answers.push([id, choice]); },
     quit: () => { quits++; },
-    commands: [],
+    commands: o.commands ?? [],
     subscribe: (fn) => { listener = fn; },
     complete: async () => [],
   };
@@ -76,8 +82,13 @@ function setup(frames: ServerFrame[] = []) {
   // What the owner reads: colours, the cursor marker and the fake cursor are left out.
   const lines = (width = 80) => screen.render(width).map(stripTerminalSequences);
   const index = (text: string, width = 80) => lines(width).findIndex((l) => l.includes(text));
-  return { term, clock, sent, answers, quits: () => quits, feed, screen, lines, index };
+  /** Keys one at a time, as typed. */
+  const type = (text: string) => { for (const ch of text) term.input(ch); };
+  return { term, clock, sent, answers, quits: () => quits, feed, screen, lines, index, type };
 }
+
+/** Lets the editor's autocomplete requests settle, so a dropdown that will open has opened. */
+const settle = () => Bun.sleep(5);
 
 test("the status line sits between the messages and the editor", () => {
   // The status arrives with the frames already received; the reply arrives through the subscription.
@@ -203,4 +214,133 @@ test("attachments and refusals are system lines", () => {
   expect(s.index("[file] /work/out.png — the chart")).toBeGreaterThanOrEqual(0);
   expect(s.index("another client is connected")).toBeGreaterThanOrEqual(0);
   expect(s.lines().filter((l) => l.includes("system")).length).toBe(2);
+});
+
+test("Tab in a slash command completes it and never moves into the popup", async () => {
+  const s = setup([], { commands });
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 600;
+  // The owner means /deny: Tab takes the dropdown's item, and a second Tab (dropdown closed) is still the editor's.
+  s.type("/de");
+  await settle();
+  s.term.input("\t");
+  await settle();
+  s.term.input("\t");
+  await settle();
+  expect(s.index("empty the editor to answer")).toBeGreaterThanOrEqual(0);
+  s.term.input("\r");
+  await settle();
+  expect(s.answers).toEqual([]);
+  expect(s.sent.length).toBe(1);
+  expect(s.sent[0]).toStartWith("/deny");
+});
+
+test("Tab in a command argument with no completions stays the editor's", async () => {
+  const s = setup([], { commands });
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 600;
+  s.type("/model openai/gpt");
+  await settle();
+  s.term.input("\t");
+  s.term.input("\r");
+  await settle();
+  expect(s.answers).toEqual([]);
+  expect(s.sent).toEqual(["/model openai/gpt"]);
+});
+
+test("an open dropdown keeps Tab for the editor", async () => {
+  const s = setup([], { commands });
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 600;
+  s.type("/se");
+  await settle();
+  // The dropdown is drawn below the editor's text.
+  expect(s.index("Manage sessions")).toBeGreaterThan(s.index("/se"));
+  s.term.input("\t");
+  await settle();
+  expect(s.lines().some((l) => l.includes("/session"))).toBe(true);
+  expect(s.index("Manage sessions")).toBe(-1);
+  expect(s.index("empty the editor to answer")).toBeGreaterThanOrEqual(0);
+  expect(s.answers).toEqual([]);
+});
+
+test("a second Enter right after sending a draft does not answer until the arm delay has passed", () => {
+  const s = setup();
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 1000;
+  s.type("hi");
+  s.term.input("\r");
+  s.term.input("\r");
+  expect(s.sent).toEqual(["hi"]);
+  expect(s.answers).toEqual([]);
+  s.clock.t = 1499;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  s.clock.t = 1500;
+  s.term.input("\r");
+  expect(s.answers).toEqual([["p1", "once"]]);
+});
+
+test("Tab-in restarts the arm delay", () => {
+  const s = setup();
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 1000;
+  s.type("hi");
+  s.term.input("\t");
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  s.clock.t = 1500;
+  s.term.input("\r");
+  expect(s.answers).toEqual([["p1", "once"]]);
+  expect(s.sent).toEqual([]);
+});
+
+test("a popup taller than the terminal never takes a key", () => {
+  const s = setup();
+  s.term.rows = 6;
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 600;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  // With a draft, Tab and Enter are the editor's: the draft is sent.
+  s.type("hi");
+  s.term.input("\t");
+  s.term.input("\r");
+  expect(s.sent).toEqual(["hi"]);
+  expect(s.answers).toEqual([]);
+  // Tall enough again, the popup takes the keys.
+  s.term.rows = 24;
+  s.clock.t = 2000;
+  s.term.input("\r");
+  expect(s.answers).toEqual([["p1", "once"]]);
+});
+
+test("a bare /approval or /deny names the shown prompt's session, and the you line shows what was sent", () => {
+  const s = setup();
+  // Two prompts from different sessions: the oldest, a3f2's, is shown.
+  s.feed({ t: "approval", view: prompt });
+  s.feed({ t: "approval", view: { ...prompt, id: "p2", session: { short: "b7c1", title: "Other" }, attached: false } });
+  for (const typed of ["/deny", "/approval", "/approval session", "/APPROVAL  Always", "/deny b7c1", "/approval once b7c1"]) {
+    s.type(typed);
+    s.term.input("\r");
+  }
+  expect(s.sent).toEqual([
+    "/deny a3f2",
+    "/approval a3f2",
+    "/approval session a3f2",
+    "/APPROVAL Always a3f2",
+    "/deny b7c1",
+    "/approval once b7c1",
+  ]);
+  expect(s.index("/approval session a3f2")).toBeGreaterThanOrEqual(0);
+  expect(s.answers).toEqual([]);
+});
+
+test("with no prompt shown, /approval and /deny are sent as typed", () => {
+  const s = setup();
+  s.type("/deny");
+  s.term.input("\r");
+  s.type("/approval session");
+  s.term.input("\r");
+  expect(s.sent).toEqual(["/deny", "/approval session"]);
 });

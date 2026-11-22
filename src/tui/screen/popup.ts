@@ -1,13 +1,18 @@
-import { isKeyRelease, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { isKeyRelease, isKeyRepeat, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { ApprovalChoice, ApprovalView } from "../../gateway/platform.ts";
 import { plainCut } from "./status-line.ts";
 
-/** Enter is ignored this long after a prompt becomes the shown one, so a key already in flight cannot answer it. */
+/**
+ * Enter is ignored this long after the popup becomes live (a prompt becomes the shown one, Tab moves in, or the
+ * editor is emptied), so a key already in flight, or a second Enter after sending a draft, cannot answer it.
+ */
 export const ARM_MS = 500;
 /** The most detail lines shown; a longer command is cut so the status line and editor stay on screen. */
 export const DETAIL_LINES = 6;
+/** The most lines the popup takes: its title, the detail, `why:`, the buttons and the footer. */
+export const POPUP_LINES = DETAIL_LINES + 4;
 
-/** "none" is a key release: it changes nothing, so a release can never end Tab-moved-in or answer anything. */
+/** "none" is a key release or repeat: it changes nothing, so it can never end Tab-moved-in or answer anything. */
 export type PopupKey = "left" | "right" | "enter" | "tab" | "escape" | "other" | "none";
 
 const KEYS: [PopupKey, string][] = [
@@ -20,10 +25,11 @@ const KEYS: [PopupKey, string][] = [
 
 /**
  * Exactly one key press of these, else "other". A bracketed paste arrives as one string and is never a key,
- * so pasted text (even with a newline in it) can never answer a prompt; a key release is not a press.
+ * so pasted text (even with a newline in it) can never answer a prompt. A key release is not a press, and a
+ * repeat (a held key, Kitty protocol) is not one either, so a held Enter cannot answer.
  */
 export function classifyKey(data: string): PopupKey {
-  if (isKeyRelease(data)) return "none";
+  if (isKeyRelease(data) || isKeyRepeat(data)) return "none";
   // Ctrl+J is the editor's newline key; in legacy mode matchesKey would call it Enter.
   if (data.startsWith("\x1b[200~") || data === "\n") return "other";
   for (const [k, id] of KEYS) if (matchesKey(data, id as Parameters<typeof matchesKey>[1])) return k;
@@ -34,6 +40,16 @@ export type PopupAction =
   | { kind: "answer"; id: string; choice: ApprovalChoice }
   | { kind: "consume" } // the popup took the key; the editor must not see it
   | { kind: "pass" }; // the editor gets the key
+
+/** What the popup needs to know about the editor at a key. */
+export interface KeyContext {
+  /** The editor holds no text. */
+  editorEmpty: boolean;
+  /** The editor holds a slash command: Tab is its completion key then, never the way into the popup. */
+  slashDraft: boolean;
+  /** The editor's autocomplete dropdown is open. */
+  menuOpen: boolean;
+}
 
 const ORDER: ApprovalChoice[] = ["once", "session", "always", "deny"];
 const LABEL: Record<ApprovalChoice, string> = {
@@ -46,7 +62,10 @@ const LABEL: Record<ApprovalChoice, string> = {
 /** The queue of waiting prompts and the keys that answer the shown one. Pure: the clock is injected. */
 export class PopupModel {
   private queue: ApprovalView[] = [];
-  private shownAt = 0;
+  /** When the popup last became live; Enter waits ARM_MS from here. */
+  private armedAt = 0;
+  /** Whether the popup was live as of the previous key, so a key that finds it live again re-arms it. */
+  private wasLive = false;
   private cursor: ApprovalChoice | undefined;
   private tabbedIn = false;
   private inFlight = false;
@@ -68,7 +87,9 @@ export class PopupModel {
   }
 
   private show(): void {
-    this.shownAt = this.now();
+    this.armedAt = this.now();
+    // Already armed for this prompt: only a later return of the keys re-arms it.
+    this.wasLive = true;
     // Tab-moved-in belongs to the prompt it was pressed for, never to a later one.
     this.tabbedIn = false;
     this.inFlight = false;
@@ -99,13 +120,25 @@ export class PopupModel {
     return this.shown !== undefined && (editorEmpty || this.tabbedIn);
   }
 
-  key(k: PopupKey, ctx: { editorEmpty: boolean; menuOpen: boolean }): PopupAction {
+  key(k: PopupKey, ctx: KeyContext): PopupAction {
     const shown = this.shown;
     if (!shown || k === "none") return PASS;
+    // An open dropdown owns Tab and the arrows, so it takes back the keys Tab gave the popup.
+    if (ctx.menuOpen) this.tabbedIn = false;
+    // Live now but not at the previous key: the editor was emptied (a draft sent, say), so Enter waits again.
+    if (this.live(ctx.editorEmpty) && !this.wasLive) this.armedAt = this.now();
+    const action = this.press(k, ctx, shown);
+    this.wasLive = this.live(ctx.editorEmpty);
+    return action;
+  }
+
+  private press(k: PopupKey, ctx: KeyContext, shown: ApprovalView): PopupAction {
     if (!this.live(ctx.editorEmpty)) {
-      // Tab is the way in while a draft is being written, unless an autocomplete menu owns it.
-      if (k === "tab" && !ctx.menuOpen) {
+      // Tab is the way in while a draft is being written, unless the draft is a command (Tab completes it there,
+      // whether or not its dropdown is open yet) or a dropdown owns it.
+      if (k === "tab" && !ctx.slashDraft && !ctx.menuOpen) {
         this.tabbedIn = true;
+        this.armedAt = this.now();
         return CONSUME;
       }
       return PASS;
@@ -119,7 +152,7 @@ export class PopupModel {
         return CONSUME;
       }
       case "enter": {
-        if (this.now() - this.shownAt < ARM_MS || this.inFlight || !this.cursor) return CONSUME;
+        if (this.now() - this.armedAt < ARM_MS || this.inFlight || !this.cursor) return CONSUME;
         this.inFlight = true;
         return { kind: "answer", id: shown.id, choice: this.cursor };
       }
@@ -203,8 +236,13 @@ function edge(l: string, r: string, text: string, right: string, width: number, 
   );
 }
 
-/** The bordered box, every line exactly `width` columns. Empty when nothing is shown. */
-export function popupLines(m: PopupModel, width: number, editorEmpty: boolean, style: PopupStyle = PLAIN): string[] {
+/** The bordered box, every line exactly `width` columns and at most POPUP_LINES of them. Empty when nothing is shown. */
+export function popupLines(
+  m: PopupModel,
+  width: number,
+  editor: Pick<KeyContext, "editorEmpty" | "slashDraft">,
+  style: PopupStyle = PLAIN,
+): string[] {
   const v = m.shown;
   if (!v || width < 12) return [];
   const inner = width - 4;
@@ -213,18 +251,32 @@ export function popupLines(m: PopupModel, width: number, editorEmpty: boolean, s
   const who = v.session ? ` · ${v.session.short}:${v.session.title}` : "";
   const title = edge("╭", "╮", visible(`🔐 ${v.tool}${who}`), m.count > 1 ? `1/${m.count}` : "", width, style, style.title);
 
+  // One line each, as Discord shows them: why it was asked, why the approval model escalated, what Always allow saves.
+  const info = [
+    ...(v.reasons.length ? [`why: ${v.reasons.join("; ")}`] : []),
+    ...(v.escalated ? [`The approval model escalated: ${v.escalated}`] : []),
+    ...(v.choices.includes("always") && v.alwaysRules.length ? [`Always allow saves: ${v.alwaysRules.join(", ")}`] : []),
+  ];
+  // The detail gives up lines to them, so the popup stays within its cap: title, buttons and footer are the 3.
+  const cap = Math.min(DETAIL_LINES, POPUP_LINES - 3 - info.length);
   let detail = wrapTextWithAnsi(visible(v.detail, true), inner);
-  if (detail.length > DETAIL_LINES) {
-    detail = detail.slice(0, DETAIL_LINES);
+  if (detail.length > cap) {
+    detail = detail.slice(0, cap);
     // Reserve a column so the ellipsis always fits, even on a full-width line.
-    detail[DETAIL_LINES - 1] = `${plainCut(detail[DETAIL_LINES - 1] ?? "", inner - 1).replace(/…$/, "")}…`;
+    detail[cap - 1] = `${plainCut(detail[cap - 1] ?? "", inner - 1).replace(/…$/, "")}…`;
   }
   const lines = detail.map((l) => row(l));
-  if (v.reasons.length) lines.push(row(style.dim(plainCut(visible(`why: ${v.reasons.join("; ")}`), inner))));
+  for (const l of info) lines.push(row(style.dim(plainCut(visible(l), inner))));
 
   const cs = ORDER.filter((c) => v.choices.includes(c));
   lines.push(row(buttonsLine(cs, m.selected, inner, style)));
 
-  const footer = m.answering ? "answering…" : m.live(editorEmpty) ? "←/→ select · Enter answer" : "Tab to answer";
+  const footer = m.answering
+    ? "answering…"
+    : m.live(editor.editorEmpty)
+      ? "←/→ select · Enter answer"
+      : editor.slashDraft
+        ? "empty the editor to answer"
+        : "Tab to answer";
   return [title, ...lines, edge("╰", "╯", footer, "", width, style, style.dim)];
 }
