@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { stripTerminalSequences, type Terminal } from "@earendil-works/pi-tui";
 import type { ApprovalView, StatusView } from "../src/gateway/platform.ts";
+import { log } from "../src/log.ts";
 import type { ServerFrame } from "../src/tui/protocol.ts";
 import type { CommandInfo, TuiView } from "../src/tui/run.ts";
 import { type Screen, startScreen } from "../src/tui/screen/app.ts";
@@ -343,4 +344,30 @@ test("with no prompt shown, /approval and /deny are sent as typed", () => {
   s.type("/approval session");
   s.term.input("\r");
   expect(s.sent).toEqual(["/deny", "/approval session"]);
+});
+
+test("quitting finishes even when draining the input fails", async () => {
+  const s = setup();
+  s.term.drainInput = () => Promise.reject(new Error("stdin closed"));
+  s.term.input("\x03");
+  await s.screen.done;
+  // A rejection left unhandled would surface after the test; give it the chance.
+  await Bun.sleep(5);
+  expect(s.quits()).toBe(1);
+});
+
+test("quitting finishes even when the terminal fails to stop, and says so in the log", async () => {
+  const warned: string[] = [];
+  log.setSink((level, line) => { if (level === "warn") warned.push(line); });
+  try {
+    const s = setup();
+    s.term.stop = () => { throw new Error("EIO"); };
+    s.term.input("\x03");
+    const timeout = Bun.sleep(500).then(() => "timed out");
+    expect(await Promise.race([s.screen.done.then(() => "done"), timeout])).toBe("done");
+    await Bun.sleep(5);
+    expect(warned.join("\n")).toContain("the screen did not stop cleanly: EIO");
+  } finally {
+    log.setSink(undefined);
+  }
 });

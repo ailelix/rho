@@ -28,6 +28,7 @@ import {
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import type { StatusView } from "../../gateway/platform.ts";
+import { log } from "../../log.ts";
 import type { ServerFrame } from "../protocol.ts";
 import type { TuiView } from "../run.ts";
 import { commandProvider } from "./commands.ts";
@@ -278,17 +279,26 @@ export function startScreen(o: ScreenOptions): Screen {
     clearTimeout(clockTimer);
     clearAck();
     loader?.stop();
-    // Main-screen mode leaves every line drawn where it is and puts the shell's prompt below them.
-    tui.stop();
-    done.resolve();
+    // Main-screen mode leaves every line drawn where it is and puts the shell's prompt below them. A terminal
+    // that fails to stop must not keep rho tui from ending.
+    try {
+      tui.stop();
+    } finally {
+      done.resolve();
+    }
   };
   let quitting = false;
   const quit = () => {
     if (quitting) return;
     quitting = true;
     o.view.quit();
-    // Key releases still in flight (Kitty protocol) are swallowed instead of reaching the shell.
-    void terminal.drainInput(1000).finally(stop);
+    // Key releases still in flight (Kitty protocol) are swallowed instead of reaching the shell; a drain that
+    // fails only skips that.
+    void terminal
+      .drainInput(1000)
+      .catch(() => {})
+      .then(stop)
+      .catch((e) => log.warn(`the screen did not stop cleanly: ${e instanceof Error ? e.message : String(e)}`, "tui"));
   };
 
   tui.addInputListener((data) => {
