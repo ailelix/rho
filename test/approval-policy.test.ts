@@ -427,3 +427,30 @@ describe("reading a process environment", () => {
     expect(evaluate(call("read", { path: "/proc/cpuinfo" }), wsCtx())).toEqual({ kind: "run" });
   });
 });
+
+describe("the install tools and paths (v2)", () => {
+  test("the four install tools are owner-only: once, never the approval role, never a rule", () => {
+    const c = { ...ctx(), skillsDir: "/home/o/.local/share/rho/data/agent/skills", mcpJson: "/home/o/.local/share/rho/data/agent/mcp.json" };
+    for (const [tool, why] of [
+      ["skill_install", "installs a skill"], ["skill_remove", "removes a skill"], ["mcp_add", "adds an MCP server"], ["mcp_remove", "removes an MCP server"],
+    ] as const) {
+      const v = evaluate(call(tool, {}), c);
+      expect(v).toEqual({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
+    }
+    // Even with an allow rule and a grant, the tool stays owner-only.
+    const ruled = { ...c, rules: { allow: [parseRule("skill_install")], ask: [], deny: [] }, grants: [] };
+    expect(evaluate(call("skill_install", {}), ruled)).toEqual({ kind: "approve", reasons: ["installs a skill"], onceOnly: true, alwaysRules: [] });
+  });
+
+  test("a write under skills/ always asks; a read of mcp.json always asks", () => {
+    const c = { ...ctx(), skillsDir: "/home/o/.local/share/rho/data/agent/skills", mcpJson: "/home/o/.local/share/rho/data/agent/mcp.json" };
+    expect(evaluate(bash("echo x > /home/o/.local/share/rho/data/agent/skills/pdf/SKILL.md"), c))
+      .toEqual({ kind: "approve", reasons: ["writes rho's skills"], onceOnly: true, alwaysRules: [] });
+    expect(evaluate(bash("cat /home/o/.local/share/rho/data/agent/mcp.json"), c))
+      .toEqual({ kind: "approve", reasons: ["reads rho's MCP config"], onceOnly: true, alwaysRules: [] });
+    expect(evaluate(bash("echo '{}' >> /home/o/.local/share/rho/data/agent/mcp.json"), c))
+      .toEqual({ kind: "approve", reasons: ["writes rho's MCP config"], onceOnly: true, alwaysRules: [] });
+    // Without the paths configured (a test or older setup), nothing changes for unrelated commands.
+    expect(evaluate(bash("cat /home/o/notes.txt"), ctx())).toEqual({ kind: "run" });
+  });
+});
