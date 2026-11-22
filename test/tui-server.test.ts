@@ -436,3 +436,21 @@ describe("a client that never sends a newline", () => {
     expect(warnings.some((w) => w.includes("oversized line"))).toBe(true);
   }, 30_000);
 });
+
+test("a secret ask over outgoing resolves with the client's answer; a disconnect leaves it unanswered", async () => {
+  const g = fakeGateway();
+  server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+  const c = client(sock);
+  await c.hello();
+  const out = server.outgoing();
+  const asked = out.secret!("DOCS_TOKEN");
+  await until(() => c.frames.some((f) => f.t === "secret"), "secret ask");
+  const ask = c.frames.find((f) => f.t === "secret") as { t: "secret"; id: string; name: string };
+  expect(ask.name).toBe("DOCS_TOKEN");
+  await c.send(encode({ t: "secret", id: ask.id, value: "sekrit" }));
+  expect(await asked).toBe("sekrit");
+  // A second ask left hanging settles unanswered when the client leaves.
+  const hanging = out.secret!("OTHER");
+  (await c.ready).end();
+  expect(await hanging).toBeUndefined();
+});

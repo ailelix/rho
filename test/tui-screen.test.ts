@@ -66,9 +66,11 @@ function setup(frames: ServerFrame[] = [], o: { commands?: CommandInfo[] } = {})
   const answers: [string, string][] = [];
   let quits = 0;
   let listener: ((f: ServerFrame) => void) | undefined;
+  const secrets: [string, string | null][] = [];
   const view: TuiView = {
     send: (text) => { sent.push(text); },
     answer: (id, choice) => { answers.push([id, choice]); },
+    answerSecret: (id, value) => { secrets.push([id, value]); },
     quit: () => { quits++; },
     commands: o.commands ?? [],
     subscribe: (fn) => { listener = fn; },
@@ -85,7 +87,7 @@ function setup(frames: ServerFrame[] = [], o: { commands?: CommandInfo[] } = {})
   const index = (text: string, width = 80) => lines(width).findIndex((l) => l.includes(text));
   /** Keys one at a time, as typed. */
   const type = (text: string) => { for (const ch of text) term.input(ch); };
-  return { term, clock, sent, answers, quits: () => quits, feed, screen, lines, index, type };
+  return { term, clock, sent, answers, secrets, quits: () => quits, feed, screen, lines, index, type };
 }
 
 /** Lets the editor's autocomplete requests settle, so a dropdown that will open has opened. */
@@ -370,4 +372,25 @@ test("quitting finishes even when the terminal fails to stop, and says so in the
   } finally {
     log.setSink(undefined);
   }
+});
+
+test("a secret ask takes the next line as its value, masked; empty leaves it", () => {
+  const s = setup([], {});
+  // The ask arrives...
+  s.feed({ t: "secret", id: "s1", name: "DOCS_TOKEN" });
+  expect(s.lines().some((l) => l.includes("DOCS_TOKEN"))).toBe(true);
+  // ...the next submitted line is its value, never shown in the transcript...
+  s.type("sekrit");
+  s.term.input("\r");
+  expect(s.secrets).toEqual([["s1", "sekrit"]]);
+  expect(s.lines().some((l) => l.includes("sekrit"))).toBe(false);
+  expect(s.sent).toEqual([]);
+  // ...and an empty line leaves it unanswered.
+  s.feed({ t: "secret", id: "s2", name: "OTHER" });
+  s.term.input("\r");
+  expect(s.secrets).toEqual([["s1", "sekrit"], ["s2", null]]);
+  // After the secret, ordinary messages send again.
+  s.type("hello");
+  s.term.input("\r");
+  expect(s.sent).toEqual(["hello"]);
 });

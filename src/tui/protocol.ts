@@ -14,6 +14,7 @@ export type ClientFrame =
   | { t: "message"; text: string; images?: { mime: string; data: string }[] }
   | { t: "approval"; id: string; choice: ApprovalChoice }
   | { t: "complete"; id: string; text: string }
+  | { t: "secret"; id: string; value: string | null }
   | { t: "bye" };
 
 export type ServerFrame =
@@ -27,7 +28,8 @@ export type ServerFrame =
   | { t: "settle"; id: string; outcome: string }
   | { t: "status"; view: StatusView }
   | { t: "completions"; id: string; items: { value: string; label: string }[] }
-  | { t: "attach"; path: string; caption?: string };
+  | { t: "attach"; path: string; caption?: string }
+  | { t: "secret"; id: string; name: string };
 
 export interface FrameError { error: string }
 
@@ -96,6 +98,10 @@ export function parseClientFrame(line: string): ClientFrame | FrameError {
       return { t: "approval", id: doc.id, choice: doc.choice };
     case "complete":
       return str(doc.id) && str(doc.text) ? { t: "complete", id: doc.id, text: doc.text } : err("complete needs an id and a text");
+    case "secret":
+      if (!str(doc.id)) return err("secret.id must be a string");
+      if (doc.value !== null && !str(doc.value)) return err("secret.value must be a string or null");
+      return { t: "secret", id: doc.id, value: doc.value };
     case "bye":
       return { t: "bye" };
     default:
@@ -136,6 +142,8 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       if (!str(doc.path)) return err("attach.path must be a string");
       if (doc.caption !== undefined && !str(doc.caption)) return err("attach.caption must be a string");
       return doc.caption === undefined ? { t: "attach", path: doc.path } : { t: "attach", path: doc.path, caption: doc.caption };
+    case "secret":
+      return str(doc.id) && str(doc.name) ? { t: "secret", id: doc.id, name: doc.name } : err("secret needs an id and a name");
     default:
       return err(`unknown frame type ${JSON.stringify(doc.t)}`);
   }

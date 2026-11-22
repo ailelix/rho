@@ -54,6 +54,9 @@ interface Peer {
   inflight: number;
 }
 
+/** A pending secret ask: the server resolves it when the client answers or the socket closes. */
+const pendingSecrets = new Map<string, (value: string | undefined) => void>();
+
 /** The one Outgoing shape: every frame the gateway produces, over whatever sink. Shared with the private engine. */
 export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
   reply: async (text) => send({ t: "reply", text }),
@@ -67,7 +70,28 @@ export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
     return { settle: async (outcome) => send({ t: "settle", id: view.id, outcome }) };
   },
   status: (view) => send({ t: "status", view }),
+  secret: (name) => {
+    const id = crypto.randomUUID();
+    const done = Promise.withResolvers<string | undefined>();
+    pendingSecrets.set(id, done.resolve);
+    send({ t: "secret", id, name });
+    return done.promise.finally(() => pendingSecrets.delete(id));
+  },
 });
+
+/** A client's secret answer reaches the pending ask, if there is one. */
+export function answerSecret(frame: { t: "secret"; id: string; value: string | null }): boolean {
+  const resolve = pendingSecrets.get(frame.id);
+  if (!resolve) return false;
+  resolve(frame.value === null ? undefined : frame.value);
+  return true;
+}
+
+/** The socket closed: every pending secret settles unanswered rather than hanging. */
+export function failSecrets(): void {
+  for (const resolve of pendingSecrets.values()) resolve(undefined);
+  pendingSecrets.clear();
+}
 
 /** Whether a unix socket accepts a connection, i.e. a live server is behind it. */
 function isAlive(path: string): Promise<boolean> {
@@ -117,7 +141,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     p.closed = true;
     if (why) writeNow(p, { t: "refused", why });
     try { p.socket.end(); } catch { /* already gone */ }
-    if (peer === p) peer = undefined;
+    if (peer === p) { peer = undefined; failSecrets(); }
     if (why) log.info(`tui client refused: ${why}`, ctx);
     else log.info("tui client disconnected", ctx);
   }
@@ -207,6 +231,10 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
           send(p, { t: "settle", id: frame.id, outcome: "This approval is no longer pending." });
         }
         return;
+      case "secret":
+        // An answer to a secret ask; a stale id (the ask timed out) is simply dropped.
+        if (p.ready) answerSecret(frame);
+        return;
     }
   }
 
@@ -254,6 +282,8 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         if (p && p.socket === socket) {
           p.closed = true;
           peer = undefined;
+          // A secret ask nobody can answer any more settles unanswered, rather than hanging.
+          failSecrets();
           // What the run produces from here is held for the next client.
           log.info("tui client disconnected", ctx);
         }

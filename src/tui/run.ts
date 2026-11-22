@@ -13,7 +13,7 @@ import { log } from "../log.ts";
 import { startGateway, StartupError, type ServeIo } from "../serve.ts";
 import { sendFileTool } from "../platforms/discord/send-file.ts";
 import { connectTui } from "./client.ts";
-import { outgoingOver } from "./server.ts";
+import { answerSecret, outgoingOver } from "./server.ts";
 import { TUI_PLACE } from "./platform.ts";
 import type { ServerFrame } from "./protocol.ts";
 
@@ -24,6 +24,8 @@ export interface CommandInfo { name: string; description: string; usage: string 
 export interface TuiView {
   send(text: string, images?: ImageContent[]): void;
   answer(id: string, choice: "once" | "session" | "always" | "deny"): void;
+  /** Answers a secret ask (null = left empty); the value never enters the model's context. */
+  answerSecret(id: string, value: string | null): void;
   quit(): void;
   /** The registry's commands, for the editor's autocomplete. */
   readonly commands: CommandInfo[];
@@ -119,6 +121,7 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
             : {}),
         }),
         answer: (id, choice) => client.send({ t: "approval", id, choice }),
+        answerSecret: (id, value) => client.send({ t: "secret", id, value }),
         quit: () => { void client.close(); },
         commands: o.commands ?? [],
         subscribe: (fn) => listeners.add(fn),
@@ -191,6 +194,10 @@ async function runPrivate(
           // The server tells a client whose prompt settled elsewhere; the private engine does the same.
           if (!ok) emit({ t: "settle", id, outcome: "This approval is no longer pending." });
         });
+      },
+      answerSecret: (id, value) => {
+        // The private engine asks through its own outgoing; the answer routes back the same way.
+        answerSecret({ t: "secret", id, value });
       },
       quit: () => {},
       // The private engine runs no cron (its gateway registers no /cron), so the dropdown must not offer it.

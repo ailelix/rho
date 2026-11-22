@@ -134,3 +134,11 @@ test("a status view with a plan parses; a bad step is refused", () => {
   const notArray = JSON.stringify({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: "nope" } });
   expect(isFrameError(parseServerFrame(notArray))).toBe(true);
 });
+
+test("secret frames parse both ways; a bad one is refused", () => {
+  expect(parseClientFrame(JSON.stringify({ t: "secret", id: "s1", value: "v" }))).toEqual({ t: "secret", id: "s1", value: "v" });
+  expect(parseClientFrame(JSON.stringify({ t: "secret", id: "s1", value: null }))).toEqual({ t: "secret", id: "s1", value: null });
+  expect(isFrameError(parseClientFrame(JSON.stringify({ t: "secret", id: "s1" })))).toBe(true);
+  expect(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN" }))).toEqual({ t: "secret", id: "s1", name: "TOKEN" });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1" })))).toBe(true);
+});

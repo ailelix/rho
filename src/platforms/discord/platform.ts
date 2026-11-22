@@ -4,7 +4,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
-  type AutocompleteInteraction, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
+  type AutocompleteInteraction, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type ModalSubmitInteraction, type SendableChannels,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
 import { type CommandRegistry } from "../../gateway/commands.ts";
@@ -76,6 +76,7 @@ export class DiscordPlatform implements Platform {
       if (i.isChatInputCommand()) this.onInteraction(i).catch((e) => log.error(`interaction handler failed: ${errMsg(e)}`, "discord"));
       else if (i.isAutocomplete()) this.onAutocomplete(i).catch((e) => log.error(`autocomplete handler failed: ${errMsg(e)}`, "discord"));
       else if (i.isButton()) this.onButton(i).catch((e) => log.error(`button handler failed: ${errMsg(e)}`, "discord"));
+      else if (i.isModalSubmit()) this.onModal(i).catch((e) => log.error(`modal handler failed: ${errMsg(e)}`, "discord"));
     });
     client.on("error", (e) => log.error(`client error: ${errMsg(e)}`, "discord"));
     const ready = new Promise<void>((resolve) => {
@@ -138,7 +139,26 @@ export class DiscordPlatform implements Platform {
         const h = await via((o) => o.approval(v));
         return h ?? { settle: async () => {} };
       },
+      secret: (name) => this.askSecret(place, name),
     };
+  }
+
+  /** A pending secret ask: its button opens a modal, whose submission resolves it. */
+  private readonly secretAsks = new Map<string, { resolve(v: string | undefined): void; channel: SendableChannels }>();
+
+  /** Posts a button that opens a modal for the value; the value resolves the ask and never travels further. */
+  private async askSecret(place: string, name: string): Promise<string | undefined> {
+    const channel = await this.channelFor(place);
+    if (!channel) return undefined;
+    const id = crypto.randomUUID();
+    const done = Promise.withResolvers<string | undefined>();
+    this.secretAsks.set(id, { resolve: done.resolve, channel });
+    await channel.send({
+      content: `🔑 **${name}**: rho needs this secret for an MCP server. It goes into \`.env\` and is never shown to the model.`,
+      components: [{ type: 1, components: [{ type: 2, style: 1, label: "Enter secret", custom_id: `secret:${id}` }] }],
+      allowedMentions: NO_PING,
+    }).catch((e) => { log.warn(`secret prompt failed: ${errMsg(e)}`, "discord"); this.secretAsks.delete(id); done.resolve(undefined); });
+    return done.promise.finally(() => this.secretAsks.delete(id));
   }
 
   async stop(): Promise<void> {
@@ -257,8 +277,44 @@ export class DiscordPlatform implements Platform {
     await i.respond(items.slice(0, 25).map(({ value, label }) => ({ name: label.slice(0, 100), value })));
   }
 
+  /** A secret modal's submission: the value settles the ask, empty leaves it unanswered. */
+  private async onModal(i: ModalSubmitInteraction): Promise<void> {
+    if (!i.customId.startsWith("secretmodal:")) return;
+    if (i.user.id !== this.cfg.ownerId) {
+      await i.reply({ content: "Not for you.", ephemeral: true });
+      return;
+    }
+    const ask = this.secretAsks.get(i.customId.slice("secretmodal:".length));
+    if (!ask) {
+      await i.reply({ content: "This secret is no longer being asked for.", ephemeral: true });
+      return;
+    }
+    const value = i.fields.getTextInputValue("value");
+    ask.resolve(value === "" ? undefined : value);
+    await i.reply({ content: value === "" ? "Left empty." : "Set.", ephemeral: true });
+  }
+
   private async onButton(i: ButtonInteraction): Promise<void> {
     if (!this.gateway) return;
+    // A secret ask's button opens a modal; the value it returns settles the ask.
+    if (i.customId.startsWith("secret:")) {
+      if (i.user.id !== this.cfg.ownerId) {
+        await i.reply({ content: "Not for you.", ephemeral: true });
+        return;
+      }
+      const id = i.customId.slice("secret:".length);
+      const ask = this.secretAsks.get(id);
+      if (!ask) {
+        await i.reply({ content: "This secret is no longer being asked for.", ephemeral: true });
+        return;
+      }
+      await i.showModal({
+        title: "Secret",
+        custom_id: `secretmodal:${id}`,
+        components: [{ type: 1, components: [{ type: 4, custom_id: "value", label: "The value", style: 1, required: false }] }],
+      });
+      return;
+    }
     const parsed = parseApprovalButton(i.customId);
     if (!parsed) return;
     if (i.user.id !== this.cfg.ownerId) {

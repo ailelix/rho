@@ -198,6 +198,7 @@ export function startScreen(o: ScreenOptions): Screen {
   };
 
   let stopped = false;
+  let pendingSecret: { id: string; name: string } | undefined;
   const onFrame = (f: ServerFrame) => {
     // A frame after the screen stopped must not start a spinner that keeps the process alive.
     if (stopped) return;
@@ -238,6 +239,11 @@ export function startScreen(o: ScreenOptions): Screen {
         model.settle(f.id);
         add("system", f.outcome);
         return;
+      case "secret":
+        pendingSecret = { id: f.id, name: f.name };
+        add("system", `🔑 ${f.name}: type the value and press Enter (empty to skip) — it is not shown or echoed`);
+        tui.requestRender();
+        return;
       case "status":
         status = f.view;
         tui.requestRender();
@@ -251,6 +257,16 @@ export function startScreen(o: ScreenOptions): Screen {
 
   // The editor has already cleared itself when this runs.
   editor.onSubmit = (text) => {
+    // A pending secret takes the next line as its value (masked: not added to the transcript or history,
+    // and never sent as a message). Empty leaves it unanswered.
+    if (pendingSecret) {
+      const ask = pendingSecret;
+      pendingSecret = undefined;
+      o.view.answerSecret(ask.id, text === "" ? null : text);
+      add("system", text === "" ? `🔑 ${ask.name}: left empty` : `🔑 ${ask.name}: set`);
+      tui.requestRender();
+      return;
+    }
     const typed = text.trim();
     if (!typed) return;
     // The popup shows the oldest prompt of any session, so a bare answer names the shown prompt's session:
