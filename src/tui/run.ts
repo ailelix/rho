@@ -186,9 +186,15 @@ async function runPrivate(
     if (!gateway) throw new Error("the private engine did not start");
     const view: TuiView = {
       send: (text, images) => { void gateway!.message(TUI_PLACE, out, text, images); },
-      answer: (id, choice) => { void gateway!.answerApproval(id, choice); },
+      answer: (id, choice) => {
+        void gateway!.answerApproval(id, choice).then((ok) => {
+          // The server tells a client whose prompt settled elsewhere; the private engine does the same.
+          if (!ok) emit({ t: "settle", id, outcome: "This approval is no longer pending." });
+        });
+      },
       quit: () => {},
-      commands: o.commands ?? [],
+      // The private engine runs no cron (its gateway registers no /cron), so the dropdown must not offer it.
+      commands: (o.commands ?? []).filter((c) => c.name !== "cron"),
       subscribe: (fn) => listeners.add(fn),
       complete: async (text) => gateway!.complete(text),
     };

@@ -234,7 +234,7 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 - `/bg <text>` runs the text in a new background session that reports here.
 - `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` attaches it here (moving it from another place, which is told); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
 - Detached runs are attended: the same limits apply, but there is no progress display and no typing indicator.
-- A prompt for approval names its session when it is not the attached one. A button answers its own prompt. `/approval [scope] <id>` and `/deny <id>` answer session `<id>`'s oldest prompt; without an id they answer the attached session's.
+- On Discord, a prompt for approval names its session when it is not the attached one; in the terminal, every prompt names its session. A button answers its own prompt. `/approval [scope] <id>` and `/deny <id>` answer session `<id>`'s oldest prompt; without an id they answer the attached session's (in the terminal, the prompt the popup is showing).
 - One engine per data directory: `<data_dir>/rho.lock` holds the owner's pid. `rho serve` refuses to start while a private `rho tui` engine is running (`a private rho tui is running on this data dir (pid <n>)`), and a private engine refuses while serve runs. A lock left by a dead process is replaced.
 
 ## Commands

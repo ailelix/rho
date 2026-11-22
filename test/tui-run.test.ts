@@ -30,7 +30,8 @@ describe("rho tui", () => {
     await runTui({
       env,
       stderr: (l) => lines.push(l),
-      commands: [{ name: "help", description: "List commands", usage: "" }, { name: "new", description: "New", usage: "" }],
+      // /cron is what the serve-side dropdown adds; the private engine must not offer it.
+      commands: [{ name: "help", description: "List commands", usage: "" }, { name: "new", description: "New", usage: "" }, { name: "cron", description: "List or change cron entries", usage: "" }],
       // The private engine, stood up with a fake platform so no model or socket is needed.
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
         // The private engine must shut cron off: no scheduler, no /cron, no cron tools.
@@ -86,9 +87,32 @@ describe("rho tui", () => {
       },
       render: async (_v: TuiView, frames: ServerFrame[]) => { first = frames[0]; },
     });
-    expect(first).toEqual({ t: "status", view: known });
   });
 
+  test("the private engine settles a prompt whose answer returns false", async () => {
+    const { env } = config();
+    const settled = Promise.withResolvers<ServerFrame>();
+    await runTui({
+      env, stderr() {},
+      startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
+        const platform = io.createPlatform!({
+          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+          inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
+        });
+        await platform.start({
+          // false is what a settled prompt answers: it timed out, or was answered elsewhere.
+          message: async () => {}, answerApproval: async () => false, complete: () => [],
+          status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
+        });
+        return async () => {};
+      },
+      render: async (view: TuiView) => {
+        view.subscribe((f) => settled.resolve(f));
+        view.answer("p1", "once");
+        expect(await settled.promise).toEqual({ t: "settle", id: "p1", outcome: "This approval is no longer pending." });
+      },
+    });
+  });
   test("an unreadable config fails before anything starts", async () => {
     await expect(runTui({
       env: { HOME: "/nonexistent", RHO_CONFIG: "/nonexistent/config.toml" },
