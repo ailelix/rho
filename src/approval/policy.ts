@@ -26,7 +26,7 @@ export type Verdict =
   | { kind: "block"; why: string }
   | { kind: "approve"; reasons: string[]; onceOnly: boolean; alwaysRules: string[] };
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
 
 /** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
 const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control"]);

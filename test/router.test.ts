@@ -13,7 +13,7 @@ import { newSessionId, shortIds } from "../src/gateway/ids.ts";
 import { Router, type OpenRequest, type RouterOptions } from "../src/gateway/router.ts";
 import type { ModelRef } from "../src/models/ref.ts";
 import { GrantStore, openDb, type SessionStore } from "../src/store/db.ts";
-import { FakeAgent, memSessions, recorder, type Recorder } from "./fakes.ts";
+import { FakeAgent, memPlans, memSessions, recorder, type Recorder } from "./fakes.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
 const other: Place = { platform: "discord", key: "c2", title: "t2" };
@@ -2222,5 +2222,53 @@ describe("a place's status", () => {
       expect(h.router.status(key).contextWindow).toBe(64000);
       expect(id).toBe(h.sid());
     });
+  });
+});
+
+describe("plans", () => {
+  test("the progress line carries the in-progress step", async () => {
+    const plans = memPlans();
+    const h = setup({ opts: { plans } });
+    // The plan before the run: the session exists (attached by an earlier run), its agent is fresh.
+    const sid = attachSession(h.store, place);
+    plans.set(sid, [
+      { text: "look", status: "done" },
+      { text: "write the report", status: "in_progress" },
+      { text: "send it", status: "pending" },
+    ]);
+    h.next().turns(25, "bash", { command: "ls" });
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.progressLines).toEqual(["2/3 write the report · 10/200: bash ls", "2/3 write the report · 20/200: bash ls"]);
+  });
+
+  test("info shows the plan block; a session with none shows no block", async () => {
+    const plans = memPlans();
+    const h = setup({ opts: { plans } });
+    const withPlan = attachSession(h.store, place);
+    plans.set(withPlan, [
+      { text: "look", status: "done" },
+      { text: "write", status: "in_progress" },
+      { text: "send", status: "pending" },
+    ]);
+    const text = await h.router.sessionInfo(place, withPlan);
+    expect(text).toContain("Plan:\n- [x] look\n- [~] write\n- [ ] send");
+    const bare = attachSession(h.store, other);
+    expect(await h.router.sessionInfo(place, bare)).not.toContain("Plan:");
+  });
+
+  test("a fresh session has no plan; deleting a session deletes its plan", async () => {
+    const plans = memPlans();
+    const h = setup({ opts: { plans } });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "go");
+    await h.router.whenIdle(place);
+    const sid = h.store.attached(storeKey(place))!.id;
+    expect(plans.get(sid)).toBeUndefined();
+    plans.set(sid, [{ text: "a", status: "pending" }]);
+    // Idle (no run going): delete goes through, and the plan goes with the session.
+    await h.router.deleteSession(place, sid, true);
+    expect(plans.get(sid)).toBeUndefined();
   });
 });

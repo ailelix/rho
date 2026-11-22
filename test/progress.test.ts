@@ -21,3 +21,18 @@ test("main argument priority and fallback", () => {
 test("newlines become spaces", () => {
   expect(progressLine(1, 5, "bash", { command: "a\nb\r\nc" })).toBe("1/5: bash a b c");
 });
+
+test("a plan heads the line: step position, cut to 40, then the turns", () => {
+  expect(progressLine(10, 200, "bash", { command: "ls" }, { at: 3, of: 7, step: "write the report" })).toBe("3/7 write the report · 10/200: bash ls");
+});
+
+test("a plan step over 40 characters is cut; newlines and control characters are stripped", () => {
+  const line = progressLine(1, 5, "t", {}, { at: 1, of: 2, step: "x".repeat(50) });
+  expect(line.startsWith("1/2 x")).toBe(true);
+  expect(line).toContain("… · ");
+  expect(progressLine(1, 5, "t", {}, { at: 1, of: 1, step: "a\nb\u0007" })).toBe("1/1 a b · 1/5: t {}");
+});
+
+test("no plan leaves the line unchanged", () => {
+  expect(progressLine(10, 200, "bash", { command: "ls" }, undefined)).toBe("10/200: bash ls");
+});

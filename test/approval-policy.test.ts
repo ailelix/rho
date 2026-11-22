@@ -32,6 +32,8 @@ describe("tierOf", () => {
   test("tiers", () => {
     expect(tierOf(call("read"))).toBe("read");
     expect(tierOf(call("codemode"))).toBe("read");
+    expect(tierOf(call("subagent"))).toBe("read");
+    expect(tierOf(call("update_plan"))).toBe("read");
     expect(tierOf(call("list_mcp_resources", {}, { annotations: { readOnlyHint: true } }))).toBe("read");
     expect(tierOf(call("mcp__gmail__send"))).toBe("write");
     expect(tierOf(call("write"))).toBe("write");

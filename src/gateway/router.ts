@@ -6,7 +6,7 @@ import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
-import type { SessionRecord, SessionStore } from "../store/db.ts";
+import type { PlanStep, PlanStore, SessionRecord, SessionStore } from "../store/db.ts";
 import type { Titler } from "../tui/title.ts";
 import type { Reflector } from "../reflect/reflect.ts";
 import { shouldReflect } from "../reflect/reflect.ts";
@@ -15,7 +15,7 @@ import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
 import { type CommandRegistry, type RouterApi } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
-import { progressLine } from "./progress.ts";
+import { progressLine, type PlanInLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink } from "./sink.ts";
 
@@ -54,6 +54,8 @@ export interface RouterOptions {
   titler?: Titler;
   /** The resolved roles, for the subagent tool's role parameter; serve passes resolveRoles' result. */
   roles?: Map<string, ResolvedRole | null>;
+  /** The session plans, for the progress line and /session info. */
+  plans?: PlanStore;
   /**
    * Opens a subagent's agent: the parent's tools minus the subagent tool (no nesting) and the platform's
    * message tools. Absent when no session can spawn one (tests that do not exercise it).
@@ -535,7 +537,7 @@ export class Router implements Gateway, RouterApi {
               void agent.abort();
             }
             if (runs.progressEvery > 0 && turns % runs.progressEvery === 0) {
-              sink.progress(progressLine(turns, runs.maxTurns, lastTool, lastArgs)).catch(sendFailed("progress update"));
+              sink.progress(progressLine(turns, runs.maxTurns, lastTool, lastArgs, this.planInLine(s))).catch(sendFailed("progress update"));
             }
           },
         });
@@ -996,12 +998,21 @@ export class Router implements Gateway, RouterApi {
       `Context tokens: ${tokens ?? "unknown"}`,
       `State: ${this.stateText(s)}`,
       `Pending approval: ${pending}`,
+      ...(this.o.plans?.get(rec.id)?.length ? ["", "Plan:", ...planLines(this.o.plans!.get(rec.id)!)] : []),
     ].join("\n");
   }
 
   /** A session's model: its override, else its open agent's, else the default role's primary. */
   private modelOf(rec: SessionRecord | undefined, s: SessionState | undefined): string {
     return rec?.modelOverride ?? s?.agent?.modelRef ?? refString(this.o.defaultRole.primary);
+  }
+
+  /** The plan's in-progress step for the progress line, when there is one. */
+  private planInLine(s: SessionState): PlanInLine | undefined {
+    const steps = this.o.plans?.get(s.id);
+    if (!steps?.length) return undefined;
+    const at = steps.findIndex((st) => st.status === "in_progress");
+    return at >= 0 ? { at: at + 1, of: steps.length, step: steps[at]!.text } : undefined;
   }
 
   /** What a place's status line shows: its attached session, the model, and the context used of the window. */
@@ -1062,11 +1073,17 @@ export class Router implements Gateway, RouterApi {
       this.o.approvals?.clearSession(rec.file);
     }
     store.delete(rec.id);
+    this.o.plans?.delete(rec.id);
     this.refreshShorts();
     // The place it was attached to now has none; the place the command came from is told by message().
     if (rec.attachedPlace && rec.attachedPlace !== placeId(place)) this.pushStatus(rec.attachedPlace);
     return `Deleted ${title} (${short}).`;
   }
+}
+
+/** The plan as /session info shows it: one line per step, in checkbox form. */
+function planLines(steps: PlanStep[]): string[] {
+  return steps.map((st) => `- [${st.status === "in_progress" ? "~" : st.status === "done" ? "x" : " "}] ${st.text}`);
 }
 
 /** "now" under a minute, then minutes, hours, days. */
