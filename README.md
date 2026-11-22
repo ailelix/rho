@@ -252,6 +252,8 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 | `/approval [scope] [id]`, `/deny [id]` | Answer an approval prompt |
 | `/cron` | Manage scheduled entries |
 | `/refresh` | Reload skills and reconnect MCP servers in this session |
+| `/skill list \| install <source> \| remove <name>` | Manage installed skills (see "Installing") |
+| `/mcp list \| add <name> … \| remove <name>` | Manage MCP servers (see "Installing") |
 | `/help` | List the commands |
 
 Run `/help` for the exact list.
@@ -263,6 +265,20 @@ The agent can delegate and keep a visible plan; both are tools it calls.
 - **`subagent(task, role?)`** runs a self-contained task in a session of its own and returns its final reply. It defaults to the `smol` role and may name any configured role. Its approvals go wherever the parent's go (a gated call inside it prompts you in the same place, labelled with its session), it is attended exactly when the parent is, it has the same run limits counted from its own start, and a stop on the parent stops it. A subagent is never listed in `/session list`, never recalled, and cannot spawn subagents of its own.
 - **`update_plan(steps)`** replaces the session's step list (`pending`, `in_progress` — at most one — or `done`). The plan shows in the progress line (`3/7 <step> · n/max: …`), in `/session info` and in the terminal's status line, and it survives compaction and restarts: it is stored in `rho.db` keyed by the session. Deleting a session deletes its plan.
 
+
+## Installing skills and MCP servers
+
+The agent can install what it finds (on GitHub, the Claude plugin marketplaces, the skills hubs), and so can you:
+
+- `/skill install <source>` — a git URL (with `#path` to pick one skill of several, or GitHub's `/tree/<ref>/<path>` form), an HTTPS URL of a single `SKILL.md`, or a local path.
+- `/mcp add <name> [--env NAME[=value]]… -- <command…>` or `/mcp add <name> <url>` — a server by command or URL. An `env` entry with a value is literal; a bare name is a secret rho asks you for.
+- `/skill list | remove <name>`, `/mcp list | remove <name>` — what is installed, and taking it out. Removing a server also drops its trust.
+
+Every install is one decision. The source is fetched into a staging directory — nothing runs: tarballs and files come over HTTPS, a git source is cloned shallowly (`--depth 1`, no hooks) and its commit is shown — and `npx`/`uvx` commands are pinned to the version current at install time. A vetting run (a subagent on the `default` role, reading only inside the staging directory) reports what the skill does, what it touches, and anything suspicious; rho adds its own list of the files, the scripts and each MCP command, URL and environment name, so the report cannot hide what will land. Then you get the prompt: **Install** or **Don't install**. A `dangerous` verdict is shown prominently but does not block — vetting is advice, not a guarantee (ADR 0002).
+
+Secrets go through your platform's own input — a masked line in the terminal, a button-and-modal on Discord — into `.env` beside the config (mode 0600) and rho's own environment; `mcp.json` refers to them as `${NAME}`. They never enter the model's context, and the agent's shell does not see them.
+
+After an install, `/refresh` reloads skills and reconnects MCP servers in the current session; other sessions pick them up when they are next opened. An install is the owner's decision alone: the tools ask you even in `auto` mode, no rule or grant covers them, and an unattended run (a cron task) is denied before anything is fetched. The agent also cannot write its way around it: writes under the agent dir's `skills/` and any touch of `mcp.json` always ask.
 
 ## Security
 
