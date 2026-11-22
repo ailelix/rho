@@ -31,8 +31,8 @@ import type { StatusView } from "../../gateway/platform.ts";
 import type { ServerFrame } from "../protocol.ts";
 import type { TuiView } from "../run.ts";
 import { commandProvider } from "./commands.ts";
-import { classifyKey, type KeyContext, PopupModel, popupLines, type PopupStyle, visible } from "./popup.ts";
-import { type StatusStyle, statusLine } from "./status-line.ts";
+import { classifyKey, type KeyContext, PopupModel, popupLines, type PopupStyle } from "./popup.ts";
+import { type StatusStyle, statusLine, visible } from "./status-line.ts";
 
 export interface ScreenOptions {
   view: TuiView;

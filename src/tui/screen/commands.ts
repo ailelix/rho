@@ -1,10 +1,12 @@
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 import type { CommandInfo } from "../run.ts";
+import { visible } from "./status-line.ts";
 
 /**
  * rho's own provider for the editor: slash commands only, no file paths. Before the first space it lists
  * commands; after `/<name> ` it asks the gateway, whose `value` is the full argument text the command would
- * receive. No debounce here: the editor debounces its autocomplete requests itself.
+ * receive. No debounce here: the editor debounces its autocomplete requests itself. Labels and descriptions are
+ * drawn with their control characters made visible: a label carries a session title, which a model wrote.
  */
 export function commandProvider(
   commands: CommandInfo[],
@@ -21,7 +23,7 @@ export function commandProvider(
       if (space === -1) {
         const items: AutocompleteItem[] = commands
           .filter((c) => `/${c.name}`.startsWith(before))
-          .map((c) => ({ value: `/${c.name}`, label: `/${c.name}`, description: c.description }));
+          .map((c) => ({ value: `/${c.name}`, label: visible(`/${c.name}`), description: visible(c.description) }));
         return items.length > 0 ? { items, prefix: before } : null;
       }
 
@@ -35,7 +37,7 @@ export function commandProvider(
       const hits = await Promise.race([complete(before).catch(() => null), aborted]);
       signal.removeEventListener("abort", onAbort);
       if (signal.aborted || !hits || hits.length === 0) return null;
-      return { items: hits.map(({ value, label }) => ({ value, label })), prefix: before.slice(space + 1) };
+      return { items: hits.map(({ value, label }) => ({ value, label: visible(label) })), prefix: before.slice(space + 1) };
     },
 
     // Replace the typed prefix with the value: `/se` -> `/session`, `/session load a` -> `/session load a3f2`.

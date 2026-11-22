@@ -19,6 +19,25 @@ export function plainCut(s: string, max: number): string {
   return truncateToWidth(s, max, "…").replaceAll("\x1b[0m", "");
 }
 
+/**
+ * Makes control characters visible: a call, a reply or a session title is model-written text and must not carry
+ * terminal escapes (an SGR "conceal" would hide part of a command from the prompt) or tabs that shift a border.
+ * `\n` survives only when `keepNewline`.
+ */
+export function visible(s: string, keepNewline = false): string {
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0) ?? 0;
+    if (ch === "\n") out += keepNewline ? "\n" : "↵";
+    else if (ch === "\t") out += "    ";
+    else if (c < 0x20) out += String.fromCodePoint(0x2400 + c);
+    else if (c === 0x7f) out += "␡";
+    else if (c >= 0x80 && c <= 0x9f) out += "�";
+    else out += ch;
+  }
+  return out;
+}
+
 export interface StatusStyle {
   rule(s: string): string;
   session(s: string): string;
@@ -32,8 +51,9 @@ const clock = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.
 /** The divider line, exactly `width` columns: `── <left> ─…─ <right> ──`. Unstyled when `style` is omitted. */
 export function statusLine(view: StatusView | undefined, width: number, now: Date, style: StatusStyle = PLAIN): string {
   const prefix = view?.session ? `${view.session.short}:` : "";
-  let title = view?.session ? view.session.title : "new session";
-  let model = view ? (view.model.includes("/") ? view.model.slice(view.model.indexOf("/") + 1) : view.model) : "";
+  // A title is model-written, and the model is config text: neither may drive the terminal.
+  let title = view?.session ? visible(view.session.title) : "new session";
+  let model = view ? visible(view.model.includes("/") ? view.model.slice(view.model.indexOf("/") + 1) : view.model) : "";
   const count = (n: number | null | undefined) => (n == null ? "?" : compactCount(n));
   const tail = view
     ? ` · ${count(view.contextTokens)}/${count(view.contextWindow)} · ${clock(now)}`

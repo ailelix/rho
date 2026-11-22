@@ -66,3 +66,17 @@ test("an abort ends the wait for a complete that never settles", async () => {
   ac.abort();
   expect(await pending).toBeNull();
 });
+
+test("escape codes in completion labels and descriptions come out visible", async () => {
+  const evil = [{ name: "help", description: "List\x1b[8m commands", usage: "" }];
+  const p = commandProvider(evil, async () => [{ value: "load a3f2", label: "a3f2  \x1b]52;c;ZXZpbA==\x07Fix" }]);
+  const cmds = await p.getSuggestions(["/"], 0, 1, opts());
+  expect(cmds?.items[0]?.description).not.toContain("\x1b");
+  expect(cmds?.items[0]?.description).toContain("commands");
+  const args = await p.getSuggestions(["/session load a"], 0, 15, opts());
+  expect(args?.items[0]?.label).not.toContain("\x1b");
+  expect(args?.items[0]?.label).not.toContain("\x07");
+  expect(args?.items[0]?.label).toContain("Fix");
+  // The value is what the editor inserts, and stays as the gateway gave it.
+  expect(args?.items[0]?.value).toBe("load a3f2");
+});

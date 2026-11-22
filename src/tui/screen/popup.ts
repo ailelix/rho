@@ -1,6 +1,6 @@
 import { isKeyRelease, isKeyRepeat, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { ApprovalChoice, ApprovalView } from "../../gateway/platform.ts";
-import { plainCut } from "./status-line.ts";
+import { plainCut, visible } from "./status-line.ts";
 
 /**
  * Enter is ignored this long after the popup becomes live (a prompt becomes the shown one, Tab moves in, or the
@@ -179,25 +179,6 @@ export interface PopupStyle {
   selected(s: string): string;
 }
 const PLAIN: PopupStyle = { border: (s) => s, title: (s) => s, dim: (s) => s, selected: (s) => s };
-
-/**
- * Makes control characters visible: a call is model-written text and must not carry terminal escapes
- * (an SGR "conceal" would hide part of the command from the prompt) or tabs that shift the border.
- * `\n` survives only when `keepNewline`.
- */
-export function visible(s: string, keepNewline = false): string {
-  let out = "";
-  for (const ch of s) {
-    const c = ch.codePointAt(0) ?? 0;
-    if (ch === "\n") out += keepNewline ? "\n" : "↵";
-    else if (ch === "\t") out += "    ";
-    else if (c < 0x20) out += String.fromCodePoint(0x2400 + c);
-    else if (c === 0x7f) out += "␡";
-    else if (c >= 0x80 && c <= 0x9f) out += "�";
-    else out += ch;
-  }
-  return out;
-}
 
 /** The buttons in `inner` columns with the selection always whole and styled: tighten gaps, then show a window. */
 function buttonsLine(cs: ApprovalChoice[], sel: ApprovalChoice | undefined, inner: number, style: PopupStyle): string {

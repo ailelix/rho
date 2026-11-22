@@ -83,3 +83,14 @@ test("a style wraps the parts without changing the width", () => {
   expect(line).toContain("[a3f2:Fix TUI]");
   expect(visibleWidth(line.replace(/[<>[\]()]/g, ""))).toBe(70);
 });
+
+test("escape codes in a title or model are shown, not obeyed", () => {
+  const evil = { ...view, session: { short: "a3f2", title: "Fix\x1b]52;c;ZXZpbA==\x07 \x1b[8mTUI" }, model: "p/m\x1b[2J" };
+  const line = statusLine(evil, 80, at);
+  expect(line).not.toContain("\x1b");
+  expect(line).not.toContain("\x07");
+  expect(visibleWidth(line)).toBe(80);
+  // A style adds its own escapes; only those remain.
+  const styled = statusLine(evil, 80, at, { rule: (s) => `\x1b[2m${s}\x1b[0m`, session: (s) => s, dim: (s) => s });
+  expect(styled.replaceAll("\x1b[2m", "").replaceAll("\x1b[0m", "")).not.toContain("\x1b");
+});

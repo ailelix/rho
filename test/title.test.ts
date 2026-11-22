@@ -26,6 +26,13 @@ describe("titleFrom", () => {
     expect(titleFrom('"quoted"')).toBe("quoted");
     expect(titleFrom("Trailing period.")).toBe("Trailing period");
   });
+  test("control characters never reach a title", () => {
+    // OSC 52 (a clipboard write) and SGR 8 (hidden text), as a model could write them.
+    const t = titleFrom("Fix \x1b]52;c;ZXZpbA==\x07the \x1b[8mbuild\x9b1m\x7f")!;
+    expect(t).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+    expect(t).toContain("Fix");
+    expect(t).toContain("build");
+  });
   test("capped at 60 characters without splitting a surrogate pair", () => {
     expect(titleFrom("x".repeat(200))).toBe("x".repeat(60));
     const emoji = "😀".repeat(40);
