@@ -24,7 +24,10 @@ export interface RouterApi {
   deleteSession(place: Place, id: string, confirm: boolean): Promise<string>;
   /** The formatted /session list text. */
   listSessions(place: Place): Promise<string>;
+  /** One session's facts, as /session info shows them. */
   sessionInfo(place: Place, id: string): Promise<string>;
+  /** Reloads skills and reconnects MCP servers in the place's attached session; waits for the run to end. */
+  refresh(place: Place): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
 }

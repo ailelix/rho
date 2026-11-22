@@ -10,6 +10,7 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
   const calls: string[] = [];
   const router: RouterApi = {
     offload: async () => { calls.push("new"); return "offloaded"; },
+    refresh: async () => { calls.push("refresh"); return "Reloaded skills and MCP servers."; },
     background: async (_p, t) => { calls.push(`bg:${t}`); return "bg"; },
     stop: async (_p, id) => { calls.push(id ? `stop:${id}` : "stop"); return "Stopped."; },
     steer: async (_p, _o, t) => { calls.push(`steer:${t}`); },
@@ -69,8 +70,8 @@ describe("CommandRegistry.match", () => {
     expect(m.command.name).toBe("new");
     expect(m.args).toBe("");
   });
-  test("list returns all 11", () => {
-    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "bg", "compact", "deny", "help", "model", "new", "queue", "session", "steer", "stop"]);
+  test("list returns all 12", () => {
+    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "bg", "compact", "deny", "help", "model", "new", "queue", "refresh", "session", "steer", "stop"]);
   });
 });
 
@@ -125,12 +126,13 @@ describe("v1 commands", () => {
   test("help lists one line per command", async () => {
     const text = (await run("help", "", fakeRouter().router)) as string;
     const lines = text.split("\n");
-    expect(lines).toHaveLength(11);
+    expect(lines).toHaveLength(12);
     expect(lines.some((l) => l.startsWith("/queue (/q) <text> — "))).toBe(true);
+    expect(lines.some((l) => l.startsWith("/refresh — "))).toBe(true);
     expect(lines.some((l) => l.startsWith("/new "))).toBe(true);
     expect(lines).toContain("/approval [once|session|always] [<id>] — Approve the pending call");
     expect(lines.at(-1)!.startsWith("/help")).toBe(true);
-    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/stop", "/steer", "/queue", "/compact", "/model", "/session", "/new", "/bg", "/approval", "/deny", "/help"]);
+    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/stop", "/steer", "/queue", "/compact", "/model", "/session", "/new", "/bg", "/refresh", "/approval", "/deny", "/help"]);
   });
 });
 

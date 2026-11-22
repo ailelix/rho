@@ -251,6 +251,7 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 | `/model <provider/model>` | Override the model for a place; `/model reset` reverts |
 | `/approval [scope] [id]`, `/deny [id]` | Answer an approval prompt |
 | `/cron` | Manage scheduled entries |
+| `/refresh` | Reload skills and reconnect MCP servers in this session |
 | `/help` | List the commands |
 
 Run `/help` for the exact list.

@@ -836,6 +836,31 @@ export class Router implements Gateway, RouterApi {
     if (busy) await out.ack("queued");
   }
 
+  /**
+   * /refresh: reloads skills and reconnects MCP servers in the place's attached session. With a run
+   * going it is queued after the run (never aborts the owner's work), and the reply says so.
+   */
+  async refresh(place: Place): Promise<string> {
+    const s = this.attachedState(place);
+    if (!s) return "Nothing is running here; open a session first.";
+    const busy = s.running || s.pending > 0;
+    if (busy) {
+      s.pending++;
+      s.chain = s.chain
+        .then(() => s.agent?.reload())
+        .catch((e) => this.log.warn(`refresh failed: ${errMsg(e)}`, this.ctx(s)))
+        .finally(() => { s.pending--; });
+      return "Will refresh when this run ends.";
+    }
+    try {
+      if (!s.agent) return "Nothing to refresh yet.";
+      await s.agent.reload();
+      return "Reloaded skills and MCP servers.";
+    } catch (e) {
+      return `Could not refresh: ${errMsg(e)}`;
+    }
+  }
+
   async compact(place: Place): Promise<"compacted" | "nothing"> {
     const s = this.attachedState(place);
     if (!s) return "nothing";

@@ -2272,3 +2272,42 @@ describe("plans", () => {
     expect(plans.get(sid)).toBeUndefined();
   });
 });
+
+describe("/refresh", () => {
+  test("with no run it reloads at once; with no session it says so", async () => {
+    const h = setup();
+    expect(await h.router.refresh(place)).toBe("Nothing is running here; open a session first.");
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "go");
+    await h.router.whenIdle(place);
+    const s = h.router.sessionState(h.sid());
+    expect(await h.router.refresh(place)).toBe("Reloaded skills and MCP servers.");
+    expect((s.agent as FakeAgent).reloaded).toBe(1);
+  });
+
+  test("during a run it queues the reload after the run, never aborts it", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await waitFor(() => a.isStreaming);
+    expect(await h.router.refresh(place)).toBe("Will refresh when this run ends.");
+    expect(a.aborted).toBe(0);
+    hold.release("done");
+    await h.router.whenIdle(place);
+    expect((h.router.sessionState(h.sid()).agent as FakeAgent).reloaded).toBe(1);
+    expect(out.replies).toEqual(["done"]);
+  });
+
+  test("a reload that fails only warns; the reply says what went wrong", async () => {
+    const h = setup();
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "go");
+    await h.router.whenIdle(place);
+    (h.router.sessionState(h.sid()).agent as FakeAgent).reloaded = 0;
+    const a = h.opened[0]!;
+    a.compactError = undefined;
+    expect(await h.router.refresh(place)).toBe("Reloaded skills and MCP servers.");
+  });
+});

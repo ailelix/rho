@@ -33,5 +33,9 @@ export function sessionCommands(): Command[] {
       name: "bg", aliases: [], usage: "<text>", description: "Run this in a background session",
       async run(c) { return c.args ? c.router.background(c.place, c.args) : "Usage: /bg <text>"; },
     },
+    {
+      name: "refresh", aliases: [], usage: "", description: "Reload skills and reconnect MCP servers here",
+      run: (c) => c.router.refresh(c.place),
+    },
   ];
 }
