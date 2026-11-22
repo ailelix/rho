@@ -2163,6 +2163,55 @@ describe("a place's status", () => {
     expect(rb.statuses.at(-1)?.session?.short).toBe(shortIds(h.store.ids()).get(id)!);
   });
 
+  test("deleting from elsewhere the session attached to another place tells that place it has none", async () => {
+    const tui: Place = { platform: "tui", key: "tui", title: "tui" };
+    const h = setup();
+    const rt = wire(h, tui);
+    const rd = wire(h);
+    h.next("tui").replyWith("ok");
+    await h.router.message(tui, rt, "hi");
+    await h.router.whenIdle(tui);
+    const short = shortIds(h.store.ids()).get(h.sid(tui))!;
+    expect(rt.statuses.at(-1)?.session?.short).toBe(short);
+    await h.router.message(place, rd, `/session delete ${short} confirm`);
+    expect(rd.replies.at(-1)).toContain("Deleted");
+    expect(rt.statuses.at(-1)?.session).toBeUndefined();
+  });
+
+  test("a status that cannot be built or sent is logged and breaks nothing", async () => {
+    const warned: string[] = [];
+    const log = { ...quiet, warn: (m: string) => { warned.push(m); } };
+    const h = setup({ opts: { log } });
+    const r = wire(h);
+    r.status = () => { throw new Error("socket gone"); };
+    // A command's status push, after its reply.
+    await expect(h.router.message(place, r, "/model a/b")).resolves.toBeUndefined();
+    expect(r.replies.at(-1)).toContain("a/b");
+    // A run's, at each turn: the run still ends with its reply.
+    h.next().script((ag, _t, events) => { events?.onTurnEnd?.(1); ag.emit({ role: "assistant", content: [{ type: "text", text: "turned" }], stopReason: "stop" }); });
+    await h.router.message(place, r, "go");
+    await h.router.whenIdle(place);
+    expect(r.replies.at(-1)).toContain("turned");
+    expect(warned.some((m) => m.includes("socket gone"))).toBe(true);
+    // status() itself failing is the same.
+    const h2 = setup({ opts: { log, contextWindow: () => { throw new Error("no catalog"); } } });
+    const r2 = wire(h2);
+    await expect(h2.router.message(place, r2, "/model a/b")).resolves.toBeUndefined();
+    expect(warned.some((m) => m.includes("no catalog"))).toBe(true);
+  });
+
+  test("context counts are whole numbers", async () => {
+    const h = setup({ opts: { contextWindow: () => 200000.5 } });
+    attachSession(h.store, place);
+    expect(h.router.status(key).contextWindow).toBe(200001);
+    const a = h.next();
+    a.tokens = 1200.4;
+    a.window = 64000.6;
+    await h.router.message(place, recorder(), "hi");
+    await h.router.whenIdle(place);
+    expect(h.router.status(key)).toMatchObject({ contextTokens: 1200, contextWindow: 64001 });
+  });
+
   test("the window comes from the open agent, else from the model", () => {
     const h = setup({ opts: { contextWindow: (m) => (m === "p/a" ? 200000 : null) } });
     const id = attachSession(h.store, place);

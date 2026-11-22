@@ -964,16 +964,23 @@ export class Router implements Gateway, RouterApi {
     const s = rec && this.sessions.get(rec.id);
     const model = this.modelOf(rec, s || undefined);
     const window = s?.agent?.contextWindow() ?? this.o.contextWindow?.(model) ?? null;
+    // Whole numbers: the TUI's v3 parser refuses a fractional count and would drop the connection.
+    const whole = (n: number | null) => (n === null ? null : Math.round(n));
     return {
       ...(rec ? { session: { short: s?.short ?? shortIds(this.o.store.ids()).get(rec.id) ?? rec.id, title: rec.title ?? UNTITLED } } : {}),
       model,
-      contextTokens: s?.agent?.contextTokens() ?? null,
-      contextWindow: window,
+      contextTokens: whole(s?.agent?.contextTokens() ?? null),
+      contextWindow: whole(window),
     };
   }
 
+  /** Best effort: a status that cannot be built or sent is logged, and never breaks a run or a command. */
   private pushStatus(placeKey: string): void {
-    this.o.outgoingFor(placeKey)?.status?.(this.status(placeKey));
+    try {
+      this.o.outgoingFor(placeKey)?.status?.(this.status(placeKey));
+    } catch (e) {
+      this.log.warn(`status update failed: ${errMsg(e)}`, placeKey);
+    }
   }
 
   /** Pushes the status of the place the session is attached to, if any. */
@@ -990,7 +997,7 @@ export class Router implements Gateway, RouterApi {
       .map((r) => { const short = shorts.get(r.id) ?? r.id; return { value: short, label: `${short}  ${r.title ?? UNTITLED}` }; });
   }
 
-  async deleteSession(_place: Place, id: string, confirm: boolean): Promise<string> {
+  async deleteSession(place: Place, id: string, confirm: boolean): Promise<string> {
     const { store } = this.o;
     const r = this.byId(id);
     if ("error" in r) return r.error;
@@ -1010,6 +1017,8 @@ export class Router implements Gateway, RouterApi {
     }
     store.delete(rec.id);
     this.refreshShorts();
+    // The place it was attached to now has none; the place the command came from is told by message().
+    if (rec.attachedPlace && rec.attachedPlace !== placeId(place)) this.pushStatus(rec.attachedPlace);
     return `Deleted ${title} (${short}).`;
   }
 }
