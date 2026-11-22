@@ -4,14 +4,32 @@ export interface CommandContext { place: Place; out: Outgoing; args: string; rou
 
 /** Implemented by Router (Task 9). */
 export interface RouterApi {
-  newSession(place: Place): Promise<void>;
-  stop(place: Place): Promise<boolean>;
+  /** Detaches the place's session (it keeps running and reports here) so the place starts fresh; returns the reply text. */
+  offload(place: Place, out: Outgoing): Promise<string>;
+  /** Starts a detached session running `text`, reporting to this place. */
+  background(place: Place, text: string): Promise<string>;
+  /** Stops the attached session's run, or the session `id`'s; returns the reply text. */
+  stop(place: Place, id?: string): Promise<string>;
   steer(place: Place, out: Outgoing, text: string): Promise<void>;
   queue(place: Place, out: Outgoing, text: string): Promise<void>;
   compact(place: Place): Promise<"compacted" | "nothing">;
   model(place: Place, arg: string): Promise<string>;
-  approve(place: Place, scope: "once" | "session" | "always"): Promise<string | void>;
-  deny(place: Place): Promise<string | void>;
+  approve(place: Place, scope: "once" | "session" | "always", id?: string): Promise<string | void>;
+  deny(place: Place, id?: string): Promise<string | void>;
+  /** Attaches session `id` to this place (detaching the place's own); returns the reply text. */
+  load(place: Place, out: Outgoing, id: string): Promise<string>;
+  /** Makes this place the report place of a running detached session. */
+  redirect(place: Place, id: string): Promise<string>;
+  /** Asks first; with `confirm`, deletes an idle session. */
+  deleteSession(place: Place, id: string, confirm: boolean): Promise<string>;
+  /** The formatted /session list text. */
+  listSessions(place: Place): Promise<string>;
+  /** One session's facts, as /session info shows them. */
+  sessionInfo(place: Place, id: string): Promise<string>;
+  /** Reloads skills and reconnects MCP servers in the place's attached session; waits for the run to end. */
+  refresh(place: Place): Promise<string>;
+  /** For autocomplete: "<short>  <title>" per recent session, newest first. */
+  sessionChoices(prefix: string): { value: string; label: string }[];
 }
 
 export interface Command {
@@ -20,6 +38,8 @@ export interface Command {
   usage: string;
   description: string;
   run(c: CommandContext): Promise<string | void>;
+  /** Autocomplete: `value` is the full argument text the command would receive. */
+  complete?(args: string, router: RouterApi): { value: string; label: string }[];
 }
 
 export class CommandRegistry {
@@ -39,11 +59,16 @@ export class CommandRegistry {
     return [...this.commands];
   }
 
-  match(text: string): { command: Command; args: string } | null {
-    const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  /**
+   * The command a line names, and its arguments, trimmed. `keepTrailing` keeps the arguments' trailing
+   * whitespace, for completion: in `/session load ` the space says the next word starts here.
+   */
+  match(text: string, o: { keepTrailing?: boolean } = {}): { command: Command; args: string } | null {
+    const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.keepTrailing ? text.trimStart() : text.trim());
     if (!m) return null;
     const command = this.byKey.get(m[1]!.toLowerCase());
-    return command ? { command, args: (m[2] ?? "").trim() } : null;
+    const args = m[2] ?? "";
+    return command ? { command, args: o.keepTrailing ? args : args.trim() } : null;
   }
 }
 
@@ -60,12 +85,9 @@ function textCommand(name: string, aliases: string[], description: string, call:
 export function v1Commands(): Command[] {
   const commands: Command[] = [
     {
-      name: "new", aliases: [], usage: "", description: "Start a fresh session",
-      async run(c) { await c.router.newSession(c.place); return "Started a fresh session."; },
-    },
-    {
-      name: "stop", aliases: [], usage: "", description: "Stop the current run",
-      async run(c) { return (await c.router.stop(c.place)) ? "Stopped." : "Nothing is running."; },
+      name: "stop", aliases: [], usage: "[id]", description: "Stop the current run",
+      run: (c) => c.router.stop(c.place, c.args || undefined),
+      complete: (args, router) => router.sessionChoices(args.trim()),
     },
     textCommand("steer", [], "Redirect the current run", (c, t) => c.router.steer(c.place, c.out, t)),
     textCommand("queue", ["q"], "Run this after the current run finishes", (c, t) => c.router.queue(c.place, c.out, t)),
@@ -81,21 +103,34 @@ export function v1Commands(): Command[] {
   return commands;
 }
 
+const APPROVAL_USAGE = "Usage: /approval [once|session|always] [<id>]";
+const SCOPES = ["once", "session", "always"] as const;
+const ID = /^[0-9a-f]{4,32}$/i;
+
 export function approvalCommands(): Command[] {
-  const scopes = ["once", "session", "always"] as const;
   return [
     {
-      name: "approval", aliases: [], usage: "[once|session|always]", description: "Approve the pending call",
+      name: "approval", aliases: [], usage: "[once|session|always] [<id>]", description: "Approve the pending call",
       async run(c) {
-        const arg = (c.args || "once").toLowerCase();
-        const scope = scopes.find((s) => s === arg);
-        if (!scope) return "Usage: /approval [once|session|always]";
-        return c.router.approve(c.place, scope);
+        const parts = c.args.split(/\s+/).filter(Boolean);
+        const scope = SCOPES.find((s) => s === parts[0]?.toLowerCase());
+        if (scope) parts.shift();
+        const [id, ...extra] = parts;
+        if (extra.length || (id !== undefined && !ID.test(id))) return APPROVAL_USAGE;
+        return c.router.approve(c.place, scope ?? "once", id?.toLowerCase());
+      },
+      complete(args, router) {
+        const m = /^(?:(once|session|always)\s+)?(\S*)$/i.exec(args.trimStart());
+        if (!m) return [];
+        const head = m[1] ? `${m[1]} ` : "";
+        const scopes = m[1] ? [] : SCOPES.filter((s) => s.startsWith(m[2]!.toLowerCase())).map((s) => ({ value: s, label: s }));
+        return [...scopes, ...router.sessionChoices(m[2]!).map((s) => ({ value: head + s.value, label: s.label }))];
       },
     },
     {
-      name: "deny", aliases: [], usage: "", description: "Deny the pending call",
-      run: (c) => c.router.deny(c.place),
+      name: "deny", aliases: [], usage: "[id]", description: "Deny the pending call",
+      run: (c) => c.router.deny(c.place, c.args.trim() || undefined),
+      complete: (args, router) => router.sessionChoices(args.trim()),
     },
   ];
 }
@@ -111,13 +146,4 @@ export function helpCommand(registry: CommandRegistry): Command {
       }).join("\n");
     },
   };
-}
-
-const YES = new Set(["yes", "y", "ok", "okay", "approve", "allow", "好", "好的", "是", "是的", "可以", "行", "同意", "允许"]);
-const NO = new Set(["no", "n", "nope", "deny", "不", "不要", "不行", "否", "拒绝", "别"]);
-
-/** A plain yes or no reply to a pending approval: trimmed, lowercased, trailing `.!。！` dropped. */
-export function plainApprovalAnswer(text: string): "once" | "deny" | null {
-  const t = text.trim().toLowerCase().replace(/[.!。！]+$/, "");
-  return YES.has(t) ? "once" : NO.has(t) ? "deny" : null;
 }

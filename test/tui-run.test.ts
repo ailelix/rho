@@ -30,7 +30,8 @@ describe("rho tui", () => {
     await runTui({
       env,
       stderr: (l) => lines.push(l),
-      commandNames: ["help", "new"],
+      // /cron is what the serve-side dropdown adds; the private engine must not offer it.
+      commands: [{ name: "help", description: "List commands", usage: "" }, { name: "new", description: "New", usage: "" }, { name: "cron", description: "List or change cron entries", usage: "" }],
       // The private engine, stood up with a fake platform so no model or socket is needed.
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
         // The private engine must shut cron off: no scheduler, no /cron, no cron tools.
@@ -43,7 +44,8 @@ describe("rho tui", () => {
         expect(platform.name).toBe("tui");
         const gateway: Gateway = {
           message: async (_p: Place, _o: Outgoing, text: string) => { received.push(text); },
-          answerApproval: async () => true,
+          answerApproval: async () => true, complete: (t: string) => [{ value: `${t}b`, label: "ab" }],
+          status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
         };
         await platform.start(gateway);
         expect(platform.messageTools(TUI_PLACE, {} as Outgoing).map((t) => t.name)).toEqual(["send_file"]);
@@ -51,10 +53,11 @@ describe("rho tui", () => {
       },
       render: async (view: TuiView, frames: ServerFrame[]) => {
         rendered = view;
-        expect(frames).toEqual([]);
-        expect(view.commandNames).toEqual(["help", "new"]);
+        expect(frames).toEqual([{ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null } }]);
+        expect(view.commands.map((c) => c.name)).toEqual(["help", "new"]);
         expect(lines[0]).toContain("no serve running");
         expect(lines[0]).toContain("starting a private engine");
+        expect(await view.complete("/stop a")).toEqual([{ value: "/stop ab", label: "ab" }]);
         view.send("hello from the terminal");
         await new Promise((r) => setTimeout(r, 5));
       },
@@ -65,6 +68,52 @@ describe("rho tui", () => {
     expect(received).toEqual(["hello from the terminal"]);
   });
 
+  test("the private engine shows the current status at start", async () => {
+    const { env } = config();
+    const known = { session: { short: "a3f9", title: "Tidy" }, model: "p/a", contextTokens: 5, contextWindow: 100 };
+    let first: unknown;
+    await runTui({
+      env, stderr() {},
+      startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
+        const platform = io.createPlatform!({
+          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+          inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
+        });
+        await platform.start({
+          message: async () => {}, answerApproval: async () => true, complete: () => [],
+          status: (key: string) => (key === "tui:tui" ? known : { model: "other", contextTokens: null, contextWindow: null }),
+        });
+        return async () => {};
+      },
+      render: async (_v: TuiView, frames: ServerFrame[]) => { first = frames[0]; },
+    });
+    expect(first).toEqual({ t: "status", view: known });
+  });
+
+  test("the private engine settles a prompt whose answer returns false", async () => {
+    const { env } = config();
+    const settled = Promise.withResolvers<ServerFrame>();
+    await runTui({
+      env, stderr() {},
+      startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
+        const platform = io.createPlatform!({
+          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+          inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
+        });
+        await platform.start({
+          // false is what a settled prompt answers: it timed out, or was answered elsewhere.
+          message: async () => {}, answerApproval: async () => false, complete: () => [],
+          status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
+        });
+        return async () => {};
+      },
+      render: async (view: TuiView) => {
+        view.subscribe((f) => settled.resolve(f));
+        view.answer("p1", "once");
+        expect(await settled.promise).toEqual({ t: "settle", id: "p1", outcome: "This approval is no longer pending." });
+      },
+    });
+  });
   test("an unreadable config fails before anything starts", async () => {
     await expect(runTui({
       env: { HOME: "/nonexistent", RHO_CONFIG: "/nonexistent/config.toml" },
@@ -105,11 +154,11 @@ test("a refused handshake for 'another client' does not fall back to a private e
   const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
   const busy = await listenTui({
     path: sock, place: { platform: "tui", key: "tui", title: "tui" }, log: quiet,
-    gateway: { message: async () => {}, answerApproval: async () => true },
+    gateway: { message: async () => {}, answerApproval: async () => true, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) },
   });
   try {
     // Hold the one client slot with a bare connection.
-    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 1 }) + "\n"); } } });
+    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 3 }) + "\n"); } } });
     await new Promise((r) => setTimeout(r, 100));
     let privateStarted = false;
     await expect(runTui({

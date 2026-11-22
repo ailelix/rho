@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ToolCall } from "../src/approval/call.ts";
 import type { ApprovalDecider, Decision, DecisionRequest } from "../src/approval/decider.ts";
 import { RuleFile } from "../src/approval/rules.ts";
-import { Approvals, cronApprovalKey, denialMessage, type RunInfo } from "../src/approval/service.ts";
+import { Approvals, denialMessage, type RunInfo } from "../src/approval/service.ts";
 import type { RhoConfig } from "../src/config/load.ts";
 import { GrantStore, openDb } from "../src/store/db.ts";
 import { recorder, type Recorder } from "./fakes.ts";
@@ -188,6 +188,45 @@ describe("choices and stale answers", () => {
     expect(await svc.answerById(id, "once")).toBe(true);
     await p;
     expect(await svc.answerById(id, "once")).toBe(false);
+  });
+
+  test("move settles the old prompt and reposts it, still answerable", async () => {
+    const { svc, out } = setup();
+    const b = recorder();
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    const id = out.approvals[0]!.id;
+    expect(await svc.move(P, b, "↪ Moved to DM.")).toBe(true);
+    expect(out.settled).toEqual(["↪ Moved to DM."]);
+    expect(b.approvals.map((v) => v.id)).toEqual([id]);
+    expect(await svc.answerById(id, "once")).toBe(true);
+    expect(await p).toEqual({ allow: true });
+    expect(b.settled).toEqual(["✅ Allowed once."]);
+    expect(out.settled).toEqual(["↪ Moved to DM."]);
+  });
+
+  test("move that loses a race with the outcome leaves the real outcome and settles the new prompt", async () => {
+    const { svc, out, timers } = setup();
+    const b = recorder();
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const realApproval = b.approval.bind(b);
+    b.approval = async (v) => { const h = await realApproval(v); await gate; return h; };
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    const moving = svc.move(P, b, "↪ Moved to DM.");
+    await tick();
+    timers.find((t) => !t.cancelled)!.fn();
+    expect(await p).toMatchObject({ allow: false });
+    open();
+    expect(await moving).toBe(false);
+    expect(out.settled).toEqual(["⌛ Timed out; not run"]);
+    expect(b.settled).toEqual(["⌛ Timed out; not run"]);
+  });
+
+  test("move with nothing shown returns false", async () => {
+    const { svc } = setup();
+    expect(await svc.move(P, recorder(), "↪ Moved to DM.")).toBe(false);
   });
 
   test("one prompt at a time per place", async () => {
@@ -445,7 +484,8 @@ describe("the offer when no rule is left", () => {
 });
 
 describe("an unattended run beside the owner's run at the same place", () => {
-  const K = cronApprovalKey(P, "t1");
+  // A cron task's own session, so its own approval key.
+  const K = "c7a1d0f2e5b84c39a6d1f0e2b3c4d5e6";
   const ls = bash("ls");
   void ls;
 

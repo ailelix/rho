@@ -15,7 +15,9 @@ export interface PolicyContext {
   protectedFiles: readonly string[];
   rhoPid: number;
   trustedMcp: readonly string[];
-  /** config.toml's lists merged with rules.toml's. */
+  /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
+  skillsDir?: string;
+  mcpJson?: string;
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
@@ -26,7 +28,7 @@ export type Verdict =
   | { kind: "block"; why: string }
   | { kind: "approve"; reasons: string[]; onceOnly: boolean; alwaysRules: string[] };
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
 
 /** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
 const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control"]);
@@ -83,7 +85,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
@@ -129,6 +131,19 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
         if (!always.includes(reason)) always.push(reason);
       }
     }
+  }
+  // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
+  // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.
+  // An install is the owner's decision alone (v2 spec): never offered to the approval role, never saved
+  // as a rule or grant, and in an unattended run denied before anything is fetched.
+  const INSTALL_TOOLS: Record<string, string> = {
+    skill_install: "installs a skill",
+    skill_remove: "removes a skill",
+    mcp_add: "adds an MCP server",
+    mcp_remove: "removes an MCP server",
+  };
+  if (server === undefined && call.tool in INSTALL_TOOLS) {
+    always.push(INSTALL_TOOLS[call.tool]!);
   }
   // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
   // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.

@@ -1,5 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { PlanStep } from "../store/db.ts";
 
 export interface Place {
   /** The platform's name, e.g. "discord". */
@@ -26,8 +27,26 @@ export interface ApprovalView {
   choices: ApprovalChoice[];
   /** The approval model's reason when it escalated. */
   escalated?: string;
+  /** The session that raised it. Set by that session's sink, on every platform. */
+  session?: { short: string; title: string };
+  /** Whether that session was attached to the place the prompt is shown in. Set by the sink. */
+  attached?: boolean;
 }
 export interface ApprovalHandle { settle(outcome: string): Promise<void> }
+
+/** What a place's status line shows. */
+export interface StatusView {
+  /** The attached session; absent when the place has none. */
+  session?: { short: string; title: string };
+  /** The model ref, `provider/id`. */
+  model: string;
+  /** The attached session's context tokens; null when unknown or when there is no session. */
+  contextTokens: number | null;
+  /** The model's context window; null when unknown. */
+  contextWindow: number | null;
+  /** The attached session's plan, when it has one. */
+  plan?: PlanStep[];
+}
 
 export interface Outgoing {
   reply(text: string): Promise<void>;
@@ -36,8 +55,13 @@ export interface Outgoing {
   finishProgress(ok: boolean): Promise<void>;
   ack(kind: "steered" | "queued"): Promise<void>;
   attach(path: string, caption?: string): Promise<void>;
-  /** The session's title, once the title role has named it; platforms that do not show one ignore it. */
-  sessionTitle?(title: string): void;
+  /** The place's status line, whenever it may have changed; platforms that do not show one ignore it. */
+  status?(view: StatusView): void;
+  /**
+   * Asks the owner for a secret an MCP server needs (a masked field in the TUI, a modal on Discord).
+   * Resolves undefined when it is not entered or the platform cannot ask; the value never enters a model's context.
+   */
+  secret?(name: string): Promise<string | undefined>;
   approval(view: ApprovalView): Promise<ApprovalHandle>;
 }
 
@@ -51,14 +75,18 @@ export interface Platform {
    * messages posted, or [] when the place is gone. Absent on a platform that cannot reach a place unprompted.
    */
   post?(place: string, text: string): Promise<string[]>;
+  /**
+   * An Outgoing for a place by its Router id, so a session's output can reach a place other than the one the
+   * message came from. Undefined when the place is not this platform's or cannot be reached.
+   */
+  outgoing(placeId: string): Outgoing | undefined;
 }
 
 export interface Gateway {
   message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void>;
   answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
-  /**
-   * Settles a place's pending approval as stopped, for a platform whose viewer went away: the run ends rather
-   * than waiting out the approval timeout. Optional; a platform without it simply cannot be interrupted.
-   */
-  endRun?(place: Place): void;
+  /** Completions for a partly typed command line; `value` is the full argument text the command would receive. */
+  complete(text: string): { value: string; label: string }[];
+  /** A place's status line, by Router id ("tui:tui"). */
+  status(placeKey: string): StatusView;
 }

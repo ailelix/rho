@@ -4,10 +4,10 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
-  type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type SendableChannels,
+  type AutocompleteInteraction, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type ModalSubmitInteraction, type SendableChannels,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
-import { plainApprovalAnswer, type CommandRegistry } from "../../gateway/commands.ts";
+import { type CommandRegistry } from "../../gateway/commands.ts";
 import type { Gateway, Outgoing, Place, Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
@@ -18,7 +18,7 @@ import { planReply, type LongReply } from "./split.ts";
 
 const NO_PING = { parse: [] as never[] };
 const IMAGE_LIMIT = 20 * 1024 * 1024;
-const NO_TEXT_OPTION = new Set(["new", "stop", "compact", "help", "deny"]);
+const NO_TEXT_OPTION = new Set(["new", "compact", "help"]);
 const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
 /** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
 const RUN_COMMANDS = new Set(["steer", "queue"]);
@@ -74,7 +74,9 @@ export class DiscordPlatform implements Platform {
     client.on("messageCreate", (m) => { this.onMessage(m).catch((e) => log.error(`message handler failed: ${errMsg(e)}`, "discord")); });
     client.on("interactionCreate", (i) => {
       if (i.isChatInputCommand()) this.onInteraction(i).catch((e) => log.error(`interaction handler failed: ${errMsg(e)}`, "discord"));
+      else if (i.isAutocomplete()) this.onAutocomplete(i).catch((e) => log.error(`autocomplete handler failed: ${errMsg(e)}`, "discord"));
       else if (i.isButton()) this.onButton(i).catch((e) => log.error(`button handler failed: ${errMsg(e)}`, "discord"));
+      else if (i.isModalSubmit()) this.onModal(i).catch((e) => log.error(`modal handler failed: ${errMsg(e)}`, "discord"));
     });
     client.on("error", (e) => log.error(`client error: ${errMsg(e)}`, "discord"));
     const ready = new Promise<void>((resolve) => {
@@ -87,13 +89,18 @@ export class DiscordPlatform implements Platform {
     log.info(`connected as ${client.user?.tag ?? "?"}`, "discord");
   }
 
+  /** The channel a Router place id names, fetched when needed; undefined when it is gone or not sendable. */
+  private async channelFor(place: string): Promise<SendableChannels | undefined> {
+    const id = /^(?:dm|channel|thread)-(.+)$/.exec(place.slice("discord:".length))?.[1];
+    if (!id) return undefined;
+    const channel = await this.client?.channels.fetch(id).catch(() => null);
+    return channel && channel.isSendable() ? channel : undefined;
+  }
+
   /** Posts text into a place by its Router id, for cron; the ids come back so a reply can be attributed. */
   async post(place: string, text: string): Promise<string[]> {
-    const key = place.slice("discord:".length);
-    const id = /^(?:dm|channel|thread)-(.+)$/.exec(key)?.[1];
-    if (!id) return [];
-    const channel = await this.client?.channels.fetch(id).catch(() => null);
-    if (!channel || !channel.isSendable()) {
+    const channel = await this.channelFor(place);
+    if (!channel) {
       log.warn(`cron output for ${place}: the channel is gone`, "discord");
       return [];
     }
@@ -103,6 +110,55 @@ export class DiscordPlatform implements Platform {
       ids.push(sent.id);
     }
     return ids;
+  }
+
+  /** An Outgoing for any place by its Router id; the channel is resolved when each method is called. */
+  outgoing(place: string): Outgoing | undefined {
+    if (!place.startsWith("discord:") || !/^(?:dm|channel|thread)-.+$/.test(place.slice("discord:".length))) return undefined;
+    // Resolved on first use and kept, so a progress line and its finish share one message.
+    let resolved: Outgoing | undefined;
+    const via = async <T>(f: (o: Outgoing) => Promise<T>): Promise<T | undefined> => {
+      if (!resolved) {
+        const channel = await this.channelFor(place);
+        if (!channel) {
+          log.warn(`output for ${place}: the channel is gone`, "discord");
+          return undefined;
+        }
+        resolved = this.channelOutgoing(channel);
+      }
+      return f(resolved);
+    };
+    return {
+      reply: async (t) => { await via((o) => o.reply(t)); },
+      typing: async () => { await via((o) => o.typing()); },
+      progress: async (l) => { await via((o) => o.progress(l)); },
+      finishProgress: async (ok) => { await via((o) => o.finishProgress(ok)); },
+      ack: async () => {},
+      attach: async (path, caption) => { await via((o) => o.attach(path, caption)); },
+      approval: async (v) => {
+        const h = await via((o) => o.approval(v));
+        return h ?? { settle: async () => {} };
+      },
+      secret: (name) => this.askSecret(place, name),
+    };
+  }
+
+  /** A pending secret ask: its button opens a modal, whose submission resolves it. */
+  private readonly secretAsks = new Map<string, { resolve(v: string | undefined): void; channel: SendableChannels }>();
+
+  /** Posts a button that opens a modal for the value; the value resolves the ask and never travels further. */
+  private async askSecret(place: string, name: string): Promise<string | undefined> {
+    const channel = await this.channelFor(place);
+    if (!channel) return undefined;
+    const id = crypto.randomUUID();
+    const done = Promise.withResolvers<string | undefined>();
+    this.secretAsks.set(id, { resolve: done.resolve, channel });
+    await channel.send({
+      content: `🔑 **${name}**: rho needs this secret for an MCP server. It goes into \`.env\` and is never shown to the model.`,
+      components: [{ type: 1, components: [{ type: 2, style: 1, label: "Enter secret", custom_id: `secret:${id}` }] }],
+      allowedMentions: NO_PING,
+    }).catch((e) => { log.warn(`secret prompt failed: ${errMsg(e)}`, "discord"); this.secretAsks.delete(id); done.resolve(undefined); });
+    return done.promise.finally(() => this.secretAsks.delete(id));
   }
 
   async stop(): Promise<void> {
@@ -122,9 +178,7 @@ export class DiscordPlatform implements Platform {
         contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
         options: NO_TEXT_OPTION.has(c.name) ? [] : [{
           name: "text", description: c.usage || "Text", type: ApplicationCommandOptionType.String as const, required: false,
-          ...(c.name === "approval"
-            ? { choices: ["once", "session", "always"].map((v) => ({ name: v, value: v })) }
-            : {}),
+          ...(c.complete ? { autocomplete: true } : {}),
         }],
       })));
     await this.client?.application?.commands.set(defs);
@@ -197,9 +251,7 @@ export class DiscordPlatform implements Platform {
     }
 
     const key = placeKey(meta);
-    // A bare yes or no may be answering a pending prompt; the prefix would hide it from the Router.
-    const answersApproval = plainApprovalAnswer(text) !== null;
-    if (m.channel.isThread() && this.isNewPlace(key) && !answersApproval && !this.commands.match(text)) {
+    if (m.channel.isThread() && this.isNewPlace(key) && !this.commands.match(text)) {
       const starter = await m.channel.fetchStarterMessage().catch(() => null);
       if (starter?.content) text = `[Thread started from: "${starter.content}"]\n\n${text}`;
     }
@@ -218,8 +270,51 @@ export class DiscordPlatform implements Platform {
     return t?.output.trim() ? t.output : undefined;
   }
 
+  private async onAutocomplete(i: AutocompleteInteraction): Promise<void> {
+    if (!this.gateway || i.user.id !== this.cfg.ownerId) return;
+    const focused = i.options.getFocused();
+    const items = this.gateway.complete(`/${i.commandName} ${focused}`);
+    await i.respond(items.slice(0, 25).map(({ value, label }) => ({ name: label.slice(0, 100), value })));
+  }
+
+  /** A secret modal's submission: the value settles the ask, empty leaves it unanswered. */
+  private async onModal(i: ModalSubmitInteraction): Promise<void> {
+    if (!i.customId.startsWith("secretmodal:")) return;
+    if (i.user.id !== this.cfg.ownerId) {
+      await i.reply({ content: "Not for you.", ephemeral: true });
+      return;
+    }
+    const ask = this.secretAsks.get(i.customId.slice("secretmodal:".length));
+    if (!ask) {
+      await i.reply({ content: "This secret is no longer being asked for.", ephemeral: true });
+      return;
+    }
+    const value = i.fields.getTextInputValue("value");
+    ask.resolve(value === "" ? undefined : value);
+    await i.reply({ content: value === "" ? "Left empty." : "Set.", ephemeral: true });
+  }
+
   private async onButton(i: ButtonInteraction): Promise<void> {
     if (!this.gateway) return;
+    // A secret ask's button opens a modal; the value it returns settles the ask.
+    if (i.customId.startsWith("secret:")) {
+      if (i.user.id !== this.cfg.ownerId) {
+        await i.reply({ content: "Not for you.", ephemeral: true });
+        return;
+      }
+      const id = i.customId.slice("secret:".length);
+      const ask = this.secretAsks.get(id);
+      if (!ask) {
+        await i.reply({ content: "This secret is no longer being asked for.", ephemeral: true });
+        return;
+      }
+      await i.showModal({
+        title: "Secret",
+        custom_id: `secretmodal:${id}`,
+        components: [{ type: 1, components: [{ type: 4, custom_id: "value", label: "The value", style: 1, required: false }] }],
+      });
+      return;
+    }
     const parsed = parseApprovalButton(i.customId);
     if (!parsed) return;
     if (i.user.id !== this.cfg.ownerId) {

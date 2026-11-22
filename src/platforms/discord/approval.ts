@@ -17,6 +17,7 @@ const clip = (s: string, max: number): string => (s.length <= max ? s : `${s.sli
 const REASONS_MAX = 600;
 const ESCALATED_MAX = 300;
 const RULES_MAX = 400;
+const TITLE_MAX = 100;
 /** "Always allowed" lists every saved rule, so the settle outcome needs its own cap. */
 const OUTCOME_MAX = 400;
 
@@ -25,14 +26,15 @@ export function approvalText(view: ApprovalView, outcome?: string): string {
   const scopes = always
     ? ` [${["once", "session", "always"].filter((c) => view.choices.includes(c as ApprovalChoice)).join("|")}]`
     : "";
-  const head = `🔐 **Approval needed:** \`${view.tool}\``;
+  const label = view.session && view.attached === false ? `**${clip(view.session.title, TITLE_MAX)}** (${view.session.short})\n` : "";
+  const head = `${label}🔐 **Approval needed:** \`${view.tool}\``;
   const tail = [
     `**Why:** ${clip(view.reasons.join("; "), REASONS_MAX)}`,
     ...(view.escalated ? [`**The approval model escalated:** ${clip(view.escalated, ESCALATED_MAX)}`] : []),
     always
       ? `**Always allow saves:** ${clip(view.alwaysRules.map((r) => `\`${r}\``).join(", "), RULES_MAX)}`
       : "This call can only be allowed once.",
-    `Buttons, \`/approval${scopes}\`, \`/deny\`, or yes / no.`,
+    `Buttons, \`/approval${scopes}\`, or \`/deny\`.`,
   ].join("\n");
   const end = outcome ? `\n\n${clip(outcome, OUTCOME_MAX)}` : "";
   // head + "\n```\n" + detail + "\n```\n" + tail + end. Every part but the detail has a fixed cap, and the

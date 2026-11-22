@@ -12,6 +12,8 @@ import { encode, isFrameError, MAX_LINE, parseClientFrame, PROTOCOL_VERSION, typ
 
 const HANDSHAKE_MS = 5000;
 const MAX_QUEUED = 256;
+/** Frames produced while no client is connected, kept for the next handshake; the oldest go first. */
+const MAX_HELD = 256;
 /**
  * Bytes sent to one client that `drain` has not cleared. Bun's unix-socket `write` accepts everything into its
  * own buffer and does not report back-pressure, so a frame count cannot bound anything: bytes in flight is what
@@ -25,8 +27,6 @@ export interface TuiServerOptions {
   gateway: Gateway;
   place: Place;
   log?: Logger;
-  /** The place's stored session title, if any; sent on the handshake so a reconnect keeps it. */
-  title?(): string | undefined;
   /** Schedules the handshake deadline; injectable so tests need not wait 5 s. */
   after?(fn: () => void, ms: number): () => void;
 }
@@ -35,8 +35,10 @@ export interface TuiServer {
   readonly path: string;
   /** Whether a client has completed the handshake. */
   connected(): boolean;
-  /** Sends text to the connected client as a reply frame; [] when nobody is connected. */
+  /** Sends text as a reply frame, or holds it until a client connects; always returns one id. */
   post(text: string): string[];
+  /** An Outgoing whose frames go to the connected client, or are held while nobody is connected. */
+  outgoing(): Outgoing;
   /** Closes the listener and the client, and removes the socket file. */
   close(): Promise<void>;
 }
@@ -52,6 +54,9 @@ interface Peer {
   inflight: number;
 }
 
+/** A pending secret ask: the server resolves it when the client answers or the socket closes. */
+const pendingSecrets = new Map<string, (value: string | undefined) => void>();
+
 /** The one Outgoing shape: every frame the gateway produces, over whatever sink. Shared with the private engine. */
 export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
   reply: async (text) => send({ t: "reply", text }),
@@ -64,8 +69,29 @@ export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
     send({ t: "approval", view });
     return { settle: async (outcome) => send({ t: "settle", id: view.id, outcome }) };
   },
-  sessionTitle: (title) => send({ t: "title", title }),
+  status: (view) => send({ t: "status", view }),
+  secret: (name) => {
+    const id = crypto.randomUUID();
+    const done = Promise.withResolvers<string | undefined>();
+    pendingSecrets.set(id, done.resolve);
+    send({ t: "secret", id, name });
+    return done.promise.finally(() => pendingSecrets.delete(id));
+  },
 });
+
+/** A client's secret answer reaches the pending ask, if there is one. */
+export function answerSecret(frame: { t: "secret"; id: string; value: string | null }): boolean {
+  const resolve = pendingSecrets.get(frame.id);
+  if (!resolve) return false;
+  resolve(frame.value === null ? undefined : frame.value);
+  return true;
+}
+
+/** The socket closed: every pending secret settles unanswered rather than hanging. */
+export function failSecrets(): void {
+  for (const resolve of pendingSecrets.values()) resolve(undefined);
+  pendingSecrets.clear();
+}
 
 /** Whether a unix socket accepts a connection, i.e. a live server is behind it. */
 function isAlive(path: string): Promise<boolean> {
@@ -92,6 +118,10 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
   const after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
   const ctx = `${o.place.platform}:${o.place.key}`;
   let peer: Peer | undefined;
+  const held: ServerFrame[] = [];
+  let overflowWarned = false;
+  /** Prompts sent and not yet settled: a client that reconnects is shown them again rather than left waiting. */
+  const pending = new Map<string, ServerFrame>();
 
   // A socket file left by a crashed serve would make listen fail, but one that still answers belongs to a live
   // serve: unlinking that would silently cut its terminal off.
@@ -111,7 +141,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     p.closed = true;
     if (why) writeNow(p, { t: "refused", why });
     try { p.socket.end(); } catch { /* already gone */ }
-    if (peer === p) peer = undefined;
+    if (peer === p) { peer = undefined; failSecrets(); }
     if (why) log.info(`tui client refused: ${why}`, ctx);
     else log.info("tui client disconnected", ctx);
   }
@@ -150,7 +180,27 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     }
   }
 
-  const outgoing = (p: Peer): Outgoing => outgoingOver((frame) => send(p, frame));
+  /** Sent when a client is ready; otherwise held (256 at most, oldest out first, one warning per overflow). */
+  function sendOrHold(frame: ServerFrame): void {
+    // A status is a snapshot, not history: the handshake sends the current one, so none is held for later.
+    if (frame.t === "status" && !(peer?.ready && !peer.closed)) return;
+    if (frame.t === "approval") pending.set(frame.view.id, frame);
+    else if (frame.t === "settle") pending.delete(frame.id);
+    if (peer?.ready && !peer.closed) {
+      send(peer, frame);
+      return;
+    }
+    held.push(frame);
+    if (held.length > MAX_HELD) {
+      held.shift();
+      if (!overflowWarned) {
+        overflowWarned = true;
+        log.warn(`no tui client is connected and ${MAX_HELD} frames are held; dropping the oldest`, ctx);
+      }
+    }
+  }
+
+  const outgoing = (): Outgoing => outgoingOver(sendOrHold);
 
   async function handle(p: Peer, frame: ClientFrame): Promise<void> {
     switch (frame.t) {
@@ -161,19 +211,29 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         }
         p.ready = true;
         send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true });
-        const title = o.title?.();
-        if (title) send(p, { t: "title", title });
+        send(p, { t: "status", view: o.gateway.status(ctx) });
+        overflowWarned = false;
+        const flushed = held.splice(0);
+        for (const f of pending.values()) if (!flushed.includes(f)) send(p, f);
+        for (const f of flushed) send(p, f);
+        return;
+      case "complete":
+        if (p.ready) send(p, { t: "completions", id: frame.id, items: o.gateway.complete(frame.text) });
         return;
       case "bye":
         drop(p);
         return;
       case "message":
-        if (p.ready) await o.gateway.message(o.place, outgoing(p), frame.text, toImages(frame.images));
+        if (p.ready) await o.gateway.message(o.place, outgoing(), frame.text, toImages(frame.images));
         return;
       case "approval":
         if (p.ready && !(await o.gateway.answerApproval(frame.id, frame.choice))) {
           send(p, { t: "settle", id: frame.id, outcome: "This approval is no longer pending." });
         }
+        return;
+      case "secret":
+        // An answer to a secret ask; a stale id (the ask timed out) is simply dropped.
+        if (p.ready) answerSecret(frame);
         return;
     }
   }
@@ -222,8 +282,9 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         if (p && p.socket === socket) {
           p.closed = true;
           peer = undefined;
-          // The owner is gone: a run waiting on an approval must not sit until its timeout.
-          o.gateway.endRun?.(o.place);
+          // A secret ask nobody can answer any more settles unanswered, rather than hanging.
+          failSecrets();
+          // What the run produces from here is held for the next client.
           log.info("tui client disconnected", ctx);
         }
       },
@@ -253,10 +314,10 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     path: o.path,
     connected: () => peer?.ready === true,
     post(text) {
-      if (!peer?.ready) return [];
-      send(peer, { t: "reply", text });
+      sendOrHold({ t: "reply", text });
       return [crypto.randomUUID()];
     },
+    outgoing,
     async close() {
       if (peer) drop(peer);
       listener.stop(true);

@@ -1,0 +1,111 @@
+import { expect, test } from "bun:test";
+import { SessionSink } from "../src/gateway/sink";
+import type { ApprovalView } from "../src/gateway/platform";
+import { recorder } from "./fakes";
+
+const label = () => ({ short: "a3f9", title: "整理日程" });
+const view: ApprovalView = { id: "1", tool: "bash", detail: "ls", reasons: [], alwaysRules: [], choices: ["once", "deny"] };
+
+test("attached forwards everything", async () => {
+  const r = recorder();
+  const s = new SessionSink(label);
+  s.point({ kind: "attached", out: r });
+  await s.reply("hi");
+  await s.typing();
+  await s.progress("p");
+  await s.finishProgress(true);
+  await s.ack("queued");
+  await s.approval(view);
+  expect(r.replies).toEqual(["hi"]);
+  expect(r.typings).toBe(1);
+  expect(r.progressLines).toEqual(["p"]);
+  expect(r.finished).toEqual([true]);
+  expect(r.acks).toEqual(["queued"]);
+  expect(r.approvals).toEqual([{ ...view, session: label(), attached: true }]);
+});
+
+test("detached drops progress and typing, heads the reply", async () => {
+  const r = recorder();
+  const s = new SessionSink(label);
+  s.point({ kind: "detached", out: r });
+  await s.typing();
+  await s.progress("p");
+  await s.finishProgress(true);
+  await s.ack("steered");
+  await s.reply("done");
+  expect(r.typings).toBe(0);
+  expect(r.progressLines).toEqual([]);
+  expect(r.finished).toEqual([]);
+  expect(r.acks).toEqual([]);
+  expect(r.replies).toEqual(["**整理日程** (a3f9)\n\ndone"]);
+});
+
+test("an attached prompt carries its session and attached: true", async () => {
+  const r = recorder();
+  const s = new SessionSink(label);
+  s.point({ kind: "attached", out: r });
+  await s.approval(view);
+  expect(r.approvals[0]).toEqual({ ...view, session: { short: "a3f9", title: "整理日程" }, attached: true });
+});
+
+test("a detached prompt carries its session and attached: false", async () => {
+  const r = recorder();
+  const s = new SessionSink(label);
+  s.point({ kind: "detached", out: r });
+  await s.approval(view);
+  expect(r.approvals[0]).toEqual({ ...view, session: { short: "a3f9", title: "整理日程" }, attached: false });
+});
+
+test("through() labels as the given mode without repointing", async () => {
+  const a = recorder();
+  const b = recorder();
+  const s = new SessionSink(label);
+  const detached = { kind: "detached", out: a } as const;
+  s.point(detached);
+  await s.through({ kind: "attached", out: b }).approval(view);
+  expect(b.approvals).toEqual([{ ...view, session: label(), attached: true }]);
+  expect(a.approvals).toEqual([]);
+  expect(s.mode).toBe(detached);
+});
+
+test("the label is read at each use", async () => {
+  const r = recorder();
+  let title = "one";
+  const s = new SessionSink(() => ({ short: "a3f9", title }));
+  s.point({ kind: "detached", out: r });
+  title = "two";
+  await s.reply("x");
+  expect(r.replies).toEqual(["**two** (a3f9)\n\nx"]);
+});
+
+test("repointing mid-run sends later calls to the new target", async () => {
+  const a = recorder();
+  const b = recorder();
+  const s = new SessionSink(label);
+  s.point({ kind: "attached", out: a });
+  await s.reply("one");
+  s.point({ kind: "attached", out: b });
+  await s.reply("two");
+  expect(a.replies).toEqual(["one"]);
+  expect(b.replies).toEqual(["two"]);
+});
+
+test("with no mode, approval throws", async () => {
+  const s = new SessionSink(label);
+  await s.reply("x");
+  await s.typing();
+  await expect(s.approval(view)).rejects.toThrow("nobody is present to give it");
+});
+
+test("a detached short that lengthens later shows the new value", async () => {
+  const r = recorder();
+  let short = "a3f9";
+  const s = new SessionSink(() => ({ short, title: "T" }));
+  s.point({ kind: "detached", out: r });
+  await s.reply("one");
+  short = "a3f9c";
+  await s.reply("two");
+  await s.approval(view);
+  expect(r.replies).toEqual(["**T** (a3f9)\n\none", "**T** (a3f9c)\n\ntwo"]);
+  expect(r.approvals[0]!.session).toEqual({ short: "a3f9c", title: "T" });
+});

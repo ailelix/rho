@@ -8,4 +8,6 @@ test("clock section uses the owner's zone", () => {
 
 test("system prompt starts as specified", () => {
   expect(RHO_SYSTEM_PROMPT.startsWith("You are rho, the personal assistant of one person, the owner.")).toBe(true);
+  expect(RHO_SYSTEM_PROMPT).toContain("For self-contained work that needs a lot of reading or many steps whose details the owner does not need to see, consider a subagent.");
+  expect(RHO_SYSTEM_PROMPT).toContain("For work of three steps or more, keep a plan with update_plan; the owner sees it.");
 });

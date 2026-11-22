@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { approvalCommands, CommandRegistry, helpCommand, plainApprovalAnswer, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
+import { sessionCommands } from "../src/gateway/session-commands.ts";
+import { approvalCommands, CommandRegistry, helpCommand, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../src/gateway/platform.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -8,14 +9,22 @@ const out = {} as Outgoing;
 function fakeRouter(over: Partial<RouterApi> = {}) {
   const calls: string[] = [];
   const router: RouterApi = {
-    newSession: async () => { calls.push("new"); },
-    stop: async () => { calls.push("stop"); return true; },
+    offload: async () => { calls.push("new"); return "offloaded"; },
+    refresh: async () => { calls.push("refresh"); return "Reloaded skills and MCP servers."; },
+    background: async (_p, t) => { calls.push(`bg:${t}`); return "bg"; },
+    stop: async (_p, id) => { calls.push(id ? `stop:${id}` : "stop"); return "Stopped."; },
     steer: async (_p, _o, t) => { calls.push(`steer:${t}`); },
     queue: async (_p, _o, t) => { calls.push(`queue:${t}`); },
     compact: async () => { calls.push("compact"); return "compacted"; },
     model: async (_p, a) => { calls.push(`model:${a}`); return `model says ${a}`; },
-    approve: async (_p, scope) => { calls.push(`approve:${scope}`); },
-    deny: async () => { calls.push("deny"); },
+    approve: async (_p, scope, id) => { calls.push(id ? `approve:${scope}:${id}` : `approve:${scope}`); },
+    deny: async (_p, id) => { calls.push(id ? `deny:${id}` : "deny"); },
+    load: async (_p, _o, id) => { calls.push(`load:${id}`); return "loaded"; },
+    redirect: async (_p, id) => { calls.push(`redirect:${id}`); return "redirected"; },
+    deleteSession: async (_p, id, confirm) => { calls.push(`delete:${id}:${confirm}`); return "deleted"; },
+    listSessions: async () => { calls.push("list"); return "list"; },
+    sessionInfo: async (_p, id) => { calls.push(`info:${id}`); return "info"; },
+    sessionChoices: () => [],
     ...over,
   };
   return { router, calls };
@@ -24,6 +33,7 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
 function registry() {
   const r = new CommandRegistry();
   for (const c of v1Commands()) r.register(c);
+  for (const c of sessionCommands()) r.register(c);
   for (const c of approvalCommands()) r.register(c);
   r.register(helpCommand(r));
   return r;
@@ -49,13 +59,19 @@ describe("CommandRegistry.match", () => {
     expect(r.match("/unknown x")).toBeNull();
     expect(r.match("hello")).toBeNull();
   });
+  test("args are trimmed, unless the trailing whitespace is kept for completion", () => {
+    expect(r.match("/session load ")!.args).toBe("load");
+    expect(r.match("/session load ", { keepTrailing: true })!.args).toBe("load ");
+    expect(r.match("/session ", { keepTrailing: true })!.args).toBe("");
+    expect(r.match("  /approval  session  ", { keepTrailing: true })!.args).toBe("session  ");
+  });
   test("no args", () => {
     const m = r.match("/new")!;
     expect(m.command.name).toBe("new");
     expect(m.args).toBe("");
   });
-  test("list returns all 9", () => {
-    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "compact", "deny", "help", "model", "new", "queue", "steer", "stop"]);
+  test("list returns all 12", () => {
+    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "bg", "compact", "deny", "help", "model", "new", "queue", "refresh", "session", "steer", "stop"]);
   });
 });
 
@@ -73,12 +89,17 @@ describe("register", () => {
 describe("v1 commands", () => {
   test("new", async () => {
     const { router, calls } = fakeRouter();
-    expect(await run("new", "", router)).toBe("Started a fresh session.");
+    expect(await run("new", "", router)).toBe("offloaded");
     expect(calls).toEqual(["new"]);
   });
   test("stop", async () => {
     expect(await run("stop", "", fakeRouter().router)).toBe("Stopped.");
-    expect(await run("stop", "", fakeRouter({ stop: async () => false }).router)).toBe("Nothing is running.");
+    expect(await run("stop", "", fakeRouter({ stop: async () => "Nothing is running." }).router)).toBe("Nothing is running.");
+  });
+  test("stop passes an id argument through", async () => {
+    const { router, calls } = fakeRouter();
+    await run("stop", "a3f9", router);
+    expect(calls).toEqual(["stop:a3f9"]);
   });
   test("compact", async () => {
     expect(await run("compact", "", fakeRouter().router)).toBe("Compacted.");
@@ -105,12 +126,13 @@ describe("v1 commands", () => {
   test("help lists one line per command", async () => {
     const text = (await run("help", "", fakeRouter().router)) as string;
     const lines = text.split("\n");
-    expect(lines).toHaveLength(9);
+    expect(lines).toHaveLength(12);
     expect(lines.some((l) => l.startsWith("/queue (/q) <text> — "))).toBe(true);
+    expect(lines.some((l) => l.startsWith("/refresh — "))).toBe(true);
     expect(lines.some((l) => l.startsWith("/new "))).toBe(true);
-    expect(lines).toContain("/approval [once|session|always] — Approve the pending call");
+    expect(lines).toContain("/approval [once|session|always] [<id>] — Approve the pending call");
     expect(lines.at(-1)!.startsWith("/help")).toBe(true);
-    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/new", "/stop", "/steer", "/queue", "/compact", "/model", "/approval", "/deny", "/help"]);
+    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/stop", "/steer", "/queue", "/compact", "/model", "/session", "/new", "/bg", "/refresh", "/approval", "/deny", "/help"]);
   });
 });
 
@@ -119,8 +141,21 @@ describe("approval commands", () => {
     const { router, calls } = fakeRouter();
     await run("approval", "", router);
     await run("approval", "SESSION", router);
-    expect(await run("approval", "maybe", router)).toBe("Usage: /approval [once|session|always]");
+    expect(await run("approval", "maybe", router)).toBe("Usage: /approval [once|session|always] [<id>]");
     expect(calls).toEqual(["approve:once", "approve:session"]);
+  });
+  test("approval parses scope and id in either order of presence", async () => {
+    const { router, calls } = fakeRouter();
+    await run("approval", "session a3f9", router);
+    await run("approval", "a3f9", router);
+    await run("approval", "", router);
+    expect(calls).toEqual(["approve:session:a3f9", "approve:once:a3f9", "approve:once"]);
+    expect(await run("approval", "bogus", router)).toBe("Usage: /approval [once|session|always] [<id>]");
+  });
+  test("deny passes an id", async () => {
+    const { router, calls } = fakeRouter();
+    await run("deny", "a3f9", router);
+    expect(calls).toEqual(["deny:a3f9"]);
   });
   test("/deny", async () => {
     const { router, calls } = fakeRouter();
@@ -129,10 +164,50 @@ describe("approval commands", () => {
   });
 });
 
-describe("plainApprovalAnswer", () => {
-  test("yes, no and neither", () => {
-    for (const t of ["Yes.", "好", "可以！", " OK ", "好的"]) expect(plainApprovalAnswer(t)).toBe("once");
-    for (const t of ["不行", "No", "拒绝", "nope!"]) expect(plainApprovalAnswer(t)).toBe("deny");
-    for (const t of ["yes but use git", "", "maybe"]) expect(plainApprovalAnswer(t)).toBeNull();
+describe("session commands", () => {
+  const USAGE = "Usage: /session list | info <id> | load <id> | offload | redirect <id> | delete <id>";
+  test("session subcommands dispatch", async () => {
+    const { router, calls } = fakeRouter();
+    expect(await run("session", "list", router)).toBe("list");
+    expect(await run("session", "info a3f9", router)).toBe("info");
+    expect(await run("session", "load a3f9", router)).toBe("loaded");
+    expect(await run("session", "offload", router)).toBe("offloaded");
+    expect(await run("session", "redirect a3f9", router)).toBe("redirected");
+    expect(await run("session", "delete a3f9", router)).toBe("deleted");
+    expect(await run("session", "delete a3f9 confirm", router)).toBe("deleted");
+    expect(calls).toEqual(["list", "info:a3f9", "load:a3f9", "new", "redirect:a3f9", "delete:a3f9:false", "delete:a3f9:true"]);
+  });
+  test("session usage on missing or unknown subcommand or missing id", async () => {
+    const { router, calls } = fakeRouter();
+    for (const a of ["", "bogus", "load", "info", "redirect", "delete"]) expect(await run("session", a, router)).toBe(USAGE);
+    expect(calls).toEqual([]);
+  });
+  test("/new is the same as /session offload", async () => {
+    const { router, calls } = fakeRouter();
+    expect(await run("new", "", router)).toBe("offloaded");
+    expect(calls).toEqual(["new"]);
+    expect(registry().match("/new")!.command.description).toBe("Same as /session offload");
+  });
+  test("/bg", async () => {
+    const { router, calls } = fakeRouter();
+    expect(await run("bg", "", router)).toBe("Usage: /bg <text>");
+    expect(await run("bg", "do it", router)).toBe("bg");
+    expect(calls).toEqual(["bg:do it"]);
+  });
+  test("complete suggests ids after load", () => {
+    const api = fakeRouter({ sessionChoices: (p) => (p === "a3" ? [{ value: "a3f9", label: "a3f9  整理下周日程" }] : []) }).router;
+    const session = registry().match("/session")!.command;
+    expect(session.complete!("load a3", api)).toEqual([{ value: "load a3f9", label: "a3f9  整理下周日程" }]);
+    expect(session.complete!("bogus a3", api)).toEqual([]);
+  });
+  test("complete for stop, deny and approval", () => {
+    const api = fakeRouter({ sessionChoices: () => [{ value: "a3f9", label: "a3f9  t" }] }).router;
+    const r = registry();
+    expect(r.match("/stop")!.command.complete!("a", api)).toEqual([{ value: "a3f9", label: "a3f9  t" }]);
+    expect(r.match("/deny")!.command.complete!("", api)).toEqual([{ value: "a3f9", label: "a3f9  t" }]);
+    const ap = r.match("/approval")!.command;
+    expect(ap.complete!("", api).map((c) => c.value)).toEqual(["once", "session", "always", "a3f9"]);
+    expect(ap.complete!("se", api).map((c) => c.value)).toEqual(["session", "a3f9"]);
+    expect(ap.complete!("session a", api)).toEqual([{ value: "session a3f9", label: "a3f9  t" }]);
   });
 });

@@ -444,3 +444,19 @@ describe("fork bomb", () => {
     expect(analyzeCommand("f { f|f& }; f", env).never).toEqual([]);
   });
 });
+
+describe("the install paths (v2)", () => {
+  const ienv: ShellEnv = { ...env, skillsDir: "/home/o/.local/share/rho/data/agent/skills", mcpJson: "/home/o/.local/share/rho/data/agent/mcp.json" };
+
+  test("a write under skills/ and any touch of mcp.json are always-ask", () => {
+    expect(analyzeCommand("mkdir -p /home/o/.local/share/rho/data/agent/skills/pdf", ienv).alwaysAsk).toContain("writes rho's skills");
+    expect(analyzeCommand("echo x > /home/o/.local/share/rho/data/agent/skills/pdf/SKILL.md", ienv).alwaysAsk).toContain("writes rho's skills");
+    expect(analyzeCommand("cat /home/o/.local/share/rho/data/agent/mcp.json", ienv).alwaysAsk).toContain("reads rho's MCP config");
+    expect(analyzeCommand("tee -a /home/o/.local/share/rho/data/agent/mcp.json </dev/null", ienv).alwaysAsk).toContain("writes rho's MCP config");
+    // A read of skills/ (listing what is installed) stays free, and paths elsewhere are untouched.
+    expect(analyzeCommand("ls /home/o/.local/share/rho/data/agent/skills", ienv).alwaysAsk).toEqual([]);
+    expect(analyzeCommand("cat /home/o/notes.txt", ienv).alwaysAsk).toEqual([]);
+    // Unset paths (an older setup) change nothing.
+    expect(analyzeCommand("cat /home/o/.local/share/rho/data/agent/mcp.json", env).alwaysAsk).toEqual([]);
+  });
+});

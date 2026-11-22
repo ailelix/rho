@@ -8,6 +8,7 @@ import {
 const view: ApprovalView = {
   id: "id1", tool: "bash", detail: "rm -rf build", reasons: ["recursive deletion"],
   alwaysRules: ["Bash(rm -rf*)"], choices: ["once", "session", "always", "deny"],
+  session: { short: "ab12", title: "Tidy" }, attached: true,
 };
 
 const clientFrames: ClientFrame[] = [
@@ -15,6 +16,7 @@ const clientFrames: ClientFrame[] = [
   { t: "message", text: "hello\nworld" },
   { t: "message", text: "with a picture", images: [{ mime: "image/png", data: "AAAA" }] },
   { t: "approval", id: "id1", choice: "session" },
+  { t: "complete", id: "q1", text: "/stop a" },
   { t: "bye" },
 ];
 
@@ -27,6 +29,9 @@ const serverFrames: ServerFrame[] = [
   { t: "ack", kind: "steered" },
   { t: "approval", view },
   { t: "settle", id: "id1", outcome: "✅ Allowed once." },
+  { t: "completions", id: "q1", items: [{ value: "/stop ab12", label: "ab12  Tidy" }] },
+  { t: "status", view: { session: { short: "ab12", title: "Tidy" }, model: "p/a", contextTokens: 1200, contextWindow: 200000 } },
+  { t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null } },
   { t: "attach", path: "/w/notes.md" },
   { t: "attach", path: "/w/notes.md", caption: "the notes" },
 ];
@@ -77,6 +82,35 @@ describe("client frames are validated", () => {
   });
 });
 
+test("a v2 hello is refused", () => {
+  expect(PROTOCOL_VERSION).toBe(3);
+  expect(parseClientFrame('{"t":"complete","id":"q","text":"/s"}')).toEqual({ t: "complete", id: "q", text: "/s" });
+  expect(parseServerFrame('{"t":"completions","id":"q","items":[{"value":"v","label":"l"}]}')).toEqual({ t: "completions", id: "q", items: [{ value: "v", label: "l" }] });
+  expect(isFrameError(parseServerFrame('{"t":"completions","id":"q","items":[{"value":1}]}'))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "approval", view: { ...view, session: { short: "a" } } })))).toBe(true);
+  // A v2 hello still parses as a frame; the server's version check refuses it (tui-server tests).
+  expect(parseClientFrame('{"t":"hello","v":2}')).toEqual({ t: "hello", v: 2 });
+});
+
+test("status frame round-trips; a bad status is refused", () => {
+  const ok = { session: { short: "ab12", title: "Tidy" }, model: "p/a", contextTokens: 0, contextWindow: null };
+  expect(parseServerFrame(encode({ t: "status", view: ok }).trim())).toEqual({ t: "status", view: ok });
+  const bad = (v: unknown) => isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: v })));
+  expect(bad({ ...ok, contextTokens: -1 })).toBe(true);
+  expect(bad({ ...ok, model: 3 })).toBe(true);
+  expect(bad({ ...ok, contextWindow: 1.5 })).toBe(true);
+  expect(bad({ ...ok, session: { short: "a" } })).toBe(true);
+  expect(bad({ model: "p/a", contextTokens: null })).toBe(true);
+  expect(isFrameError(parseServerFrame('{"t":"title","title":"x"}'))).toBe(true);
+});
+
+test("a v3 approval view needs its session and attached", () => {
+  const { attached: _a, ...noAttached } = view;
+  const { session: _s, ...noSession } = view;
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "approval", view: noAttached })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "approval", view: noSession })))).toBe(true);
+});
+
 describe("server frames are validated", () => {
   test("a malformed prompt view is refused", () => {
     expect(isFrameError(parseServerFrame('{"t":"approval","view":{"id":"a"}}'))).toBe(true);
@@ -90,4 +124,21 @@ describe("server frames are validated", () => {
     expect(isFrameError(parseServerFrame('{"t":"attach","path":1}'))).toBe(true);
     expect(isFrameError(parseServerFrame('{"t":"hello","v":1}'))).toBe(true);
   });
+});
+
+test("a status view with a plan parses; a bad step is refused", () => {
+  const good = JSON.stringify({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a", status: "pending" }] } });
+  expect(parseServerFrame(good)).toEqual({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a", status: "pending" }] } });
+  const bad = JSON.stringify({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a" }] } });
+  expect(isFrameError(parseServerFrame(bad))).toBe(true);
+  const notArray = JSON.stringify({ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null, plan: "nope" } });
+  expect(isFrameError(parseServerFrame(notArray))).toBe(true);
+});
+
+test("secret frames parse both ways; a bad one is refused", () => {
+  expect(parseClientFrame(JSON.stringify({ t: "secret", id: "s1", value: "v" }))).toEqual({ t: "secret", id: "s1", value: "v" });
+  expect(parseClientFrame(JSON.stringify({ t: "secret", id: "s1", value: null }))).toEqual({ t: "secret", id: "s1", value: null });
+  expect(isFrameError(parseClientFrame(JSON.stringify({ t: "secret", id: "s1" })))).toBe(true);
+  expect(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN" }))).toEqual({ t: "secret", id: "s1", name: "TOKEN" });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1" })))).toBe(true);
 });

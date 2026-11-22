@@ -1,0 +1,53 @@
+import type { ApprovalHandle, ApprovalView, Outgoing } from "./platform";
+
+export type SinkMode =
+  | { kind: "attached"; out: Outgoing }
+  | { kind: "detached"; out: Outgoing };
+
+/**
+ * The one stable Outgoing a session owns. The Router points it at a place's channel; attached it forwards
+ * everything, detached it sends only headed replies and labelled approvals, and unpointed it does nothing.
+ */
+export class SessionSink implements Outgoing {
+  private current: SinkMode | undefined;
+
+  /** Read at each use: the short and the title can change after the sink is made. */
+  constructor(private readonly label: () => { short: string; title: string }) {}
+
+  point(mode: SinkMode): void { this.current = mode; }
+  get mode(): SinkMode | undefined { return this.current; }
+  /** An Outgoing that writes to mode.out exactly as this sink would in that mode; the sink's own mode is unchanged. */
+  through(mode: SinkMode): Outgoing {
+    const s = new SessionSink(this.label);
+    s.point(mode);
+    return s;
+  }
+
+  async reply(text: string): Promise<void> {
+    const m = this.current;
+    if (!m) return;
+    if (m.kind === "attached") return m.out.reply(text);
+    const { short, title } = this.label();
+    return m.out.reply(`**${title}** (${short})\n\n${text}`);
+  }
+  async typing(): Promise<void> {
+    if (this.current?.kind === "attached") return this.current.out.typing();
+  }
+  async progress(line: string): Promise<void> {
+    if (this.current?.kind === "attached") return this.current.out.progress(line);
+  }
+  async finishProgress(ok: boolean): Promise<void> {
+    if (this.current?.kind === "attached") return this.current.out.finishProgress(ok);
+  }
+  async ack(kind: "steered" | "queued"): Promise<void> {
+    if (this.current?.kind === "attached") return this.current.out.ack(kind);
+  }
+  async attach(path: string, caption?: string): Promise<void> {
+    return this.current?.out.attach(path, caption);
+  }
+  async approval(view: ApprovalView): Promise<ApprovalHandle> {
+    const m = this.current;
+    if (!m) throw new Error("nobody is present to give it");
+    return m.out.approval({ ...view, session: this.label(), attached: m.kind === "attached" });
+  }
+}

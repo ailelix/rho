@@ -1,0 +1,348 @@
+/**
+ * The terminal screen, on pi-tui's main-screen renderer so the terminal's own scrollback, selection and copying
+ * work. Top to bottom: the messages, a progress line, the approval popup, the status line, and the editor; the
+ * status line is the editor's top edge and the only divider. Only `rho tui` loads this module.
+ */
+import {
+  type Component,
+  Container,
+  Editor,
+  type EditorTheme,
+  getTerminalColorMode,
+  isKeyRelease,
+  KeybindingsManager,
+  Loader,
+  Markdown,
+  type MarkdownTheme,
+  matchesKey,
+  parseColor,
+  ProcessTerminal,
+  setKeybindings,
+  Spacer,
+  styleText,
+  type Terminal,
+  Text,
+  type TextStyle,
+  TUI_KEYBINDINGS,
+  type TUI,
+  TuiMainScreen,
+} from "@earendil-works/pi-tui";
+import type { StatusView } from "../../gateway/platform.ts";
+import { log } from "../../log.ts";
+import type { ServerFrame } from "../protocol.ts";
+import type { TuiView } from "../run.ts";
+import { commandProvider } from "./commands.ts";
+import { classifyKey, type KeyContext, PopupModel, popupLines, type PopupStyle } from "./popup.ts";
+import { type StatusStyle, statusLine, visible } from "./status-line.ts";
+
+export interface ScreenOptions {
+  view: TuiView;
+  /** Frames received before the screen existed; drawn first, then the screen subscribes. */
+  frames: ServerFrame[];
+  /** pi-tui's terminal; default the process's own. */
+  terminal?: Terminal;
+  /** The clock and the popup's arm delay; default the real time. */
+  now?: () => Date;
+}
+
+export interface Screen {
+  /** Resolves when the screen stops: the owner quit (Ctrl+C), or stop() was called. */
+  readonly done: Promise<void>;
+  /** The lines the TUI would draw at this width; for tests. */
+  render(width: number): string[];
+  stop(): void;
+}
+
+/** An ack stays this long unless a progress frame replaces it. */
+const ACK_MS = 3000;
+const ACK: Record<"steered" | "queued", string> = { steered: "↪️ Steered.", queued: "⏳ Queued." };
+
+const mode = getTerminalColorMode();
+const paint = (style: TextStyle) => (s: string) => styleText(s, style, mode);
+const BLUE = parseColor("#61afef");
+const YELLOW = parseColor("#e5c07b");
+const GREEN = parseColor("#98c379");
+const GRAY = parseColor("#888888");
+const RULE = parseColor("#5c6370");
+const gray = paint({ fg: GRAY });
+
+const LABEL = { you: paint({ fg: BLUE }), rho: paint({ fg: YELLOW }), system: gray };
+const STATUS: StatusStyle = { rule: paint({ fg: RULE }), session: paint({ fg: BLUE }), dim: gray };
+const POPUP: PopupStyle = {
+  border: paint({ fg: YELLOW }),
+  title: paint({ bold: true }),
+  dim: gray,
+  selected: paint({ inverse: true, bold: true }),
+};
+const MARKDOWN: MarkdownTheme = {
+  heading: paint({ fg: YELLOW, bold: true }),
+  link: paint({ fg: BLUE, underline: true }),
+  linkUrl: gray,
+  code: paint({ fg: GREEN }),
+  codeBlock: paint({ fg: GREEN }),
+  codeBlockBorder: gray,
+  quote: paint({ italic: true }),
+  quoteBorder: gray,
+  hr: gray,
+  listBullet: paint({ fg: BLUE }),
+  bold: paint({ bold: true }),
+  italic: paint({ italic: true }),
+  strikethrough: paint({ strikethrough: true }),
+  underline: paint({ underline: true }),
+};
+const EDITOR: EditorTheme = {
+  borderColor: STATUS.rule,
+  selectList: {
+    selectedPrefix: paint({ fg: BLUE }),
+    selectedText: paint({ fg: BLUE, bold: true }),
+    description: gray,
+    scrollInfo: gray,
+    noMatch: gray,
+  },
+};
+
+/** `/approval [scope]` or `/deny` with no id: the Router answers the attached session's prompt with it. */
+const BARE_ANSWER = /^\/(?:approval(?:\s+(?:once|session|always))?|deny)$/i;
+
+/** A zero-width APC string no editor line can equal: the bottom edge the editor does not draw. */
+const NO_EDGE = "\x1b_rho:no-edge\x07";
+
+/** pi-tui's editor with the status line as its top edge and no bottom edge. */
+class InputEditor extends Editor {
+  constructor(tui: TUI, private readonly edge: (width: number) => string) {
+    super(tui, EDITOR, { paddingX: 1 });
+  }
+  protected override renderTopBorder(width: number): string {
+    return this.edge(width);
+  }
+  protected override renderBottomBorder(): string {
+    return NO_EDGE;
+  }
+  override render(width: number): string[] {
+    return super.render(width).filter((l) => l !== NO_EDGE);
+  }
+}
+
+/** The spinner and its text; the message above already ends in a blank line, so Loader's own is dropped. */
+class ProgressLine extends Loader {
+  override render(width: number): string[] {
+    return super.render(width).slice(1);
+  }
+}
+
+/** Model-written text must not drive the terminal: control characters are drawn, line breaks kept. */
+const clean = (s: string) => visible(s.replace(/\r\n?/g, "\n"), true);
+
+/** One message: its role, its text as markdown, and a blank line. */
+function message(role: keyof typeof LABEL, text: string): Component {
+  const c = new Container();
+  c.addChild(new Text(LABEL[role](role), 1, 0));
+  c.addChild(new Markdown(clean(text), 1, 0, MARKDOWN));
+  c.addChild(new Spacer(1));
+  return c;
+}
+
+export function startScreen(o: ScreenOptions): Screen {
+  const terminal = o.terminal ?? new ProcessTerminal();
+  const now = o.now ?? (() => new Date());
+  // Alt+Enter is what Alacritty sends for Shift+Enter (ESC CR).
+  setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, { "tui.input.newLine": ["shift+enter", "alt+enter", "ctrl+j"] }));
+
+  const tui = new TuiMainScreen(terminal);
+  const model = new PopupModel(() => now().getTime());
+  let status: StatusView | undefined;
+  const editor = new InputEditor(tui, (width) => statusLine(status, width, now(), STATUS));
+  editor.setAutocompleteProvider(commandProvider(o.view.commands, (text) => o.view.complete(text)));
+  // A draft the Router would run as a command (it trims the text) counts as one, so Tab stays the editor's there.
+  const editorCtx = (): KeyContext => {
+    const text = editor.getText();
+    return { editorEmpty: text === "", slashDraft: text.trimStart().startsWith("/"), menuOpen: editor.capturesViewportInput };
+  };
+
+  const messages = new Container();
+  const progressSlot = new Container();
+  const popup: Component = { render: (width) => popupLines(model, width, editorCtx(), POPUP), invalidate() {} };
+  tui.addChild(messages);
+  tui.addChild(progressSlot);
+  tui.addChild(popup);
+  tui.addChild(editor);
+  tui.setFocus(editor);
+
+  const add = (role: keyof typeof LABEL, text: string) => {
+    messages.addChild(message(role, text));
+    tui.requestRender();
+  };
+
+  // The progress line shows an ack over the latest progress text; with neither it is not drawn at all.
+  let progress: string | undefined;
+  let ack: string | undefined;
+  let ackTimer: ReturnType<typeof setTimeout> | undefined;
+  let loader: ProgressLine | undefined;
+  const drawProgress = () => {
+    const text = ack ?? progress;
+    if (text === undefined) {
+      loader?.stop();
+      loader = undefined;
+      progressSlot.clear();
+    } else if (loader) {
+      loader.setMessage(text);
+    } else {
+      loader = new ProgressLine(tui, paint({ fg: YELLOW }), (s) => s, text);
+      progressSlot.addChild(loader);
+    }
+    tui.requestRender();
+  };
+  const clearAck = () => {
+    clearTimeout(ackTimer);
+    ack = undefined;
+  };
+
+  let stopped = false;
+  let pendingSecret: { id: string; name: string } | undefined;
+  const onFrame = (f: ServerFrame) => {
+    // A frame after the screen stopped must not start a spinner that keeps the process alive.
+    if (stopped) return;
+    switch (f.t) {
+      case "reply":
+        add("rho", f.text);
+        return;
+      case "progress":
+        progress = clean(f.line);
+        clearAck();
+        drawProgress();
+        return;
+      case "finishProgress":
+        progress = undefined;
+        clearAck();
+        drawProgress();
+        return;
+      case "ack":
+        clearAck();
+        ack = ACK[f.kind];
+        ackTimer = setTimeout(() => {
+          ack = undefined;
+          drawProgress();
+        }, ACK_MS);
+        drawProgress();
+        return;
+      case "attach":
+        add("system", `[file] ${f.path}${f.caption ? ` — ${f.caption}` : ""}`);
+        return;
+      case "refused":
+        add("system", f.why);
+        return;
+      case "approval":
+        model.add(f.view);
+        tui.requestRender();
+        return;
+      case "settle":
+        model.settle(f.id);
+        add("system", f.outcome);
+        return;
+      case "secret":
+        pendingSecret = { id: f.id, name: f.name };
+        add("system", `🔑 ${f.name}: type the value and press Enter (empty to skip) — it is not shown or echoed`);
+        tui.requestRender();
+        return;
+      case "status":
+        status = f.view;
+        tui.requestRender();
+        return;
+      case "hello":
+      case "completions":
+        // The handshake is the client's; a completions answer belongs to the request that asked for it.
+        return;
+    }
+  };
+
+  // The editor has already cleared itself when this runs.
+  editor.onSubmit = (text) => {
+    // A pending secret takes the next line as its value (masked: not added to the transcript or history,
+    // and never sent as a message). Empty leaves it unanswered.
+    if (pendingSecret) {
+      const ask = pendingSecret;
+      pendingSecret = undefined;
+      o.view.answerSecret(ask.id, text === "" ? null : text);
+      add("system", text === "" ? `🔑 ${ask.name}: left empty` : `🔑 ${ask.name}: set`);
+      tui.requestRender();
+      return;
+    }
+    const typed = text.trim();
+    if (!typed) return;
+    // The popup shows the oldest prompt of any session, so a bare answer names the shown prompt's session:
+    // otherwise it would answer the attached session's, which may be one the owner cannot see.
+    const short = model.shown?.session?.short;
+    const t = short && BARE_ANSWER.test(typed) ? `${typed.replace(/\s+/g, " ")} ${short}` : typed;
+    add("you", t);
+    editor.addToHistory(typed);
+    o.view.send(t);
+  };
+
+  // The clock is redrawn at each minute boundary.
+  let clockTimer: ReturnType<typeof setTimeout> | undefined;
+  const tick = () => {
+    const d = now();
+    clockTimer = setTimeout(() => {
+      tui.requestRender();
+      tick();
+    }, 60_000 - (d.getSeconds() * 1000 + d.getMilliseconds()));
+  };
+
+  const done = Promise.withResolvers<void>();
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(clockTimer);
+    clearAck();
+    loader?.stop();
+    // Main-screen mode leaves every line drawn where it is and puts the shell's prompt below them. A terminal
+    // that fails to stop must not keep rho tui from ending.
+    try {
+      tui.stop();
+    } finally {
+      done.resolve();
+    }
+  };
+  let quitting = false;
+  const quit = () => {
+    if (quitting) return;
+    quitting = true;
+    o.view.quit();
+    // Key releases still in flight (Kitty protocol) are swallowed instead of reaching the shell; a drain that
+    // fails only skips that.
+    void terminal
+      .drainInput(1000)
+      .catch(() => {})
+      .then(stop)
+      .catch((e) => log.warn(`the screen did not stop cleanly: ${e instanceof Error ? e.message : String(e)}`, "tui"));
+  };
+
+  tui.addInputListener((data) => {
+    if (matchesKey(data, "ctrl+c") && !isKeyRelease(data)) {
+      quit();
+      return { consume: true };
+    }
+    const ctx = editorCtx();
+    // The popup takes keys only while all of it is on screen: it is drawn (not too narrow), and it, the status line
+    // and the editor fit the terminal's rows, so its top is not scrolled away. A prompt is never answered unseen.
+    const lines = popupLines(model, terminal.columns, ctx).length;
+    if (lines === 0 || lines + editor.render(terminal.columns).length > terminal.rows) return undefined;
+    const action = model.key(classifyKey(data), ctx);
+    if (action.kind === "pass") return undefined;
+    if (action.kind === "answer") o.view.answer(action.id, action.choice);
+    tui.requestRender();
+    return { consume: true };
+  });
+
+  for (const f of o.frames) onFrame(f);
+  o.view.subscribe(onFrame);
+  tui.start();
+  tick();
+
+  return { done: done.promise, render: (width) => tui.render(width), stop };
+}
+
+/** Draws until the owner quits; the frames already received are drawn first, so a late start misses nothing. */
+export async function runApp(o: ScreenOptions): Promise<void> {
+  await startScreen(o).done;
+}

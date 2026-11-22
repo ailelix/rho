@@ -16,11 +16,23 @@ describe("approvalText", () => {
     expect(t).toContain("**Why:** recursive deletion");
     expect(t).toContain("**Always allow saves:** `Bash(rm -rf*)`");
     expect(t).toContain("`/approval [once|session|always]`");
+    // Answering with a plain yes or no is gone.
+    expect(t).not.toContain("yes");
   });
   test("once-only view", () => {
     const t = approvalText(view({ alwaysRules: [], choices: ["once", "deny"] }));
     expect(t).toContain("This call can only be allowed once.");
-    expect(t).toContain("Buttons, `/approval`, `/deny`, or yes / no.");
+    expect(t).toContain("Buttons, `/approval`, or `/deny`.");
+  });
+  test("approval text names the session when it is not the attached one", () => {
+    const t = approvalText(view({ session: { short: "ab12", title: "Tidy the repo" }, attached: false }));
+    expect(t.split("\n").slice(0, 2)).toEqual(["**Tidy the repo** (ab12)", "🔐 **Approval needed:** `bash`"]);
+    expect(approvalText(view({ session: { short: "ab12", title: "x".repeat(900) }, attached: false, detail: "y".repeat(5000) })).length).toBeLessThanOrEqual(2000);
+  });
+  test("an attached session's prompt has no label; a detached one's does", () => {
+    const session = { short: "ab12", title: "Tidy the repo" };
+    expect(approvalText(view({ session, attached: true })).split("\n")[0]).toBe("🔐 **Approval needed:** `bash`");
+    expect(approvalText(view({ session, attached: false })).split("\n")[0]).toBe("**Tidy the repo** (ab12)");
   });
   test("escalated", () => {
     expect(approvalText(view({ escalated: "unsure" }))).toContain("**The approval model escalated:** unsure");
@@ -29,7 +41,7 @@ describe("approvalText", () => {
     const t = approvalText(view({ detail: "x".repeat(5000) }), "✅ Allowed once.");
     expect(t.length).toBeLessThanOrEqual(2000);
     expect(t).toContain("…\n```");
-    expect(t).toContain("yes / no.");
+    expect(t).toContain("or `/deny`.");
     expect(t.endsWith("\n\n✅ Allowed once.")).toBe(true);
   });
   test("fence in detail stays balanced", () => {
@@ -77,7 +89,7 @@ describe("approvalText stays within Discord's limit", () => {
     const t = approvalText(view({ reasons, escalated: "x".repeat(500) }));
     expect(t.length).toBeLessThanOrEqual(LIMIT);
     expect(t).toContain("**Why:**");
-    expect(t).toContain("yes / no.");
+    expect(t).toContain("or `/deny`.");
     expect(fences(t)).toBe(2);
   });
   test("a long settle outcome (every saved rule listed) is cut too", () => {
@@ -99,14 +111,14 @@ describe("approvalText stays within Discord's limit", () => {
 describe("the hint only offers what the prompt offers", () => {
   test("no session file: session is not advertised", () => {
     const t = approvalText(view({ choices: ["once", "always", "deny"] }));
-    expect(t).toContain("Buttons, `/approval [once|always]`, `/deny`, or yes / no.");
+    expect(t).toContain("Buttons, `/approval [once|always]`, or `/deny`.");
     expect(t).not.toContain("/approval [once|session|always]");
   });
   test("all four choices: the plan's wording", () => {
-    expect(approvalText(view())).toContain("Buttons, `/approval [once|session|always]`, `/deny`, or yes / no.");
+    expect(approvalText(view())).toContain("Buttons, `/approval [once|session|always]`, or `/deny`.");
   });
   test("once and deny only: the plan's short wording", () => {
     expect(approvalText(view({ alwaysRules: [], choices: ["once", "deny"] })))
-      .toContain("Buttons, `/approval`, `/deny`, or yes / no.");
+      .toContain("Buttons, `/approval`, or `/deny`.");
   });
 });

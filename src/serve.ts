@@ -10,22 +10,27 @@ import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
 import { hiddenEnvNames } from "./engine/shell.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
+import { sessionCommands } from "./gateway/session-commands.ts";
 import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
-import { placeId, type ApprovalView, type Outgoing, type Place, type Platform } from "./gateway/platform.ts";
+import { placeId, type Outgoing, type Place, type Platform } from "./gateway/platform.ts";
 import { TUI_PLACE } from "./tui/platform.ts";
-import { Router } from "./gateway/router.ts";
+import { Router, type OpenRequest } from "./gateway/router.ts";
 import { log } from "./log.ts";
 import { RoleReflector } from "./reflect/reflect.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
-import { GrantStore, openDb, PlaceStore, SavedRuleStore, TitleStore } from "./store/db.ts";
+import { acquireDataDirLock } from "./store/lock.ts";
+import { GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "./store/db.ts";
 import { RoleTitler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
+import { subagentTool } from "./engine/subagent.ts";
+import { installCommands, installTools, type InstallContext } from "./install/tools.ts";
+import { updatePlanTool } from "./engine/plan.ts";
 import { ensureFiles, memoryPaths } from "./memory/files.ts";
 import { createSnapshots } from "./memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "./memory/tools.ts";
@@ -70,12 +75,27 @@ export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: 
 /** Builds and starts the gateway; throws ConfigError / NoModelError on startup problems. Returns a stop function. */
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
-  const { dataDir, workDir } = cfg.paths;
   // serve is the gateway for Discord; the private `rho tui` engine supplies its own platform instead.
   if (!cfg.discord && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
+  // One engine per data dir: the lock is taken before anything else touches it and released on every way out.
+  mkdirSync(cfg.paths.dataDir, { recursive: true });
+  const release = acquireDataDirLock(cfg.paths.dataDir, io.noPlatforms ? "tui" : "serve");
+  let stop: () => Promise<void>;
+  try {
+    stop = await buildGateway(io, cfg);
+  } catch (e) {
+    release();
+    throw e;
+  }
+  return async () => {
+    try { await stop(); } finally { release(); }
+  };
+}
+
+async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Promise<() => Promise<void>> {
+  const { dataDir, workDir } = cfg.paths;
 
   // The data dir holds rho.db, which records the rules rho saved; a bad rules.toml still stops serve before anything is connected.
-  mkdirSync(dataDir, { recursive: true });
   const db = openDb(join(dataDir, "rho.db"));
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
   const ruleFile = new RuleFile(rulesFile, log, new SavedRuleStore(db));
@@ -128,7 +148,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary, approval: denyAll });
   await probe.dispose();
 
-  const store = new PlaceStore(db);
+  const store = new SessionStore(db);
+  const plans = new PlanStore(db);
   const home = io.env.HOME ?? homedir();
   const approvals = new Approvals({
     config: cfg.approval,
@@ -143,18 +164,23 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   log.info(`approval mode ${cfg.approval.mode}`, "serve");
   const commands = new CommandRegistry();
   for (const c of v1Commands()) commands.register(c);
+  for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
-  // The cron command needs the store and a scheduler; both arrive below, so the command is created there.
+  // The install commands share the tools' paths; both arrive below with the Router.
+  // (Registered after the Router is built, below, alongside /cron.)
 
   // Memory: two files rho maintains, read once per session and injected as a prompt section.
   const memPaths = memoryPaths(agentDir);
   const memLimits = { memoryBytes: cfg.memory.memoryBytes, userBytes: cfg.memory.userBytes };
-  // One snapshot per place: a refresh in one place must not change what another mid-session place sees.
+  // One snapshot per session: a refresh in one session must not change what another mid-session one sees. A cron
+  // task's session is opened once, so its snapshot is not kept.
   const memSnaps = new Map<string, ReturnType<typeof createSnapshots>>();
-  const snapshotFor = (place: Place) => {
-    const key = placeId(place);
-    let snap = memSnaps.get(key);
-    if (!snap) { snap = createSnapshots({ paths: memPaths, limits: memLimits }); memSnaps.set(key, snap); }
+  const snapshotFor = (r: OpenRequest) => {
+    let snap = memSnaps.get(r.sessionId);
+    if (!snap) {
+      snap = createSnapshots({ paths: memPaths, limits: memLimits });
+      if (r.persist) memSnaps.set(r.sessionId, snap);
+    }
     return snap;
   };
   if (cfg.memory.enabled) ensureFiles(memPaths);
@@ -174,7 +200,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   if (cronOn) commands.register(cronCommand(cronCtx));
   commands.register(helpCommand(commands));
 
-  const isNewPlace = (k: string) => !store.get(k)?.sessionFile;
+  const isNewPlace = (k: string) => !store.attached(k)?.file;
   const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace };
   const discord: Platform | undefined = io.createPlatform
     ? io.createPlatform(platformArgs)
@@ -182,10 +208,8 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
       ? new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, isNewPlace, cronStore)
       : undefined;
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
-  const titles = new TitleStore(db);
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
-    title: () => titles.get(placeId(TUI_PLACE), store.get(placeId(TUI_PLACE))?.sessionFile ?? null),
   });
   /** The platform a place lives on: the TUI has its own, everything else is Discord's. */
   const platformFor = (place: Place): Platform | undefined =>
@@ -222,45 +246,59 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
       }
       : {}),
     store,
-    titles,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
     defaultRole,
-    cronRole,
+    roles,
+    plans,
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
-    approvals,
     describeImages,
     agentSeesImages: (agent) => {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
     },
+    contextWindow: (ref) => {
+      try { return findModel(runtime, parseModelRef(ref)).contextWindow; } catch { return null; }
+    },
     checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
-    open: (place, sessionFile, modelOverride, out, approvalKey) =>
-      openAgent({
+    open: (r) => {
+      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      // The install tools ask and take secrets through this session's sink, where its owner is.
+      installSinks.set(r.sessionId, r.sink);
+      // Bounded: only the most recent sessions' sinks are kept; the tools use the last one anyway.
+      for (const k of [...installSinks.keys()].slice(0, -8)) installSinks.delete(k);
+      return openAgent({
         ...common,
-        sessionDir: sessionDirFor(place.platform),
-        model: modelOverride ? parseModelRef(modelOverride) : defaultRole.primary,
-        sessionFile,
+        sessionDir: sessionDirFor(r.platform),
+        model: r.model,
+        sessionFile: r.file,
+        ephemeral: !r.persist,
         customTools: [
-          ...toolsFor(place, out),
+          ...toolsFor(r.place(), r.sink),
           ...(cronOn
-            ? [...cronTools({ ...cronCtx, ownPlace: () => place }), cronHistoryTool(cronStore)]
+            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
             : []),
-          ...(cfg.memory.enabled
-            ? [recallTool({ root: dataDir }), memoryStatusTool(snapshotFor(place), { paths: memPaths, limits: memLimits })]
+          ...(snap
+            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
             : []),
+          updatePlanTool({ get: () => plans.get(r.sessionId), set: (steps) => plans.set(r.sessionId, steps) }),
+          ...installToolList,
+          subagentTool({
+            run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
+            roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
+          }),
         ],
         approval: {
           check: async (call, o) => {
             // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
             const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
-            return denied ?? approvals.check(approvalKey ?? placeId(place), call, o);
+            return denied ?? approvals.check(r.approvalKey, call, o);
           },
         },
-        ...(cfg.memory.enabled
+        ...(snap
           ? {
             memory: {
-              snap: snapshotFor(place),
+              snap,
               idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
               ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
                 ? { nudge: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }
@@ -268,8 +306,69 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
             },
           }
           : {}),
-      }),
+      });
+    },
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    openSubagent: (r) => {
+      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      // A subagent gets the parent's tools minus the subagent tool (no nesting) and the platform's message
+      // tools; its plan lives only as long as it does, so it reads the same store keyed by its own id.
+      return openAgent({
+        ...common,
+        sessionDir: sessionDirFor(r.platform),
+        model: r.model,
+        ephemeral: true,
+        customTools: [
+          ...(cronOn ? [cronHistoryTool(cronStore)] : []),
+          ...(snap ? [recallTool({ root: dataDir })] : []),
+          // No install tools and no subagent tool: a subagent neither installs nor nests.
+        ],
+        approval: {
+          check: async (call, o) => {
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+            return denied ?? approvals.check(r.approvalKey, call, o);
+          },
+        },
+        ...(snap ? { memory: { snap, idleRefreshMinutes: cfg.memory.idleRefreshMinutes } } : {}),
+        subagent: true,
+      });
+    },
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
   });
+
+  // The install tools and commands: the same paths, driven by text or by the agent. Their approvals are
+  // owner-only (the policy's onceOnly path), and a subagent's session never gets them (it cannot install).
+  // The vetting run is a subagent on the default role; its prompts and the install prompt go to the
+  // outgoing the current run is writing to, which the tools hold through the sink.
+  const installSinks = new Map<string, Outgoing>();
+  const lastSink = () => [...installSinks.values()].at(-1);
+  const installCtx: InstallContext = {
+    agentDir, dataDir, configDir: cfg.paths.configDir,
+    trustedMcp: cfg.approval.trustedMcp,
+    vet: async (task) => {
+      const parent = router.sessionState(`vet:${crypto.randomUUID()}`);
+      return router.runSubagent(parent, task, "default");
+    },
+    ask: async (prompt) => {
+      const out = lastSink();
+      if (!out) return false;
+      const handle = await out.approval({
+        id: crypto.randomUUID(), tool: "install", detail: prompt, reasons: ["installs a skill or server"],
+        alwaysRules: [], choices: ["once", "deny"],
+      });
+      return new Promise<boolean>((resolve) => { void handle.settle("").then(() => resolve(true), () => resolve(false)); });
+    },
+    secret: (name) => lastSink()?.secret?.(name) ?? Promise.resolve(undefined),
+  };
+  const installToolList = installTools(installCtx);
+  const runInstallTool = async (name: string, args: Record<string, unknown>): Promise<string> => {
+    const tool = installToolList.find((t) => t.name === name);
+    if (!tool) return `No tool ${name}.`;
+    const r = await tool.execute("cmd", args, undefined, undefined, undefined as never);
+    return r.content.map((p) => ("text" in p ? p.text : "")).join("");
+  };
+  for (const c of installCommands({ tools: installToolList, runTool: runInstallTool })) commands.register(c);
 
   // The TUI is bound first and only warns: a terminal that cannot be reached must not stop Discord.
   await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
@@ -302,19 +401,12 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
           return platform.post(place, text);
         },
       },
-      runTask: async (entry, trigger) => {
+      runTask: async (entry) => {
         const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
         if (!parsed) throw new Error(`cron entry ${entry.id}: ${entry.place} is not a place`);
         const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
-        // An unattended run has nowhere to show progress, typing or approvals: nobody is watching.
-        const quiet = {
-          reply: async () => {}, typing: async () => {}, progress: async () => {}, finishProgress: async () => {},
-          ack: async () => {}, attach: async () => {},
-          approval: async (v: ApprovalView) => {
-            throw new Error(`approval is needed and nobody is present to give it (${v.tool})`);
-          },
-        };
-        return router.unattended(p, quiet, entry.body, entry.preGrants, trigger.id);
+        // A task trigger runs on the cron role (spec: "The `cron` role serves task triggers"), with its fallback chain.
+        return router.unattended(p, entry.body, entry.preGrants, cronRole);
       },
       dataDir,
       workspace,

@@ -1,9 +1,9 @@
 import { describe, test, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { buildProgram } from "../src/main.ts";
+import { buildProgram, tuiCommandInfos } from "../src/main.ts";
 import { setupCommand, setupRuntime } from "../src/setup/command.ts";
 import type { Prompts } from "../src/setup/login.ts";
 
@@ -32,12 +32,24 @@ test("rho tui is a registered command with its own log level", () => {
   expect(tui!.description()).toContain("terminal");
 });
 
-test("only the tui app imports OpenTUI, and main.ts reaches it lazily", () => {
-  const files = [...new Bun.Glob("src/**/*.{ts,tsx}").scanSync(".")];
-  const importing = files.filter((f) => /@opentui/.test(readFileSync(f, "utf8")));
-  expect(importing).toEqual([join("src", "tui", "app.tsx")]);
-  const main = readFileSync(join("src", "main.ts"), "utf8");
-  expect(main).not.toMatch(/^\s*import[^;]*@opentui/m);
+test("only src/tui/screen imports pi-tui, and only main.ts reaches the screen, with import()", () => {
+  const screen = join("src", "tui", "screen") + sep;
+  const imports = (f: string) => {
+    const text = readFileSync(f, "utf8");
+    // `from "x"` and `import "x"` are static, types included; `import("x")` is dynamic.
+    const of = (re: RegExp) => [...text.matchAll(re)].map((m) => m[1]!);
+    return { static: of(/\b(?:from|import)\s*["']([^"']+)["']/g), dynamic: of(/\bimport\(\s*["']([^"']+)["']\s*\)/g) };
+  };
+  const intoScreen = (f: string, spec: string) => spec.startsWith(".") && join(dirname(f), spec).startsWith(screen);
+  const files = [...new Bun.Glob("src/**/*.ts").scanSync(".")];
+  const outside = files.filter((f) => !f.startsWith(screen));
+  const piTui = (spec: string) => spec === "@earendil-works/pi-tui" || spec.startsWith("@earendil-works/pi-tui/");
+
+  expect(files.filter((f) => f.startsWith(screen) && imports(f).static.some(piTui)).length).toBeGreaterThan(0);
+  expect(outside.filter((f) => [...imports(f).static, ...imports(f).dynamic].some(piTui))).toEqual([]);
+  expect(outside.filter((f) => imports(f).static.some((spec) => intoScreen(f, spec)))).toEqual([]);
+  expect(outside.filter((f) => imports(f).dynamic.some((spec) => intoScreen(f, spec)))).toEqual([join("src", "main.ts")]);
+  expect(imports(join("src", "main.ts")).dynamic).toContain("./tui/screen/app.ts");
 });
 
 test("rho setup is registered, with a non-interactive --yes", () => {
@@ -118,4 +130,22 @@ describe("rho setup command", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("the tui dropdown offers /cron only when the config has cron on", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rho-cli-cron-"));
+  const write = (cron: string) => writeFileSync(join(dir, "config.toml"), [
+    "[general]", `data_dir = "${join(dir, "data")}"`, "[roles]", 'default = "openai/gpt-6.1-sol"', "[cron]", cron, "",
+  ].join("\n"));
+  try {
+    const env = { HOME: dir, RHO_CONFIG: join(dir, "config.toml"), OPENAI_API_KEY: "k" };
+    write("enabled = true");
+    expect((await tuiCommandInfos(env)).map((c) => c.name)).toContain("cron");
+    write("enabled = false");
+    expect((await tuiCommandInfos(env)).map((c) => c.name)).not.toContain("cron");
+    // A config rho cannot read keeps the dropdown (cron defaults on), as rho tui itself reports the error.
+    expect((await tuiCommandInfos({ HOME: dir, RHO_CONFIG: join(dir, "none.toml") })).map((c) => c.name)).toContain("cron");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

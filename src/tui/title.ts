@@ -12,7 +12,13 @@ const MAX_TITLE = 60;
 
 const SYSTEM_PROMPT = `You name conversations. The owner sent a message and the agent replied. Answer with a title of at most six words that says what the conversation is about: no quotes, no trailing period, no preamble.`;
 
-/** The model's text as a title: first line, Markdown stripped, trimmed, at most 60 characters. */
+/** C0 and C1 control characters and DEL; whitespace among them is made a space first. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/**
+ * The model's text as a title: first line, Markdown stripped, trimmed, at most 60 characters. Control characters
+ * are dropped: a title is drawn in terminals and lists, and an escape in it would be obeyed there.
+ */
 export function titleFrom(text: string): string | undefined {
   const first = text.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
   const plain = first
@@ -20,6 +26,7 @@ export function titleFrom(text: string): string | undefined {
     .replace(/[*`]/g, "")
     .replace(/^[-•]\s*/, "")
     .replace(/\s+/g, " ")
+    .replace(CONTROL, "")
     .trim()
     .replace(/^["'“”]|["'“”]$/g, "")
     .replace(/\.$/, "")

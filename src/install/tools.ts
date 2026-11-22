@@ -1,0 +1,240 @@
+/** The install tools and commands, wired through the Router's subagent and approval paths (plan 4, tasks 6-7). */
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { join } from "node:path";
+import { existsSync, rmSync } from "node:fs";
+import type { Command, CommandContext } from "../gateway/commands.ts";
+import { parseSource, type Source } from "./source.ts";
+import { fetchToStaging } from "./fetch.ts";
+import { reducePlugin } from "./plugin.ts";
+import { pinCommand } from "./pin.ts";
+import { computeFacts, parseReport, vetPrompt } from "./vet.ts";
+import { applyMcp, applySkill, installPromptText, removeMcp } from "./apply.ts";
+import type { Staged } from "./fetch.ts";
+import { installedMcp, installedSkills } from "./inventory.ts";
+
+const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError ? { isError } : {}) });
+
+/** What the tools need from their host: where things live, how to vet, and how to ask the owner. */
+export interface InstallContext {
+  agentDir: string;
+  dataDir: string;
+  configDir: string;
+  trustedMcp: readonly string[];
+  /** Runs the vetting subagent on the staging; the Router's runSubagent on the default role. */
+  vet(task: string, stagingDir: string): Promise<string>;
+  /** Shows the owner-only install prompt; resolves true on Install, false on Don't install or timeout. */
+  ask(prompt: string): Promise<boolean>;
+  /** Asks the owner for a secret; resolves undefined when not entered (the platform's input). */
+  secret(name: string): Promise<string | undefined>;
+}
+
+const DENIED = "Not installed: the owner did not approve.";
+const SECRET_TIMEOUT = "A secret for <name> was not entered in time; nothing was written.";
+
+/** One install's shared flow: fetch, reduce, vet, ask. Returns what the tool should reply. */
+async function stageAndVet(ctx: InstallContext, source: Source): Promise<
+  | { ok: true; staged: Staged; report: ReturnType<typeof parseReport>; prompt: string }
+  | { ok: false; error: string }
+> {
+  const id = crypto.randomUUID();
+  let staged;
+  try {
+    staged = await fetchToStaging({ source, dataDir: ctx.dataDir, id });
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+  staged = reducePlugin({ staged, installRoot: join(ctx.agentDir, "skills") });
+  const facts = computeFacts(staged);
+  const vetText = await ctx.vet(vetPrompt(staged, facts), staged.dir).catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
+  const report = parseReport(vetText);
+  const factsLine = facts.files.map((f) => `${f.path} (${f.size})`).join(", ").slice(0, 400);
+  const prompt = installPromptText({ kind: "skill", name: staged.skills[0]!.name, source: sourceUrl(source), commit: staged.commit, report, factsLine });
+  return { ok: true, staged, report, prompt };
+}
+
+function sourceUrl(source: Source): string {
+  return source.kind === "git" ? source.url : source.kind === "url" ? source.url : source.path;
+}
+
+/** The four owner-only tools plus the two read-tier listing tools. */
+export function installTools(ctx: InstallContext): ToolDefinition[] {
+  const skillInstallParams = Type.Object({ source: Type.String({ description: "The git URL, SKILL.md URL or local path to install" }) });
+  const skillInstall: ToolDefinition<typeof skillInstallParams> = {
+    name: "skill_install",
+    label: "Install a skill",
+    description: "Install a skill from a git URL (with #path), an HTTPS URL of one SKILL.md, or a local path. The owner approves each install.",
+    parameters: skillInstallParams,
+    async execute(_id, args) {
+      const source = parseSource(args.source, (p) => existsSync(p));
+      if ("error" in source) return result(source.error, true);
+      const r = await stageAndVet(ctx, source);
+      if (!r.ok) return result(r.error, true);
+      if (!(await ctx.ask(r.prompt))) return result(DENIED, true);
+      const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir });
+      if ("error" in applied) return result(applied.error, true);
+      return result(`Installed skill ${applied.name}. Run /refresh to use it in this session.`);
+    },
+  };
+
+  const skillRemoveParams = Type.Object({ name: Type.String() });
+  const skillRemove: ToolDefinition<typeof skillRemoveParams> = {
+    name: "skill_remove",
+    label: "Remove a skill",
+    description: "Remove an installed skill by name. The owner approves each removal.",
+    parameters: skillRemoveParams,
+    async execute(_id, args) {
+      const hit = installedSkills(ctx.agentDir).find((s) => s.name === args.name);
+      if (!hit) return result(`No skill named ${args.name}.`, true);
+      if (!(await ctx.ask(`Remove skill "${args.name}"?`))) return result("Not removed: the owner did not approve.", true);
+      rmSync(hit.dir, { recursive: true, force: true });
+      return result(`Removed skill ${args.name}.`);
+    },
+  };
+
+  const mcpAddParams = Type.Object({
+      name: Type.String(),
+      command: Type.Optional(Type.String({ description: "The command the server runs, e.g. `npx -y @scope/pkg`" })),
+      url: Type.Optional(Type.String({ description: "The server's URL, for a remote server" })),
+      env: Type.Optional(Type.Array(Type.String({ description: "NAME or NAME=value; a bare NAME is a secret asked from the owner" }))),
+    });
+  const mcpAdd: ToolDefinition<typeof mcpAddParams> = {
+    name: "mcp_add",
+    label: "Add an MCP server",
+    description: "Add an MCP server by command (npx/uvx are pinned at install time) or URL, with optional env names (a valueless name is a secret rho asks for). The owner approves each install.",
+    parameters: mcpAddParams,
+    async execute(_id, args) {
+      if (args.command === undefined && args.url === undefined) return result("Give a command or a URL.", true);
+      const envNames = (args.env ?? []).map((e) => (e.includes("=") ? undefined : e)).filter((e): e is string => e !== undefined);
+      // Pin an npx/uvx command before it is vetted, so the pinned version is what the owner sees.
+      let command = args.command;
+      if (command !== undefined) {
+        const pinned = await pinCommand({ command }).catch(() => ({ command, pinned: false, note: "not pinned: lookup failed" }));
+        command = pinned.command;
+      }
+      const prompt = [
+        `🔍 Install MCP server "${args.name}" from ${command ?? args.url} @ unversioned`,
+        `Vetting: rho's own list only (commands are not staged)`,
+        `rho's list: ${command !== undefined ? `command ${command}` : `url ${args.url}`}${envNames.length ? `, environment ${envNames.join(", ")}` : ""}`,
+      ].join("\n");
+      if (!(await ctx.ask(prompt))) return result(DENIED, true);
+      // After approval: each bare env name is a secret, asked through the platform, written to .env.
+      const env: Record<string, string> = {};
+      for (const e of args.env ?? []) {
+        const eq = e.indexOf("=");
+        if (eq > 0) { env[e.slice(0, eq)] = e.slice(eq + 1); continue; }
+        const value = await ctx.secret(e);
+        if (value === undefined) return result(SECRET_TIMEOUT.replace("<name>", args.name), true);
+        env[e] = `\${${e}}`;
+        await writeEnv(ctx.configDir, e, value);
+      }
+      const server: Record<string, unknown> = { ...(command !== undefined ? { command: command.split(/\s+/) } : {}), ...(args.url !== undefined ? { url: args.url } : {}) };
+      if (Object.keys(env).length) server.env = env;
+      const applied = applyMcp({ agentDir: ctx.agentDir, name: args.name, server });
+      if ("error" in applied) return result(applied.error, true);
+      return result(`Installed MCP server ${applied.name}. Run /refresh to use it in this session.`);
+    },
+  };
+
+  const mcpRemoveParams = Type.Object({ name: Type.String() });
+  const mcpRemove: ToolDefinition<typeof mcpRemoveParams> = {
+    name: "mcp_remove",
+    label: "Remove an MCP server",
+    description: "Remove a configured MCP server by name; it also loses the owner's trust. The owner approves each removal.",
+    parameters: mcpRemoveParams,
+    async execute(_id, args) {
+      const hit = installedMcp(ctx.agentDir, ctx.trustedMcp).find((s) => s.name === args.name);
+      if (!hit) return result(`No MCP server named ${args.name}.`, true);
+      if (!(await ctx.ask(`Remove MCP server "${args.name}"?`))) return result("Not removed: the owner did not approve.", true);
+      const removed = removeMcp({ agentDir: ctx.agentDir, name: args.name });
+      if ("error" in removed) return result(removed.error, true);
+      return result(`Removed MCP server ${args.name}.`);
+    },
+  };
+
+  const emptyParams = Type.Object({});
+  const skillList: ToolDefinition<typeof emptyParams> = {
+    name: "skill_list",
+    label: "List installed skills",
+    description: "List the installed skills by name.",
+    parameters: emptyParams,
+    async execute() {
+      const names = installedSkills(ctx.agentDir).map((s) => s.name);
+      return result(names.length ? names.join(", ") : "No skills installed yet.");
+    },
+  };
+
+    const mcpList: ToolDefinition<typeof emptyParams> = {
+    name: "mcp_list",
+    label: "List MCP servers",
+    description: "List the configured MCP servers with their command or URL and trust.",
+    parameters: emptyParams,
+    async execute() {
+      const servers = installedMcp(ctx.agentDir, ctx.trustedMcp);
+      return result(servers.length
+        ? servers.map((s) => `${s.name} (${s.command ?? s.url ?? "?"})${s.trusted ? " trusted" : ""}`).join("\n")
+        : "No MCP servers configured.");
+    },
+  };
+
+  return [skillInstall, skillRemove, mcpAdd, mcpRemove, skillList, mcpList];
+}
+
+/** Appends `NAME=value` to the config dir's .env, 0600, without disturbing its other lines. */
+async function writeEnv(configDir: string, name: string, value: string): Promise<void> {
+  const { chmod, writeFile, readFile } = await import("node:fs/promises");
+  const file = join(configDir, ".env");
+  let body = "";
+  try { body = await readFile(file, "utf8"); } catch { /* none yet */ }
+  const line = `${name}=${value.includes("\n") || value.includes('"') ? JSON.stringify(value) : value}\n`;
+  if (body.includes(`${name}=`)) body = body.replace(new RegExp(`^${name}=.*$`, "m"), line.trimEnd());
+  else body = body.endsWith("\n") || body === "" ? body + line : `${body}\n${line}`;
+  await writeFile(file, body.endsWith("\n") ? body : `${body}\n`, { flag: "w" });
+  await chmod(file, 0o600);
+}
+
+/** `/skill` and `/mcp`: the same paths as the tools, driven by text. */
+export function installCommands(o: { tools: ToolDefinition[]; runTool: (name: string, args: Record<string, unknown>) => Promise<string> }): Command[] {
+  const one = async (name: string, args: Record<string, unknown>, c: CommandContext): Promise<string> => {
+    const r = await o.runTool(name, args);
+    await c.out.reply(r).catch(() => {});
+    return r;
+  };
+  return [
+    {
+      name: "skill", aliases: [], usage: "list | install <source> | remove <name>",
+      description: "List, install or remove skills",
+      async run(c) {
+        const [sub = "", ...rest] = c.args.split(/\s+/).filter(Boolean);
+        const arg = rest.join(" ");
+        if (sub === "list") return o.runTool("skill_list", {});
+        if (sub === "install" && arg) return one("skill_install", { source: arg }, c);
+        if (sub === "remove" && arg) return one("skill_remove", { name: arg }, c);
+        return "Usage: /skill list | install <source> | remove <name>";
+      },
+    },
+    {
+      name: "mcp", aliases: [], usage: "list | add <name> [--env NAME[=value]]… -- <command…> | add <name> <url> | remove <name>",
+      description: "List, add or remove MCP servers",
+      async run(c) {
+        const [sub = "", name = "", ...rest] = c.args.split(/\s+/).filter(Boolean);
+        if (sub === "list") return o.runTool("mcp_list", {});
+        if (sub === "remove" && name) return one("mcp_remove", { name }, c);
+        if (sub === "add" && name) {
+          const env: string[] = [];
+          const words = [...rest];
+          while (words[0]?.startsWith("--env")) {
+            const v = words.shift()!;
+            env.push(v === "--env" ? (words.shift() ?? "") : v.slice(6));
+          }
+          if (words[0] === "--") words.shift();
+          const command = words.join(" ");
+          if (command === "" && !/https?:\/\//.test(name)) return "Usage: /mcp add <name> [--env NAME[=value]]… -- <command…> | add <name> <url>";
+          if (/https?:\/\//.test(name) && command === "") return one("mcp_add", { name: crypto.randomUUID().slice(0, 8), url: name, env }, c);
+          return one("mcp_add", { name, command, ...(env.length ? { env } : {}) }, c);
+        }
+        return "Usage: /mcp list | add <name> [--env NAME[=value]]… -- <command…> | add <name> <url> | remove <name>";
+      },
+    },
+  ];
+}

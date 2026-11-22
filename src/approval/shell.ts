@@ -12,6 +12,9 @@ export interface ShellEnv {
   rhoPid: number;
   /** The directory relative paths resolve against; without it a relative operand is not resolved. */
   workspace?: string;
+  /** v2's always-ask installs: writes under the agent dir's skills/, and mcp.json reads and writes. */
+  skillsDir?: string;
+  mcpJson?: string;
 }
 
 export interface CommandPart {
@@ -611,6 +614,9 @@ interface Protected {
   files: readonly string[];
   dirs: readonly string[];
   ssh: string | null;
+  /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
+  skillsDir: string | null;
+  mcpJson: string | null;
 }
 
 type Hit =
@@ -702,6 +708,13 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
         continue;
       }
       for (const hit of classify(path, prot)) flag(hit, writes, searches);
+      // v2's install paths: a write under skills/ or any touch of mcp.json is always-ask.
+      if (prot.skillsDir !== null && (path === prot.skillsDir || path.startsWith(`${prot.skillsDir}/`)) && writes) {
+        reasons.add("writes rho's skills");
+      }
+      if (prot.mcpJson !== null && path === prot.mcpJson) {
+        reasons.add(writes ? "writes rho's MCP config" : "reads rho's MCP config");
+      }
     }
   });
   // After a `cd` into rho's config directory or ~/.ssh, a command that is not just naming things works there.
@@ -770,7 +783,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
 
   // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
   const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
-  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh` };
+  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null };
   let cwd: string | null = env.workspace !== undefined ? posix.resolve(env.workspace) : null;
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   raw.forEach((p, i) => {

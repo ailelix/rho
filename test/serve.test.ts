@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -86,6 +86,7 @@ test("an unknown model in a non-default role names the role", async () => {
 
 const fakePlatform = (start: (gateway: Gateway) => Promise<void>): ServeIo["createPlatform"] => () => ({
   name: "discord", start, stop: async () => {}, messageTools: () => [],
+  outgoing: () => undefined,
 });
 
 test("a text-only default with vision unset starts, with a warning", async () => {
@@ -245,7 +246,7 @@ test("approval.mode = \"yolo\" exits 1", async () => {
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
-test("a good config registers 11 command names (aliases included), approval, deny and cron included", async () => {
+test("a good config registers 14 command names (aliases included), approval, deny and cron included", async () => {
   process.env.OPENROUTER_API_KEY = "k";
   writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
   let names: string[] = [];
@@ -258,7 +259,7 @@ test("a good config registers 11 command names (aliases included), approval, den
       await stop();
     });
     expect(r.error).toBeUndefined();
-    expect(names).toHaveLength(11);
+    expect(names).toHaveLength(14);
     expect(names).toContain("approval");
     expect(names).toContain("deny");
     expect(names).toContain("cron");
@@ -280,7 +281,7 @@ test("with noPlatforms the same config registers the same commands minus cron", 
       await stop();
     });
     expect(r.error).toBeUndefined();
-    expect(names).toHaveLength(10);
+    expect(names).toHaveLength(13);
     expect(names).not.toContain("cron");
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
@@ -345,4 +346,43 @@ test("the private engine never runs cron: a due one-off entry is left untouched"
     db.close();
     delete process.env.OPENROUTER_API_KEY;
   }
+});
+
+test("serve releases the lock on stop", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  const data = join(home, "d"), work = join(home, "w");
+  writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\nwork_dir = "${work}"\n${base(`default = "${TEXT_ONLY}"`)}`);
+  try {
+    const io = (): ServeIo => ({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+    const stop = await startGateway(io());
+    expect(readFileSync(join(data, "rho.lock"), "utf8")).toBe(`serve ${process.pid}`);
+    expect(await startGateway(io()).then(() => undefined, (e: Error) => e.message)).toBe(`rho serve is running on this data dir (pid ${process.pid})`);
+    await stop();
+    expect(existsSync(join(data, "rho.lock"))).toBe(false);
+    await (await startGateway(io()))();
+  } finally { delete process.env.OPENROUTER_API_KEY; }
+});
+
+test("a failed startup releases the lock", async () => {
+  const data = join(home, "d");
+  writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\n${base(`default = "nope/none"`)}`);
+  const io: ServeIo = { env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) };
+  await expect(startGateway(io)).rejects.toThrow();
+  expect(existsSync(join(data, "rho.lock"))).toBe(false);
+});
+test("serve starts with the subagent and plan wiring (the tools reach the Router's sessions)", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
+  try {
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatform: fakePlatform(async () => {}),
+      });
+      await stop();
+    });
+    // The wiring is exercised by construction: RouterOptions.roles/plans/openSubagent are required for
+    // the tools to be built, and a mis-wire throws at startup (a bad role map, a missing PlanStore).
+    expect(r.error).toBeUndefined();
+  } finally { delete process.env.OPENROUTER_API_KEY; }
 });

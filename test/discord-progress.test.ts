@@ -40,3 +40,24 @@ test("finish keeps the message but forgets it when not deleting", async () => {
   await p.update("y");
   expect(log).toEqual(["send x", "send y"]);
 });
+
+test("finish shows the last line an edit was throttled for, unless it deletes", async () => {
+  const { log, p, at } = setup();
+  await p.update("1/200: a"); at(1000);
+  await p.update("↪ Detached (a3f9).");
+  await p.finish(true, false);
+  expect(log).toEqual(["send 1/200: a", "edit ↪ Detached (a3f9)."]);
+  await p.update("x"); at(2000);
+  await p.update("y");
+  await p.finish(true, true);
+  expect(log).toEqual(["send 1/200: a", "edit ↪ Detached (a3f9).", "send x", "delete"]);
+});
+
+test("finish does not edit again when the last line was shown", async () => {
+  const { log, p, at } = setup();
+  await p.update("a"); at(1000);
+  await p.update("b"); at(4000);
+  await p.update("c");
+  await p.finish(false, true);
+  expect(log).toEqual(["send a", "edit c"]);
+});

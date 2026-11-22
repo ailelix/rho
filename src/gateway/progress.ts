@@ -10,8 +10,26 @@ function mainArg(args: unknown): string {
   return JSON.stringify(args) ?? "";
 }
 
-export function progressLine(turn: number, maxTurns: number, tool: string, args: unknown): string {
+const MAX_STEP = 40;
+
+/** One line, control characters stripped, so a step cannot break the progress line's shape. */
+function stepText(step: string): string {
+  const one = step.replace(/\r?\n/g, " ").replace(/[\u0000-\u001f\u007f]/g, "");
+  return one.length > MAX_STEP ? one.slice(0, MAX_STEP - 1) + "…" : one;
+}
+
+export interface PlanInLine {
+  /** The in-progress step's 1-based position among the steps. */
+  at: number;
+  /** How many steps there are. */
+  of: number;
+  /** The in-progress step's text. */
+  step: string;
+}
+
+export function progressLine(turn: number, maxTurns: number, tool: string, args: unknown, plan?: PlanInLine): string {
   let preview = mainArg(args).replace(/\r?\n/g, " ");
   if (preview.length > MAX_PREVIEW) preview = preview.slice(0, MAX_PREVIEW - 1) + "…";
-  return `${turn}/${maxTurns === 0 ? "∞" : maxTurns}: ${tool} ${preview}`;
+  const head = plan ? `${plan.at}/${plan.of} ${stepText(plan.step)} · ` : "";
+  return `${head}${turn}/${maxTurns === 0 ? "∞" : maxTurns}: ${tool} ${preview}`;
 }

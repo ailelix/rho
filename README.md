@@ -80,13 +80,24 @@ rho tui
 `rho tui` gives you the same agent in a terminal. It is a client of a running `rho serve`:
 
 - with a serve running, it attaches to `<data_dir>/rho.sock` and shares that gateway: same commands, same approvals, its own session;
-- with none running, it starts a private engine in-process for this terminal and says so. Nothing is listening on the socket, so a serve started later is not locked out.
+- with none running, it starts a private engine in-process for this terminal and says so. It binds no socket; a lock file keeps a `rho serve` out while it runs (see "Sessions").
 
-The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, with one session that survives restarts; `/new` starts another.
+The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, and shows one session at a time; `/session load` brings another here. Output produced while no terminal is connected is held (up to 256 frames) and shown when it reconnects.
 
-In the editor, Enter sends and Shift+Enter (or Alt+Enter, or Ctrl+J) starts a new line. Typing a command prefix (`/hel`) shows the command it matches on the status line, and Enter runs it. Replies stream as markdown, progress is a status line, and an approval prompt appears inline with `a` allow once, `s` allow for session, `w` always allow, `d` deny — only the keys the prompt offers are live. A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
+The screen is drawn in the terminal's own window, so scrollback, selection and copying are the terminal's, and quitting leaves the screen as it is. From the top:
 
-Each session gets a short title from the `title` role after its first run, shown in the terminal's top line and stored in `rho.db`. A title that cannot be produced leaves it unset and never delays the reply. While the terminal owns the screen, rho's log lines go to `rho.log` beside `config.toml`.
+- the messages: `you`, `rho` and system lines, with replies drawn as markdown;
+- while a run works, a progress line with a spinner and the latest step (`⏳ Queued.` or `↪️ Steered.` for a moment after a message is queued or steers the run);
+- the status line, the only divider: on the left the attached session as `<short>:<title>` (`new session` when there is none), on the right the model, the context used out of the model's window (`12.3k/200k`, `?` when unknown) and the clock;
+- the editor, with no border.
+
+In the editor, Enter sends; Shift+Enter, Alt+Enter or Ctrl+J starts a new line; ↑/↓ on the first or last line walk back through what you sent since `rho tui` started; Ctrl+C quits. Typing `/` opens a dropdown of the commands and what they do; after a command and a space it lists completions for the argument, such as session ids and titles. Tab or Enter takes the highlighted item.
+
+An approval prompt is a box above the status line: the tool and the session that raised it, the call, why it was asked (and why the approval model escalated, when it did), what `Always allow` would save, and the buttons `Allow once`, `Allow for session`, `Always allow` and `Deny` (only those the prompt offers). While the editor is empty, ←/→ choose a button and Enter answers. Enter does nothing for half a second after the box takes the keys (a prompt appears, the editor becomes empty, or Tab moves in), so an Enter meant for a message, or a second one after sending it, cannot answer; a held Enter cannot either. While the editor holds a draft, the keys are the editor's, except Tab: it moves into the box, where ←/→ and Enter work as above, and Esc leaves it. While the draft is a command (it starts with `/`), Tab is the editor's too, and the box says `empty the editor to answer`. The box takes no keys while it does not fit in the terminal. Prompts wait oldest first, with `1/2` in the corner while more than one waits. `/approval` and `/deny` answer them too: sent without an id while a prompt is shown, the shown prompt's session id is added (`/deny a3f2`), so they answer the prompt you see.
+
+A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
+
+Each session gets a short title from the `title` role after its first run, shown in the status line and stored in `rho.db`. A title that cannot be produced leaves it unset and never delays the reply. While the terminal owns the screen, rho's log lines go to `rho.log` beside `config.toml`.
 
 ## Approval
 
@@ -128,7 +139,7 @@ deny = ["Bash(rm -rf ~*)"]
 
 ### On Discord
 
-A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. When there is no rule rho could save for the call (for example `find * -delete`, or a command with a `$(…)` substitution), only Allow once and Deny are offered. You can also answer with `/approval [once|session|always]`, `/deny`, or a plain yes or no (`yes`, `ok`, `好`, `no`, `不行`, ...). Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
+A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. When there is no rule rho could save for the call (for example `find * -delete`, or a command with a `$(…)` substitution), only Allow once and Deny are offered. You can also answer with `/approval [once|session|always]`, or `/deny`. Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
 
 Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
 
@@ -215,9 +226,59 @@ The agent has the same power through tools: `cron_add` and `cron_control` (which
 
 **Scripts are not sandboxed** (ADR 0002). A job has every right rho has.
 
-## Commands (v1)
+## Sessions
 
-`/new`, `/stop`, `/queue` (`/q`), `/steer`, `/compact`, `/model`, `/approval`, `/deny`, `/cron`, `/help`. Run `/help` for the exact list. `/model <provider/model>` overrides the model for a place; `/model reset` reverts.
+A session is a conversation with its history; a place (a Discord DM or channel, the terminal) only shows one. A place has at most one *attached* session, the one its messages go to. A session with no place is *detached*: it keeps running, and its reply is posted to its *report place* with a `**<title>** (<short>)` header. Each session has an id; any prefix of at least 4 characters that is unique works wherever an id is asked for.
+
+- `/new` (same as `/session offload`) detaches the current session, running or not, and the next message starts a fresh one.
+- `/bg <text>` runs the text in a new background session that reports here.
+- `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` attaches it here (moving it from another place, which is told); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
+- Detached runs are attended: the same limits apply, but there is no progress display and no typing indicator.
+- On Discord, a prompt for approval names its session when it is not the attached one; in the terminal, every prompt names its session. A button answers its own prompt. `/approval [scope] <id>` and `/deny <id>` answer session `<id>`'s oldest prompt; without an id they answer the attached session's (in the terminal, the prompt the popup is showing).
+- One engine per data directory: `<data_dir>/rho.lock` holds the owner's pid. `rho serve` refuses to start while a private `rho tui` engine is running (`a private rho tui is running on this data dir (pid <n>)`), and a private engine refuses while serve runs. A lock left by a dead process is replaced.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/new` | Detach this session; the next message starts a fresh one |
+| `/bg <text>` | Run this in a background session that reports here |
+| `/session list \| info <id> \| load <id> \| offload \| redirect <id> \| delete <id>` | Manage sessions (see "Sessions") |
+| `/stop [id]` | Stop the current run, or session `<id>`'s |
+| `/queue` (`/q`) | Queue a message for after the current run |
+| `/steer` | Steer the current run |
+| `/compact` | Compact the session |
+| `/model <provider/model>` | Override the model for a place; `/model reset` reverts |
+| `/approval [scope] [id]`, `/deny [id]` | Answer an approval prompt |
+| `/cron` | Manage scheduled entries |
+| `/refresh` | Reload skills and reconnect MCP servers in this session |
+| `/skill list \| install <source> \| remove <name>` | Manage installed skills (see "Installing") |
+| `/mcp list \| add <name> … \| remove <name>` | Manage MCP servers (see "Installing") |
+| `/help` | List the commands |
+
+Run `/help` for the exact list.
+
+## Subagents and plans
+
+The agent can delegate and keep a visible plan; both are tools it calls.
+
+- **`subagent(task, role?)`** runs a self-contained task in a session of its own and returns its final reply. It defaults to the `smol` role and may name any configured role. Its approvals go wherever the parent's go (a gated call inside it prompts you in the same place, labelled with its session), it is attended exactly when the parent is, it has the same run limits counted from its own start, and a stop on the parent stops it. A subagent is never listed in `/session list`, never recalled, and cannot spawn subagents of its own.
+- **`update_plan(steps)`** replaces the session's step list (`pending`, `in_progress` — at most one — or `done`). The plan shows in the progress line (`3/7 <step> · n/max: …`), in `/session info` and in the terminal's status line, and it survives compaction and restarts: it is stored in `rho.db` keyed by the session. Deleting a session deletes its plan.
+
+
+## Installing skills and MCP servers
+
+The agent can install what it finds (on GitHub, the Claude plugin marketplaces, the skills hubs), and so can you:
+
+- `/skill install <source>` — a git URL (with `#path` to pick one skill of several, or GitHub's `/tree/<ref>/<path>` form), an HTTPS URL of a single `SKILL.md`, or a local path.
+- `/mcp add <name> [--env NAME[=value]]… -- <command…>` or `/mcp add <name> <url>` — a server by command or URL. An `env` entry with a value is literal; a bare name is a secret rho asks you for.
+- `/skill list | remove <name>`, `/mcp list | remove <name>` — what is installed, and taking it out. Removing a server also drops its trust.
+
+Every install is one decision. The source is fetched into a staging directory — nothing runs: tarballs and files come over HTTPS, a git source is cloned shallowly (`--depth 1`, no hooks) and its commit is shown — and `npx`/`uvx` commands are pinned to the version current at install time. A vetting run (a subagent on the `default` role, reading only inside the staging directory) reports what the skill does, what it touches, and anything suspicious; rho adds its own list of the files, the scripts and each MCP command, URL and environment name, so the report cannot hide what will land. Then you get the prompt: **Install** or **Don't install**. A `dangerous` verdict is shown prominently but does not block — vetting is advice, not a guarantee (ADR 0002).
+
+Secrets go through your platform's own input — a masked line in the terminal, a button-and-modal on Discord — into `.env` beside the config (mode 0600) and rho's own environment; `mcp.json` refers to them as `${NAME}`. They never enter the model's context, and the agent's shell does not see them.
+
+After an install, `/refresh` reloads skills and reconnects MCP servers in the current session; other sessions pick them up when they are next opened. An install is the owner's decision alone: the tools ask you even in `auto` mode, no rule or grant covers them, and an unattended run (a cron task) is denied before anything is fetched. The agent also cannot write its way around it: writes under the agent dir's `skills/` and any touch of `mcp.json` always ask.
 
 ## Security
 

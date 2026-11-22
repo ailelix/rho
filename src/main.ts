@@ -9,6 +9,26 @@ import { serve } from "./serve.ts";
 // Read the embedded pkg/package.json via PI_PACKAGE_DIR (set by the preamble); a JSON import would collide with the preamble's file import.
 const pkg = JSON.parse(readFileSync(join(process.env.PI_PACKAGE_DIR!, "package.json"), "utf8")) as { version: string };
 
+/**
+ * The commands the terminal's dropdown shows: the registry the socket's gateway owns, plus /cron when the
+ * config has cron on. The serve behind the socket owns /cron's wiring; here it is only a hint, so a config
+ * rho cannot read keeps the terminal (which runs no cron of its own) rather than failing.
+ */
+export async function tuiCommandInfos(env: Record<string, string | undefined> = process.env): Promise<{ name: string; description: string; usage: string }[]> {
+  const { CommandRegistry, approvalCommands, helpCommand, v1Commands } = await import("./gateway/commands.ts");
+  const { sessionCommands } = await import("./gateway/session-commands.ts");
+  const { loadConfig, findConfigFile } = await import("./config/load.ts");
+  const registry = new CommandRegistry();
+  for (const c of [...v1Commands(), ...approvalCommands(), ...sessionCommands()]) registry.register(c);
+  let cronOn = true;
+  try {
+    cronOn = loadConfig(findConfigFile(env, process.execPath), env).cron.enabled;
+  } catch { /* rho tui reports an unreadable config with its own message */ }
+  if (cronOn) registry.register({ name: "cron", aliases: [], usage: "[add <when> <text> | pause <id> | resume <id> | delete <id>]", description: "List or change cron entries", run: async () => "No cron entries." });
+  registry.register(helpCommand(registry));
+  return registry.list().map(({ name, description, usage }) => ({ name, description, usage }));
+}
+
 export function buildProgram(): Command {
   const program = new Command().name("rho").version(pkg.version);
 
@@ -27,7 +47,7 @@ export function buildProgram(): Command {
     .addHelpText("after", "\nWrites config.toml, .env and agent/mcp.json only; it writes nothing when cancelled, and it needs a terminal unless --yes. It keeps every setting but not comments. A hand-edited config is equally valid.")
     .addOption(new Option("--yes", "take every default and write without asking"))
     .action(async (opts) => {
-      // clack prints to the terminal, so it is loaded only here, like OpenTUI.
+      // clack prints to the terminal, so it is loaded only here, like the TUI's screen.
       const [{ setupCommand }, { clackPrompts }] = await Promise.all([import("./setup/command.ts"), import("./setup/clack.ts")]);
       const code = await setupCommand({
         yes: opts.yes === true,
@@ -45,17 +65,14 @@ export function buildProgram(): Command {
     .addHelpText("after", "\nConnects to a running `rho serve` over <data_dir>/rho.sock; with none running it starts a private engine for this terminal.")
     .addOption(new Option("--log-level <level>", "log level").choices(["debug", "info", "warn", "error"]).default("info"))
     .action(async (opts) => {
-      // OpenTUI is loaded here and nowhere else: serve and completion never pay for its native library.
-      const [{ runTui }, { runApp }, { approvalCommands, helpCommand, v1Commands }, { CommandRegistry }] = await Promise.all([
-        import("./tui/run.ts"), import("./tui/app.tsx"), import("./gateway/commands.ts"), import("./gateway/commands.ts"),
+      // The screen is loaded here and nowhere else: serve, setup and completion never load rho-tui's code.
+      const [{ runTui }, { runApp }, commands] = await Promise.all([
+        import("./tui/run.ts"), import("./tui/screen/app.ts"), tuiCommandInfos(),
       ]);
-      const registry = new CommandRegistry();
-      for (const c of [...v1Commands(), ...approvalCommands()]) registry.register(c);
-      registry.register(helpCommand(registry));
       try {
         await runTui({
           logLevel: opts.logLevel,
-          commandNames: registry.list().map((c) => c.name),
+          commands,
           render: (view, frames) => runApp({ view, frames }),
         });
       } catch (e) {

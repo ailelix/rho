@@ -1,9 +1,9 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Database } from "bun:sqlite";
 import type { Agent, RunEvents } from "../src/engine/agent.ts";
-import type { ApprovalView, Outgoing } from "../src/gateway/platform.ts";
+import type { ApprovalView, Outgoing, StatusView } from "../src/gateway/platform.ts";
 import type { ModelRef } from "../src/models/ref.ts";
-import { openDb, PlaceStore } from "../src/store/db.ts";
+import { openDb, PlanStore, SessionStore } from "../src/store/db.ts";
 
 type Msg = { role: string; content?: unknown; stopReason?: string; errorMessage?: string };
 type Script = (agent: FakeAgent, text: string, events?: RunEvents) => Promise<void> | void;
@@ -19,6 +19,7 @@ export class FakeAgent implements Agent {
   readonly messages: Msg[] = [];
   modelRef = "fake/model";
   tokens: number | null = null;
+  window: number | null = null;
   readonly prompts: string[] = [];
   readonly steered: string[] = [];
   readonly models: string[] = [];
@@ -120,6 +121,7 @@ export class FakeAgent implements Agent {
     this.modelRef = refString(ref);
   }
   contextTokens(): number | null { return this.tokens; }
+  contextWindow(): number | null { return this.window; }
   /** Keeps the next compact() running until released. */
   holdCompact(): { release(): void } {
     let release!: () => void;
@@ -137,6 +139,8 @@ export class FakeAgent implements Agent {
     }
     this.compacted++;
   }
+  reloaded = 0;
+  async reload(): Promise<void> { this.reloaded++; }
   /** Like pi's, closing takes a while (it settles the run and lets extensions shut down); disposed is set at the end. */
   async dispose(): Promise<void> {
     await new Promise((r) => setTimeout(r, 1));
@@ -152,6 +156,7 @@ export interface Recorder extends Outgoing {
   typings: number;
   approvals: ApprovalView[];
   settled: string[];
+  statuses: StatusView[];
   /** Replies block until release() is called. */
   blockReplies(): { release(): void };
 }
@@ -166,6 +171,8 @@ export function recorder(): Recorder {
     typings: 0,
     approvals: [] as ApprovalView[],
     settled: [] as string[],
+    statuses: [] as StatusView[],
+    status(view: StatusView) { r.statuses.push(view); },
     async reply(text: string) { if (gate) await gate; r.replies.push(text); },
     async typing() { r.typings++; },
     async progress(line: string) { r.progressLines.push(line); },
@@ -185,6 +192,10 @@ export function recorder(): Recorder {
   return r as unknown as Recorder;
 }
 
-export function memStore(): PlaceStore {
-  return new PlaceStore(openDb(":memory:") as Database);
+export function memSessions(): SessionStore {
+  return new SessionStore(openDb(":memory:") as Database);
+}
+
+export function memPlans(): PlanStore {
+  return new PlanStore(openDb(":memory:") as Database);
 }

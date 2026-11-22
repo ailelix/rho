@@ -3,9 +3,9 @@
  * Parsing is total and strict — an unknown type, a wrong field type or an oversized line is an error,
  * never a coercion — because the other end of a socket is untrusted input.
  */
-import type { ApprovalChoice, ApprovalView } from "../gateway/platform.ts";
+import type { ApprovalChoice, ApprovalView, StatusView } from "../gateway/platform.ts";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 3;
 /** A line longer than this is refused before it is parsed. */
 export const MAX_LINE = 1024 * 1024;
 
@@ -13,6 +13,8 @@ export type ClientFrame =
   | { t: "hello"; v: number }
   | { t: "message"; text: string; images?: { mime: string; data: string }[] }
   | { t: "approval"; id: string; choice: ApprovalChoice }
+  | { t: "complete"; id: string; text: string }
+  | { t: "secret"; id: string; value: string | null }
   | { t: "bye" };
 
 export type ServerFrame =
@@ -24,8 +26,10 @@ export type ServerFrame =
   | { t: "ack"; kind: "steered" | "queued" }
   | { t: "approval"; view: ApprovalView }
   | { t: "settle"; id: string; outcome: string }
-  | { t: "title"; title: string }
-  | { t: "attach"; path: string; caption?: string };
+  | { t: "status"; view: StatusView }
+  | { t: "completions"; id: string; items: { value: string; label: string }[] }
+  | { t: "attach"; path: string; caption?: string }
+  | { t: "secret"; id: string; name: string };
 
 export interface FrameError { error: string }
 
@@ -52,7 +56,20 @@ function isView(v: unknown): v is ApprovalView {
   if (!Array.isArray(v.reasons) || !v.reasons.every(str)) return false;
   if (!Array.isArray(v.alwaysRules) || !v.alwaysRules.every(str)) return false;
   if (!Array.isArray(v.choices) || !v.choices.every(isChoice)) return false;
-  return v.escalated === undefined || str(v.escalated);
+  if (v.escalated !== undefined && !str(v.escalated)) return false;
+  return isSession(v.session) && bool(v.attached);
+}
+
+const isSession = (v: unknown): v is { short: string; title: string } => isObject(v) && str(v.short) && str(v.title);
+const count = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isInteger(v) && v >= 0);
+const isStep = (v: unknown): v is { text: string; status: string } => isObject(v) && str(v.text) && str(v.status);
+
+/** The status line's view as it crosses the socket. */
+function isStatus(v: unknown): v is StatusView {
+  if (!isObject(v) || !str(v.model)) return false;
+  if (v.session !== undefined && !isSession(v.session)) return false;
+  if (v.plan !== undefined && !(Array.isArray(v.plan) && v.plan.every(isStep))) return false;
+  return count(v.contextTokens) && count(v.contextWindow);
 }
 
 const decode = (line: string): unknown | FrameError => {
@@ -79,6 +96,12 @@ export function parseClientFrame(line: string): ClientFrame | FrameError {
       if (!str(doc.id)) return err("approval.id must be a string");
       if (!isChoice(doc.choice)) return err(`approval.choice must be one of ${CHOICES.join(", ")}`);
       return { t: "approval", id: doc.id, choice: doc.choice };
+    case "complete":
+      return str(doc.id) && str(doc.text) ? { t: "complete", id: doc.id, text: doc.text } : err("complete needs an id and a text");
+    case "secret":
+      if (!str(doc.id)) return err("secret.id must be a string");
+      if (doc.value !== null && !str(doc.value)) return err("secret.value must be a string or null");
+      return { t: "secret", id: doc.id, value: doc.value };
     case "bye":
       return { t: "bye" };
     default:
@@ -107,12 +130,20 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       return isView(doc.view) ? { t: "approval", view: doc.view } : err("approval.view is not a valid prompt");
     case "settle":
       return str(doc.id) && str(doc.outcome) ? { t: "settle", id: doc.id, outcome: doc.outcome } : err("settle needs an id and an outcome");
-    case "title":
-      return str(doc.title) ? { t: "title", title: doc.title } : err("title.title must be a string");
+    case "status":
+      return isStatus(doc.view) ? { t: "status", view: doc.view } : err("status.view is not a valid status");
+    case "completions":
+      if (!str(doc.id)) return err("completions.id must be a string");
+      if (!Array.isArray(doc.items) || !doc.items.every((i) => isObject(i) && str(i.value) && str(i.label))) {
+        return err("completions.items must be [{value,label}]");
+      }
+      return { t: "completions", id: doc.id, items: doc.items.map((i) => ({ value: i.value as string, label: i.label as string })) };
     case "attach":
       if (!str(doc.path)) return err("attach.path must be a string");
       if (doc.caption !== undefined && !str(doc.caption)) return err("attach.caption must be a string");
       return doc.caption === undefined ? { t: "attach", path: doc.path } : { t: "attach", path: doc.path, caption: doc.caption };
+    case "secret":
+      return str(doc.id) && str(doc.name) ? { t: "secret", id: doc.id, name: doc.name } : err("secret needs an id and a name");
     default:
       return err(`unknown frame type ${JSON.stringify(doc.t)}`);
   }
