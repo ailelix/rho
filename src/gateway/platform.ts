@@ -33,6 +33,18 @@ export interface ApprovalView {
 }
 export interface ApprovalHandle { settle(outcome: string): Promise<void> }
 
+/** What a place's status line shows. */
+export interface StatusView {
+  /** The attached session; absent when the place has none. */
+  session?: { short: string; title: string };
+  /** The model ref, `provider/id`. */
+  model: string;
+  /** The attached session's context tokens; null when unknown or when there is no session. */
+  contextTokens: number | null;
+  /** The model's context window; null when unknown. */
+  contextWindow: number | null;
+}
+
 export interface Outgoing {
   reply(text: string): Promise<void>;
   typing(): Promise<void>;
@@ -40,8 +52,8 @@ export interface Outgoing {
   finishProgress(ok: boolean): Promise<void>;
   ack(kind: "steered" | "queued"): Promise<void>;
   attach(path: string, caption?: string): Promise<void>;
-  /** The session's title, once the title role has named it; platforms that do not show one ignore it. */
-  sessionTitle?(title: string): void;
+  /** The place's status line, whenever it may have changed; platforms that do not show one ignore it. */
+  status?(view: StatusView): void;
   approval(view: ApprovalView): Promise<ApprovalHandle>;
 }
 

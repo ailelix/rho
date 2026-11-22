@@ -45,9 +45,6 @@ export class SessionSink implements Outgoing {
   async attach(path: string, caption?: string): Promise<void> {
     return this.current?.out.attach(path, caption);
   }
-  sessionTitle(title: string): void {
-    if (this.current?.kind === "attached") this.current.out.sessionTitle?.(title);
-  }
   async approval(view: ApprovalView): Promise<ApprovalHandle> {
     const m = this.current;
     if (!m) throw new Error("nobody is present to give it");

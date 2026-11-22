@@ -201,7 +201,7 @@ describe("frames drive the gateway", () => {
     await until(() => server!.connected(), "the handshake");
     await c.send(encode({ t: "message", text: "go" }));
     await until(() => g.out() !== undefined, "an Outgoing");
-    g.out()!.sessionTitle!("Fixing the build");
+    g.out()!.status!({ session: { short: "a3f9", title: "Fixing the build" }, model: "p/a", contextTokens: null, contextWindow: null });
     await until(() => c.frames.some((f) => f.t === "title"), "the title frame");
     expect(c.frames.at(-1)).toEqual({ t: "title", title: "Fixing the build" });
   });

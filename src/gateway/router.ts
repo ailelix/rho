@@ -14,7 +14,7 @@ import { asideLine, type Verdict } from "../reflect/verdict.ts";
 import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
 import { type CommandRegistry, type RouterApi } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
-import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place } from "./platform.ts";
+import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink } from "./sink.ts";
@@ -48,6 +48,8 @@ export interface RouterOptions {
   agentSeesImages?(agent: Agent): boolean;
   /** Why a `/model` argument cannot be used (error text), or undefined when it can; checked even with no agent open. */
   checkModel?(ref: string): string | undefined;
+  /** The context window of a model ref, for a session with no open agent; null when unknown. */
+  contextWindow?(model: string): number | null;
   /** Names the run's session once, after its first successful run; never delays the reply. */
   titler?: Titler;
   now?(): number;
@@ -275,6 +277,7 @@ export class Router implements Gateway, RouterApi {
       } catch (e) {
         await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
       }
+      this.pushStatus(placeId(place));
       return;
     }
     const s = this.sessionFor(place);
@@ -382,6 +385,7 @@ export class Router implements Gateway, RouterApi {
     else if (attachedPlace) this.pointAttached(s, attachedPlace);
     else this.pointDetached(s);
     s.running = true;
+    this.pushSessionStatus(s);
     const ctx = this.ctx(s);
     const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
     const typing = () => {
@@ -478,6 +482,7 @@ export class Router implements Gateway, RouterApi {
           onTurnEnd: (n) => {
             turns = turnBase + n;
             s.turns = turns;
+            this.pushSessionStatus(s);
             if (runs.maxTurns > 0 && turns >= runs.maxTurns && !limitNote) {
               limitNote = `⏹️ Stopped: reached ${runs.maxTurns} turns.`;
               s.abortRequested = true;
@@ -602,7 +607,7 @@ export class Router implements Gateway, RouterApi {
       const title = await titler.title({ ownerText, reply });
       if (title === undefined) return;
       store.setTitle(s.id, title);
-      s.sink.sessionTitle(title);
+      this.pushSessionStatus(s);
       this.log.info(`session title: ${title}`, ctx);
     }).catch((e) => this.log.warn(`could not name the session: ${errMsg(e)}`, ctx));
   }
@@ -885,6 +890,8 @@ export class Router implements Gateway, RouterApi {
       else await this.closeAgent(s);
     }
     s.platform = place.platform;
+    if (rec.attachedPlace) this.pushStatus(rec.attachedPlace);
+    this.pushStatus(key);
     let text = `Loaded ${title} (${s.short}) here.`;
     if (old && this.isRunning(old)) text += ` ${store.get(old.id)?.title ?? UNTITLED} (${old.short}) keeps running in the background.`;
     return text;
@@ -932,7 +939,7 @@ export class Router implements Gateway, RouterApi {
     const rec = this.o.store.get(r.id)!;
     const s = this.sessions.get(rec.id);
     const tokens = s?.agent?.contextTokens() ?? null;
-    const model = rec.modelOverride ?? s?.agent?.modelRef ?? refString(this.o.defaultRole.primary);
+    const model = this.modelOf(rec, s);
     const ap = this.o.approvals;
     const pending = ap?.pending(rec.id) ? (ap.pendingTool?.(rec.id) ?? "yes") : "none";
     return [
@@ -944,6 +951,35 @@ export class Router implements Gateway, RouterApi {
       `State: ${this.stateText(s)}`,
       `Pending approval: ${pending}`,
     ].join("\n");
+  }
+
+  /** A session's model: its override, else its open agent's, else the default role's primary. */
+  private modelOf(rec: SessionRecord | undefined, s: SessionState | undefined): string {
+    return rec?.modelOverride ?? s?.agent?.modelRef ?? refString(this.o.defaultRole.primary);
+  }
+
+  /** What a place's status line shows: its attached session, the model, and the context used of the window. */
+  status(placeKey: string): StatusView {
+    const rec = this.o.store.attached(placeKey);
+    const s = rec && this.sessions.get(rec.id);
+    const model = this.modelOf(rec, s || undefined);
+    const window = s?.agent?.contextWindow() ?? this.o.contextWindow?.(model) ?? null;
+    return {
+      ...(rec ? { session: { short: s?.short ?? shortIds(this.o.store.ids()).get(rec.id) ?? rec.id, title: rec.title ?? UNTITLED } } : {}),
+      model,
+      contextTokens: s?.agent?.contextTokens() ?? null,
+      contextWindow: window,
+    };
+  }
+
+  private pushStatus(placeKey: string): void {
+    this.o.outgoingFor(placeKey)?.status?.(this.status(placeKey));
+  }
+
+  /** Pushes the status of the place the session is attached to, if any. */
+  private pushSessionStatus(s: SessionState): void {
+    const key = this.o.store.get(s.id)?.attachedPlace;
+    if (key) this.pushStatus(key);
   }
 
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */

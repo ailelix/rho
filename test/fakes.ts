@@ -1,7 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Database } from "bun:sqlite";
 import type { Agent, RunEvents } from "../src/engine/agent.ts";
-import type { ApprovalView, Outgoing } from "../src/gateway/platform.ts";
+import type { ApprovalView, Outgoing, StatusView } from "../src/gateway/platform.ts";
 import type { ModelRef } from "../src/models/ref.ts";
 import { openDb, SessionStore } from "../src/store/db.ts";
 
@@ -19,6 +19,7 @@ export class FakeAgent implements Agent {
   readonly messages: Msg[] = [];
   modelRef = "fake/model";
   tokens: number | null = null;
+  window: number | null = null;
   readonly prompts: string[] = [];
   readonly steered: string[] = [];
   readonly models: string[] = [];
@@ -120,6 +121,7 @@ export class FakeAgent implements Agent {
     this.modelRef = refString(ref);
   }
   contextTokens(): number | null { return this.tokens; }
+  contextWindow(): number | null { return this.window; }
   /** Keeps the next compact() running until released. */
   holdCompact(): { release(): void } {
     let release!: () => void;
@@ -152,6 +154,7 @@ export interface Recorder extends Outgoing {
   typings: number;
   approvals: ApprovalView[];
   settled: string[];
+  statuses: StatusView[];
   /** Replies block until release() is called. */
   blockReplies(): { release(): void };
 }
@@ -166,6 +169,8 @@ export function recorder(): Recorder {
     typings: 0,
     approvals: [] as ApprovalView[],
     settled: [] as string[],
+    statuses: [] as StatusView[],
+    status(view: StatusView) { r.statuses.push(view); },
     async reply(text: string) { if (gate) await gate; r.replies.push(text); },
     async typing() { r.typings++; },
     async progress(line: string) { r.progressLines.push(line); },

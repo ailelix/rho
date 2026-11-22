@@ -8,8 +8,6 @@ const view: ApprovalView = { id: "1", tool: "bash", detail: "ls", reasons: [], a
 
 test("attached forwards everything", async () => {
   const r = recorder();
-  const titles: string[] = [];
-  (r as any).sessionTitle = (t: string) => titles.push(t);
   const s = new SessionSink(label);
   s.point({ kind: "attached", out: r });
   await s.reply("hi");
@@ -17,14 +15,12 @@ test("attached forwards everything", async () => {
   await s.progress("p");
   await s.finishProgress(true);
   await s.ack("queued");
-  s.sessionTitle("T");
   await s.approval(view);
   expect(r.replies).toEqual(["hi"]);
   expect(r.typings).toBe(1);
   expect(r.progressLines).toEqual(["p"]);
   expect(r.finished).toEqual([true]);
   expect(r.acks).toEqual(["queued"]);
-  expect(titles).toEqual(["T"]);
   expect(r.approvals).toEqual([{ ...view, session: label(), attached: true }]);
 });
 

@@ -68,7 +68,8 @@ export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
     send({ t: "approval", view });
     return { settle: async (outcome) => send({ t: "settle", id: view.id, outcome }) };
   },
-  sessionTitle: (title) => send({ t: "title", title }),
+  // Until the status frame (task 4), the title frame carries the session's title.
+  status: (view) => send({ t: "title", title: view.session?.title ?? "" }),
 });
 
 /** Whether a unix socket accepts a connection, i.e. a live server is behind it. */

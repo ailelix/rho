@@ -252,6 +252,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     agentSeesImages: (agent) => {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
     },
+    contextWindow: (ref) => {
+      try { return findModel(runtime, parseModelRef(ref)).contextWindow; } catch { return null; }
+    },
     checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
     open: (r) => {
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;

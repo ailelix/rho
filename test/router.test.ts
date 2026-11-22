@@ -2098,3 +2098,80 @@ describe("Router approval keys and quoted cron output", () => {
     expect(f.calls).toEqual([`begin:${key}:check the feed:false`, `end:${key}`]);
   });
 });
+
+describe("a place's status", () => {
+  const key = storeKey(place);
+  const wire = (h: ReturnType<typeof setup>, p: Place = place) => { const r = recorder(); h.outs.set(storeKey(p), r); return r; };
+
+  test("a first message sends the new session's status", async () => {
+    const h = setup();
+    const r = wire(h);
+    h.next().replyWith("ok");
+    await h.router.message(place, r, "hi");
+    await h.router.whenIdle(place);
+    const short = shortIds(h.store.ids()).get(h.sid())!;
+    expect(r.statuses[0]).toEqual({ session: { short, title: "(untitled)" }, model: "p/a", contextTokens: null, contextWindow: null });
+  });
+
+  test("each turn of an attached run updates the context count", async () => {
+    const h = setup();
+    const r = wire(h);
+    const a = h.next().script((ag, _t, events) => { ag.tokens = 1200; events?.onTurnEnd?.(1); ag.emit({ role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" }); });
+    await h.router.message(place, r, "go");
+    await h.router.whenIdle(place);
+    expect(r.statuses.some((s) => s.contextTokens === 1200)).toBe(true);
+    expect(a.tokens).toBe(1200);
+  });
+
+  test("a new title updates the status", async () => {
+    const h = setup({ opts: { titler: { title: async () => "Tidy the repo" } } });
+    const r = wire(h);
+    h.next().replyWith("done");
+    await h.router.message(place, r, "clean");
+    await h.router.whenIdle(place);
+    expect(r.statuses.at(-1)?.session?.title).toBe("Tidy the repo");
+  });
+
+  test("/new sends a status with no session", async () => {
+    const h = setup();
+    const r = wire(h);
+    h.next().replyWith("ok");
+    await h.router.message(place, r, "hi");
+    await h.router.whenIdle(place);
+    await h.router.message(place, r, "/new");
+    expect(r.statuses.at(-1)?.session).toBeUndefined();
+    expect(r.statuses.at(-1)?.contextTokens).toBeNull();
+  });
+
+  test("/model sends the new model", async () => {
+    const h = setup();
+    const r = wire(h);
+    await h.router.message(place, r, "/model a/b");
+    expect(r.statuses.at(-1)?.model).toBe("a/b");
+  });
+
+  test("load tells the place it left that it has no session", async () => {
+    const h = setup();
+    const ra = wire(h);
+    const rb = wire(h, other);
+    h.next().replyWith("ok");
+    await h.router.message(place, ra, "hi");
+    await h.router.whenIdle(place);
+    const id = h.sid();
+    await h.router.load(other, rb, id);
+    expect(ra.statuses.at(-1)?.session).toBeUndefined();
+    expect(rb.statuses.at(-1)?.session?.short).toBe(shortIds(h.store.ids()).get(id)!);
+  });
+
+  test("the window comes from the open agent, else from the model", () => {
+    const h = setup({ opts: { contextWindow: (m) => (m === "p/a" ? 200000 : null) } });
+    const id = attachSession(h.store, place);
+    expect(h.router.status(key).contextWindow).toBe(200000);
+    h.next().window = 64000;
+    return h.router.message(place, recorder(), "hi").then(async () => {
+      await h.router.whenIdle(place);
+      expect(h.router.status(key).contextWindow).toBe(64000);
+      expect(id).toBe(h.sid());
+    });
+  });
+});

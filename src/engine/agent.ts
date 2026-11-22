@@ -42,6 +42,8 @@ export interface Agent {
   abort(): Promise<void>;
   setModel(ref: ModelRef): Promise<void>;
   contextTokens(): number | null;
+  /** The model's context window; null when unknown. */
+  contextWindow(): number | null;
   compact(): Promise<void>;
   /** Settles the run, lets extensions shut down (MCP connections and stdio servers), then frees the session. */
   dispose(): Promise<void>;
@@ -267,6 +269,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       session.setThinkingLevel(levelFor(ref));
     },
     contextTokens: () => session.getContextUsage()?.tokens ?? null,
+    contextWindow: () => session.getContextUsage()?.contextWindow ?? session.model?.contextWindow ?? null,
     async compact() {
       await session.compact();
       o.memory?.snap.refresh("compact");
