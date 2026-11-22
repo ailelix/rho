@@ -1474,14 +1474,30 @@ describe("loading, redirecting, listing and deleting", () => {
     const short = shortIds(h.store.ids()).get(id)!;
     expect(there.approvals[0]!.session).toEqual({ short, title: "(untitled)" });
     expect(await h.router.load(place, recorder(), short)).toBe(`Loaded (untitled) (${short}) here.`);
-    // Settled where it was shown, and posted here with the same id and no label: it is the attached session's now.
+    // Settled where it was shown, and posted here with the same id: it is the attached session's now.
     expect(there.settled).toEqual(["↪ Moved to t."]);
-    expect(here.approvals.map((v) => [v.id, v.session])).toEqual([[there.approvals[0]!.id, undefined]]);
+    expect(here.approvals.map((v) => [v.id, v.session, v.attached])).toEqual([[there.approvals[0]!.id, { short, title: "(untitled)" }, true]]);
     await h.router.message(place, recorder(), "/approval");
     await waitFor(() => here.replies.length === 1);
     expect(here.settled).toEqual(["✅ Allowed once."]);
     expect(here.replies).toEqual(["ran it"]);
     expect(there.replies).toEqual([]);
+  });
+
+  test("a prompt moved by load is labelled with its session", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    gatedCall(h, svc, h.next("c2"));
+    const there = recorder();
+    h.outs.set(storeKey(other), there);
+    const here = recorder();
+    h.outs.set(storeKey(place), here);
+    await h.router.background(other, "clean up");
+    await waitFor(() => there.approvals.length === 1);
+    const short = shortIds(h.store.ids()).get(h.store.ids()[0]!)!;
+    await h.router.load(place, recorder(), short);
+    expect(here.approvals).toHaveLength(1);
+    expect(here.approvals[0]).toMatchObject({ session: { short, title: "(untitled)" }, attached: true });
   });
 
   test("load from another place brings its pending prompt too", async () => {

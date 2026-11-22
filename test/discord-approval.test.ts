@@ -23,9 +23,14 @@ describe("approvalText", () => {
     expect(t).toContain("Buttons, `/approval`, `/deny`, or yes / no.");
   });
   test("approval text names the session when it is not the attached one", () => {
-    const t = approvalText(view({ session: { short: "ab12", title: "Tidy the repo" } }));
+    const t = approvalText(view({ session: { short: "ab12", title: "Tidy the repo" }, attached: false }));
     expect(t.split("\n").slice(0, 2)).toEqual(["**Tidy the repo** (ab12)", "🔐 **Approval needed:** `bash`"]);
-    expect(approvalText(view({ session: { short: "ab12", title: "x".repeat(900) }, detail: "y".repeat(5000) })).length).toBeLessThanOrEqual(2000);
+    expect(approvalText(view({ session: { short: "ab12", title: "x".repeat(900) }, attached: false, detail: "y".repeat(5000) })).length).toBeLessThanOrEqual(2000);
+  });
+  test("an attached session's prompt has no label; a detached one's does", () => {
+    const session = { short: "ab12", title: "Tidy the repo" };
+    expect(approvalText(view({ session, attached: true })).split("\n")[0]).toBe("🔐 **Approval needed:** `bash`");
+    expect(approvalText(view({ session, attached: false })).split("\n")[0]).toBe("**Tidy the repo** (ab12)");
   });
   test("escalated", () => {
     expect(approvalText(view({ escalated: "unsure" }))).toContain("**The approval model escalated:** unsure");

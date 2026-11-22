@@ -26,7 +26,7 @@ export function approvalText(view: ApprovalView, outcome?: string): string {
   const scopes = always
     ? ` [${["once", "session", "always"].filter((c) => view.choices.includes(c as ApprovalChoice)).join("|")}]`
     : "";
-  const label = view.session ? `**${clip(view.session.title, TITLE_MAX)}** (${view.session.short})\n` : "";
+  const label = view.session && view.attached === false ? `**${clip(view.session.title, TITLE_MAX)}** (${view.session.short})\n` : "";
   const head = `${label}🔐 **Approval needed:** \`${view.tool}\``;
   const tail = [
     `**Why:** ${clip(view.reasons.join("; "), REASONS_MAX)}`,

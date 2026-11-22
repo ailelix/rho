@@ -141,11 +141,12 @@ export class Router implements Gateway, RouterApi {
   }
 
   private newState(id: string, short: string, platform: string, persist: boolean): SessionState {
-    return {
-      id, short, sink: new SessionSink(), platform, persist, reopenAfterRun: false,
+    const state: SessionState = {
+      id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED })), platform, persist, reopenAfterRun: false,
       agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0,
       lastActive: this.now(),
     };
+    return state;
   }
 
   /** A stored session's state, made on first use. */
@@ -193,7 +194,7 @@ export class Router implements Gateway, RouterApi {
       this.log.warn("no way to post to the report place", this.ctx(s));
       return;
     }
-    s.sink.point({ kind: "detached", out, short: () => s.short, title: () => store.get(s.id)?.title ?? UNTITLED });
+    s.sink.point({ kind: "detached", out });
   }
 
   /** Points the session's sink at the place it is attached to, by its Router id, for a run that started elsewhere. */
@@ -863,7 +864,7 @@ export class Router implements Gateway, RouterApi {
     const shownHere = rec.attachedPlace === null && rec.reportPlace === key;
     if (approvals?.pending(rec.id) && !shownHere) {
       try {
-        await approvals.move(rec.id, here, `↪ Moved to ${place.title}.`);
+        await approvals.move(rec.id, s.sink.through({ kind: "attached", out: here }), `↪ Moved to ${place.title}.`);
       } catch (e) {
         return `Could not move the prompt: ${errMsg(e)}`;
       }
