@@ -46,3 +46,23 @@ test("an aborted signal gives null", async () => {
   const p = commandProvider(commands, complete);
   expect(await p.getSuggestions(["/session load a"], 0, 15, { signal: ac.signal })).toBeNull();
 });
+
+test("a rejecting complete gives null and later requests still work", async () => {
+  let fail = true;
+  const p = commandProvider(commands, async (t) => {
+    if (fail) throw new Error("gateway down");
+    return complete(t);
+  });
+  const line = "/session load a";
+  expect(await p.getSuggestions([line], 0, line.length, opts())).toBeNull();
+  fail = false;
+  expect((await p.getSuggestions([line], 0, line.length, opts()))?.items).toHaveLength(1);
+});
+
+test("an abort ends the wait for a complete that never settles", async () => {
+  const ac = new AbortController();
+  const p = commandProvider(commands, () => new Promise(() => {}));
+  const pending = p.getSuggestions(["/session load a"], 0, 15, { signal: ac.signal });
+  ac.abort();
+  expect(await pending).toBeNull();
+});

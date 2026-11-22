@@ -25,8 +25,16 @@ export function commandProvider(
         return items.length > 0 ? { items, prefix: before } : null;
       }
 
-      const hits = await complete(before);
-      if (signal.aborted || hits.length === 0) return null;
+      // The editor chains requests, so a rejection or a never-answered `complete` would stall autocomplete for
+      // good: a failure gives null, and an abort ends the wait even while the gateway has not replied.
+      let onAbort!: () => void;
+      const aborted = new Promise<null>((resolve) => {
+        onAbort = () => resolve(null);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      const hits = await Promise.race([complete(before).catch(() => null), aborted]);
+      signal.removeEventListener("abort", onAbort);
+      if (signal.aborted || !hits || hits.length === 0) return null;
       return { items: hits.map(({ value, label }) => ({ value, label })), prefix: before.slice(space + 1) };
     },
 
