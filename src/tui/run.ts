@@ -39,7 +39,7 @@ export interface TuiView {
 export interface RunTuiOptions {
   logLevel?: string;
   env?: Record<string, string | undefined>;
-  /** The renderer; reached only here, so OpenTUI is loaded by `rho tui` and nothing else. */
+  /** The renderer; reached only here, so the screen is loaded by `rho tui` and nothing else. */
   render(view: TuiView, frames: ServerFrame[]): Promise<void>;
   stderr?: (line: string) => void;
   /** The private engine's builder; injectable so the fallback is testable without a terminal or a real model. */

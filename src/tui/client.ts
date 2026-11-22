@@ -1,6 +1,6 @@
 /**
  * The `rho tui` side of the socket: connect, handshake, stream frames, forward what the owner types.
- * It knows nothing about rendering — `app.tsx` does that — and imports no OpenTUI.
+ * It knows nothing about rendering — `screen/app.ts` does that — and imports nothing from pi-tui.
  */
 import type { Socket } from "bun";
 import { encode, isFrameError, MAX_LINE, parseServerFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";

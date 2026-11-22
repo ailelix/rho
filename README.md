@@ -84,9 +84,20 @@ rho tui
 
 The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, and shows one session at a time; `/session load` brings another here. Output produced while no terminal is connected is held (up to 256 frames) and shown when it reconnects.
 
-In the editor, Enter sends and Shift+Enter (or Alt+Enter, or Ctrl+J) starts a new line. Typing a command prefix (`/hel`) shows the command it matches on the status line, and Enter runs it. Replies stream as markdown, progress is a status line, and an approval prompt appears inline with `a` allow once, `s` allow for session, `w` always allow, `d` deny — only the keys the prompt offers are live. A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
+The screen is drawn in the terminal's own window, so scrollback, selection and copying are the terminal's, and quitting leaves the screen as it is. From the top:
 
-Each session gets a short title from the `title` role after its first run, shown in the terminal's top line and stored in `rho.db`. A title that cannot be produced leaves it unset and never delays the reply. While the terminal owns the screen, rho's log lines go to `rho.log` beside `config.toml`.
+- the messages: `you`, `rho` and system lines, with replies drawn as markdown;
+- while a run works, a progress line with a spinner and the latest step (`⏳ Queued.` or `↪️ Steered.` for a moment after a message is queued or steers the run);
+- the status line, the only divider: on the left the attached session as `<short>:<title>` (`new session` when there is none), on the right the model, the context used out of the model's window (`12.3k/200k`, `?` when unknown) and the clock;
+- the editor, with no border.
+
+In the editor, Enter sends; Shift+Enter, Alt+Enter or Ctrl+J starts a new line; ↑/↓ on the first or last line walk back through what you sent since `rho tui` started; Ctrl+C quits. Typing `/` opens a dropdown of the commands and what they do; after a command and a space it lists completions for the argument, such as session ids and titles. Tab or Enter takes the highlighted item.
+
+An approval prompt is a box above the status line: the tool and the session that raised it, the call, why it was asked, and the buttons `Allow once`, `Allow for session`, `Always allow` and `Deny` (only those the prompt offers). While the editor is empty, ←/→ choose a button and Enter answers; Enter does nothing for half a second after a prompt appears, so a message sent at that moment cannot answer it. While the editor holds a draft, the keys are the editor's, except Tab (when the command dropdown is closed): it moves into the box, where ←/→ and Enter work as above, and Esc leaves it. Prompts wait oldest first, with `1/2` in the corner while more than one waits; `/approval` and `/deny` answer them too.
+
+A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
+
+Each session gets a short title from the `title` role after its first run, shown in the status line and stored in `rho.db`. A title that cannot be produced leaves it unset and never delays the reply. While the terminal owns the screen, rho's log lines go to `rho.log` beside `config.toml`.
 
 ## Approval
 

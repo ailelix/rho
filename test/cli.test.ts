@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { buildProgram } from "../src/main.ts";
 import { setupCommand, setupRuntime } from "../src/setup/command.ts";
@@ -32,12 +32,24 @@ test("rho tui is a registered command with its own log level", () => {
   expect(tui!.description()).toContain("terminal");
 });
 
-test("only the tui app imports OpenTUI, and main.ts reaches it lazily", () => {
-  const files = [...new Bun.Glob("src/**/*.{ts,tsx}").scanSync(".")];
-  const importing = files.filter((f) => /@opentui/.test(readFileSync(f, "utf8")));
-  expect(importing).toEqual([join("src", "tui", "app.tsx")]);
-  const main = readFileSync(join("src", "main.ts"), "utf8");
-  expect(main).not.toMatch(/^\s*import[^;]*@opentui/m);
+test("only src/tui/screen imports pi-tui, and only main.ts reaches the screen, with import()", () => {
+  const screen = join("src", "tui", "screen") + sep;
+  const imports = (f: string) => {
+    const text = readFileSync(f, "utf8");
+    // `from "x"` and `import "x"` are static, types included; `import("x")` is dynamic.
+    const of = (re: RegExp) => [...text.matchAll(re)].map((m) => m[1]!);
+    return { static: of(/\b(?:from|import)\s*["']([^"']+)["']/g), dynamic: of(/\bimport\(\s*["']([^"']+)["']\s*\)/g) };
+  };
+  const intoScreen = (f: string, spec: string) => spec.startsWith(".") && join(dirname(f), spec).startsWith(screen);
+  const files = [...new Bun.Glob("src/**/*.ts").scanSync(".")];
+  const outside = files.filter((f) => !f.startsWith(screen));
+  const piTui = (spec: string) => spec === "@earendil-works/pi-tui" || spec.startsWith("@earendil-works/pi-tui/");
+
+  expect(files.filter((f) => f.startsWith(screen) && imports(f).static.some(piTui)).length).toBeGreaterThan(0);
+  expect(outside.filter((f) => [...imports(f).static, ...imports(f).dynamic].some(piTui))).toEqual([]);
+  expect(outside.filter((f) => imports(f).static.some((spec) => intoScreen(f, spec)))).toEqual([]);
+  expect(outside.filter((f) => imports(f).dynamic.some((spec) => intoScreen(f, spec)))).toEqual([join("src", "main.ts")]);
+  expect(imports(join("src", "main.ts")).dynamic).toContain("./tui/screen/app.ts");
 });
 
 test("rho setup is registered, with a non-interactive --yes", () => {

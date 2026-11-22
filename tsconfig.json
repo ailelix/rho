@@ -1,1 +1,1 @@
-{ "compilerOptions": { "target": "ESNext", "module": "Preserve", "moduleResolution": "bundler", "jsx": "preserve", "jsxImportSource": "@opentui/solid", "strict": true, "skipLibCheck": true, "allowImportingTsExtensions": true, "noEmit": true, "types": ["bun"] }, "include": ["src", "test", "scripts", "build.ts"] }
+{ "compilerOptions": { "target": "ESNext", "module": "Preserve", "moduleResolution": "bundler", "strict": true, "skipLibCheck": true, "allowImportingTsExtensions": true, "noEmit": true, "types": ["bun"] }, "include": ["src", "test", "scripts", "build.ts"] }

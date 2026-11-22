@@ -27,7 +27,7 @@ export function buildProgram(): Command {
     .addHelpText("after", "\nWrites config.toml, .env and agent/mcp.json only; it writes nothing when cancelled, and it needs a terminal unless --yes. It keeps every setting but not comments. A hand-edited config is equally valid.")
     .addOption(new Option("--yes", "take every default and write without asking"))
     .action(async (opts) => {
-      // clack prints to the terminal, so it is loaded only here, like OpenTUI.
+      // clack prints to the terminal, so it is loaded only here, like the TUI's screen.
       const [{ setupCommand }, { clackPrompts }] = await Promise.all([import("./setup/command.ts"), import("./setup/clack.ts")]);
       const code = await setupCommand({
         yes: opts.yes === true,
@@ -45,9 +45,9 @@ export function buildProgram(): Command {
     .addHelpText("after", "\nConnects to a running `rho serve` over <data_dir>/rho.sock; with none running it starts a private engine for this terminal.")
     .addOption(new Option("--log-level <level>", "log level").choices(["debug", "info", "warn", "error"]).default("info"))
     .action(async (opts) => {
-      // OpenTUI is loaded here and nowhere else: serve and completion never pay for its native library.
+      // The screen is loaded here and nowhere else: serve, setup and completion never load rho's screen code.
       const [{ runTui }, { runApp }, { approvalCommands, helpCommand, v1Commands }, { CommandRegistry }, { sessionCommands }] = await Promise.all([
-        import("./tui/run.ts"), import("./tui/app.tsx"), import("./gateway/commands.ts"), import("./gateway/commands.ts"), import("./gateway/session-commands.ts"),
+        import("./tui/run.ts"), import("./tui/screen/app.ts"), import("./gateway/commands.ts"), import("./gateway/commands.ts"), import("./gateway/session-commands.ts"),
       ]);
       const registry = new CommandRegistry();
       for (const c of [...v1Commands(), ...approvalCommands(), ...sessionCommands()]) registry.register(c);
