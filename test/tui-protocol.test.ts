@@ -21,7 +21,7 @@ const clientFrames: ClientFrame[] = [
 ];
 
 const serverFrames: ServerFrame[] = [
-  { t: "hello", v: PROTOCOL_VERSION, ok: true },
+  { t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "help", description: "List commands", usage: "" }] },
   { t: "refused", why: "another client is connected" },
   { t: "reply", text: "done\n```\ncode\n```" },
   { t: "progress", line: "3/200: bash ls" },
@@ -83,7 +83,7 @@ describe("client frames are validated", () => {
 });
 
 test("a v2 hello is refused", () => {
-  expect(PROTOCOL_VERSION).toBe(3);
+  expect(PROTOCOL_VERSION).toBe(4);
   expect(parseClientFrame('{"t":"complete","id":"q","text":"/s"}')).toEqual({ t: "complete", id: "q", text: "/s" });
   expect(parseServerFrame('{"t":"completions","id":"q","items":[{"value":"v","label":"l"}]}')).toEqual({ t: "completions", id: "q", items: [{ value: "v", label: "l" }] });
   expect(isFrameError(parseServerFrame('{"t":"completions","id":"q","items":[{"value":1}]}'))).toBe(true);
@@ -124,6 +124,14 @@ describe("server frames are validated", () => {
     expect(isFrameError(parseServerFrame('{"t":"attach","path":1}'))).toBe(true);
     expect(isFrameError(parseServerFrame('{"t":"hello","v":1}'))).toBe(true);
   });
+});
+
+test("the hello carries the gateway's commands", () => {
+  const good = JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "new", description: "d", usage: "" }] });
+  expect(parseServerFrame(good)).toEqual({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "new", description: "d", usage: "" }] });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, ok: true })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "x" }] })))).toBe(true);
+  expect(PROTOCOL_VERSION).toBe(4);
 });
 
 test("a status view with a plan parses; a bad step is refused", () => {

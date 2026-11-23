@@ -1,5 +1,5 @@
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
-import type { CommandInfo } from "../run.ts";
+import type { CommandInfo } from "../../gateway/platform.ts";
 import { visible } from "./status-line.ts";
 
 /**
@@ -7,10 +7,13 @@ import { visible } from "./status-line.ts";
  * commands; after `/<name> ` it asks the gateway, whose `value` is the full argument text the command would
  * receive. No debounce here: the editor debounces its autocomplete requests itself. Labels and descriptions are
  * drawn with their control characters made visible: a label carries a session title, which a model wrote.
+ * `commands` may be a function, read at each request: over the socket the list arrives after the screen exists.
+ * `shown` is the short of the session whose prompt the popup shows; `/approval` and `/deny` list it first.
  */
 export function commandProvider(
-  commands: CommandInfo[],
+  commands: CommandInfo[] | (() => CommandInfo[]),
   complete: (text: string) => Promise<{ value: string; label: string }[]>,
+  shown?: () => string | undefined,
 ): AutocompleteProvider {
   return {
     async getSuggestions(lines, cursorLine, cursorCol, { signal }) {
@@ -21,7 +24,7 @@ export function commandProvider(
 
       const space = before.indexOf(" ");
       if (space === -1) {
-        const items: AutocompleteItem[] = commands
+        const items: AutocompleteItem[] = (typeof commands === "function" ? commands() : commands)
           .filter((c) => `/${c.name}`.startsWith(before))
           .map((c) => ({ value: `/${c.name}`, label: visible(`/${c.name}`), description: visible(c.description) }));
         return items.length > 0 ? { items, prefix: before } : null;
@@ -37,7 +40,11 @@ export function commandProvider(
       const hits = await Promise.race([complete(before).catch(() => null), aborted]);
       signal.removeEventListener("abort", onAbort);
       if (signal.aborted || !hits || hits.length === 0) return null;
-      return { items: hits.map(({ value, label }) => ({ value, label: visible(label) })), prefix: before.slice(space + 1) };
+      // The popup shows the oldest prompt of any session: its session is the one the owner most likely answers.
+      const first = /^\/(?:approval|deny)\s/i.test(before) ? shown?.() : undefined;
+      const lead = (v: string) => (first !== undefined && v.split(/\s+/).at(-1) === first ? 0 : 1);
+      const ordered = hits.map((h, i) => ({ h, i })).sort((a, b) => lead(a.h.value) - lead(b.h.value) || a.i - b.i).map(({ h }) => h);
+      return { items: ordered.map(({ value, label }) => ({ value, label: visible(label) })), prefix: before.slice(space + 1) };
     },
 
     // Replace the typed prefix with the value: `/se` -> `/session`, `/session load a` -> `/session load a3f2`.

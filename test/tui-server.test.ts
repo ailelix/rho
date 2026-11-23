@@ -30,6 +30,7 @@ function fakeGateway(current: StatusView = status("Tidy the repo")) {
     async message(_p, o, text, images) { messages.push({ text, images }); out = o; },
     async answerApproval(id, choice) { answers.push({ id, choice }); return answers.length === 1; },
     complete: () => [],
+    commandList: () => [{ name: "help", description: "List commands", usage: "" }],
     status: () => current,
   };
   return { gw, messages, answers, out: () => out };
@@ -84,13 +85,13 @@ let server: TuiServer | undefined;
 afterEach(async () => { await server?.close(); server = undefined; });
 
 describe("handshake", () => {
-  test("a hello with the right version is accepted", async () => {
+  test("the hello carries the gateway's commands", async () => {
     const g = fakeGateway();
     server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
     const c = client(sock);
     await c.hello();
     await until(() => c.frames.length >= 1, "hello frame");
-    expect(c.frames[0]).toEqual({ t: "hello", v: PROTOCOL_VERSION, ok: true });
+    expect(c.frames[0]).toEqual({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "help", description: "List commands", usage: "" }] });
     expect(server.connected()).toBe(true);
   });
 
@@ -114,7 +115,7 @@ describe("handshake", () => {
     await c.hello();
     await until(() => c.frames.length === 3, "hello, status, reply");
     expect(c.frames).toEqual([
-      { t: "hello", v: PROTOCOL_VERSION, ok: true },
+      { t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "help", description: "List commands", usage: "" }] },
       { t: "status", view: status("Tidy the repo") },
       { t: "reply", text: "hi" },
     ]);
@@ -311,6 +312,7 @@ describe("a client that leaves while an approval is pending", () => {
       message: async (_p, o) => { out = o; },
       answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; },
       complete: () => [],
+      commandList: () => [],
       status: () => status("x"),
     };
     server = await listenTui({ path: sock, gateway: gw, place, log: quiet });
@@ -381,7 +383,7 @@ describe("a client that never reads", () => {
     let out: import("../src/gateway/platform.ts").Outgoing | undefined;
     server = await listenTui({
       path: sock, place, log,
-      gateway: { message: async (_p, o) => { out = o; }, answerApproval: async () => true, complete: () => [], status: () => status("x") },
+      gateway: { message: async (_p, o) => { out = o; }, answerApproval: async () => true, complete: () => [], commandList: () => [], status: () => status("x") },
     });
     const c = client(sock);
     await c.hello();

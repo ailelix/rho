@@ -44,7 +44,7 @@ function platform(
   const received: Received[] = [];
   const gateway: Gateway = {
     message: async (place, out, text, images) => { const r = { place, out, text, images }; received.push(r); await onMessage(r); },
-    answerApproval: async () => false, complete: () => [],
+    answerApproval: async () => false, complete: () => [], commandList: () => [],
     status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
   };
   const internals = p as unknown as { client: unknown; gateway: Gateway; onMessage(m: unknown): Promise<void>; onInteraction(i: unknown): Promise<void> };
@@ -185,7 +185,7 @@ describe("cron output", () => {
     });
     internals.gateway = {
       message: async (_p: Place, _o: Outgoing, _t: string, _i?: unknown, quoted?: string) => { outputs.push(quoted); },
-      answerApproval: async () => false, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
+      answerApproval: async () => false, complete: () => [], commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
     } as unknown as Gateway;
     const { channel } = fakeChannel({ dm: true });
     const reply = (messageId: string) => ({
@@ -217,7 +217,7 @@ describe("outgoing and autocomplete", () => {
   test("autocomplete responds with at most 25 choices", async () => {
     const { internals } = platform();
     internals.gateway = {
-      message: async () => {}, answerApproval: async () => false,
+      message: async () => {}, answerApproval: async () => false, commandList: () => [],
       complete: (t) => Array.from({ length: 40 }, (_, n) => ({ value: `${t}${n}`, label: "L".repeat(150) })),
       status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
     };
@@ -247,7 +247,7 @@ describe("approval buttons", () => {
   test("a stale button answers nothing and says so, ephemerally", async () => {
     const answers: string[] = [];
     const { internals } = platform();
-    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return false; }, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) };
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return false; }, complete: () => [], commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) };
     const b = button("rho-approval:old-id:once", OWNER);
     await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
     expect(answers).toEqual(["old-id:once"]);
@@ -257,7 +257,7 @@ describe("approval buttons", () => {
   test("a live button answers the prompt and shows no message", async () => {
     const answers: string[] = [];
     const { internals } = platform();
-    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; }, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) };
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; }, complete: () => [], commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) };
     const b = button("rho-approval:live-id:deny", OWNER);
     await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
     expect(answers).toEqual(["live-id:deny"]);
@@ -267,7 +267,7 @@ describe("approval buttons", () => {
   test("someone other than the owner gets Not for you", async () => {
     const answers: string[] = [];
     const { internals } = platform();
-    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; }, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) };
+    internals.gateway = { message: async () => {}, answerApproval: async (id, choice) => { answers.push(`${id}:${choice}`); return true; }, complete: () => [], commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) };
     const b = button("rho-approval:live-id:once", "999");
     await (internals as unknown as { onButton(i: unknown): Promise<void> }).onButton(b.i);
     expect(answers).toEqual([]);

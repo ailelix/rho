@@ -80,7 +80,10 @@ test("Enter within 500 ms of a prompt being shown is ignored", () => {
   expect(m.shown?.id).toBe("2");
   clock.t = 1400;
   expect(m.key("enter", empty)).toEqual({ kind: "consume" });
+  // The Enter at 1400 restarted the arm.
   clock.t = 1500;
+  expect(m.key("enter", empty)).toEqual({ kind: "consume" });
+  clock.t = 2000;
   expect(m.key("enter", empty)).toEqual({ kind: "answer", id: "2", choice: "once" });
 });
 
@@ -292,9 +295,8 @@ test("Enter right after the editor is emptied is ignored for the arm delay", () 
   expect(m.key("other", empty)).toEqual({ kind: "pass" });
   expect(m.key("other", draft)).toEqual({ kind: "pass" });
   expect(m.key("enter", draft)).toEqual({ kind: "pass" });
-  // The second Enter finds the editor empty: the popup took the keys back just now.
-  expect(m.key("enter", empty)).toEqual({ kind: "consume" });
-  clock.t = 1000 + ARM_MS - 1;
+  // The screen says the editor was emptied; the second Enter finds the popup armed again.
+  m.rearm();
   expect(m.key("enter", empty)).toEqual({ kind: "consume" });
   clock.t = 1000 + ARM_MS;
   expect(m.key("enter", empty)).toEqual({ kind: "answer", id: "1", choice: "once" });
@@ -306,19 +308,31 @@ test("Tab-in restarts the arm delay", () => {
   clock.t = 1000;
   expect(m.key("tab", draft)).toEqual({ kind: "consume" });
   expect(m.key("enter", draft)).toEqual({ kind: "consume" });
-  clock.t = 1000 + ARM_MS - 1;
-  expect(m.key("enter", draft)).toEqual({ kind: "consume" });
   clock.t = 1000 + ARM_MS;
   expect(m.key("enter", draft)).toEqual({ kind: "answer", id: "1", choice: "once" });
 });
 
-test("a key repeat is ignored, so a held Enter cannot answer", () => {
+test("a key repeat is consumed while the popup is live, passed otherwise, and never answers", () => {
   const { m, clock } = setup();
-  expect(classifyKey("\x1b[13;1:2u")).toBe("none");
+  expect(classifyKey("\x1b[13;1:2u")).toBe("repeat");
   m.add(view("1"));
   clock.t = 600;
-  expect(m.key(classifyKey("\x1b[13;1:2u"), empty)).toEqual({ kind: "pass" });
+  expect(m.key(classifyKey("\x1b[13;1:2u"), empty)).toEqual({ kind: "consume" });
+  expect(m.key(classifyKey("\x1b[13;1:2u"), draft)).toEqual({ kind: "pass" });
   expect(m.answering).toBe(false);
+  // Released keys stay out of it entirely.
+  expect(m.key(classifyKey("\x1b[13;1:3u"), empty)).toEqual({ kind: "pass" });
+});
+
+test("an Enter inside the arm restarts it, so a held Enter never answers", () => {
+  const { m, clock } = setup();
+  m.add(view("1"));
+  for (let t = 33; t <= 3000; t += 33) {
+    clock.t = t;
+    expect(m.key("enter", empty)).toEqual({ kind: "consume" });
+  }
+  clock.t = 3000 + ARM_MS;
+  expect(m.key("enter", empty)).toEqual({ kind: "answer", id: "1", choice: "once" });
 });
 
 test("the popup shows what Always allow saves and why the approval model escalated", () => {

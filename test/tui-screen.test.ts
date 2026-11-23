@@ -3,7 +3,8 @@ import { stripTerminalSequences, type Terminal } from "@earendil-works/pi-tui";
 import type { ApprovalView, StatusView } from "../src/gateway/platform.ts";
 import { log } from "../src/log.ts";
 import type { ServerFrame } from "../src/tui/protocol.ts";
-import type { CommandInfo, TuiView } from "../src/tui/run.ts";
+import type { CommandInfo } from "../src/gateway/platform.ts";
+import type { TuiView } from "../src/tui/run.ts";
 import { type Screen, startScreen } from "../src/tui/screen/app.ts";
 
 /** pi-tui's Terminal with nothing behind it: input is fed by the test and writes are kept. */
@@ -72,7 +73,7 @@ function setup(frames: ServerFrame[] = [], o: { commands?: CommandInfo[] } = {})
     answer: (id, choice) => { answers.push([id, choice]); },
     answerSecret: (id, value) => { secrets.push([id, value]); },
     quit: () => { quits++; },
-    commands: o.commands ?? [],
+    get commands() { return o.commands ?? []; },
     subscribe: (fn) => { listener = fn; },
     complete: async () => [],
   };
@@ -180,6 +181,9 @@ test("a prompt too narrow to draw never takes a key", () => {
   // Wide enough again, the popup is drawn and takes the keys.
   s.term.columns = 80;
   s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  s.clock.t = 1200;
+  s.term.input("\r");
   expect(s.answers).toEqual([["p1", "once"]]);
 });
 
@@ -279,7 +283,11 @@ test("a second Enter right after sending a draft does not answer until the arm d
   s.clock.t = 1499;
   s.term.input("\r");
   expect(s.answers).toEqual([]);
-  s.clock.t = 1500;
+  // The Enter at 1499 restarted the arm.
+  s.clock.t = 1900;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  s.clock.t = 2400;
   s.term.input("\r");
   expect(s.answers).toEqual([["p1", "once"]]);
 });
@@ -314,6 +322,9 @@ test("a popup taller than the terminal never takes a key", () => {
   // Tall enough again, the popup takes the keys.
   s.term.rows = 24;
   s.clock.t = 2000;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  s.clock.t = 2600;
   s.term.input("\r");
   expect(s.answers).toEqual([["p1", "once"]]);
 });
@@ -393,4 +404,86 @@ test("a secret ask takes the next line as its value, masked; empty leaves it", (
   s.type("hello");
   s.term.input("\r");
   expect(s.sent).toEqual(["hello"]);
+});
+
+/** The popup shown, a draft sent: what a held Enter has to get through. */
+function afterSend() {
+  const s = setup();
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 1000;
+  s.type("hi");
+  s.term.input("\r");
+  expect(s.sent).toEqual(["hi"]);
+  return s;
+}
+
+test("a held Enter never answers", () => {
+  for (const repeat of ["\r", "\x1b[13;1:2u"]) {
+    const s = afterSend();
+    // Legacy terminals repeat a plain \r; kitty ones say it is a repeat. 3 s at 33 ms.
+    for (let ms = 33; ms <= 3000; ms += 33) {
+      s.clock.t = 1000 + ms;
+      s.term.input(repeat);
+    }
+    expect(s.answers).toEqual([]);
+  }
+});
+
+test("on a short terminal, a command then Enter does not answer", async () => {
+  const s = setup([], { commands });
+  // The 10-line popup and a three-command dropdown do not fit 14 rows; the popup alone does.
+  s.term.rows = 14;
+  s.feed({ t: "approval", view: { ...prompt, detail: "a\nb\nc\nd\ne\nf", reasons: ["x"] } });
+  s.clock.t = 1000;
+  s.type("/");
+  await settle();
+  expect(s.index("too small")).toBeGreaterThanOrEqual(0);
+  s.term.input("\x1b[B");
+  s.term.input("\x1b[B");
+  s.term.input("\r");
+  expect(s.sent).toEqual(["/session"]);
+  s.clock.t = 1150;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+});
+
+test("a resize that makes the popup fit re-arms it", () => {
+  const s = setup();
+  s.term.rows = 6;
+  s.feed({ t: "approval", view: prompt });
+  s.clock.t = 1000;
+  s.term.input("\r");
+  s.term.rows = 24;
+  s.clock.t = 1050;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  s.clock.t = 1600;
+  s.term.input("\r");
+  expect(s.answers).toEqual([["p1", "once"]]);
+});
+
+test("a deliberate Enter answers 500 ms after the send", () => {
+  const s = afterSend();
+  s.clock.t = 1600;
+  s.term.input("\r");
+  expect(s.answers).toEqual([["p1", "once"]]);
+});
+
+test("repeats of the popup's keys are consumed while it is live", () => {
+  const s = setup();
+  s.feed({ t: "approval", view: prompt });
+  s.term.input("\x1b[C");
+  for (let i = 0; i < 5; i++) s.term.input("\x1b[1;1:2C");
+  s.clock.t = 600;
+  s.term.input("\r");
+  expect(s.answers).toEqual([["p1", "session"]]);
+});
+
+test("the footer says the terminal is too small", () => {
+  const s = setup();
+  s.term.rows = 6;
+  s.feed({ t: "approval", view: prompt });
+  expect(s.index("too small to answer here; use /approval or /deny")).toBeGreaterThanOrEqual(0);
+  s.term.rows = 24;
+  expect(s.index("too small")).toBe(-1);
 });

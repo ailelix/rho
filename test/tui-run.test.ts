@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gateway, Outgoing, Place } from "../src/gateway/platform.ts";
 import { TUI_PLACE } from "../src/tui/platform.ts";
-import type { ServerFrame } from "../src/tui/protocol.ts";
+import { PROTOCOL_VERSION, type ServerFrame } from "../src/tui/protocol.ts";
 import { runTui, type TuiView } from "../src/tui/run.ts";
 import type { ServeIo } from "../src/serve.ts";
 
@@ -30,8 +30,6 @@ describe("rho tui", () => {
     await runTui({
       env,
       stderr: (l) => lines.push(l),
-      // /cron is what the serve-side dropdown adds; the private engine must not offer it.
-      commands: [{ name: "help", description: "List commands", usage: "" }, { name: "new", description: "New", usage: "" }, { name: "cron", description: "List or change cron entries", usage: "" }],
       // The private engine, stood up with a fake platform so no model or socket is needed.
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
         // The private engine must shut cron off: no scheduler, no /cron, no cron tools.
@@ -45,6 +43,7 @@ describe("rho tui", () => {
         const gateway: Gateway = {
           message: async (_p: Place, _o: Outgoing, text: string) => { received.push(text); },
           answerApproval: async () => true, complete: (t: string) => [{ value: `${t}b`, label: "ab" }],
+          commandList: () => ["help", "new", "skill", "mcp"].map((name) => ({ name, description: name, usage: "" })),
           status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
         };
         await platform.start(gateway);
@@ -54,7 +53,8 @@ describe("rho tui", () => {
       render: async (view: TuiView, frames: ServerFrame[]) => {
         rendered = view;
         expect(frames).toEqual([{ t: "status", view: { model: "p/a", contextTokens: null, contextWindow: null } }]);
-        expect(view.commands.map((c) => c.name)).toEqual(["help", "new"]);
+        // The dropdown is the gateway's own list: /skill and /mcp are in it, and nothing is filtered out.
+        expect(view.commands.map((c) => c.name)).toEqual(["help", "new", "skill", "mcp"]);
         expect(lines[0]).toContain("no serve running");
         expect(lines[0]).toContain("starting a private engine");
         expect(await view.complete("/stop a")).toEqual([{ value: "/stop ab", label: "ab" }]);
@@ -80,7 +80,7 @@ describe("rho tui", () => {
           inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
         });
         await platform.start({
-          message: async () => {}, answerApproval: async () => true, complete: () => [],
+          message: async () => {}, answerApproval: async () => true, complete: () => [], commandList: () => [],
           status: (key: string) => (key === "tui:tui" ? known : { model: "other", contextTokens: null, contextWindow: null }),
         });
         return async () => {};
@@ -102,7 +102,7 @@ describe("rho tui", () => {
         });
         await platform.start({
           // false is what a settled prompt answers: it timed out, or was answered elsewhere.
-          message: async () => {}, answerApproval: async () => false, complete: () => [],
+          message: async () => {}, answerApproval: async () => false, complete: () => [], commandList: () => [],
           status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
         });
         return async () => {};
@@ -154,11 +154,11 @@ test("a refused handshake for 'another client' does not fall back to a private e
   const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
   const busy = await listenTui({
     path: sock, place: { platform: "tui", key: "tui", title: "tui" }, log: quiet,
-    gateway: { message: async () => {}, answerApproval: async () => true, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) },
+    gateway: { message: async () => {}, answerApproval: async () => true, complete: () => [], commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) },
   });
   try {
     // Hold the one client slot with a bare connection.
-    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: 3 }) + "\n"); } } });
+    const holder = await Bun.connect<undefined>({ unix: sock, socket: { data() {}, open(s) { s.write(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION }) + "\n"); } } });
     await new Promise((r) => setTimeout(r, 100));
     let privateStarted = false;
     await expect(runTui({
@@ -169,5 +169,29 @@ test("a refused handshake for 'another client' does not fall back to a private e
     holder.end();
   } finally {
     await busy.close();
+  }
+});
+
+test("over the socket the dropdown's commands arrive with the hello", async () => {
+  const { env } = config();
+  const { mkdirSync } = await import("node:fs");
+  const { loadConfig, findConfigFile } = await import("../src/config/load.ts");
+  const cfg = loadConfig(findConfigFile(env as Record<string, string>, process.execPath), env as Record<string, string>);
+  mkdirSync(cfg.paths.dataDir, { recursive: true });
+  const { listenTui } = await import("../src/tui/server.ts");
+  const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
+  const served = await listenTui({
+    path: join(cfg.paths.dataDir, "rho.sock"), place: { platform: "tui", key: "tui", title: "tui" }, log: quiet,
+    gateway: {
+      message: async () => {}, answerApproval: async () => true, complete: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
+      commandList: () => [{ name: "skill", description: "Install a skill", usage: "" }],
+    },
+  });
+  try {
+    let seen: string[] = [];
+    await runTui({ env, stderr() {}, render: async (view) => { seen = view.commands.map((c) => c.name); } });
+    expect(seen).toEqual(["skill"]);
+  } finally {
+    await served.close();
   }
 });

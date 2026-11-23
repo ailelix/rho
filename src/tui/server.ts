@@ -210,7 +210,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
           return;
         }
         p.ready = true;
-        send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true });
+        send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true, commands: o.gateway.commandList() });
         send(p, { t: "status", view: o.gateway.status(ctx) });
         overflowWarned = false;
         const flushed = held.splice(0);

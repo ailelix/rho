@@ -3,9 +3,9 @@
  * Parsing is total and strict — an unknown type, a wrong field type or an oversized line is an error,
  * never a coercion — because the other end of a socket is untrusted input.
  */
-import type { ApprovalChoice, ApprovalView, StatusView } from "../gateway/platform.ts";
+import type { ApprovalChoice, ApprovalView, CommandInfo, StatusView } from "../gateway/platform.ts";
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 /** A line longer than this is refused before it is parsed. */
 export const MAX_LINE = 1024 * 1024;
 
@@ -18,7 +18,7 @@ export type ClientFrame =
   | { t: "bye" };
 
 export type ServerFrame =
-  | { t: "hello"; v: number; ok: true }
+  | { t: "hello"; v: number; ok: true; commands: CommandInfo[] }
   | { t: "refused"; why: string }
   | { t: "reply"; text: string }
   | { t: "progress"; line: string }
@@ -115,7 +115,11 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
   if (!isObject(doc)) return err("not an object");
   switch (doc.t) {
     case "hello":
-      return doc.ok === true && typeof doc.v === "number" ? { t: "hello", v: doc.v, ok: true } : err("hello must be {v, ok: true}");
+      if (!(doc.ok === true && typeof doc.v === "number")) return err("hello must be {v, ok: true, commands}");
+      if (!Array.isArray(doc.commands) || !doc.commands.every((c) => isObject(c) && str(c.name) && str(c.description) && str(c.usage))) {
+        return err("hello.commands must be [{name,description,usage}]");
+      }
+      return { t: "hello", v: doc.v, ok: true, commands: doc.commands.map((c) => ({ name: c.name as string, description: c.description as string, usage: c.usage as string })) };
     case "refused":
       return str(doc.why) ? { t: "refused", why: doc.why } : err("refused.why must be a string");
     case "reply":

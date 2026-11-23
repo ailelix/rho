@@ -7,7 +7,7 @@ import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../gateway/platform.ts";
+import { placeId, type CommandInfo, type Gateway, type Outgoing, type Place, type Platform } from "../gateway/platform.ts";
 import { loadConfig, findConfigFile } from "../config/load.ts";
 import { log } from "../log.ts";
 import { startGateway, StartupError, type ServeIo } from "../serve.ts";
@@ -17,9 +17,6 @@ import { answerSecret, outgoingOver } from "./server.ts";
 import { TUI_PLACE } from "./platform.ts";
 import type { ServerFrame } from "./protocol.ts";
 
-/** A command as the editor's autocomplete shows it. Lives here, not in screen/, so nothing outside screen/ imports pi-tui types. */
-export interface CommandInfo { name: string; description: string; usage: string }
-
 /** What the renderer drives: send what the owner typed, answer a prompt, and stop. */
 export interface TuiView {
   send(text: string, images?: ImageContent[]): void;
@@ -27,7 +24,7 @@ export interface TuiView {
   /** Answers a secret ask (null = left empty); the value never enters the model's context. */
   answerSecret(id: string, value: string | null): void;
   quit(): void;
-  /** The registry's commands, for the editor's autocomplete. */
+  /** The gateway's commands, for the editor's autocomplete; over the socket they arrive with the hello, so read it when used. */
   readonly commands: CommandInfo[];
   /**
    * Receives every frame from now on. The renderer draws `frames` already received and then subscribes:
@@ -46,8 +43,6 @@ export interface RunTuiOptions {
   stderr?: (line: string) => void;
   /** The private engine's builder; injectable so the fallback is testable without a terminal or a real model. */
   startGateway?(io: ServeIo): Promise<() => Promise<void>>;
-  /** The registry's commands, for autocomplete. */
-  commands?: CommandInfo[];
   /**
    * Where log lines go while the screen is drawn. Default: `rho.log` beside the config file. Without this,
    * a log line would be written into the middle of the terminal frame.
@@ -95,6 +90,8 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
   log.setSink(sink);
 
   const frames: ServerFrame[] = [];
+  // The gateway's commands arrive with the hello, after the screen may already exist.
+  let commands: CommandInfo[] = [];
   const listeners = new Set<(f: ServerFrame) => void>();
   const emit = (f: ServerFrame) => {
     frames.push(f);
@@ -102,6 +99,7 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
   };
   // A completions answer belongs to the request that asked; it is not part of the screen's history.
   const onFrame = (f: ServerFrame) => {
+    if (f.t === "hello") commands = f.commands;
     if (f.t === "completions") { for (const l of listeners) l(f); } else emit(f);
   };
   // The screen owns the terminal: a notice during a session goes to the log sink beside the config, like every
@@ -123,7 +121,7 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
         answer: (id, choice) => client.send({ t: "approval", id, choice }),
         answerSecret: (id, value) => client.send({ t: "secret", id, value }),
         quit: () => { void client.close(); },
-        commands: o.commands ?? [],
+        get commands() { return commands; },
         subscribe: (fn) => listeners.add(fn),
         complete: (text) => {
           const id = crypto.randomUUID();
@@ -190,18 +188,17 @@ async function runPrivate(
     const view: TuiView = {
       send: (text, images) => { void gateway!.message(TUI_PLACE, out, text, images); },
       answer: (id, choice) => {
-        void gateway!.answerApproval(id, choice).then((ok) => {
-          // The server tells a client whose prompt settled elsewhere; the private engine does the same.
-          if (!ok) emit({ t: "settle", id, outcome: "This approval is no longer pending." });
-        });
+        const gone = () => emit({ t: "settle", id, outcome: "This approval is no longer pending." });
+        // The server tells a client whose prompt settled elsewhere; the private engine does the same, and a
+        // failed answer must not leave the popup waiting on a prompt nobody can answer.
+        void gateway!.answerApproval(id, choice).then((ok) => { if (!ok) gone(); }, gone);
       },
       answerSecret: (id, value) => {
         // The private engine asks through its own outgoing; the answer routes back the same way.
         answerSecret({ t: "secret", id, value });
       },
       quit: () => {},
-      // The private engine runs no cron (its gateway registers no /cron), so the dropdown must not offer it.
-      commands: (o.commands ?? []).filter((c) => c.name !== "cron"),
+      commands: gateway.commandList(),
       subscribe: (fn) => listeners.add(fn),
       complete: async (text) => gateway!.complete(text),
     };

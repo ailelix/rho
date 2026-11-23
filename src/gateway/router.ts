@@ -14,7 +14,7 @@ import { asideLine, type Verdict } from "../reflect/verdict.ts";
 import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
 import { type CommandRegistry, type RouterApi } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
-import { placeId, type ApprovalChoice, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
+import { placeId, type ApprovalChoice, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { progressLine, type PlanInLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink } from "./sink.ts";
@@ -245,6 +245,10 @@ export class Router implements Gateway, RouterApi {
 
   private request(s: SessionState, place: () => Place, file: string | undefined, model: ModelRef): OpenRequest {
     return { sessionId: s.id, platform: s.platform, place, file, model, sink: s.sink, approvalKey: s.id, persist: s.persist };
+  }
+
+  commandList(): CommandInfo[] {
+    return this.o.commands.list().map(({ name, description, usage }) => ({ name, description, usage }));
   }
 
   complete(text: string): { value: string; label: string }[] {

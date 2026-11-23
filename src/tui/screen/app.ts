@@ -152,16 +152,41 @@ export function startScreen(o: ScreenOptions): Screen {
   const model = new PopupModel(() => now().getTime());
   let status: StatusView | undefined;
   const editor = new InputEditor(tui, (width) => statusLine(status, width, now(), STATUS));
-  editor.setAutocompleteProvider(commandProvider(o.view.commands, (text) => o.view.complete(text)));
+  editor.setAutocompleteProvider(commandProvider(() => o.view.commands, (text) => o.view.complete(text), () => model.shown?.session?.short));
   // A draft the Router would run as a command (it trims the text) counts as one, so Tab stays the editor's there.
   const editorCtx = (): KeyContext => {
     const text = editor.getText();
     return { editorEmpty: text === "", slashDraft: text.trimStart().startsWith("/"), menuOpen: editor.capturesViewportInput };
   };
 
+  /**
+   * Whether all of the popup is on screen: it is drawn (not too narrow), and it, the status line and the editor
+   * fit the terminal's rows, so its top is not scrolled away. A prompt is never answered unseen.
+   */
+  const fits = (width: number): boolean => {
+    const lines = popupLines(model, width, editorCtx()).length;
+    return lines > 0 && lines + editor.render(width).length <= terminal.rows;
+  };
+  // Enter waits again whenever the gate turns from off to on: a popup the owner could not reach comes back (a
+  // resize, a shorter draft) at an unknown moment, and a key already in flight must not answer it. Sampled wherever
+  // the answer can change, so no key finds a stale value.
+  let reachable = false;
+  const syncGate = (width = terminal.columns) => {
+    const now = fits(width);
+    if (now && !reachable) model.rearm();
+    reachable = now;
+    return now;
+  };
+
   const messages = new Container();
   const progressSlot = new Container();
-  const popup: Component = { render: (width) => popupLines(model, width, editorCtx(), POPUP), invalidate() {} };
+  const popup: Component = {
+    render: (width) => {
+      syncGate(width);
+      return popupLines(model, width, { ...editorCtx(), fits: reachable }, POPUP);
+    },
+    invalidate() {},
+  };
   tui.addChild(messages);
   tui.addChild(progressSlot);
   tui.addChild(popup);
@@ -233,10 +258,12 @@ export function startScreen(o: ScreenOptions): Screen {
         return;
       case "approval":
         model.add(f.view);
+        syncGate();
         tui.requestRender();
         return;
       case "settle":
         model.settle(f.id);
+        syncGate();
         add("system", f.outcome);
         return;
       case "secret":
@@ -255,8 +282,14 @@ export function startScreen(o: ScreenOptions): Screen {
     }
   };
 
+  // A draft that ends up empty (deleted, sent) hands the editor's keys to the popup: Enter waits again.
+  editor.onChange = (text) => {
+    if (text === "") model.rearm();
+  };
+
   // The editor has already cleared itself when this runs.
   editor.onSubmit = (text) => {
+    model.rearm();
     // A pending secret takes the next line as its value (masked: not added to the transcript or history,
     // and never sent as a message). Empty leaves it unanswered.
     if (pendingSecret) {
@@ -323,10 +356,8 @@ export function startScreen(o: ScreenOptions): Screen {
       return { consume: true };
     }
     const ctx = editorCtx();
-    // The popup takes keys only while all of it is on screen: it is drawn (not too narrow), and it, the status line
-    // and the editor fit the terminal's rows, so its top is not scrolled away. A prompt is never answered unseen.
-    const lines = popupLines(model, terminal.columns, ctx).length;
-    if (lines === 0 || lines + editor.render(terminal.columns).length > terminal.rows) return undefined;
+    // The popup takes keys only while all of it is on screen.
+    if (!syncGate()) return undefined;
     const action = model.key(classifyKey(data), ctx);
     if (action.kind === "pass") return undefined;
     if (action.kind === "answer") o.view.answer(action.id, action.choice);
@@ -335,6 +366,7 @@ export function startScreen(o: ScreenOptions): Screen {
   });
 
   for (const f of o.frames) onFrame(f);
+  syncGate();
   o.view.subscribe(onFrame);
   tui.start();
   tick();

@@ -82,11 +82,16 @@ export interface Platform {
   outgoing(placeId: string): Outgoing | undefined;
 }
 
+/** A command as a client's autocomplete shows it. */
+export interface CommandInfo { name: string; description: string; usage: string }
+
 export interface Gateway {
   message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void>;
   answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
   /** Completions for a partly typed command line; `value` is the full argument text the command would receive. */
   complete(text: string): { value: string; label: string }[];
+  /** The registry's commands, for a client's autocomplete. */
+  commandList(): CommandInfo[];
   /** A place's status line, by Router id ("tui:tui"). */
   status(placeKey: string): StatusView;
 }

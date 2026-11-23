@@ -80,3 +80,19 @@ test("escape codes in completion labels and descriptions come out visible", asyn
   // The value is what the editor inserts, and stays as the gateway gave it.
   expect(args?.items[0]?.value).toBe("load a3f2");
 });
+
+test("the dropdown lists the shown prompt's session first for /deny and /approval", async () => {
+  const choices = async () => [
+    { value: "a3f2", label: "a3f2  Fix TUI" },
+    { value: "b7c1", label: "b7c1  Other" },
+  ];
+  const p = commandProvider(commands, choices, () => "b7c1");
+  const deny = await p.getSuggestions(["/deny "], 0, 6, opts());
+  expect(deny?.items.map((i) => i.value)).toEqual(["b7c1", "a3f2"]);
+  const approve = await p.getSuggestions(["/approval session "], 0, 18, opts());
+  expect(approve?.items.map((i) => i.value)).toEqual(["b7c1", "a3f2"]);
+  // Other commands keep the gateway's order, and with no prompt shown so does /deny.
+  expect((await p.getSuggestions(["/session load "], 0, 14, opts()))?.items.map((i) => i.value)).toEqual(["a3f2", "b7c1"]);
+  const none = commandProvider(commands, choices, () => undefined);
+  expect((await none.getSuggestions(["/deny "], 0, 6, opts()))?.items.map((i) => i.value)).toEqual(["a3f2", "b7c1"]);
+});

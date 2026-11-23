@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { buildProgram, tuiCommandInfos } from "../src/main.ts";
+import { buildProgram } from "../src/main.ts";
 import { setupCommand, setupRuntime } from "../src/setup/command.ts";
 import type { Prompts } from "../src/setup/login.ts";
 
@@ -130,22 +130,4 @@ describe("rho setup command", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-});
-
-test("the tui dropdown offers /cron only when the config has cron on", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "rho-cli-cron-"));
-  const write = (cron: string) => writeFileSync(join(dir, "config.toml"), [
-    "[general]", `data_dir = "${join(dir, "data")}"`, "[roles]", 'default = "openai/gpt-6.1-sol"', "[cron]", cron, "",
-  ].join("\n"));
-  try {
-    const env = { HOME: dir, RHO_CONFIG: join(dir, "config.toml"), OPENAI_API_KEY: "k" };
-    write("enabled = true");
-    expect((await tuiCommandInfos(env)).map((c) => c.name)).toContain("cron");
-    write("enabled = false");
-    expect((await tuiCommandInfos(env)).map((c) => c.name)).not.toContain("cron");
-    // A config rho cannot read keeps the dropdown (cron defaults on), as rho tui itself reports the error.
-    expect((await tuiCommandInfos({ HOME: dir, RHO_CONFIG: join(dir, "none.toml") })).map((c) => c.name)).toContain("cron");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
