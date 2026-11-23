@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall } from "../src/approval/call.ts";
-import { evaluate, mcpServer, tierOf, type PolicyContext } from "../src/approval/policy.ts";
+import { evaluate, mcpServer, tierOf, type PolicyContext, type Verdict } from "../src/approval/policy.ts";
 import { parseRule } from "../src/approval/rules.ts";
 
 let root: string;
@@ -452,5 +452,42 @@ describe("the install tools and paths (v2)", () => {
       .toEqual({ kind: "approve", reasons: ["writes rho's MCP config"], onceOnly: true, alwaysRules: [] });
     // Without the paths configured (a test or older setup), nothing changes for unrelated commands.
     expect(evaluate(bash("cat /home/o/notes.txt"), ctx())).toEqual({ kind: "run" });
+  });
+});
+
+describe("the install paths through every spelling of the path (F5)", () => {
+  const root = mkdtempSync(join(tmpdir(), "rho-install-paths-"));
+  const agent = join(root, "agent");
+  mkdirSync(join(agent, "skills"), { recursive: true });
+  writeFileSync(join(agent, "mcp.json"), "{}");
+  mkdirSync(join(root, "ws"));
+  symlinkSync(join(agent, "skills"), join(root, "ws", "sk"));
+  symlinkSync(agent, join(root, "agentlink"));
+  const c = { ...ctx(), workspace: join(root, "ws"), skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json") };
+  const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  test("a write or edit under skills/ asks however the path is spelled", () => {
+    for (const p of [join(agent, "skills/x/SKILL.md"), join(agent, "skills/"), "sk/x/SKILL.md", "../agent/skills/x/SKILL.md", join(root, "ws/../agent/skills/./x"), join(root, "agentlink/skills/x/SKILL.md")]) {
+      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: p }), c)).toEqual(once("writes an installed skill"));
+    }
+    expect(evaluate(call("write", { path: join(root, "ws/notes.md") }), c)).toMatchObject({ kind: "run" });
+    // Reading a skill is not an install.
+    expect(evaluate(call("read", { path: join(agent, "skills/x/SKILL.md") }), c)).toEqual({ kind: "run" });
+  });
+
+  test("mcp.json asks for a read, write or edit, however it is reached", () => {
+    for (const p of [join(agent, "mcp.json"), "../agent/mcp.json", join(root, "agentlink/mcp.json")]) {
+      for (const tool of ["read", "write", "edit"]) expect(evaluate(call(tool, { path: p }), c)).toEqual(once("reads or writes mcp.json"));
+    }
+    expect(evaluate(call("grep", { pattern: "x", path: agent }), c)).toEqual(once("reads or writes mcp.json"));
+    expect(evaluate(call("grep", { pattern: "x", path: agent, glob: "*.md" }), c)).toEqual({ kind: "run" });
+  });
+
+  test("the shell analyzer asks for relative, dotted and trailing-slash spellings", () => {
+    const sh = { ...c, workspace: agent };
+    for (const cmd of ["echo x > skills/a/SKILL.md", "cp x skills/a/", "echo x > ../agent/skills/a", "tee skills/a/SKILL.md", "cat mcp.json", "cat ./mcp.json"]) {
+      expect(evaluate(bash(cmd), sh)).toMatchObject({ kind: "approve", onceOnly: true });
+    }
   });
 });

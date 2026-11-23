@@ -6,6 +6,7 @@ import type { ToolCall } from "../src/approval/call.ts";
 import type { ApprovalDecider, Decision, DecisionRequest } from "../src/approval/decider.ts";
 import { RuleFile } from "../src/approval/rules.ts";
 import { Approvals, denialMessage, type RunInfo } from "../src/approval/service.ts";
+import type { ApprovalChoice } from "../src/gateway/platform.ts";
 import type { RhoConfig } from "../src/config/load.ts";
 import { GrantStore, openDb } from "../src/store/db.ts";
 import { recorder, type Recorder } from "./fakes.ts";
@@ -30,7 +31,10 @@ class FakeDecider implements ApprovalDecider {
   }
 }
 
-function setup(mode: "ask" | "auto" = "ask") {
+const AGENT = "/home/o/.local/share/rho/data/agent";
+const installPaths = { skillsDir: `${AGENT}/skills`, mcpJson: `${AGENT}/mcp.json` };
+
+function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameters<typeof Approvals>[0]> = {}) {
   const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
   const decider = new FakeDecider();
   const rulesPath = join(dir, "rules.toml");
@@ -40,7 +44,8 @@ function setup(mode: "ask" | "auto" = "ask") {
   const config: RhoConfig["approval"] = { mode, policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] };
   let n = 0;
   const svc = new Approvals({
-    config, ruleFile, grants, decider, workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
+    config, ruleFile, grants, decider, workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242, installPaths,
+    ...extra,
     after: (fn, ms) => { const t = { fn, ms, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; },
     log: { info: (m: string, c?: string) => lines.push(`${c} ${m}`), warn() {}, error() {}, debug() {}, setLevel() {} } as never,
     newId: () => `id${++n}`,
@@ -672,5 +677,51 @@ describe("confirm", () => {
     svc.endRun(P);
     expect(await b).toBe(false);
     void begin;
+  });
+});
+
+describe("the install paths always ask (F5)", () => {
+  const OWNER_ONLY: ApprovalChoice[] = ["once", "deny"];
+  const write = (path: string): ToolCall => ({ tool: "write", input: { path, content: "x" } });
+
+  test("writing a skill's SKILL.md asks once-only, also in auto mode", async () => {
+    for (const mode of ["ask", "auto"] as const) {
+      const { svc, out, decider } = setup(mode);
+      void svc.check(P, write(`${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
+      await tick();
+      expect(out.approvals).toHaveLength(1);
+      expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
+      expect(out.approvals[0]!.reasons).toEqual(["writes an installed skill"]);
+      expect(decider.reqs).toEqual([]);
+    }
+  });
+
+  test("reading mcp.json asks once-only", async () => {
+    const { svc, out } = setup("auto");
+    void svc.check(P, { tool: "read", input: { path: `${AGENT}/mcp.json` } }, { sessionFile: SF });
+    await tick();
+    expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
+    expect(out.approvals[0]!.reasons).toEqual(["reads or writes mcp.json"]);
+  });
+
+  test("cat mcp.json in bash asks once-only", async () => {
+    const { svc, out } = setup("auto");
+    void svc.check(P, bash(`cat ${AGENT}/mcp.json`), { sessionFile: SF });
+    await tick();
+    expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
+  });
+
+  test("a rule allowing write cannot cover a skills/ write", async () => {
+    const { svc, out } = setup("ask", {
+      config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: ["Write", "Write(**)", "Bash(echo*)"], ask: [], deny: [] },
+    });
+    void svc.check(P, write(`${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1);
+    expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
+    await svc.answer(P, "deny");
+    void svc.check(P, bash(`echo x > ${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(2);
   });
 });

@@ -332,6 +332,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     home,
     protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
     rhoPid: process.pid,
+    installPaths: { skillsDir: join(agentDir, "skills"), mcpJson: join(agentDir, "mcp.json") },
   });
   log.info(`approval mode ${cfg.approval.mode}`, "serve");
   const commands = new CommandRegistry();

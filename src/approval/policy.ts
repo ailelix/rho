@@ -49,6 +49,11 @@ export function tierOf(call: ToolCall): Tier | "unknown" {
   return "unknown";
 }
 
+/** Whether `path` is `dir` or under it (both already resolved). */
+function within(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(`${dir}${sep}`);
+}
+
 function outsideWorkspace(path: string, workspace: string): boolean {
   const rel = relative(realish(workspace), realish(path));
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
@@ -112,6 +117,13 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     const secret = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
     if (secret !== undefined) always.push(`reads rho's config (${basename(secret)})`);
   }
+  // v2's install paths: nothing lands in the agent dir without the owner's yes, so a skills/ write and any
+  // touch of mcp.json ask once-only, whatever tool spells the path.
+  if (!isBash && path !== undefined) {
+    const real = realish(path);
+    if (ctx.mcpJson !== undefined && (path === ctx.mcpJson || real === realish(ctx.mcpJson))) always.push("reads or writes mcp.json");
+    if (isWrite && ctx.skillsDir !== undefined && within(real, realish(ctx.skillsDir))) always.push("writes an installed skill");
+  }
   // A process's environment holds every variable rho was started with, provider keys included.
   if (!isBash && !isWrite && path !== undefined) {
     const environ = /^\/proc\/[^/]+(?:\/task\/[^/]+)?\/environ$/;
@@ -130,6 +142,9 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
         const reason = `reads rho's config (${basename(f)})`;
         if (!always.includes(reason)) always.push(reason);
       }
+    }
+    if (ctx.mcpJson !== undefined && searchReaches(path, ctx.mcpJson, typeof glob === "string" ? glob : undefined) && !always.includes("reads or writes mcp.json")) {
+      always.push("reads or writes mcp.json");
     }
   }
   // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
