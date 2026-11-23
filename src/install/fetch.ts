@@ -21,12 +21,37 @@ export interface Staged {
 export type SpawnLike = (command: string[], o: { cwd?: string; env?: Record<string, string | undefined> }) => {
   exited: Promise<number>;
   stdout: ReadableStream<Uint8Array>;
+  /** Stops the command and whatever it started. */
   kill?: () => void;
+  pid?: number;
 };
 
-const spawnDefault: SpawnLike = (command, o) => {
-  const p = Bun.spawn(command, { ...(o.cwd !== undefined ? { cwd: o.cwd } : {}), ...(o.env !== undefined ? { env: o.env } : {}), stdout: "pipe", stderr: "pipe" });
-  return { exited: p.exited, stdout: p.stdout, kill: () => p.kill() };
+/** Own process group, so a stop kills git's remote helpers with it; they would otherwise outlive the clone. */
+export const spawnDefault: SpawnLike = (command, o) => {
+  const p = Bun.spawn(command, { ...(o.cwd !== undefined ? { cwd: o.cwd } : {}), ...(o.env !== undefined ? { env: o.env } : {}), stdout: "pipe", stderr: "pipe", detached: true });
+  const kill = () => {
+    try { process.kill(-p.pid, "SIGKILL"); } catch { p.kill("SIGKILL"); }
+  };
+  return { exited: p.exited, stdout: p.stdout, kill, pid: p.pid };
+};
+
+/**
+ * Git's environment: it never asks anyone for a credential (no terminal prompt, no askpass program,
+ * no credential helper), follows only https, and runs no LFS filter. The empty config values reset
+ * `credential.helper` and `core.askPass`.
+ */
+export const GIT_ENV: Record<string, string> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+  SSH_ASKPASS: "",
+  GCM_INTERACTIVE: "never",
+  GIT_ALLOW_PROTOCOL: "https",
+  GIT_LFS_SKIP_SMUDGE: "1",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "credential.helper",
+  GIT_CONFIG_VALUE_0: "",
+  GIT_CONFIG_KEY_1: "core.askPass",
+  GIT_CONFIG_VALUE_1: "",
 };
 
 const MiB = 1024 * 1024;
@@ -37,9 +62,9 @@ const tooBig = (mib: number) => `The source is larger than ${mib} MiB; nothing w
 const tooSlow = (seconds: number) => `The fetch took longer than ${seconds} seconds; nothing was installed.`;
 
 /** Runs a command to completion under the staging rules; killed when `signal` aborts; throws with its stderr-free exit code. */
-async function run(spawn: SpawnLike, command: string[], signal: AbortSignal, cwd?: string): Promise<string> {
-  // Git never asks for credentials on the terminal: a private source fails instead of hanging.
-  const p = spawn(command, { ...(cwd === undefined ? {} : { cwd }), env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+async function run(spawn: SpawnLike, command: string[], signal: AbortSignal, exits: Promise<unknown>[], cwd?: string): Promise<string> {
+  const p = spawn(command, { ...(cwd === undefined ? {} : { cwd }), env: { ...process.env, ...GIT_ENV } });
+  exits.push(p.exited.catch(() => {}));
   signal.addEventListener("abort", () => p.kill?.(), { once: true });
   const [code, out] = await Promise.all([p.exited, new Response(p.stdout).text()]);
   if (code !== 0) throw new Error(`${command[0]} exited ${code}`);
@@ -130,7 +155,7 @@ function scanSkills(dir: string, fallback: string): { name: string; dir: string 
 
 /**
  * Fetches the source into `<dataDir>/staging/<id>`, replacing anything already there. Git sources are
- * cloned shallowly (a clone runs no hooks, asks for no credentials) and their commit recorded; url
+ * cloned shallowly (a clone runs no hooks and is never given a way to ask for a credential: see GIT_ENV) and their commit recorded; url
  * sources download one SKILL.md; local sources (a directory or a SKILL.md) are copied, never moved.
  * Nothing fetched is executed. A name, a `#path` or a link that would reach outside the staging is
  * refused, and a throw removes the staging and its `~keep` sibling.
@@ -142,17 +167,28 @@ export async function fetchToStaging(o: {
   const keep = `${dir}~keep`;
   rmSync(dir, { recursive: true, force: true });
   rmSync(keep, { recursive: true, force: true });
+  const exits: Promise<unknown>[] = [];
   try {
-    return await fill(o, dir, keep);
+    return await fill(o, dir, keep, exits);
   } catch (e) {
+    // A killed git removes its own half-clone as it dies: let it finish, then remove what is left.
+    await settled(exits, 5000);
     rmSync(dir, { recursive: true, force: true });
     rmSync(keep, { recursive: true, force: true });
     throw e;
   }
 }
 
-async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: string): Promise<Staged> {
-  mkdirSync(dir, { recursive: true });
+/** Waits for every process to have exited, but never longer than `ms`. */
+async function settled(exits: Promise<unknown>[], ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(exits), new Promise((r) => { timer = setTimeout(r, ms); })]);
+  clearTimeout(timer);
+}
+
+async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: string, exits: Promise<unknown>[]): Promise<Staged> {
+  // git clone makes its own directory: it is not made here first.
+  if (o.source.kind !== "git") mkdirSync(dir, { recursive: true });
   const spawn = o.spawn ?? spawnDefault;
   const staged: Staged = { dir, skills: [], skipped: [] };
   const limit = (l: { seconds: number }) => ({ ms: l.seconds * 1000, tooSlow: tooSlow(l.seconds), ...(o.signal ? { signal: o.signal } : {}), ...(o.clock ? { clock: o.clock } : {}) });
@@ -162,8 +198,8 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
     const git = o.source;
     // --depth 1: one commit, no checkout hooks, and the commit it pins is shown to the owner.
     staged.commit = await withLimit(limit(GIT_LIMIT), async (signal) => {
-      await run(spawn, ["git", "clone", "--depth", "1", git.url, dir], signal);
-      return (await run(spawn, ["git", "rev-parse", "--short", "HEAD"], signal, dir)).trim();
+      await run(spawn, ["git", "clone", "--depth", "1", git.url, dir], signal, exits);
+      return (await run(spawn, ["git", "rev-parse", "--short", "HEAD"], signal, exits, dir)).trim();
     });
     if (scan(dir).bytes > GIT_LIMIT.bytes) throw new Error(tooBig(GIT_LIMIT.bytes / MiB));
     if (git.path !== undefined) {
@@ -194,8 +230,9 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
     if (!existsSync(p)) throw new Error(`${p} does not exist`);
     const st = lstatSync(p);
     if (st.isDirectory()) {
-      refuseLinks(p);
-      cpSync(p, dir, { recursive: true });
+      // Copy first, then look at what was copied: a link made after a look at the live source cannot get in.
+      cpSync(p, dir, { recursive: true, filter: (src) => basename(src) !== ".git" });
+      refuseLinks(dir);
       fallback = basename(resolve(p));
     } else if (st.isFile() && basename(p) === "SKILL.md") {
       copyFileSync(p, join(dir, "SKILL.md"));

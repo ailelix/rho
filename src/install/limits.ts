@@ -17,14 +17,14 @@ export const STOPPED = "The install was stopped.";
  * with `tooSlow`, a stop with STOPPED, even if `work` ignores its signal.
  */
 export async function withLimit<T>(o: { ms: number; tooSlow: string; signal?: AbortSignal; clock?: Clock }, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (o.signal?.aborted) throw new Error(STOPPED); // never start work that is already stopped
   const ctrl = new AbortController();
   let timedOut = false;
   const stopped = new Promise<never>((_, reject) => {
     ctrl.signal.addEventListener("abort", () => reject(new Error(timedOut ? o.tooSlow : STOPPED)), { once: true });
   });
   const onAbort = () => ctrl.abort();
-  if (o.signal?.aborted) ctrl.abort();
-  else o.signal?.addEventListener("abort", onAbort, { once: true });
+  o.signal?.addEventListener("abort", onAbort, { once: true });
   const cancel = (o.clock ?? realClock).after(o.ms, () => { timedOut = true; ctrl.abort(); });
   try {
     return await Promise.race([work(ctrl.signal), stopped]);

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { join } from "node:path";
-import { fetchToStaging, type SpawnLike } from "../src/install/fetch.ts";
+import { fetchToStaging, GIT_ENV, spawnDefault, type SpawnLike } from "../src/install/fetch.ts";
 
 const skill = (name: string) => `---\nname: ${name}\n---\n# ${name}\n`;
 
@@ -143,7 +144,7 @@ describe("fetchToStaging", () => {
       const { spawn: sp2 } = spawnOf([{ match: (a) => a[1] === "clone", out: "" }, { match: (a) => a[1] === "rev-parse", out: "a\n" }]);
       await expect(fetchToStaging({
         source: { kind: "git", url: "https://x/y.git", path: "gone" }, dataDir, id: "t7",
-        spawn: (c, o) => sp2(c, o),
+        spawn: (c, o) => { if (c[1] === "clone") mkdirSync(join(dataDir, "staging", "t7"), { recursive: true }); return sp2(c, o); }, // a real clone makes its directory
       })).rejects.toThrow("the source has no gone");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
@@ -162,15 +163,16 @@ function snapshot(root: string, base = ""): string[] {
 
 const NOT_PLAIN = (n: string) => `The skill's name "${n}" is not a plain name (letters, digits, ".", "_", "-").`;
 
+/** A temp root holding the data dir and an "agent" dir that must stay as it was. */
+function world() {
+  const root = mkdtempSync(join(tmpdir(), "rho-fetch-"));
+  const dataDir = join(root, "data");
+  // The agent dir is where serve puts it: <data_dir>/agent.
+  mkdirSync(join(dataDir, "agent", "extensions"), { recursive: true });
+  return { root, dataDir, before: snapshot(root) };
+}
+
 describe("untrusted sources never leave staging", () => {
-  /** A temp root holding the data dir and an "agent" dir that must stay as it was. */
-  function world() {
-    const root = mkdtempSync(join(tmpdir(), "rho-fetch-"));
-    const dataDir = join(root, "data");
-    mkdirSync(join(root, "agent", "extensions"), { recursive: true });
-    mkdirSync(dataDir, { recursive: true });
-    return { root, dataDir, before: snapshot(root) };
-  }
   const cloneWith = (dataDir: string, id: string, lay: (d: string) => void) => (command: string[], o: { cwd?: string }) => {
     if (command[1] === "clone") lay(join(dataDir, "staging", id));
     return spawnOf([{ match: (a) => a[1] === "rev-parse", out: "abc\n" }]).spawn(command, o);
@@ -197,7 +199,10 @@ describe("untrusted sources never leave staging", () => {
         await expect(fetchToStaging({ source: c.source, dataDir: w.dataDir, id: c.id, spawn: c.spawn, fetch: c.fetch })).rejects.toThrow(c.copy);
         expect(existsSync(join(w.dataDir, "staging", c.id))).toBe(false); // staging is gone
         expect(existsSync(join(w.dataDir, "staging", `${c.id}~keep`))).toBe(false);
-        expect(snapshot(w.root).filter((p) => !p.startsWith("data"))).toEqual(w.before.filter((p) => !p.startsWith("data")));
+        // Nothing changed anywhere but under staging/, and staging itself holds nothing.
+        const notStaging = (p: string) => !p.startsWith("data/staging");
+        expect(snapshot(w.root).filter(notStaging)).toEqual(w.before.filter(notStaging));
+        expect(readdirSync(join(w.dataDir, "staging"))).toEqual([]);
       }
       expect(readFileSync(join(outside, "id_rsa"), "utf8")).toBe("secret");
     } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
@@ -260,7 +265,7 @@ describe("untrusted sources never leave staging", () => {
       const clock = { after: (ms: number, fn: () => void) => { timers.push({ ms, fn }); return () => {}; } };
       const killed: string[] = [];
       // A git clone that never finishes: 120 s, and the process is killed.
-      const hang: SpawnLike = (command) => ({ exited: new Promise(() => {}), stdout: new ReadableStream<Uint8Array>(), kill: () => { killed.push(command[1]!); } });
+      const hang: SpawnLike = (command) => { let done!: (n: number) => void; const exited = new Promise<number>((r) => { done = r; }); return { exited, stdout: new ReadableStream<Uint8Array>(), kill: () => { killed.push(command[1]!); done(137); } }; };
       const git = fetchToStaging({ source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "slow", spawn: hang, clock });
       await Promise.resolve();
       expect(timers.map((t) => t.ms)).toEqual([120_000]);
@@ -285,7 +290,7 @@ describe("untrusted sources never leave staging", () => {
     try {
       const ctrl = new AbortController();
       const killed: string[] = [];
-      const hang: SpawnLike = () => ({ exited: new Promise(() => {}), stdout: new ReadableStream<Uint8Array>(), kill: () => { killed.push("kill"); } });
+      const hang: SpawnLike = () => { let done!: (n: number) => void; const exited = new Promise<number>((r) => { done = r; }); return { exited, stdout: new ReadableStream<Uint8Array>(), kill: () => { killed.push("kill"); done(137); } }; };
       const p = fetchToStaging({ source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "ab", spawn: hang, signal: ctrl.signal });
       await Promise.resolve();
       ctrl.abort();
@@ -305,7 +310,18 @@ describe("untrusted sources never leave staging", () => {
         spawn: (command, o) => { envs.push((o as { env?: Record<string, string> }).env); return inner(command, o); },
       });
       expect(envs.length).toBe(2); // clone and rev-parse
-      for (const e of envs) expect(e?.GIT_TERMINAL_PROMPT).toBe("0");
+      for (const e of envs) {
+        expect(e?.GIT_TERMINAL_PROMPT).toBe("0");
+        // No askpass program, no credential helper, https only, no LFS filter.
+        expect(e?.GIT_ASKPASS).toBe("");
+        expect(e?.SSH_ASKPASS).toBe("");
+        expect(e?.GCM_INTERACTIVE).toBe("never");
+        expect(e?.GIT_ALLOW_PROTOCOL).toBe("https");
+        expect(e?.GIT_LFS_SKIP_SMUDGE).toBe("1");
+        expect([e?.GIT_CONFIG_COUNT, e?.GIT_CONFIG_KEY_0, e?.GIT_CONFIG_VALUE_0, e?.GIT_CONFIG_KEY_1, e?.GIT_CONFIG_VALUE_1])
+          .toEqual(["2", "credential.helper", "", "core.askPass", ""]);
+      }
+      expect(GIT_ENV.GIT_ASKPASS).toBe("");
     } finally { rmSync(w.root, { recursive: true, force: true }); }
   });
 
@@ -334,5 +350,87 @@ describe("untrusted sources never leave staging", () => {
       expect(existsSync(join(staged.dir, ".git"))).toBe(false);
       expect(staged.skills[0]!.name).toBe("s");
     } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+});
+
+describe("stopping a real git clone", () => {
+  /** A loopback listener that accepts and never answers. */
+  async function silentServer(): Promise<{ port: number; close: () => void }> {
+    const sockets: import("node:net").Socket[] = [];
+    const server = createServer((c) => { sockets.push(c); });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    return { port: (server.address() as { port: number }).port, close: () => { for (const c of sockets) c.destroy(); server.close(); } };
+  }
+  const alive = (pid: number) => { try { process.kill(-pid, 0); return true; } catch { return false; } };
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 20)); };
+
+  for (const how of ["abort", "timeout"] as const) {
+    test(`${how}: staging is gone and no git process is left`, async () => {
+      const w = world();
+      const srv = await silentServer();
+      const pids: number[] = [];
+      const timers: (() => void)[] = [];
+      const ctrl = new AbortController();
+      try {
+        const p = fetchToStaging({
+          source: { kind: "git", url: `https://127.0.0.1:${srv.port}/x.git` }, dataDir: w.dataDir, id: "real",
+          spawn: (c, o) => { const r = spawnDefault(c, o); pids.push(r.pid!); return r; },
+          signal: ctrl.signal, clock: { after: (_ms, fn) => { timers.push(fn); return () => {}; } },
+        });
+        await until(() => pids.length > 0);
+        await new Promise((r) => setTimeout(r, 400)); // git is connected and waiting
+        if (how === "abort") ctrl.abort(); else timers[0]!();
+        await expect(p).rejects.toThrow(how === "abort" ? "The install was stopped." : "The fetch took longer than 120 seconds; nothing was installed.");
+        expect(existsSync(join(w.dataDir, "staging", "real"))).toBe(false);
+        expect(pids.length).toBe(1);
+        await until(() => !alive(pids[0]!)); // a killed process lingers as a zombie until it is reaped
+        expect(alive(pids[0]!)).toBe(false); // the whole group, helpers included
+      } finally { srv.close(); rmSync(w.root, { recursive: true, force: true }); }
+    });
+  }
+
+  test("an already-aborted signal starts no work", async () => {
+    const w = world();
+    try {
+      const ctrl = new AbortController();
+      ctrl.abort();
+      let spawned = 0;
+      await expect(fetchToStaging({
+        source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "pre", signal: ctrl.signal,
+        spawn: (c, o) => { spawned++; return spawnOf().spawn(c, o); },
+      })).rejects.toThrow("The install was stopped.");
+      expect(spawned).toBe(0);
+      expect(existsSync(join(w.dataDir, "staging", "pre"))).toBe(false);
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+});
+
+describe("a local source is checked as copied", () => {
+  test("a local directory's .git is left out of staging", async () => {
+    const w = world();
+    const src = mkdtempSync(join(tmpdir(), "rho-fetch-src-"));
+    try {
+      writeFileSync(join(src, "SKILL.md"), skill("s"));
+      mkdirSync(join(src, ".git"), { recursive: true });
+      writeFileSync(join(src, ".git", "HEAD"), "x");
+      symlinkSync("/etc", join(src, ".git", "evil"));
+      const staged = await fetchToStaging({ source: { kind: "local", path: src }, dataDir: w.dataDir, id: "lg" });
+      expect(existsSync(join(staged.dir, ".git"))).toBe(false);
+      expect(staged.skills[0]!.name).toBe("s");
+    } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(src, { recursive: true, force: true }); }
+  });
+
+  test("a link is refused in the staged copy, not in the live source", async () => {
+    const w = world();
+    const src = mkdtempSync(join(tmpdir(), "rho-fetch-src-"));
+    try {
+      writeFileSync(join(src, "SKILL.md"), skill("s"));
+      symlinkSync("/etc", join(src, "etc"));
+      // The refusal names the link and leaves no staging; the source still has it (it was only copied).
+      await expect(fetchToStaging({ source: { kind: "local", path: src }, dataDir: w.dataDir, id: "ll" }))
+        .rejects.toThrow("The source contains a symbolic link, etc; rho does not install links.");
+      expect(existsSync(join(w.dataDir, "staging", "ll"))).toBe(false);
+      expect(existsSync(join(src, "etc"))).toBe(true);
+    } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(src, { recursive: true, force: true }); }
   });
 });
