@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export interface ToolCall {
@@ -8,20 +8,31 @@ export interface ToolCall {
   namespace?: string; // pi's namespace name, e.g. "mcp__gmail"
 }
 
-/** Symlinks resolved on the deepest existing ancestor; the remaining segments are re-appended. */
+/** How many dangling links `realish` follows in a row before it stops (the kernel's ELOOP bound). */
+const MAX_HOPS = 40;
+
+/**
+ * Symlinks resolved on the deepest existing ancestor; the remaining segments are re-appended. A dangling link
+ * is followed to its target, resolved from the link's real directory, since a write through it lands there.
+ */
 export function realish(p: string): string {
-  const rest: string[] = [];
-  let cur = resolve(p);
-  for (;;) {
+  return follow(p, 0);
+}
+
+function follow(p: string, hops: number): string {
+  const cur = resolve(p);
+  try {
+    return realpathSync(cur);
+  } catch { /* missing, a dangling link, or a loop */ }
+  const parent = dirname(cur);
+  if (parent === cur) return cur;
+  const here = join(follow(parent, hops), basename(cur));
+  if (hops < MAX_HOPS) {
     try {
-      return join(realpathSync(cur), ...rest);
-    } catch {
-      const parent = dirname(cur);
-      if (parent === cur) return join(cur, ...rest);
-      rest.unshift(basename(cur));
-      cur = parent;
-    }
+      if (lstatSync(here).isSymbolicLink()) return follow(resolve(dirname(here), readlinkSync(here)), hops + 1);
+    } catch { /* nothing there */ }
   }
+  return here;
 }
 
 export interface PathEnv { workspace: string; home: string }

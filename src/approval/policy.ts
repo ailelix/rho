@@ -1,7 +1,8 @@
 /**
  * The approval policy: one tool call in, a verdict out (run, block, or needs
- * approval). Pure apart from realpath lookups.
+ * approval). Pure apart from realpath and lstat lookups.
  */
+import { lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { callPath, realish, type ToolCall } from "./call.ts";
 import { matchesCall, matchesPart, matchesPartStrict, type Rule, type RuleSet } from "./rules.ts";
@@ -52,6 +53,16 @@ export function tierOf(call: ToolCall): Tier | "unknown" {
   if (call.tool === "write" || call.tool === "edit" || CRON_WRITE_TOOLS.has(call.tool)) return "write";
   if (call.tool === "bash") return "exec";
   return "unknown";
+}
+
+/** Whether a path is a symbolic link (dangling or not), or a file that shares its content with another name. */
+function linked(path: string): boolean {
+  try {
+    const st = lstatSync(path);
+    return st.isSymbolicLink() || (!st.isDirectory() && st.nlink > 1);
+  } catch {
+    return false;
+  }
 }
 
 /** Whether `path` is `dir` or under it (both already resolved). */
@@ -129,9 +140,10 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     if (ctx.mcpJson !== undefined && (path === ctx.mcpJson || real === realish(ctx.mcpJson))) always.push("reads or writes mcp.json");
     const mcpHit = ctx.mcpJson !== undefined && real === realish(ctx.mcpJson);
     const inside = (root: string | undefined) => root !== undefined && (within(path, resolve(root)) || within(real, realish(root)));
-    // A memory file is matched by where its directory really is, never by following a link at the file itself.
+    // A memory file is matched by where its directory really is, never by following a link at the file itself;
+    // and a link there (symbolic, dangling or not, or hard) is never exempt: a write through it lands elsewhere.
     const atFile = (p: string) => join(realish(dirname(p)), basename(p));
-    const memoryFile = (ctx.agentExempt ?? []).some((f) => atFile(f) === atFile(path) && real === atFile(f));
+    const memoryFile = (ctx.agentExempt ?? []).some((f) => atFile(f) === atFile(path) && real === atFile(f)) && !linked(atFile(path));
     if (isWrite && !mcpHit) {
       if (inside(ctx.skillsDir)) always.push("writes an installed skill");
       else if (inside(ctx.agentDir) && !memoryFile) always.push("writes rho's agent directory");

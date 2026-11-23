@@ -90,6 +90,8 @@ function scan(command: string): RawPart[] {
       i++;
     } else if (c === "\n" || c === ";") {
       flush(c);
+    } else if (c === "|" && command[i - 1] === ">") {
+      cur += c; // `>|`, a redirection that overrides noclobber, not a pipe
     } else if (c === "|") {
       const next = command[i + 1];
       const op = next === "&" ? "|&" : next === "|" ? "||" : "|";
@@ -394,13 +396,13 @@ const PART_PATTERNS: [string, RegExp][] = [
   ["dd", new RegExp(`\\bdd\\s+(?:\\S+\\s+)*?(?:if|of)=`)],
   [
     "write to a block device",
-    new RegExp(`(?:>>?|\\btee\\b(?:\\s+-\\S+)*|\\bof=)\\s*['"]?/dev/${DISK}`),
+    new RegExp(`(?:>>?\\|?|\\btee\\b(?:\\s+-\\S+)*|\\bof=)\\s*['"]?/dev/${DISK}`),
   ],
   [
     "write into /etc",
     new RegExp(
       [
-        `>>?\\s*${ETC}`,
+        `>>?\\|?\\s*${ETC}`,
         `\\btee\\b${NOT_SEP}*?\\s${ETC}`,
         `\\b(?:cp|mv|install|ln|rsync|rm|chmod|chown|truncate)\\b${NOT_SEP}*?\\s${ETC}`,
         `\\bsed\\b${NOT_SEP}*?\\s(?:-[a-zA-Z]*i\\S*|--in-place\\S*)${NOT_SEP}*?\\s${ETC}`,
@@ -593,7 +595,7 @@ function neverReasons(text: string): string[] {
   if (
     new RegExp(`\\bmkfs\\S*${NOT_SEP}*\\s['"]?/dev/`).test(text) ||
     new RegExp(`\\bdd\\b${NOT_SEP}*\\sof=['"]?${BLOCK_DEV}`).test(text) ||
-    new RegExp(`>>?\\s*['"]?${BLOCK_DEV}`).test(text) ||
+    new RegExp(`>>?\\|?\\s*['"]?${BLOCK_DEV}`).test(text) ||
     new RegExp(`\\b(?:shred|wipefs|blkdiscard)\\b${NOT_SEP}*\\s['"]?${BLOCK_DEV}`).test(text)
   ) {
     reasons.push("mkfs or dd on a disk");
@@ -635,7 +637,7 @@ const READ_ONLY_VERBS = new Set([
   "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "find",
   "cd", "pushd", "popd", "pwd", "echo", "printf", "test", "[", "[[", "true", ":", "realpath", "dirname", "basename", "readlink",
 ]);
-const SCRIPT_RUNNERS = /^(?:python[\d.]*|node|nodejs|bun|deno|bash|sh|zsh|dash|ruby|perl|php|lua|tsx|ts-node|uv)$/;
+const SCRIPT_RUNNERS = /^(?:python[\d.]*|node|nodejs|bun|deno|bash|sh|zsh|dash|ksh|ruby|perl|php|lua|tsx|ts-node|uv)$/;
 /** Commands whose destination, when none is named, is the directory they run in. */
 const IMPLICIT_CWD = new Set(["git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "tar", "unzip", "wget", "curl"]);
 
@@ -652,65 +654,347 @@ const DENO_INSTALLERS = new Set(["compile", "install", "add", "remove", "uninsta
 const UV_INSTALLERS = new Set(["pip", "add", "sync", "remove", "tool", "venv", "init", "lock", "build", "publish", "python", "cache"]);
 
 /**
- * The word index of the script an interpreter runs (or 0 for a directly executed argv[0]); -1 when the part
- * runs no plain script: inline code, an installer or builder form, an in-place edit, or not a script run at all.
+ * What one letter of an interpreter's short-option cluster does: nothing more (`flag`), run inline code, read
+ * the program from stdin, edit files in place, take a value (the rest of the cluster, else the next word), take
+ * only the rest of the cluster, take the digits after it, or name the module or the script file to run.
  */
-function scriptWord(words: string[], vi: number, verb: string): number {
-  if ((words[0] ?? "").includes("/") && vi === 0) return 0;
-  if (!SCRIPT_RUNNERS.test(verb)) return -1;
-  const args: number[] = [];
-  let skip = false;
-  for (let i = vi + 1; i < words.length; i++) {
-    const w = words[i] as string;
-    if (isWriteOp(w) || isReadOp(w) || isHereOp(w)) { skip = true; continue; }
-    if (skip) { skip = false; continue; }
-    args.push(i);
-  }
-  const flags = args.map((i) => words[i] as string).filter((w) => w.startsWith("-"));
-  if (flags.some((f) => /^-[A-Za-z]*[ecEp]/.test(f) || /^--(?:eval|print|command)$/.test(f))) return -1;
-  if ((verb === "perl" || verb === "ruby") && flags.some((f) => /^-[0adflnpsSTuUvwWxXcCEhV]*i/.test(f))) return -1;
-  const plain = args.filter((i) => !isOption(words[i] as string));
-  const first = words[plain[0] ?? -1];
-  if (verb.startsWith("python")) {
-    const m = args.findIndex((i) => /^-m/.test(words[i] as string));
-    if (m >= 0) {
-      const w = words[args[m] as number] as string;
-      const mod = w.length > 2 ? w.slice(2) : (words[(args[m] as number) + 1] ?? "");
-      if (/^(?:pip\d*|venv|zipfile|tarfile|ensurepip)$/.test(mod)) return -1;
-    }
-    return plain[0] ?? -1;
-  }
-  if (verb === "bun") {
-    if (first !== undefined && BUN_INSTALLERS.has(first)) return -1;
-    return first === "run" ? (plain[1] ?? -1) : (plain[0] ?? -1);
-  }
-  if (verb === "deno") {
-    if (first !== undefined && DENO_INSTALLERS.has(first)) return -1;
-    const target = first === "run" ? plain[1] : plain[0];
-    if (target === undefined || /^(?:npm|jsr|https?):/.test(words[target] as string)) return -1;
-    return target;
-  }
-  if (verb === "uv") {
-    if (first !== "run") return -1;
-    return plain[1] ?? -1;
-  }
-  return plain[0] ?? -1;
+type Letter = "flag" | "inline" | "stdin" | "inplace" | "value" | "rest" | "digits" | "module" | "script";
+
+interface Interpreter {
+  short: Readonly<Record<string, Letter>>;
+  /** What a letter not listed does: a value, so an unknown option can only make the check ask more. */
+  other: Letter;
+  /** Long options that run inline code, or name the script; known long flags. Any other long option without `=` takes the next word. */
+  longInline: readonly string[];
+  longScript: readonly string[];
+  longFlag: RegExp;
+  /** Words starting with `+` are options too (the shells' `+o`, `+x`). */
+  plus?: boolean;
+  /** The interpreter takes a subcommand first. */
+  sub?: "bun" | "deno" | "uv";
 }
 
-/** The reasons a path (a glob too) touches an always-ask install root; `writes` is whether the command changes it. */
-function installReasons(path: string, writes: boolean, searches: boolean, prot: Protected): string[] {
+const letters = (s: string, what: Letter): Record<string, Letter> => Object.fromEntries([...s].map((c) => [c, what]));
+const SHELL: Interpreter = {
+  short: { c: "inline", s: "stdin", o: "value", O: "value" }, other: "flag", plus: true, longInline: [], longScript: [],
+  longFlag: /^--(?:login|norc|noprofile|posix|restricted|verbose|version|help|debugger|dump-(?:po-)?strings|noediting|pretty-print)$/,
+};
+const PYTHON: Interpreter = {
+  short: { ...letters("bBdEhiIOPqRsSuvVx?", "flag"), c: "inline", m: "module", W: "value", X: "value" }, other: "value",
+  longInline: [], longScript: [], longFlag: /^--(?:help(?:-\w+)?|version)$/,
+};
+const NODE: Interpreter = {
+  short: { ...letters("cihv", "flag"), e: "inline", p: "inline", r: "value", C: "value" }, other: "value",
+  longInline: ["--eval", "--print"], longScript: [],
+  longFlag: /^--(?:watch|test|check|interactive|inspect(?:-brk|-wait)?|enable-source-maps|preserve-symlinks(?:-main)?|expose-gc|no-[\w-]+|trace-[\w-]+|throw-deprecation|pending-deprecation|abort-on-uncaught-exception|frozen-intrinsics|experimental-[\w-]+|harmony[\w-]*|version|help)$/,
+};
+const BUN: Interpreter = {
+  short: { ...letters("ibhv", "flag"), e: "inline", p: "inline", ...letters("rFdlc", "value") }, other: "value",
+  longInline: ["--eval", "--print"], longScript: [], sub: "bun",
+  longFlag: /^--(?:watch|hot|smol|bun|silent|if-present|prefer-offline|prefer-latest|expose-gc|throw-deprecation|pending-deprecation|preserve-symlinks(?:-main)?|check|interactive|zero-fill-buffers|cpu-prof(?:-md)?|heap-prof(?:-md)?|revision|version|help|workspaces|parallel|sequential|no-[\w-]+|trace-[\w-]+|experimental-[\w-]+|use-[\w-]+|tls-m(?:in|ax)-v[\d.]+|insecure-http-parser|redis-preconnect|sql-preconnect|jsx-side-effects|ignore-dce-annotations)$/,
+};
+const DENO: Interpreter = {
+  short: { ...letters("AqhVr", "flag"), e: "inline", p: "inline", c: "value", L: "value" }, other: "value",
+  longInline: ["--eval", "--print"], longScript: [], sub: "deno",
+  longFlag: /^--(?:allow-[\w-]+|deny-[\w-]+|unstable[\w-]*|no-[\w-]+|watch|check|reload|quiet|cached-only|frozen|inspect(?:-brk|-wait)?|env-file|env|node-modules-dir|help|version)$/,
+};
+const RUBY: Interpreter = {
+  short: { ...letters("acdhlnpsSUvwy", "flag"), e: "inline", i: "inplace", ...letters("IrCEF", "value"), ...letters("xWKT", "rest"), 0: "digits" },
+  other: "value", longInline: [], longScript: [],
+  longFlag: /^--(?:version|help|verbose|yjit|jit|copyright|(?:enable|disable)-[\w-]+)$/,
+};
+const PERL: Interpreter = {
+  short: { ...letters("achnpsStTuUvwWX", "flag"), e: "inline", E: "inline", i: "inplace", ...letters("IMm", "value"), ...letters("xCdDVF", "rest"), l: "digits", 0: "digits" },
+  other: "value", longInline: [], longScript: [], longFlag: /^--(?:help|version)$/,
+};
+const PHP: Interpreter = {
+  short: { ...letters("hilmnqsvwHe", "flag"), a: "stdin", ...letters("rBRE", "inline"), ...letters("fF", "script"), ...letters("cdztS", "value") },
+  other: "value", longInline: ["--run", "--process-begin", "--process-code", "--process-end"], longScript: ["--file", "--process-file"],
+  longFlag: /^--(?:help|info|syntax-check|modules|version|no-php-ini|hide-args|strip|no-chdir|syntax-highlight|syntax-highlighting)$/,
+};
+const LUA: Interpreter = { short: { ...letters("ivEW", "flag"), e: "inline", l: "value" }, other: "value", longInline: [], longScript: [], longFlag: /^$/ };
+const UV: Interpreter = {
+  short: { ...letters("qvUns", "flag"), m: "module", p: "value", w: "value" }, other: "value", longInline: [], longScript: [], sub: "uv",
+  longFlag: /^--(?:no-[\w-]+|all-[\w-]+|frozen|locked|isolated|active|script|gui-script|dev|only-dev|exact|inexact|offline|quiet|verbose|reinstall|refresh|upgrade|native-tls|preview|compile-bytecode|managed-python|module|help|version)$/,
+};
+
+const INTERPRETERS_BY_NAME = new Map<string, Interpreter>([
+  ["node", NODE], ["nodejs", NODE], ["tsx", NODE], ["ts-node", NODE], ["bun", BUN], ["deno", DENO], ["ruby", RUBY], ["perl", PERL],
+  ["php", PHP], ["lua", LUA], ["uv", UV],
+]);
+
+function interpreterOf(verb: string): Interpreter | undefined {
+  if (/^python[\d.]*$/.test(verb)) return PYTHON;
+  if (SHELLS.has(verb)) return SHELL;
+  return INTERPRETERS_BY_NAME.get(verb);
+}
+
+/** A script operand that is the program on stdin. */
+const STDIN_SCRIPT = /^(?:-|\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/;
+const INSTALLER_MODULES = /^(?:pip\d*|venv|zipfile|tarfile|ensurepip)$/;
+
+/** How an interpreter is run: the index of its script operand (-1 for none), and whether its code is inline, on stdin, or an in-place edit. */
+interface Run { script: number; inline: boolean; stdin: boolean; inPlace: boolean }
+
+/** The operand indices after `vi`, redirections and their targets left out. */
+function operandIndices(words: string[], vi: number): number[] {
+  const out: number[] = [];
+  for (let i = vi + 1; i < words.length; i++) {
+    const w = words[i] as string;
+    if (isWriteOp(w)) i += words[i + 1] === "&" ? 2 : 1;
+    else if (isReadOp(w) || isHereOp(w)) i++;
+    else out.push(i);
+  }
+  return out;
+}
+
+/** How the interpreter `verb` at `vi` runs; undefined when `verb` is not one. Options after the script are the script's own. */
+function interpreterRun(words: string[], vi: number, verb: string): Run | undefined {
+  const spec = interpreterOf(verb);
+  if (spec === undefined) return undefined;
+  // A redirection or heredoc into the command could be its program.
+  const run: Run = { script: -1, inline: false, stdin: words.some((w) => isReadOp(w) || isHereOp(w)), inPlace: false };
+  const none = (o: Partial<Run> = {}): Run => ({ ...run, script: -1, ...o });
+  const args = operandIndices(words, vi);
+  let sub: string | undefined;
+  let dashdash = false;
+  for (let k = 0; k < args.length; k++) {
+    const i = args[k] as number;
+    const w = words[i] as string;
+    if (!dashdash && w === "--") { dashdash = true; continue; }
+    if (!dashdash && ((w.startsWith("-") && w !== "-") || (spec.plus === true && w.startsWith("+") && w.length > 1))) {
+      if (w.startsWith("--")) {
+        const name = w.split("=")[0] as string;
+        if (spec.longInline.includes(name)) return none({ inline: true });
+        if (spec.longScript.includes(name)) return { ...run, script: w.includes("=") ? i : (args[k + 1] ?? -1) };
+        if (!w.includes("=") && !spec.longFlag.test(name)) k++;
+        continue;
+      }
+      const body = w.slice(1);
+      let takesNext = false;
+      for (let c = 0; c < body.length; c++) {
+        const what = spec.short[body[c] as string] ?? spec.other;
+        if (what === "flag") continue;
+        if (what === "inline") return none({ inline: true });
+        if (what === "stdin") return none({ stdin: true });
+        if (what === "inplace") return none({ inPlace: true });
+        if (what === "digits") {
+          while (c + 1 < body.length && /[0-9]/.test(body[c + 1] as string)) c++;
+          continue;
+        }
+        const attached = c + 1 < body.length;
+        if (what === "module" || what === "script") {
+          const at = attached ? i : (args[k + 1] ?? -1);
+          const name = attached ? body.slice(c + 1) : (words[at] ?? "");
+          if (what === "module" && INSTALLER_MODULES.test(name)) return none();
+          return { ...run, script: at };
+        }
+        takesNext = what === "value" && !attached;
+        break;
+      }
+      if (takesNext) k++;
+      continue;
+    }
+    if (STDIN_SCRIPT.test(w)) return none({ stdin: true });
+    if (spec.sub !== undefined && sub === undefined) {
+      sub = w;
+      if (spec.sub === "bun") {
+        if (BUN_INSTALLERS.has(w) || w === "exec") return none();
+        if (w === "run") continue;
+      } else if (spec.sub === "deno") {
+        if (DENO_INSTALLERS.has(w)) return none();
+        if (w === "eval" || w === "repl") return none({ inline: true });
+        if (w === "run" || w === "serve") continue;
+      } else {
+        if (w !== "run") return none();
+        continue;
+      }
+    }
+    if (spec.sub === "deno" && /^(?:npm|jsr|https?):/.test(w)) return none();
+    // `uv run python …`: the interpreter it runs is read in turn.
+    if (spec.sub === "uv" && interpreterOf(posix.basename(w)) !== undefined) return interpreterRun(words, i, posix.basename(w));
+    return { ...run, script: i };
+  }
+  // No script and no inline code: the program is read from stdin.
+  return { ...run, stdin: true };
+}
+
+/**
+ * Whether a part may take what is piped into it as code or as arguments: an interpreter that runs no script
+ * file (its program is stdin, or inline code that can read stdin: `bash -c 'source /dev/stdin'`), `eval`,
+ * `source` and `.`, or an `xargs` running a command that is not read-only.
+ */
+function consumesStdin(canon: string): boolean {
+  const words = wordsOf(canon);
+  const vi = verbIndex(words);
+  const verb = posix.basename(words[vi] ?? "");
+  if (verb === "eval" || verb === "source" || verb === ".") return true;
+  if (verb === "xargs") {
+    const run = xargsCommand(canon);
+    if (run === undefined) return false; // xargs alone runs echo
+    const inner = wordsOf(run);
+    return !strictlyReadOnly(posix.basename(inner[verbIndex(inner)] ?? ""), inner);
+  }
+  const run = interpreterRun(words, vi, verb);
+  return run !== undefined && (run.stdin || run.inline);
+}
+
+/**
+ * The word index of the script an interpreter runs; -1 when the part runs no plain script file: inline code, a
+ * program on stdin (`<`, `<<`, `<<<`, `-`, `/dev/stdin`, a shell's `-s`), an installer or builder form, an
+ * in-place edit, or not an interpreter at all. A directly executed argv[0] is the verb and never scanned.
+ */
+function scriptWord(words: string[], vi: number, verb: string): number {
+  const run = interpreterRun(words, vi, verb);
+  if (run === undefined || run.inline || run.stdin || run.inPlace) return -1;
+  return run.script;
+}
+
+/** Whether a command edits its file operands in place (the content writes a memory file stays exempt for). */
+function inPlaceEdit(words: string[], vi: number, verb: string): boolean {
+  const args = operandIndices(words, vi).map((i) => words[i] as string);
+  if (verb === "sed" || verb === "gsed") return args.some((w) => /^-[a-zA-Z]*i/.test(w) || w.startsWith("--in-place"));
+  if (verb === "awk" || verb === "gawk") {
+    return args.some((w, k) => w === "-iinplace" || w === "--include=inplace" || ((w === "-i" || w === "--include") && args[k + 1] === "inplace"));
+  }
+  return interpreterRun(words, vi, verb)?.inPlace === true;
+}
+
+/**
+ * The places an `ln`'s relative targets name, resolved as the kernel does: against the directory the link is
+ * made in (the destination's directory, or the destination itself when it is a directory, or `-t`'s).
+ */
+function lnTargets(words: string[], vi: number, cwd: string | null): { idx: number; path: string }[] {
+  const operands: number[] = [];
+  let tdir: string | null = null;
+  let dashdash = false;
+  const args = operandIndices(words, vi);
+  for (let k = 0; k < args.length; k++) {
+    const i = args[k] as number;
+    const w = words[i] as string;
+    if (dashdash || !isOption(w)) { operands.push(i); continue; }
+    if (w === "--") { dashdash = true; continue; }
+    if (w.startsWith("--")) {
+      if (w.startsWith("--target-directory=")) tdir = w.slice("--target-directory=".length);
+      else if (w === "--target-directory") tdir = words[args[++k] ?? -1] ?? null;
+      else if (w === "--suffix") k++;
+      continue;
+    }
+    const body = w.slice(1);
+    for (let c = 0; c < body.length; c++) {
+      if (body[c] === "t") { tdir = c + 1 < body.length ? body.slice(c + 1) : (words[args[++k] ?? -1] ?? null); break; }
+      if (body[c] === "S") { if (c + 1 >= body.length) k++; break; }
+    }
+  }
+  let dirs: string[];
+  let targets: number[];
+  if (tdir !== null) {
+    dirs = [tdir];
+    targets = operands;
+  } else if (operands.length >= 2) {
+    const dest = words[operands[operands.length - 1] as number] as string;
+    dirs = [posix.dirname(dest), dest];
+    targets = operands.slice(0, -1);
+  } else return [];
+  const out: { idx: number; path: string }[] = [];
+  for (const t of targets) {
+    const target = words[t] as string;
+    if (target.startsWith("/") || target === "") continue;
+    for (const d of dirs) {
+      const base = resolveWord(d, cwd);
+      if (base !== null) out.push({ idx: t, path: posix.resolve(base, target) });
+    }
+  }
+  return out;
+}
+
+/** The top-level comma-separated alternatives of a brace body. */
+function braceAlternatives(body: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+    else if (c === "," && depth === 0) {
+      out.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(body.slice(start));
+  return out;
+}
+
+const MAX_BRACES = 64;
+
+/** A glob with its `{a,b}` alternatives expanded (they may hold `/`); null when there would be more than MAX_BRACES. */
+function expandBraces(glob: string): string[] | null {
+  let depth = 0;
+  let open = -1;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "{") {
+      if (depth++ === 0) open = i;
+    } else if (c === "}" && depth > 0 && --depth === 0) {
+      const alts = braceAlternatives(glob.slice(open + 1, i));
+      if (alts.length < 2) continue;
+      const out: string[] = [];
+      for (const a of alts) {
+        const sub = expandBraces(glob.slice(0, open) + a + glob.slice(i + 1));
+        if (sub === null || out.length + sub.length > MAX_BRACES) return null;
+        out.push(...sub);
+      }
+      return out;
+    }
+  }
+  return [glob];
+}
+
+/** Whether a path (a glob too) can name `target` or something under it, and whether it can name an ancestor of it. */
+function reach(path: string, target: string): { under: boolean; ancestor: boolean } {
+  if (!GLOB.test(path)) {
+    return { under: path === target || path.startsWith(`${target}/`), ancestor: path === "/" || target.startsWith(`${path}/`) };
+  }
+  // A glob is matched segment by segment, so one whose literal prefix sits above a root (`~/.agent?/…`,
+  // `…/share/*/data/agent/…`, `…/{agent,x}/…`) counts; `**`, or too many alternatives, could be anywhere.
+  const alts = expandBraces(path);
+  if (alts === null) return { under: true, ancestor: true };
+  const ts = target.split("/");
+  let under = false;
+  let ancestor = false;
+  for (const alt of alts) {
+    const gs = posix.normalize(alt).split("/").filter((s, k) => s !== "" || k === 0);
+    for (let k = 0; ; k++) {
+      const g = gs[k];
+      if (g === undefined) {
+        if (k === ts.length) under = true;
+        else ancestor = true;
+        break;
+      }
+      if (g.includes("**")) return { under: true, ancestor: true };
+      if (k === ts.length) { under = true; break; }
+      const t = ts[k] as string;
+      if (!(GLOB.test(g) ? globRe(g).test(t) : g === t)) break;
+    }
+  }
+  return { under, ancestor };
+}
+
+/**
+ * The reasons a path (a glob too) touches an always-ask install root; `writes` is whether the command changes
+ * it. A memory file keeps its exemption only for a content write onto it (`exemptOk`): never a link, move or copy.
+ */
+function installReasons(path: string, writes: boolean, searches: boolean, prot: Protected, exemptOk = false): string[] {
   const glob = GLOB.test(path);
-  const exempt = !glob && prot.agentExempt.includes(path);
-  const re = glob ? globRe(path) : null;
-  const test = (t: string) => (re ? re.test(t) : path === t);
-  const prefix = glob ? path.slice(0, path.search(/[*?[{]/)) : path;
-  const under = (root: string | null) => root !== null && (test(root) || prefix === root || prefix.startsWith(`${root}/`));
+  const exempt = exemptOk && !glob && prot.agentExempt.includes(path);
+  const under = (root: string | null) => root !== null && reach(path, root).under;
   const reasons: string[] = [];
   let mcp = false;
   if (prot.mcpJson !== null) {
-    mcp = test(prot.mcpJson) || prefix.startsWith(`${prot.mcpJson}/`);
-    const ancestor = !glob && searches && (path === "/" || prot.mcpJson.startsWith(`${path}/`));
-    if (mcp || ancestor) reasons.push("reads or writes mcp.json");
+    const r = reach(path, prot.mcpJson);
+    mcp = r.under;
+    if (mcp || (searches && r.ancestor)) reasons.push("reads or writes mcp.json");
   }
   if (writes && !(mcp && !glob)) {
     if (under(prot.skillsDir)) reasons.push("writes an installed skill");
@@ -727,8 +1011,9 @@ function wordPaths(word: string, cwd: string | null, home: string): string[] {
   const eq = w.indexOf("=");
   if (eq > 0) cands.add(w.slice(eq + 1));
   if (/^-[A-Za-z]./.test(w) && !w.startsWith("--")) cands.add(w.slice(2));
-  for (let i = 1; i < w.length; i++) {
-    if (w[i] === "/") cands.add(w.slice(i));
+  // A `~` left by quoting (a here-string's body, say) is expanded by the shell that later runs it.
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] === "/" && i > 0) cands.add(w.slice(i));
     else if (w[i] === "~" && w[i + 1] === "/" && home !== "") cands.add(`${home}${w.slice(i + 1)}`);
   }
   const out: string[] = [];
@@ -740,9 +1025,8 @@ function wordPaths(word: string, cwd: string | null, home: string): string[] {
 }
 
 /** Whether a command with no named destination writes into the directory it runs in (git clone, tar -x, unzip, wget, npm i). */
-function writesIntoCwd(verb: string, verbWord: string, words: string[]): boolean {
+function writesIntoCwd(verb: string, verbWord: string, args: string[]): boolean {
   if (verbWord.includes("/") || SCRIPT_RUNNERS.test(verb) || !IMPLICIT_CWD.has(verb)) return false;
-  const args = words.slice(1);
   const hasAbs = (w: string) => !isOption(w) && w.startsWith("/");
   if (verb === "tar") {
     const cluster = args.find((w) => /^-?[a-zA-Z]+$/.test(w) && !w.startsWith("--")) ?? "";
@@ -782,7 +1066,7 @@ function classify(path: string, prot: Protected): Hit[] {
 function wordsOf(canon: string): string[] {
   return canon
     .replace(/\$\(|[<>]\(|[()`;|]/g, " ")
-    .replace(/(\d*&?>>?\|?|\d*<<<?)/g, " $1 ")
+    .replace(/(\d*&?>>?\|?|\d*<{1,3})/g, " $1 ")
     .split(/\s+/)
     .filter(Boolean);
 }
@@ -790,13 +1074,64 @@ function wordsOf(canon: string): string[] {
 const isWriteOp = (t: string) => /^\d*&?>>?\|?$/.test(t);
 const isReadOp = (t: string) => /^\d*<$/.test(t);
 const isHereOp = (t: string) => /^\d*<<<?$/.test(t);
+const isHereString = (t: string) => /^\d*<<<$/.test(t);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
-/** Reasons a canonical part touches rho's config, its directory, or ~/.ssh, given where it runs. */
-function protectedReasons(canon: string, cwd: string | null, prot: Protected): string[] {
+/** Wrappers that run the command after them, with their options that take the next word as a value. */
+const WRAPPER_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
+  sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-t", "-T", "-U", "--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--chroot", "--role", "--type", "--command-timeout", "--other-user"]),
+  doas: new Set(["-u", "-C"]),
+  env: new Set(["-u", "-C", "--unset", "--chdir"]),
+  timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+  nice: new Set(["-n", "--adjustment"]),
+  ionice: new Set(["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"]),
+  stdbuf: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]),
+  time: new Set(["-f", "-o", "--format", "--output"]),
+  exec: new Set(["-a"]),
+  nohup: new Set(), command: new Set(), builtin: new Set(), "{": new Set(), "!": new Set(),
+};
+
+/**
+ * The index in `words` of the command a part runs: past redirections (attached or spaced, with their targets),
+ * assignments and wrappers with their options. `words.length` when there is none (a bare redirection or assignment).
+ */
+function verbIndex(words: string[]): number {
+  let opts: ReadonlySet<string> | null = null;
+  let duration = false; // timeout's duration is still to come
+  for (let i = 0; i < words.length; ) {
+    const w = words[i] as string;
+    if (isWriteOp(w)) { i += words[i + 1] === "&" ? 3 : 2; continue; }
+    if (isReadOp(w) || isHereOp(w)) { i += 2; continue; }
+    if (ASSIGNMENT.test(w)) { i++; continue; }
+    if (opts !== null) {
+      if (w === "--") { opts = null; duration = false; i++; continue; }
+      if (w.startsWith("-")) { i += opts.has(w) ? 2 : 1; continue; }
+      opts = null;
+      if (duration) {
+        duration = false;
+        if (/^\d/.test(w)) { i++; continue; }
+      }
+    }
+    const name = posix.basename(w);
+    if (!Object.hasOwn(WRAPPER_VALUES, name)) return i;
+    opts = WRAPPER_VALUES[name] as ReadonlySet<string>;
+    duration = name === "timeout";
+    i++;
+  }
+  return words.length;
+}
+
+/**
+ * Reasons a canonical part touches rho's config, its directory, or ~/.ssh, given where it runs. `feeds`: the part
+ * is piped into one that runs what it reads (`consumesStdin`), so its words are that command's code or arguments.
+ */
+function protectedReasons(canon: string, cwd: string | null, prot: Protected, feeds = false): string[] {
   const reasons = new Set<string>();
   const words = wordsOf(canon);
-  const verbWords = shellWords(normalizeCommand(canon));
-  const verb = posix.basename(verbWords[0] ?? "");
+  // The verb is found past leading redirections, assignments and wrappers, never taken from a redirection's word.
+  const vi = verbIndex(words);
+  const verbWord = words[vi] ?? "";
+  const verb = posix.basename(verbWord);
   const baseNames = new Set(prot.files.map((f) => posix.basename(f)));
   const flag = (hit: Hit, writes: boolean, searches: boolean) => {
     const rw = writes ? "writes" : "reads";
@@ -809,25 +1144,30 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
       if (writes) reasons.add("writes ~/.ssh");
     } else if (hit.kind === "ancestor" && searches) reasons.add("reads rho's config directory");
   };
+  // `cp -a` copies recursively too.
+  const archive = (t: string) => verb === "cp" && (/^-[a-zA-Z]*a/.test(t) || t === "--archive");
   const searches =
     SEARCHERS.has(verb) ||
-    (RECURSIVE_WITH_FLAG.has(verb) && words.some(recursiveFlag)) ||
+    (RECURSIVE_WITH_FLAG.has(verb) && words.some((t) => recursiveFlag(t) || archive(t))) ||
     (verb === "find" && words.some((t) => /^-(?:exec|execdir|ok|okdir)$/.test(t)));
-  let vi = words.findIndex((w) => posix.basename(w) === verb);
-  if (vi < 0) vi = 0;
   const scriptIdx = scriptWord(words, vi, verb);
-  const readOnly = strictlyReadOnly(verb, words);
-  const seen: { idx: number; path: string; op: "write" | "read" | null }[] = [];
+  const readOnly = !feeds && strictlyReadOnly(verb, words);
+  // The content writes a memory file stays exempt for: a redirect onto it, tee, or an in-place edit.
+  const contentWriter = verb === "tee" || inPlaceEdit(words, vi, verb);
+  /** `wrapper`: a path in a wrapper's option before the verb (`env -C`, `sudo -D`), which counts as a write. */
+  const seen: { idx: number; path: string; op: "write" | "read" | null; wrapper: boolean }[] = [];
   let next: "write" | "read" | "skip" | null = null;
   words.forEach((word, idx) => {
     if (isWriteOp(word)) return void (next = "write");
     if (isReadOp(word)) return void (next = "read");
-    if (isHereOp(word)) return void (next = "skip");
+    // A heredoc's delimiter is skipped; a here-string's words are the command's input and are scanned.
+    if (isHereOp(word)) return void (next = isHereString(word) ? null : "skip");
     const op = next;
     next = null;
-    if (op === "skip" || idx === 0) return;
-    // `2>&1` and `>&-` name a descriptor, not a file.
-    if (op === "write" && /^&\d*-?$/.test(word)) return;
+    if (op === "skip" || idx === vi) return;
+    // `>& file` names the file after the `&`; `2>&1` and `>&-` name a descriptor, not a file.
+    if (op !== null && word === "&") return void (next = op);
+    if (op !== null && /^&\d*-?$/.test(word)) return;
     const before = words.slice(0, idx);
     const writesByVerb =
       before.some((w) => WRITE_VERBS.has(posix.basename(w))) ||
@@ -837,8 +1177,14 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
     const cands = [word];
     const eq = word.indexOf("=");
     if (eq > 0) cands.push(word.slice(eq + 1));
-    // v2's install paths: every path the word could name, judged once the whole part is known.
-    if (idx > vi) for (const path of wordPaths(word, cwd, prot.home)) seen.push({ idx, path, op });
+    // v2's install paths: every path the word could name, judged once the whole part is known. Before the verb:
+    // a redirection's target, an assignment's value, and a wrapper option's path (`env -C`, `--chdir=`).
+    const push = (text: string, wrapper: boolean) => {
+      for (const path of wordPaths(text, cwd, prot.home)) seen.push({ idx, path, op, wrapper });
+    };
+    if (idx > vi || op !== null) push(word, false);
+    else if (ASSIGNMENT.test(word)) push(word.slice(word.indexOf("=") + 1), false);
+    else if (/[/=~]/.test(word)) push(word, true);
     for (const cand of cands) {
       const clean = cand.replace(/^&/, "");
       const path = resolveWord(clean, cwd);
@@ -853,12 +1199,15 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
       for (const hit of classify(path, prot)) flag(hit, writes, searches);
     }
   });
+  // An `ln`'s relative target is resolved against the link's own directory too, where the kernel resolves it.
+  if (verb === "ln") for (const t of lnTargets(words, vi, cwd)) seen.push({ idx: t.idx, path: t.path, op: null, wrapper: false });
+  const exemptOk = (e: (typeof seen)[number]) => e.op === "write" || (e.op === null && e.idx > vi && contentWriter);
   // A script run is not a write, unless something else in the command lands under a root too.
-  const rootIdx = new Set(seen.filter((e) => installReasons(e.path, true, false, prot).length > 0).map((e) => e.idx));
+  const rootIdx = new Set(seen.filter((e) => installReasons(e.path, true, false, prot, exemptOk(e)).length > 0).map((e) => e.idx));
   const scriptRun = scriptIdx >= 0 && [...rootIdx].every((i) => i === scriptIdx);
   for (const e of seen) {
-    const writes = e.op === "write" || (e.op !== "read" && !readOnly && !(scriptRun && e.idx === scriptIdx));
-    for (const r of installReasons(e.path, writes, searches, prot)) reasons.add(r);
+    const writes = e.op === "write" || (e.op !== "read" && (e.wrapper || (!readOnly && !(scriptRun && e.idx === scriptIdx))));
+    for (const r of installReasons(e.path, writes, searches, prot, exemptOk(e))) reasons.add(r);
   }
   // After a `cd` into rho's config directory or ~/.ssh, a command that is not just naming things works there.
   if (cwd !== null && verb !== "" && !NAMES_ONLY.has(verb)) {
@@ -871,7 +1220,7 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
     }
   }
   // A command with no named destination, run from inside an install root, writes there.
-  if (cwd !== null && writesIntoCwd(verb, verbWords[0] ?? "", words)) {
+  if (cwd !== null && writesIntoCwd(verb, verbWord, words.slice(vi + 1))) {
     const within = (root: string | null) => root !== null && (cwd === root || cwd.startsWith(`${root}/`));
     if (within(prot.skillsDir)) reasons.add("writes an installed skill");
     else if (within(prot.agentDir)) reasons.add("writes rho's agent directory");
@@ -936,12 +1285,16 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], home: env.home };
   let cwd: string | null = env.workspace !== undefined ? posix.resolve(env.workspace) : null;
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
+  // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`).
+  const isPipe = (i: number) => /^\|&?$/.test(raw[i]?.sep ?? "");
+  const feeds: boolean[] = raw.map(() => false);
+  for (let i = raw.length - 2; i >= 0; i--) feeds[i] = isPipe(i + 1) && (feeds[i + 1] === true || consumesStdin(canons[i + 1] as string));
   raw.forEach((p, i) => {
     const piped = /^\|&?$/.test(p.sep);
     const units = [...nestedParts(p.text).map((t) => ({ canon: canonical(t, env.home), top: false })), { canon: canons[i] as string, top: true }];
     for (const u of units) {
       for (const r of deletionReasons(u.canon, cwd, env.home, u.top && piped && chain)) never.add(r);
-      for (const r of protectedReasons(u.canon, cwd, prot)) alwaysAsk.add(r);
+      for (const r of protectedReasons(u.canon, cwd, prot, u.top && feeds[i] === true)) alwaysAsk.add(r);
       const moved = cdTarget(u.canon, cwd, env.home);
       if (moved !== undefined) cwd = moved;
       if (u.top) {

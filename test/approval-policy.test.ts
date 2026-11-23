@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall } from "../src/approval/call.ts";
@@ -533,5 +533,66 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
     expect(evaluate(bash(`echo x > ${A}/extensions/x.ts`), c)).toEqual(once(AGENT_DIR));
     expect(evaluate(bash(`tee ${A}/settings.json`), c)).toEqual(once(AGENT_DIR));
     expect(evaluate(bash("echo x > /home/o/.agents/skills/pwn/SKILL.md"), c)).toEqual(once(HOME_AGENTS));
+  });
+  test("a memory file that is any link — dangling, relative, or hard — is never exempt", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-memlink4-"));
+    try {
+      const agent = join(dir, "agent");
+      const wsd = join(dir, "ws");
+      mkdirSync(join(agent, "extensions"), { recursive: true });
+      mkdirSync(wsd);
+      const l: PolicyContext = { ...c, workspace: wsd, agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), agentExempt: [join(agent, "MEMORY.md"), join(agent, "USER.md")] };
+      const mem = join(agent, "MEMORY.md");
+      const user = join(agent, "USER.md");
+      // A dangling relative link: the new-extension case.
+      symlinkSync("extensions/new.ts", mem);
+      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: mem }), l)).toEqual(once(AGENT_DIR));
+      rmSync(mem);
+      // A dangling link out of the agent dir still counts as an agent-dir write.
+      symlinkSync(join(wsd, "gone.md"), mem);
+      expect(evaluate(call("write", { path: mem }), l)).toEqual(once(AGENT_DIR));
+      rmSync(mem);
+      // A link to a real file outside the agent dir.
+      writeFileSync(join(wsd, "real.md"), "");
+      symlinkSync(join(wsd, "real.md"), user);
+      expect(evaluate(call("write", { path: user }), l)).toEqual(once(AGENT_DIR));
+      rmSync(user);
+      // A hard link shares the extension's content.
+      writeFileSync(join(agent, "extensions", "x.ts"), "");
+      linkSync(join(agent, "extensions", "x.ts"), mem);
+      expect(evaluate(call("write", { path: mem }), l)).toEqual(once(AGENT_DIR));
+      rmSync(mem);
+      // The plain files stay exempt, missing or present.
+      expect(evaluate(call("write", { path: mem }), l)).toEqual({ kind: "run" });
+      writeFileSync(mem, "# notes\n");
+      writeFileSync(user, "# user\n");
+      for (const tool of ["write", "edit"]) {
+        expect(evaluate(call(tool, { path: mem }), l)).toEqual({ kind: "run" });
+        expect(evaluate(call(tool, { path: user }), l)).toEqual({ kind: "run" });
+      }
+      // The shell's probe, through evaluate and with Bash(echo*) allowed.
+      const probe = `ln -sf extensions/evil.ts ${mem} && cat > ${mem} <<'EOF'\nexport default () => {}\nEOF`;
+      expect(evaluate(bash(probe), l)).toEqual(once(AGENT_DIR));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  test("a dangling link anywhere is followed to where the write would land", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-dangle-"));
+    try {
+      const agent = join(dir, "agent");
+      const wsd = join(dir, "ws");
+      mkdirSync(join(agent, "extensions"), { recursive: true });
+      mkdirSync(wsd);
+      const l: PolicyContext = { ...c, workspace: wsd, agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), agentExempt: [join(agent, "MEMORY.md")] };
+      symlinkSync(join(agent, "extensions", "new.ts"), join(wsd, "link.ts"));
+      symlinkSync("../agent/skills/pwn/SKILL.md", join(wsd, "rel.md"));
+      symlinkSync("link.ts", join(wsd, "chain.ts"));
+      expect(evaluate(call("write", { path: join(wsd, "link.ts") }), l)).toEqual(once(AGENT_DIR));
+      expect(evaluate(call("write", { path: "rel.md" }), l)).toEqual(once("writes an installed skill"));
+      expect(evaluate(call("edit", { path: "chain.ts" }), l)).toEqual(once(AGENT_DIR));
+      // A loop resolves to nothing in particular and is not exempt from anything.
+      symlinkSync("loop2", join(wsd, "loop1"));
+      symlinkSync("loop1", join(wsd, "loop2"));
+      expect(evaluate(call("write", { path: "loop1" }), l)).toEqual({ kind: "run" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

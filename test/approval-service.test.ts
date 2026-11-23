@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall } from "../src/approval/call.ts";
@@ -723,5 +723,35 @@ describe("the install paths always ask (F5)", () => {
     void svc.check(P, bash(`echo x > ${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
     await tick();
     expect(out.approvals).toHaveLength(2);
+  });
+
+  test("a link at MEMORY.md, even a dangling one, asks once-only in auto mode and under a write rule", async () => {
+    const agent = join(dir, "agent");
+    mkdirSync(join(agent, "extensions"), { recursive: true });
+    symlinkSync("extensions/new.ts", join(agent, "MEMORY.md"));
+    const paths = { agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), homeAgents: "/home/o/.agents" };
+    for (const mode of ["ask", "auto"] as const) {
+      const { svc, out, decider } = setup(mode, {
+        installPaths: paths,
+        config: { mode, policy: "", timeoutSeconds: 300, trustedMcp: [], allow: ["Write", "Write(**)", "Write(/**)"], ask: [], deny: [] },
+      });
+      void svc.check(P, write(join(agent, "MEMORY.md")), { sessionFile: SF });
+      await tick();
+      expect(out.approvals).toHaveLength(1);
+      expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
+      expect(out.approvals[0]!.reasons).toEqual(["writes rho's agent directory"]);
+      expect(decider.reqs).toEqual([]);
+      await svc.answer(P, "deny");
+      void svc.check(P, bash(`>${agent}/extensions/e.ts echo x`), { sessionFile: SF });
+      await tick();
+      expect(out.approvals).toHaveLength(2);
+      expect(out.approvals[1]!.choices).toEqual(OWNER_ONLY);
+      await svc.answer(P, "deny");
+      void svc.check(P, bash(`bash <<< "cp -t ${agent}/extensions evil.ts"`), { sessionFile: SF });
+      await tick();
+      expect(out.approvals).toHaveLength(3);
+      expect(out.approvals[2]!.choices).toEqual(OWNER_ONLY);
+      await svc.answer(P, "deny");
+    }
   });
 });

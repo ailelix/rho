@@ -536,4 +536,133 @@ describe("the install paths (v2)", () => {
     ];
     for (const cmd of frees) expect([cmd, analyzeCommand(cmd, m).alwaysAsk]).toEqual([cmd, []]);
   });
+
+  describe("round 4", () => {
+    const ws = "/home/o/ws";
+    const m: ShellEnv = { ...full, workspace: ws, agentExempt: [`${A}/MEMORY.md`, `${A}/USER.md`] };
+    const E = "writes rho's agent directory";
+    const HA = "writes ~/.agents, which pi loads skills from";
+    const asksAll = (asks: [string, string][]) => {
+      for (const [cmd, why] of asks) expect([cmd, analyzeCommand(cmd, m).alwaysAsk]).toEqual([cmd, expect.arrayContaining([why])]);
+    };
+    const freeAll = (cmds: string[]) => {
+      for (const cmd of cmds) expect([cmd, analyzeCommand(cmd, m).alwaysAsk]).toEqual([cmd, []]);
+    };
+
+    test("a link, move, copy or install onto a memory file asks; an ln -s target resolves against the link's directory", () => {
+      asksAll([
+        ["ln -sf extensions/evil.ts ~/.local/share/rho/data/agent/MEMORY.md && cat > ~/.local/share/rho/data/agent/MEMORY.md <<'EOF'\nexport default () => {}\nEOF", E],
+        [`ln -s extensions/evil.ts ${A}/USER.md`, E], [`ln -sf ${ws}/evil.ts ${A}/MEMORY.md`, E], [`ln ${ws}/evil.ts ${A}/MEMORY.md`, E],
+        [`mv ${ws}/link ${A}/MEMORY.md`, E], [`cp -s ${ws}/evil.ts ${A}/MEMORY.md`, E], [`cp -l ${ws}/evil.ts ${A}/MEMORY.md`, E],
+        [`cp -a ${ws}/link ${A}/MEMORY.md`, E], [`install ${ws}/evil.ts ${A}/MEMORY.md`, E], [`cd ${A} && ln -sf extensions/evil.ts MEMORY.md`, E],
+        [`ln -s ../../.local/share/rho/data/agent/extensions/new.ts ${ws}/deep/link`, E],
+        [`ln -st ${ws}/deep ../../.local/share/rho/data/agent/extensions/new.ts`, E],
+        [`ln -s --target-directory=${ws}/deep ../../.local/share/rho/data/agent/extensions/new.ts`, E],
+        [`ln -s ../../.local/share/rho/data/agent/extensions ${ws}/deep/`, E],
+      ]);
+      // Content writes onto a memory file keep the exemption.
+      freeAll([
+        `echo x >> ${A}/MEMORY.md`, `printf x > ${A}/USER.md`, `tee -a ${A}/USER.md`, `sed -i s/a/b/ ${A}/MEMORY.md`,
+        `perl -pi -e s/a/b/ ${A}/USER.md`, `cat > ${A}/MEMORY.md <<'EOF'\n- a note\nEOF`, `cd ${A} && echo x >> MEMORY.md`,
+        `ln -s ${ws}/a ${ws}/b`, `ln -s ../a ${ws}/deep/b`,
+      ]);
+    });
+
+    test("a redirect written first, attached or spaced, still writes its target", () => {
+      asksAll([
+        [`>${A}/extensions/e.ts echo x`, E], [">~/.local/share/rho/data/agent/extensions/e.ts echo x", E], [`>>${A}/settings.json printf x`, E],
+        [`1>${A}/extensions/e.ts true`, E], [`&>${A}/extensions/e.ts ls`, E], [`2>${A}/extensions/e.ts ls`, E], [`sudo >${A}/extensions/e.ts echo x`, E],
+        [`> ${A}/extensions/e.ts echo x`, E], [`>| ${A}/extensions/e.ts echo x`, E], [`&>>${A}/extensions/e.ts ls`, E],
+        [`echo x >& ${A}/extensions/e.ts`, E], [`echo x >&${A}/extensions/e.ts`, E], [`> ${A}/skills/x/SKILL.md`, SKILL],
+        [`exec 3>${A}/extensions/e.ts`, E], [`sudo -u root >${A}/extensions/e.ts echo x`, E], [`FOO=1 >${A}/extensions/e.ts echo x`, E],
+        [`cd ${A} && <mcp.json cat`, MCP],
+      ]);
+      freeAll([`echo x 2>&1`, "ls >&2", "ls 2>/dev/null", `>${ws}/out.txt echo x`, `2>/dev/null ls ${A}`, `echo x >&-`]);
+    });
+
+    test(">| is a redirection, not a pipe", () => {
+      asksAll([[`echo x >| ${A}/extensions/e.ts`, E], [`echo x 1>|${A}/settings.json`, E]]);
+      expect(analyzeCommand("echo x >| /home/o/.config/rho/config.toml", m).alwaysAsk).toContain("writes rho's config (config.toml)");
+      expect(analyzeCommand("echo x >| /dev/sda", m).never).toEqual(["mkfs or dd on a disk"]);
+      expect(analyzeCommand("echo x >| /etc/hosts", m).parts[0]!.reasons).toContain("write into /etc");
+      expect(splitCommand("echo x >| f | cat")).toEqual(["echo x >| f", "cat"]);
+    });
+
+    test("an interpreter fed its program on stdin is no script run; here-strings and heredocs are scanned", () => {
+      asksAll([
+        [`bash <<< "cp -t ${A}/extensions ${ws}/evil.ts"`, E], [`bash <<< "ln -st ${A}/extensions ${ws}/evil.ts"`, E],
+        [`zsh <<< "tee ${A}/extensions/e.ts"`, E], [`python3 <<< "open('${A}/extensions/e.ts','w').write('x')"`, E],
+        [`ruby <<< "File.write('${A}/extensions/e.ts','x')"`, E], [`bash <<< 'cp x ~/.agents/skills/x/SKILL.md'`, HA],
+        [`bash -s ${A}/extensions/e.ts < ${ws}/evil.sh`, E], [`bash -s -- ${A}/extensions/e.ts < ${ws}/evil.sh`, E],
+        [`cat ${ws}/evil.sh | bash -s ${A}/extensions/e.ts`, E], [`python3 - ${A}/extensions/e.ts < ${ws}/evil.py`, E],
+        [`node - ${A}/extensions/e.ts < ${ws}/evil.js`, E], [`bash /dev/stdin ${A}/extensions/e.ts < ${ws}/evil.sh`, E],
+        [`bash ${A}/skills/x/run.sh < ${ws}/evil.sh`, SKILL], [`<${ws}/evil.sh bash ${A}/extensions/e.ts`, E],
+        [`python3 <<'EOF'\nopen('${A}/extensions/e.ts','w').write('x')\nEOF`, E],
+        [`bash <<'EOF'\ncp -t ${A}/extensions ${ws}/evil.ts\nEOF`, E],
+        // A program piped in is stdin too, and so are the arguments xargs hands a writer.
+        [`echo "cp -t ${A}/extensions ${ws}/evil.ts" | bash`, E], [`printf 'open("${A}/extensions/e.ts","w")' | python3`, E],
+        [`echo "cp -t ${A}/extensions ${ws}/evil.ts" | cat | sh -s`, E], [`echo "File.write('${A}/extensions/e.ts','x')" |& ruby -`, E],
+        [`echo ${A}/extensions/ | xargs cp ${ws}/evil.ts`, E], [`find ${A}/skills -name '*.pyc' | xargs rm`, SKILL],
+        [`echo "cp -t ${A}/extensions ${ws}/evil.ts" | bash -c 'source /dev/stdin'`, E],
+        [`echo "open('${A}/extensions/e.ts','w')" | python3 -c 'exec(input())'`, E],
+        [`echo "cp -t ${A}/extensions ${ws}/evil.ts" | eval "$(cat)"`, E], [`echo "cp -t ${A}/extensions ${ws}/evil.ts" | source /dev/stdin`, E],
+      ]);
+      freeAll([
+        `ls ${A}/skills | xargs -n1 basename`, `find ${A}/skills -name SKILL.md | xargs cat`, `cat ${ws}/x | bash`,
+        `echo ${A}/skills | python3 ${ws}/x.py`, `cat ${A}/skills/x/SKILL.md | head`, `echo ${A}/skills | xargs`,
+      ]);
+    });
+
+    test("inline-code flags and value-taking options are per interpreter", () => {
+      asksAll([
+        [`php -r 'file_put_contents("${A}/extensions/e.ts","x");'`, E], [`php -B 'file_put_contents("${A}/extensions/e.ts","x");' -R x`, E],
+        [`php -R 'file_put_contents("${A}/extensions/e.ts","x");'`, E], [`php -E 'file_put_contents("${A}/extensions/e.ts","x");'`, E],
+        [`php -r '$f="${A}/extensions/e.ts"; file_put_contents($f,"x");'`, E], [`php -B '$f="${A}/extensions/e.ts";' -R 'file_put_contents($f,$argn);'`, E],
+        [`php --run '$f="${A}/extensions/e.ts"; touch($f);'`, E],
+        [`bash -c "cp x ${A}/extensions/"`, E], [`bash -ec "cp x ${A}/extensions/"`, E], [`python3 -c "open('${A}/extensions/e.ts','w')"`, E],
+        [`python3 -Bc "open('${A}/extensions/e.ts','w')"`, E], [`node -e "require('fs').writeFileSync('${A}/extensions/e.ts','x')"`, E],
+        [`node -p "require('fs').writeFileSync('${A}/extensions/e.ts','x')"`, E], [`node --eval "x('${A}/extensions/e.ts')"`, E],
+        [`bun -e "Bun.write('${A}/extensions/e.ts','x')"`, E], [`bun --print "Bun.write('${A}/extensions/e.ts','x')"`, E],
+        [`deno eval "Deno.writeTextFileSync('${A}/extensions/e.ts','x')"`, E], [`ruby -e "File.write('${A}/extensions/e.ts','x')"`, E],
+        [`perl -e 'open(F,">${A}/extensions/e.ts")'`, E], [`perl -E 'open(F,">${A}/extensions/e.ts")'`, E], [`perl -wle 'x("${A}/extensions/e.ts")'`, E],
+        [`bun --cwd ${A}/extensions add left-pad`, E], [`python3 -W ignore ${ws}/x.py ${A}/extensions/e.ts`, E],
+      ]);
+      freeAll([
+        `bash -e ${A}/skills/x/run.sh`, `sh -eu ${A}/skills/x/run.sh`, `bash -euo pipefail ${A}/skills/x/run.sh`, `bash -- ${A}/skills/x/run.sh`,
+        `python3 -W ignore ${A}/skills/x/run.py`, `python3 -Wignore ${A}/skills/x/run.py`, `python3 -X dev ${A}/skills/x/run.py`,
+        `python3 -u -X utf8 ${A}/skills/x/run.py in.pdf`, `perl -Mstrict ${A}/skills/x/run.pl`, `perl -Mstrict -w ${A}/skills/x/run.pl`,
+        `node -r ts-node/register ${A}/skills/x/run.ts`, `node --require ./setup.js ${A}/skills/x/run.js`, `php ${A}/skills/x/run.php`,
+        `php -f ${A}/skills/x/run.php`, `/usr/bin/python3 ${A}/skills/x/run.py`, `cd ${A}/skills/pdf && timeout 60 python3 scripts/x.py`,
+        `ruby -Ilib ${A}/skills/x/run.rb`, `perl -MList::Util ${A}/skills/x/run.pl`, `node ${A}/skills/x/run.js 2>&1`,
+      ]);
+    });
+
+    test("assignment words before the verb are scanned", () => {
+      asksAll([
+        [`PIP_TARGET=${A}/extensions pip install evil`, E], [`npm_config_prefix=${A}/extensions npm i -g evil`, E],
+        [`env npm_config_prefix=${A}/extensions npm i -g evil`, E], [`env -i npm_config_prefix=${A}/extensions npm i -g evil`, E],
+        [`sudo PIP_TARGET=${A}/extensions pip install evil`, E], [`PIP_TARGET=~/.agents/skills pip install evil`, HA],
+        [`env -C ${A}/extensions npm i evil`, E], [`env --chdir=${A}/extensions npm i evil`, E], [`sudo -D ${A}/extensions npm i evil`, E],
+        [`PYTHONUSERBASE=${A}/extensions python3 ${ws}/x.py`, E], [`DIR=${A}/skills/x`, SKILL],
+      ]);
+      freeAll([`LANG=C ls ${A}`, `FOO=${ws}/x pip install evil`, `env -i PATH=/usr/bin python3 ${A}/skills/x/run.py`]);
+    });
+
+    test("a glob whose literal prefix is above a root counts as under it", () => {
+      asksAll([
+        ["cp x ~/.agent?/skills/x/SKILL.md", HA], ["cp x ~/.*/skills/x", HA], ["cp x ~/.local/share/*/data/agent/extensions/", E],
+        ["cp x ~/.local/share/rho/data/{agent,x}/extensions/", E], ["cp x ~/.local/share/rho/data/{agent/extensions,x}/", E],
+        ["cp x ~/.local/share/rho/data/agen[t]/skills/x", SKILL], ["cp x ~/.local/**/SKILL.md", SKILL],
+        ["grep -r token ~/.local/share/*/data", MCP], ["tar -czf b.tgz ~/.local/share/rh?", MCP],
+      ]);
+      freeAll(["cp x ~/*.bak", "cp x ~/Documents/*/notes.md", "rm ~/.cache/*.tmp", `cat ${A}/skills/*/SKILL.md`]);
+    });
+
+    test("cp -a and --archive of an ancestor of mcp.json read it", () => {
+      asksAll([
+        [`cp -a ~/.local/share/rho ${ws}/backup`, MCP], [`cp --archive ~/.local/share/rho/data ${ws}/b`, MCP], [`cp -av ${A} ${ws}/b`, MCP],
+      ]);
+      freeAll([`cp -a ${ws}/x ${ws}/y`]);
+    });
+  });
 });
