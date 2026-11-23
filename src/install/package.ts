@@ -24,45 +24,163 @@ function pinnedPackage(pin: PinResult): { registry: "npm" | "pypi"; name: string
   return undefined;
 }
 
-/** A regular file's bytes from a ustar archive, refusing anything that is not a plain in-archive file. */
+/** The uncompressed archive limit, applied to the bytes written as well as to the buffer. */
+const TOO_BIG = "The source is larger than 50 MiB; nothing was installed.";
+
+/** Reads a response body with a hard cap, so a huge (or endless) archive is cut off while it streams. */
+async function readBodyCapped(res: Response, max: number): Promise<Buffer> {
+  if (res.body === null) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > max) throw new Error(TOO_BIG);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new Error(TOO_BIG);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** A ustar header's stored checksum, as the octal string the header holds. */
+function checksumOk(h: Buffer): boolean {
+  const stored = parseInt(h.subarray(148, 156).toString("utf8").replace(/\0.*$/, "").trim(), 8);
+  if (Number.isNaN(stored)) return false;
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : h[i]!;
+  return sum === stored;
+}
+
+/** A header's size field: octal as written, or GNU base-256; anything else is refused. */
+function tarSize(h: Buffer): number {
+  const raw = h.subarray(124, 136);
+  if ((raw[0]! & 0x80) !== 0) {
+    let n = BigInt(raw[0]! & 0x7f);
+    for (let i = 1; i < raw.length; i++) n = (n << 8n) | BigInt(raw[i]!);
+    if (n > BigInt(ARCHIVE_LIMIT)) throw new Error(TOO_BIG);
+    return Number(n);
+  }
+  const text = raw.toString("utf8").replace(/\0.*$/, "").trim();
+  const size = text === "" ? 0 : parseInt(text, 8);
+  if (Number.isNaN(size) || size < 0) throw new Error("the archive has a size that is not a number");
+  return size;
+}
+
+/** A regular file's bytes from a ustar archive; any other shape is refused, never skipped silently. */
 function untar(buf: Buffer, dir: string): void {
   let at = 0;
+  let files = 0;
+  const seen = new Set<string>();
   while (at + 512 <= buf.length) {
     const h = buf.subarray(at, at + 512);
-    if (h.every((b) => b === 0)) return; // the end-of-archive marker
-    const name = h.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
-    const size = parseInt(h.subarray(124, 136).toString("utf8").trim(), 8);
+    if (h.every((b) => b === 0)) {
+      // The end-of-archive marker: anything after it but zeros means a malformed archive, not an end.
+      if (!buf.subarray(at).every((b) => b === 0)) throw new Error("the archive holds data after its end marker");
+      break;
+    }
+    if (!checksumOk(h)) throw new Error("the archive is not a valid tar (a header checksum does not match)");
+    const rawName = h.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+    const prefix = h.subarray(345, 500).toString("utf8").replace(/\0.*$/, "");
+    const name = prefix === "" ? rawName : `${prefix}/${rawName}`;
+    const size = tarSize(h);
     const type = String.fromCharCode(h[156]!);
     at += 512;
     const body = buf.subarray(at, at + size);
+    if (body.length < size) throw new Error(`the archive is truncated at ${name}`);
     at += size + ((512 - (size % 512)) % 512);
+    if (type === "5") continue; // a directory holds nothing; the files under it make their own
     if (type !== "0" && type !== "\0") throw new Error(`the archive holds a non-file entry, ${name}`);
+    if (name === "" || name.endsWith("/")) continue;
     if (name.startsWith("/") || name.split("/").includes("..")) throw new Error(`the archive entry ${name} leaves it`);
+    if (seen.has(name)) throw new Error(`the archive holds ${name} twice`);
+    seen.add(name);
+    files++;
     const to = join(dir, name);
     mkdirSync(dirname(to), { recursive: true });
     writeFileSync(to, body);
   }
+  if (files === 0) throw new Error("the archive holds no files");
 }
 
-/** A regular file's bytes from a zip archive (stored and deflated entries). */
+/** A regular file's bytes from a zip archive (stored and deflated entries); the central directory must agree. */
 function unzip(buf: Buffer, dir: string): void {
+  const localEntries: string[] = [];
+  const seen = new Set<string>();
+  let files = 0;
+  let written = 0;
   let at = 0;
-  while (at + 30 <= buf.length) {
-    if (buf.readUInt32LE(at) !== 0x04034b50) return; // past the local entries
+  for (;;) {
+    if (at + 30 > buf.length) break;
+    if (buf.readUInt32LE(at) !== 0x04034b50) break;
+    const flags = buf.readUInt16LE(at + 6);
+    if ((flags & 0x1) !== 0) throw new Error("the archive holds an encrypted entry");
+    if ((flags & 0x8) !== 0) throw new Error("the archive uses a data descriptor rho cannot read");
     const method = buf.readUInt16LE(at + 8);
     const size = buf.readUInt32LE(at + 18);
+    const uncompressed = buf.readUInt32LE(at + 22);
+    if (size === 0xffffffff || uncompressed === 0xffffffff) throw new Error("the archive uses ZIP64, which rho cannot read");
     const nameLen = buf.readUInt16LE(at + 26);
     const extraLen = buf.readUInt16LE(at + 28);
     const name = buf.subarray(at + 30, at + 30 + nameLen).toString("utf8");
     const data = buf.subarray(at + 30 + nameLen + extraLen, at + 30 + nameLen + extraLen + size);
+    if (data.length < size) throw new Error(`the archive is truncated at ${name}`);
     at += 30 + nameLen + extraLen + size;
-    if (name === "" || name.endsWith("/")) continue; // a directory entry
+    if (name === "") throw new Error("the archive holds an entry with no name");
     if (name.startsWith("/") || name.split("/").includes("..")) throw new Error(`the archive entry ${name} leaves it`);
-    const body = method === 0 ? data : method === 8 ? inflateRawSync(data) : (() => { throw new Error(`the archive entry ${name} uses an unsupported compression`); })();
+    if (seen.has(name)) throw new Error(`the archive holds ${name} twice`);
+    seen.add(name);
+    localEntries.push(name);
+    if (name.endsWith("/")) continue; // a directory entry: listed, never written
+    files++;
+    let body: Buffer;
+    if (method === 0) body = Buffer.from(data);
+    else if (method === 8) {
+      // Bounded by what the whole archive may write: a small deflated entry cannot expand past it.
+      try {
+        body = inflateRawSync(data, { maxOutputLength: ARCHIVE_LIMIT - written + 1 });
+      } catch (e) {
+        if ((e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") throw new Error(TOO_BIG);
+        throw new Error(`the archive entry ${name} does not inflate`);
+      }
+    } else throw new Error(`the archive entry ${name} uses an unsupported compression`);
+    if (uncompressed !== 0 && body.length !== uncompressed) throw new Error(`the archive entry ${name} does not match its recorded size`);
+    written += body.length;
+    if (written > ARCHIVE_LIMIT) throw new Error(TOO_BIG);
     const to = join(dir, name);
     mkdirSync(dirname(to), { recursive: true });
     writeFileSync(to, body);
   }
+  if (files === 0) throw new Error("the archive holds no files");
+  // The central directory: every local entry listed once, at the offset it was found at; then the
+  // end record. Junk or a disagreement refuses the whole archive.
+  const centralNames: string[] = [];
+  while (at + 46 <= buf.length && buf.readUInt32LE(at) === 0x02014b50) {
+    const nameLen = buf.readUInt16LE(at + 28);
+    const extraLen = buf.readUInt16LE(at + 30);
+    const commentLen = buf.readUInt16LE(at + 32);
+    const offset = buf.readUInt32LE(at + 42);
+    const name = buf.subarray(at + 46, at + 46 + nameLen).toString("utf8");
+    if (offset + 30 > buf.length || buf.readUInt32LE(offset) !== 0x04034b50) throw new Error("the archive's central directory points nowhere");
+    const localNameLen = buf.readUInt16LE(offset + 26);
+    const localName = buf.subarray(offset + 30, offset + 30 + localNameLen).toString("utf8");
+    if (localName !== name) throw new Error("the archive's central directory does not match its entries");
+    centralNames.push(name);
+    at += 46 + nameLen + extraLen + commentLen;
+  }
+  if (at + 22 > buf.length || buf.readUInt32LE(at) !== 0x06054b50) throw new Error("the archive has no end record");
+  const count = buf.readUInt16LE(at + 10);
+  if (count !== centralNames.length || count !== localEntries.length) throw new Error("the archive's entry count does not match its end record");
+  const a = [...localEntries].sort();
+  const b = [...centralNames].sort();
+  if (a.length !== b.length || a.some((n, i) => n !== b[i])) throw new Error("the archive's central directory does not match its entries");
 }
 
 /**
@@ -95,18 +213,31 @@ export async function fetchPackage(o: { pin: PinResult; dataDir: string; id: str
 
   const res = await (o.fetch ?? fetch)(archiveUrl, ...(o.signal ? [{ signal: o.signal }] : []));
   if (!res.ok) throw new Error(`the archive replied ${res.status}`);
-  const body = Buffer.from(await res.arrayBuffer());
+  // The wire is capped too: the body is never read past the limit, whatever the headers say.
+  const body = await readBodyCapped(res, ARCHIVE_LIMIT);
   const dir = join(o.dataDir, "staging", o.id);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  // The limit is on the uncompressed content: a gzipped 51 MiB of zeros is tiny on the wire.
-  const isTar = archiveUrl.endsWith(".tgz") || archiveUrl.endsWith(".tar.gz");
-  const plain = isTar ? gunzipSync(body) : body;
-  if (plain.length > ARCHIVE_LIMIT) {
+  try {
+    // The limit is on the uncompressed content: a gzipped 51 MiB of zeros is tiny on the wire, so
+    // the decompressor itself is bounded (a small bomb would otherwise allocate on the way to the check).
+    const isTar = archiveUrl.endsWith(".tgz") || archiveUrl.endsWith(".tar.gz");
+    let plain: Buffer;
+    if (isTar) {
+      try {
+        plain = gunzipSync(body, { maxOutputLength: ARCHIVE_LIMIT + 1 });
+      } catch (e) {
+        if ((e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") throw new Error(TOO_BIG);
+        throw new Error("the archive is not a valid gzip file");
+      }
+    } else plain = body;
+    if (plain.length > ARCHIVE_LIMIT) throw new Error(TOO_BIG);
+    if (isTar) untar(plain, dir);
+    else unzip(plain, dir);
+  } catch (e) {
+    // A refused archive leaves nothing half-written behind.
     rmSync(dir, { recursive: true, force: true });
-    throw new Error("The source is larger than 50 MiB; nothing was installed.");
+    throw e;
   }
-  if (isTar) untar(plain, dir);
-  else unzip(plain, dir);
   return { dir, skills: [], skipped: [], commit: `${pkg.name}@${pkg.version}` };
 }
