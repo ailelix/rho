@@ -22,8 +22,8 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
-const run = async (name: string, args: object) => {
-  const t = vetTools(staging).find((x) => x.name === name)!;
+const run = async (name: string, args: object, maxSteps?: number) => {
+  const t = vetTools(staging, maxSteps).find((x) => x.name === name)!;
   const r = await t.execute("id", args as never, undefined, undefined, undefined as never);
   return { text: r.content.map((p) => ("text" in p ? p.text : "")).join(""), error: (r as { isError?: boolean }).isError === true };
 };
@@ -63,9 +63,9 @@ test("grep matches literally and a pattern that would backtrack returns at once"
 });
 
 test("find matches a glob of * and ? only, in linear time", async () => {
-  expect((await run("find", { pattern: "sub/?.sh" })).text).toBe("sub/a.sh");
-  expect((await run("find", { pattern: "*/a.*" })).text).toBe("sub/a.sh");
-  expect((await run("find", { pattern: "a.sh" })).text).toBe("no matches");
+  expect((await run("find", { pattern: "?.sh" })).text).toBe("sub/a.sh");
+  expect((await run("find", { pattern: "a.*" })).text).toBe("sub/a.sh");
+  expect((await run("find", { pattern: "b.sh" })).text).toBe("no matches");
   expect((await run("find", { pattern: "(a+)+$" })).text).toBe("no matches");
   writeFileSync(join(staging, "x".repeat(100)), "");
   const t0 = Date.now();
@@ -81,4 +81,20 @@ test("read is bounded and a FIFO is never opened blocking", async () => {
   execSync(`mkfifo ${JSON.stringify(join(staging, "pipe"))}`);
   expect((await run("grep", { pattern: "x", path: "pipe" })).error).toBe(true);
   expect((await run("read", { path: "pipe" })).error).toBe(true);
+});
+
+test("find stays fast on thousands of long paths with a worst-case pattern, and its budget ends a search", async () => {
+  // Paths ~3200 characters long: 16 levels of 200-character directories, 3000 empty files in the last.
+  let dir = join(staging, "deep");
+  mkdirSync(dir);
+  for (let i = 0; i < 16; i++) { dir = join(dir, String.fromCharCode(97 + i).repeat(200)); mkdirSync(dir); }
+  for (let i = 0; i < 3000; i++) writeFileSync(join(dir, `${"a".repeat(200)}${i}`), "");
+  for (const pattern of ["*" + "?".repeat(200) + "b", "*" + "a".repeat(200) + "b"]) {
+    const t0 = Date.now();
+    const r = await run("find", { pattern });
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(r.text === "no matches" || r.text === "search too large; narrow the pattern or the path").toBe(true);
+  }
+  expect((await run("find", { pattern: "*" + "?".repeat(200) + "b" }, 1000)).text).toBe("search too large; narrow the pattern or the path");
+  expect((await run("find", { pattern: "x".repeat(256) })).text).toContain("longer than 255");
 });

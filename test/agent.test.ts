@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFauxCore, fauxAssistantMessage, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage, getCurrentTools, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
 import { closeSession, modelProblem, NoModelError, openAgent, vettingApproval, type RunMessage } from "../src/engine/agent.ts";
 import type { ApprovalHook } from "../src/engine/extensions.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -242,10 +242,10 @@ describe("a vetting session", () => {
     return staging;
   };
   /** Runs the model's scripted calls and returns each tool's result text, in order. */
-  async function drive(calls: [string, object][], o: Parameters<typeof fauxAgent>[0] extends infer T ? Partial<T> : never) {
+  async function drive(calls: [string, object][], o: Parameters<typeof fauxAgent>[0] extends infer T ? Partial<T> : never, tools?: string[][]) {
     let n = 0;
     const { agent } = await fauxAgent({
-      reply: () => (n < calls.length ? fauxAssistantMessage(fauxToolCall(calls[n]![0], calls[n++]![1] as never)) : fauxAssistantMessage("done")),
+      reply: (ctx) => (tools?.push(getCurrentTools((ctx as { messages: never }).messages).map((t) => t.name).sort()), n < calls.length ? fauxAssistantMessage(fauxToolCall(calls[n]![0], calls[n++]![1] as never)) : fauxAssistantMessage("done")),
       ...o,
     } as Parameters<typeof fauxAgent>[0]);
     const ran: { tool: string; result: string }[] = [];
@@ -299,9 +299,19 @@ export default (pi) => {
     for (const tool of ["bash", "edit", "write", "extra", "mcp__srv__t", "subagent"]) expect((await hook.check({ tool, input: {} }, {})).allow).toBe(false);
   });
 
+  test("offers the model exactly the four tools; a plain session offers pi's own", async () => {
+    const vet: string[][] = [];
+    await drive([], { vetting: { stagingDir: stage() }, customTools: [extra] }, vet);
+    expect(vet[0]).toEqual(["find", "grep", "ls", "read"]);
+    const plain: string[][] = [];
+    await drive([], {}, plain);
+    expect(plain[0]).toEqual(["bash", "edit", "read", "write"]);
+  });
+
   test("ignores the caller's approval hook", async () => {
-    // A hook that allows everything must not let anything beyond the four through: bash is simply not there.
-    const ran = await drive([["bash", { command: "echo BASH RAN" }]], { vetting: { stagingDir: stage() }, approval: allowAll });
-    expect(ran.map((r) => r.result).join("")).not.toContain("BASH RAN");
+    // A deny-all hook from the caller does not stop the vetting tools: the session uses its own approval.
+    const denyAll: ApprovalHook = { check: async () => ({ allow: false, why: "no", endRun: false }) };
+    const ran = await drive([["read", { path: "SKILL.md" }]], { vetting: { stagingDir: stage() }, approval: denyAll });
+    expect(ran[0]!.result).toContain("hello staged");
   });
 });

@@ -115,7 +115,7 @@ describe("Router.runSubagent", () => {
     expect(subRequests[0]!.approvalKey).not.toBe(stateOf(state).id);
   });
 
-  test("a vetting session has only the four vetting tools", async () => {
+  test("runSubagent passes the vetting option to its opener (the tool set itself is checked in agent.test.ts)", async () => {
     const { router, store } = setup();
     const { state } = await parentIn(router, store);
     const got: unknown[] = [];

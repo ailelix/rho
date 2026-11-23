@@ -2,7 +2,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { homedir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { inside } from "./source.ts";
 
@@ -56,20 +56,26 @@ function readHead(path: string): { text: string; cut: boolean } {
   }
 }
 
+const TOO_LARGE = "search too large; narrow the pattern or the path";
+const MAX_PATTERN = 255;
+const MAX_STEPS = 10_000_000;
+
 /**
- * A glob of `*` (any run of characters) and `?` (one character) as a test on a path. Matched by a loop that
- * remembers only the last `*`, so it is linear in practice and no RegExp is ever built from the model's input.
+ * A glob of `*` (any run of characters) and `?` (one character) as a test on a name. Each step of the matcher
+ * is counted against `budget`, shared by every name of one call, so no pattern or tree can hold the process
+ * for long; no RegExp is ever built from the model's input.
  */
-function globTest(glob: string): (s: string) => boolean {
+function globTest(glob: string, budget: { left: number }): (s: string) => boolean {
   return (s) => {
     let i = 0, g = 0, star = -1, mark = 0;
     while (i < s.length) {
+      if (--budget.left < 0) throw new Error(TOO_LARGE);
       if (g < glob.length && (glob[g] === "?" || glob[g] === s[i])) { i++; g++; }
       else if (g < glob.length && glob[g] === "*") { star = g++; mark = i; }
       else if (star >= 0) { g = star + 1; i = ++mark; }
       else return false;
     }
-    while (glob[g] === "*") g++;
+    while (glob[g] === "*") { if (--budget.left < 0) throw new Error(TOO_LARGE); g++; }
     return g === glob.length;
   };
 }
@@ -78,7 +84,8 @@ const guard = (fn: () => string) => {
   try { return result(fn()); } catch (e) { return result((e as Error).message, true); }
 };
 
-export function vetTools(stagingDir: string): ToolDefinition[] {
+/** `maxSteps` is the find tool's matcher budget per call; only a test sets it. */
+export function vetTools(stagingDir: string, maxSteps = MAX_STEPS): ToolDefinition[] {
   const rel = (p: string) => relative(realpathSync(stagingDir), p) || ".";
   const tools = [
     {
@@ -133,17 +140,18 @@ export function vetTools(stagingDir: string): ToolDefinition[] {
     },
     {
       name: "find", label: "Find staged files",
-      description: "Find files in the staging directory whose path matches a glob: `*` is any run of characters, `?` is one character, everything else is literal.",
+      description: "Find files in the staging directory whose name (the last part of its path, as with `find -name`) matches a glob: `*` is any run of characters, `?` is one character, everything else is literal. The pattern is at most 255 characters.",
       parameters: Type.Object({
-        pattern: Type.String({ description: "A glob (`*` and `?` only) matched against each file's path, relative to the staging directory" }),
+        pattern: Type.String({ description: "A glob (`*` and `?` only) matched against each file's name, at most 255 characters" }),
         path: Type.Optional(Type.String({ description: "A directory inside the staging directory (default: its root)" })),
       }),
       async execute(_id: string, args: { pattern: string; path?: string }) {
         const c = confine(stagingDir, args.path ?? ".");
         if ("error" in c) return result(c.error, true);
         return guard(() => {
-          const match = globTest(args.pattern);
-          return walk(c.path).map(rel).filter(match).slice(0, MAX_HITS).join("\n") || "no matches";
+          if (args.pattern.length > MAX_PATTERN) throw new Error(`The pattern is longer than ${MAX_PATTERN} characters.`);
+          const match = globTest(args.pattern, { left: maxSteps });
+          return walk(c.path).filter((f) => match(basename(f))).map(rel).slice(0, MAX_HITS).join("\n") || "no matches";
         });
       },
     },
