@@ -8,7 +8,7 @@ import { parseSource, type Source } from "./source.ts";
 import { fetchToStaging } from "./fetch.ts";
 import { reducePlugin } from "./plugin.ts";
 import { pinCommand, type FetchLike } from "./pin.ts";
-import { computeFacts, parseReport, vetPrompt } from "./vet.ts";
+import { computeFacts, factsText, parseReport, vetPrompt } from "./vet.ts";
 import { applyMcp, applySkill, installPromptText, removeMcp } from "./apply.ts";
 import type { Staged } from "./fetch.ts";
 import { installedMcp, installedSkills } from "./inventory.ts";
@@ -36,7 +36,7 @@ const SECRET_TIMEOUT = "A secret for <name> was not entered in time; nothing was
 
 /** One install's shared flow: fetch, reduce, vet, ask. Returns what the tool should reply. */
 async function stageAndVet(ctx: InstallContext, source: Source, id: string, signal?: AbortSignal): Promise<
-  | { ok: true; staged: Staged; report: ReturnType<typeof parseReport>; prompt: string }
+  | { ok: true; staged: Staged; report: ReturnType<typeof parseReport>; prompt: string; manifest: string }
   | { ok: false; error: string }
 > {
   let staged;
@@ -49,9 +49,13 @@ async function stageAndVet(ctx: InstallContext, source: Source, id: string, sign
   const facts = computeFacts(staged);
   const vetText = await ctx.vet(vetPrompt(staged, facts), staged.dir).catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
   const report = parseReport(vetText);
-  const factsLine = facts.files.map((f) => `${f.path} (${f.size})`).join(", ").slice(0, 400);
-  const prompt = installPromptText({ kind: "skill", name: staged.skills[0]!.name, source: sourceUrl(source), commit: staged.commit, report, factsLine });
-  return { ok: true, staged, report, prompt };
+  // The manifest the prompt's facts were computed from: applySkill refuses if the staging changed since.
+  const prompt = installPromptText({
+    kind: "skill", name: staged.skills[0]!.name, source: sourceUrl(source),
+    ...(source.kind === "git" && source.path !== undefined ? { path: source.path } : {}),
+    commit: staged.commit, report, facts: factsText(facts),
+  });
+  return { ok: true, staged, report, prompt, manifest: facts.manifest };
 }
 
 function sourceUrl(source: Source): string {
@@ -74,7 +78,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         const r = await stageAndVet(ctx, source, id, signal);
         if (!r.ok) return result(r.error, true);
         if (!(await ctx.ask(r.prompt, signal))) return result(DENIED, true);
-        const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir });
+        const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir, manifest: r.manifest });
         if ("error" in applied) return result(applied.error, true);
         return result(`Installed skill ${applied.name}. Run /refresh to use it in this session.`);
       } finally {

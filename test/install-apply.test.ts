@@ -99,19 +99,61 @@ describe("installPromptText", () => {
   test("the design's shape: head, vetting block, rho's list, and the MCP lines", () => {
     const text = installPromptText({
       kind: "skill", name: "pdf-tools", source: "github.com/acme/skills#pdf-tools", commit: "3f2a91c",
-      report, factsLine: "SKILL.md (2 KB), scripts/extract.sh (1 KB)",
+      report, facts: "SKILL.md (2 KB), scripts/extract.sh (1 KB)",
     });
     expect(text.split("\n")[0]).toBe('🔍 Install skill "pdf-tools" from github.com/acme/skills#pdf-tools @ 3f2a91c');
     expect(text).toContain("Vetting: has concerns");
-    expect(text).toContain("  - scripts/extract.sh downloads a binary");
-    expect(text).toContain("rho's list: SKILL.md (2 KB), scripts/extract.sh (1 KB)");
+    expect(text).toContain("  scripts/extract.sh downloads a binary");
+    // rho's list comes before the report, whole.
+    expect(text.indexOf("SKILL.md (2 KB)")).toBeLessThan(text.indexOf("Vetting:"));
 
     const mcp = installPromptText({
       kind: "mcp", name: "docs", source: "npm", report: { ...report, verdict: "looks fine", text: "clean" },
-      factsLine: "one server", mcp: { command: "npx -y docs@1.0.0", env: ["DOCS_TOKEN"] },
+      facts: "one server", mcp: { command: "npx -y docs@1.0.0", env: ["DOCS_TOKEN"] },
     });
     expect(mcp.split("\n")[0]).toBe('🔍 Install MCP server "docs" from npm @ unversioned');
     expect(mcp).toContain("Command: npx -y docs@1.0.0");
     expect(mcp).toContain("Environment: DOCS_TOKEN");
   });
+});
+
+describe("the manifest check (T8)", () => {
+  test("a file changed after vetting is refused at apply", async () => {
+    const { dir, staged } = stagedOne("pdf-tools");
+    const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
+    try {
+      const { computeFacts } = await import("../src/install/vet.ts");
+      const manifest = computeFacts(staged).manifest;
+      expect(applySkill({ staged, agentDir, manifest })).toEqual({ name: "pdf-tools" });
+      // A second skill, whose staging changed since its facts were computed.
+      const { dir: d2, staged: s2 } = stagedOne("other");
+      const m2 = computeFacts(s2).manifest;
+      writeFileSync(join(d2, "other", "SKILL.md"), "---\nname: other\n---\n# changed\n");
+      expect(applySkill({ staged: s2, agentDir, manifest: m2 })).toEqual({ error: "The staged files changed after vetting; nothing was installed." });
+      expect(existsSync(join(agentDir, "skills", "other"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(agentDir, { recursive: true, force: true });
+    }
+  });
+});
+
+test("rho's list is never cut, however long the report", () => {
+  const long = "x".repeat(5000);
+  const text = installPromptText({
+    kind: "skill", name: "n", source: "s", report: { verdict: "has concerns", text: long, coverage: "c" },
+    facts: ["SKILL.md (2 KB)", "scripts/extract.sh (1 KB)", "lib/data.bin (40 KB)"].join("\n"),
+  });
+  expect(text.length).toBeLessThanOrEqual(1800);
+  expect(text).toContain("SKILL.md (2 KB)");
+  expect(text).toContain("lib/data.bin (40 KB)");
+});
+
+test("the source shows its #path; dangerous is flagged with a warning sign", () => {
+  const text = installPromptText({
+    kind: "skill", name: "n", source: "github.com/acme/skills", path: "pdf-tools", commit: "3f2a91c",
+    report: { verdict: "dangerous", text: "bad", coverage: "c" }, facts: "SKILL.md (1)",
+  });
+  expect(text.split("\n")[0]).toBe('🔍 Install skill "n" from github.com/acme/skills#pdf-tools @ 3f2a91c');
+  expect(text).toContain("Vetting: ⚠️ dangerous");
 });

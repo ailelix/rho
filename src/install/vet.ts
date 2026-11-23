@@ -1,13 +1,16 @@
 /** The vetting run: rho's own facts about a staged source, and the prompt its subagent gets (plan 4, task 4). */
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Staged } from "./fetch.ts";
 
 export interface VetFacts {
   files: { path: string; size: number }[];
-  /** Every file that looks executable or is named as a script, by extension or shebang. */
+  /** Every file that looks executable or is named as a script: extension, shebang, the executable bit, or an ELF/Mach-O magic. */
   scripts: string[];
   mcp?: { commands: string[]; urls: string[]; env: string[]; bangCommands: string[] };
+  /** A sha256 over the sorted `path\0size\0sha256(content)` entries: what applySkill re-checks. */
+  manifest: string;
 }
 
 export type VetVerdict = "looks fine" | "has concerns" | "dangerous";
@@ -28,13 +31,33 @@ function walk(dir: string, base = ""): { path: string; size: number }[] {
   return out;
 }
 
+/** An ELF or Mach-O magic number marks an executable binary. */
+function isBinary(buf: Buffer): boolean {
+  if (buf.length >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true; // ELF
+  return buf.length >= 4 && buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfa && (buf[3] === 0xce || buf[3] === 0xcf); // Mach-O
+}
+
+/** A sha256 over the sorted path, size and content of every staged file: any later change shows. */
+function manifestOf(dir: string, files: { path: string; size: number }[]): string {
+  const entries = files
+    .map((f) => `${f.path}\0${f.size}\0${createHash("sha256").update(readFileSync(join(dir, f.path))).digest("hex")}`)
+    .sort();
+  return createHash("sha256").update(entries.join("\0")).digest("hex");
+}
+
 /** rho's own list, computed from the staging: no model, no prompt, no execution. */
 export function computeFacts(staged: Staged): VetFacts {
   const files = walk(staged.dir);
   const scripts = files
-    .filter((f) => SCRIPT_EXT.test(f.path) || (f.size < 4096 && readFileSync(join(staged.dir, f.path), "utf8").startsWith("#!")))
+    .filter((f) => {
+      if (SCRIPT_EXT.test(f.path)) return true;
+      const buf = readFileSync(join(staged.dir, f.path));
+      if (isBinary(buf)) return true;
+      if (lstatSync(join(staged.dir, f.path)).mode & 0o111) return true; // the executable bit
+      return f.size < 4096 && buf.subarray(0, 2).toString("latin1") === "#!";
+    })
     .map((f) => f.path);
-  const facts: VetFacts = { files, scripts };
+  const facts: VetFacts = { files, scripts, manifest: manifestOf(staged.dir, files) };
   const mcp = staged.mcpJson as { mcpServers?: Record<string, { command?: string[] | string; url?: string; env?: Record<string, string> }> } | undefined;
   if (mcp?.mcpServers) {
     const commands: string[] = [];
@@ -54,6 +77,18 @@ export function computeFacts(staged: Staged): VetFacts {
   return facts;
 }
 
+/** rho's list rendered whole: the files with sizes, the scripts, and each MCP fact. Never cut. */
+export function factsText(facts: VetFacts): string {
+  return [
+    ...facts.files.map((f) => `${f.path} (${f.size})`),
+    ...(facts.scripts.length ? [`scripts: ${facts.scripts.join(", ")}`] : []),
+    ...(facts.mcp?.commands ?? []).map((c) => `command ${c}`),
+    ...(facts.mcp?.urls ?? []).map((u) => `url ${u}`),
+    ...(facts.mcp?.env.length ? [`environment: ${facts.mcp.env.join(", ")}`] : []),
+    ...(facts.mcp?.bangCommands ?? []).map((b) => `runs at connect: ${b}`),
+  ].join("\n");
+}
+
 /** The prompt the vetting subagent runs on: the task, and the facts it starts from. */
 export function vetPrompt(staged: Staged, facts: VetFacts): string {
   const lines = [
@@ -61,7 +96,7 @@ export function vetPrompt(staged: Staged, facts: VetFacts): string {
     "1. what the skill or server does;",
     "2. what it reads, writes, runs and contacts;",
     "3. anything suspicious (hidden downloads, obfuscation, commands that run at connect).",
-    "Your last line must be exactly one of: `VERDICT: looks fine`, `VERDICT: has concerns`, `VERDICT: dangerous`.",
+    "Your second-to-last line must be `COVERAGE: <what you read, e.g. the entry point and package.json only>`.\nYour last line must be exactly one of: `VERDICT: looks fine`, `VERDICT: has concerns`, `VERDICT: dangerous`.",
     "",
     `rho's own list of the staged files (size in bytes):`,
     ...(facts.files.length ? facts.files.map((f) => `- ${f.path} (${f.size})`) : ["- (none)"]),
@@ -95,7 +130,7 @@ export function parseReport(text: string): VetReport {
     else if (v === "has concerns") verdict = "has concerns";
     break;
   }
-  const coverage = lines.find((l) => /^(coverage|read)\b/i.test(l))?.replace(/^(coverage|read):\s*/i, "").slice(0, 120)
+  const coverage = lines.find((l) => /^COVERAGE:/i.test(l))?.replace(/^COVERAGE:\s*/i, "").slice(0, 120)
     ?? `${lines.length} lines of report`;
   return { verdict, text: text.trim(), coverage };
 }

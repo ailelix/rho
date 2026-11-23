@@ -57,7 +57,8 @@ describe("the install tools", () => {
       // The prompt carried the vetting verdict and rho's list.
       expect(h.asked[0]!).toContain('Install skill "pdf-tools"');
       expect(h.asked[0]!).toContain("Vetting: looks fine");
-      expect(h.asked[0]!).toContain("rho's list:");
+      // rho's list (the files) comes whole, before the vetting block.
+      expect(h.asked[0]!).toContain("pdf-tools/SKILL.md (30)");
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 

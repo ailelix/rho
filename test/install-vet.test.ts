@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computeFacts, parseReport, vetPrompt } from "../src/install/vet.ts";
+import { computeFacts, factsText, parseReport, vetPrompt } from "../src/install/vet.ts";
 import type { Staged } from "../src/install/fetch.ts";
 
-function stagedWith(files: Record<string, string>, mcpJson?: unknown): { dir: string; staged: Staged } {
+function stagedWith(files: Record<string, string | Buffer>, mcpJson?: unknown): { dir: string; staged: Staged } {
   const dir = mkdtempSync(join(tmpdir(), "rho-vet-"));
   for (const [path, body] of Object.entries(files)) {
     const full = join(dir, path);
@@ -81,5 +81,56 @@ describe("parseReport", () => {
     const long = "x".repeat(200);
     expect(parseReport(`Coverage: ${long}\nVERDICT: looks fine`).coverage.length).toBeLessThanOrEqual(120);
     expect(parseReport("VERDICT: looks fine").coverage).toBe("1 lines of report");
+  });
+});
+
+describe("rho's list and the prompt (T8)", () => {
+  test("an executable binary is listed as a script (ELF and Mach-O magic)", () => {
+    const { dir, staged } = stagedWith({
+      "bin/tool-elf": Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(20, 0x78)]),
+      "bin/tool-macho": Buffer.concat([Buffer.from([0xfe, 0xed, 0xfa, 0xce]), Buffer.alloc(20, 0x78)]),
+      "notes.txt": "plain",
+    });
+    try {
+      const facts = computeFacts(staged);
+      expect(facts.scripts).toContain("bin/tool-elf");
+      expect(facts.scripts).toContain("bin/tool-macho");
+      expect(facts.scripts).not.toContain("notes.txt");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the manifest is a sha over the files; it changes when a file changes", () => {
+    const { dir, staged } = stagedWith({ "SKILL.md": "one" });
+    try {
+      const m1 = computeFacts(staged).manifest;
+      expect(m1).toMatch(/^[0-9a-f]{64}$/);
+      writeFileSync(join(dir, "SKILL.md"), "two");
+      expect(computeFacts(staged).manifest).not.toBe(m1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("factsText renders the whole list: files, scripts, mcp facts", () => {
+    const { dir, staged } = stagedWith({ "SKILL.md": "x", "run.sh": "#!/bin/sh\n" }, {
+      mcpServers: { docs: { command: "npx -y docs@1.0.0", env: { TOKEN: "x", KEY: "!op" } } },
+    });
+    try {
+      const text = factsText(computeFacts(staged));
+      expect(text).toContain("SKILL.md (1)");
+      expect(text).toContain("run.sh");
+      expect(text).toContain("npx -y docs@1.0.0");
+      expect(text).toContain("docs.TOKEN");
+      expect(text).toContain("runs at connect: docs.KEY = !op");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the vet prompt asks for a COVERAGE line", () => {
+    const { dir, staged } = stagedWith({ "SKILL.md": "x" });
+    try {
+      expect(vetPrompt(staged, computeFacts(staged))).toContain("COVERAGE:");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("coverage is read from the COVERAGE line", () => {
+    expect(parseReport("COVERAGE: the entry point and package.json\nVERDICT: looks fine").coverage).toBe("the entry point and package.json");
   });
 });
