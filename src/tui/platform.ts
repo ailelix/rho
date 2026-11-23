@@ -39,7 +39,7 @@ export class TuiPlatform implements Platform {
       ...(this.o.secretTimeoutMs !== undefined ? { secretTimeoutMs: this.o.secretTimeoutMs } : {}),
       ...(this.o.log ? { log: this.o.log } : {}),
     });
-    log.info(`tui socket at ${this.o.path}`, "tui");
+    (this.o.log ?? log).info(`tui socket at ${this.o.path}`, "tui");
   }
 
   async stop(): Promise<void> {

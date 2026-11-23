@@ -140,7 +140,8 @@ export class FakeAgent implements Agent {
     this.compacted++;
   }
   reloaded = 0;
-  async reload(): Promise<void> { this.reloaded++; }
+  reloadError: Error | undefined;
+  async reload(): Promise<void> { if (this.reloadError) throw this.reloadError; this.reloaded++; }
   /** Like pi's, closing takes a while (it settles the run and lets extensions shut down); disposed is set at the end. */
   async dispose(): Promise<void> {
     await new Promise((r) => setTimeout(r, 1));

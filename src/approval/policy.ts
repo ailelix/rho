@@ -2,7 +2,7 @@
  * The approval policy: one tool call in, a verdict out (run, block, or needs
  * approval). Pure apart from realpath lookups.
  */
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { callPath, realish, type ToolCall } from "./call.ts";
 import { matchesCall, matchesPart, matchesPartStrict, type Rule, type RuleSet } from "./rules.ts";
 import { analyzeCommand, type CommandAnalysis } from "./shell.ts";
@@ -129,9 +129,12 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     if (ctx.mcpJson !== undefined && (path === ctx.mcpJson || real === realish(ctx.mcpJson))) always.push("reads or writes mcp.json");
     const mcpHit = ctx.mcpJson !== undefined && real === realish(ctx.mcpJson);
     const inside = (root: string | undefined) => root !== undefined && (within(path, resolve(root)) || within(real, realish(root)));
+    // A memory file is matched by where its directory really is, never by following a link at the file itself.
+    const atFile = (p: string) => join(realish(dirname(p)), basename(p));
+    const memoryFile = (ctx.agentExempt ?? []).some((f) => atFile(f) === atFile(path) && real === atFile(f));
     if (isWrite && !mcpHit) {
       if (inside(ctx.skillsDir)) always.push("writes an installed skill");
-      else if (inside(ctx.agentDir) && !(ctx.agentExempt ?? []).some((f) => f === path || realish(f) === real)) always.push("writes rho's agent directory");
+      else if (inside(ctx.agentDir) && !memoryFile) always.push("writes rho's agent directory");
     }
     if (isWrite && inside(ctx.homeAgents)) always.push("writes ~/.agents, which pi loads skills from");
   }

@@ -517,6 +517,18 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
       expect(evaluate(bash(`echo x >> ${A}/${f}`), m)).toEqual({ kind: "run" });
     }
   });
+  test("a memory file that is a link to elsewhere in the agent dir is not exempt", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-memlink-"));
+    try {
+      const agent = join(dir, "agent");
+      mkdirSync(join(agent, "extensions"), { recursive: true });
+      writeFileSync(join(agent, "extensions", "x.ts"), "");
+      symlinkSync(join(agent, "extensions", "x.ts"), join(agent, "MEMORY.md"));
+      const l = { ...c, workspace: dir, agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), agentExempt: [join(agent, "MEMORY.md")] };
+      expect(evaluate(call("write", { path: join(agent, "MEMORY.md") }), l)).toEqual(once(AGENT_DIR));
+      expect(evaluate(call("write", { path: join(agent, "extensions", "x.ts") }), l)).toEqual(once(AGENT_DIR));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   test("bash writes ask once-only with the right reason, whatever the rules say", () => {
     expect(evaluate(bash(`echo x > ${A}/extensions/x.ts`), c)).toEqual(once(AGENT_DIR));
     expect(evaluate(bash(`tee ${A}/settings.json`), c)).toEqual(once(AGENT_DIR));

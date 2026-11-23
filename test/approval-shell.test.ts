@@ -507,4 +507,33 @@ describe("the install paths (v2)", () => {
     // A write into the agent dir's root is not an mcp.json read.
     expect(analyzeCommand(`cp x ${A}`, full).alwaysAsk).toEqual([E]);
   });
+
+  test("round 3: ancestors, interpreters' installer forms, clustered and abbreviated options all ask", () => {
+    const ws = "/home/o/ws";
+    const m: ShellEnv = { ...full, workspace: ws, agentExempt: [`${A}/MEMORY.md`, `${A}/USER.md`] };
+    const E = "writes rho's agent directory";
+    const asks: [string, string][] = [
+      [`tar -czf ${ws}/b.tgz /home/o/.local/share/rho`, MCP], [`tar -czf ${ws}/b.tgz /home/o/.local/share/rho/data`, MCP],
+      [`zip -r ${ws}/b.zip /home/o/.local/share/rho/data`, MCP], [`7z a ${ws}/b.7z /home/o/.local/share/rho/data`, MCP],
+      [`ln -sf ${A}/extensions/x.ts ${A}/MEMORY.md`, E],
+      [`python3 -m pip install --target ${A}/extensions x`, E], [`python3 -m pip install --target=${A}/extensions x`, E], [`python3 -m pip install -t ${A}/extensions x`, E],
+      [`python3 -m venv ${A}/extensions/venv`, E], [`python3 -m zipfile -e p.zip ${A}/skills/`, SKILL], [`python3 -m tarfile -e p.tar ${A}/skills/`, SKILL],
+      [`bun build x.ts --outfile ${A}/extensions/e.js`, E], [`bun build x.ts --outdir=${A}/extensions`, E], [`bun add left-pad --cwd ${A}/extensions`, E],
+      [`cd ${A}/extensions && bun add left-pad`, E], [`cd ${A}/extensions && bun install`, E], [`bun x degit u/r ${A}/skills/x`, SKILL],
+      [`deno compile -o ${A}/extensions/x x.ts`, E], [`deno run -A npm:degit u/r ${A}/skills/x`, SKILL],
+      [`cp -rt ${A}/skills x`, SKILL], [`cp -at ${A}/skills x`, SKILL], [`install -Dt ${A}/extensions x`, E], [`ln -st ${A}/extensions x`, E],
+      [`cp --target=${A}/extensions x.ts`, E], [`sort -uo ${A}/extensions/e.ts p`, E], [`uniq -f 0 p ${A}/extensions/e.ts`, E],
+      [`uniq -s 0 p ${A}/extensions/e.ts`, E], [`xxd -r -c 16 p ${A}/extensions/e.ts`, E], [`xxd -r -s 0 p ${A}/extensions/e.ts`, E],
+      [`sed --in-place=.bak s/a/b/ ${A}/settings.json`, E], [`tar -xC${A}/skills -f p.tar`, SKILL], [`unzip -qd${A}/skills p.zip`, SKILL],
+      [`curl -sLo${A}/extensions/e.ts https://example.com/e.ts`, E], [`cd ${A}/extensions && cp -t. ${ws}/e.ts`, E],
+      [`install x ${A}/extensions/e.ts -m 644`, E], [`rsync -a x/ ${A}/skills/x/ --exclude .git`, SKILL],
+      [`perl -pi -e s/a/b/ ${A}/settings.json`, E], [`python3 x.py ${A}/extensions/e.ts`, E],
+    ];
+    for (const [cmd, why] of asks) expect([cmd, analyzeCommand(cmd, m).alwaysAsk]).toEqual([cmd, expect.arrayContaining([why])]);
+    const frees = [
+      `ruby -Ilib ${A}/skills/x/run.rb`, `perl -Ilib ${A}/skills/x/run.pl`, `perl -MList::Util ${A}/skills/x/run.pl`,
+      `${A}/skills/pdf/scripts/run.sh ${ws}/in.pdf`, `python3 ${A}/skills/pdf/scripts/extract.py in.pdf`, `uv run ${A}/skills/pdf/x.py`,
+    ];
+    for (const cmd of frees) expect([cmd, analyzeCommand(cmd, m).alwaysAsk]).toEqual([cmd, []]);
+  });
 });

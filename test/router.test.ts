@@ -2323,9 +2323,13 @@ describe("/refresh", () => {
     h.next().replyWith("ok");
     await h.router.message(place, recorder(), "go");
     await h.router.whenIdle(place);
-    (h.router.sessionState(h.sid()).agent as FakeAgent).reloaded = 0;
     const a = h.opened[0]!;
-    a.compactError = undefined;
-    expect(await h.router.refresh(place)).toBe("Reloaded skills and MCP servers.");
+    a.reloadError = new Error("EACCES: permission denied");
+    expect(await h.router.refresh(place)).toBe("Could not refresh: EACCES: permission denied");
+    // The failure only warns: the session is untouched and still answers.
+    h.next().replyWith("still here");
+    await h.router.message(place, recorder(), "again");
+    await h.router.whenIdle(place);
+    expect(h.router.sessionState(h.sid()).agent?.modelRef).toBeDefined();
   });
 });
