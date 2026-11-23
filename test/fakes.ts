@@ -157,6 +157,7 @@ export interface Recorder extends Outgoing {
   approvals: ApprovalView[];
   settled: string[];
   statuses: StatusView[];
+  secretCalls: string[];
   /** Replies block until release() is called. */
   blockReplies(): { release(): void };
 }
@@ -172,7 +173,9 @@ export function recorder(): Recorder {
     approvals: [] as ApprovalView[],
     settled: [] as string[],
     statuses: [] as StatusView[],
+    secretCalls: [] as string[],
     status(view: StatusView) { r.statuses.push(view); },
+    async secret(name: string) { r.secretCalls.push(name); return "from-recorder"; },
     async reply(text: string) { if (gate) await gate; r.replies.push(text); },
     async typing() { r.typings++; },
     async progress(line: string) { r.progressLines.push(line); },

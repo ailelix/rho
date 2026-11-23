@@ -27,6 +27,8 @@ export interface TuiServerOptions {
   gateway: Gateway;
   place: Place;
   log?: Logger;
+  /** `[approval] timeout_seconds` in ms: an unanswered secret ask resolves undefined after it. */
+  secretTimeoutMs?: number;
   /** Schedules the handshake deadline; injectable so tests need not wait 5 s. */
   after?(fn: () => void, ms: number): () => void;
 }
@@ -58,7 +60,7 @@ interface Peer {
 const pendingSecrets = new Map<string, (value: string | undefined) => void>();
 
 /** The one Outgoing shape: every frame the gateway produces, over whatever sink. Shared with the private engine. */
-export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
+export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: number): Outgoing => ({
   reply: async (text) => send({ t: "reply", text }),
   typing: async () => {},
   progress: async (line) => send({ t: "progress", line }),
@@ -75,7 +77,8 @@ export const outgoingOver = (send: (frame: ServerFrame) => void): Outgoing => ({
     const done = Promise.withResolvers<string | undefined>();
     pendingSecrets.set(id, done.resolve);
     send({ t: "secret", id, name });
-    return done.promise.finally(() => pendingSecrets.delete(id));
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => done.resolve(undefined), timeoutMs);
+    return done.promise.finally(() => { if (timer !== undefined) clearTimeout(timer); pendingSecrets.delete(id); });
   },
 });
 
@@ -184,6 +187,13 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
   function sendOrHold(frame: ServerFrame): void {
     // A status is a snapshot, not history: the handshake sends the current one, so none is held for later.
     if (frame.t === "status" && !(peer?.ready && !peer.closed)) return;
+    // A secret ask nobody can answer resolves undefined at once; holding it would hang the install
+    // until a client that may never come.
+    if (frame.t === "secret" && !(peer?.ready && !peer.closed)) {
+      const resolve = pendingSecrets.get(frame.id);
+      if (resolve) resolve(undefined);
+      return;
+    }
     if (frame.t === "approval") pending.set(frame.view.id, frame);
     else if (frame.t === "settle") pending.delete(frame.id);
     if (peer?.ready && !peer.closed) {
@@ -200,7 +210,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     }
   }
 
-  const outgoing = (): Outgoing => outgoingOver(sendOrHold);
+  const outgoing = (): Outgoing => outgoingOver(sendOrHold, o.secretTimeoutMs);
 
   async function handle(p: Peer, frame: ClientFrame): Promise<void> {
     switch (frame.t) {

@@ -281,9 +281,17 @@ export function loadDotenv(path: string, env: Env): string[] {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
     let value = m[2]!;
-    // A quoted value ends at its closing quote; anything after it may only be a comment.
+    // A quoted value ends at its closing quote; anything after it may only be a comment. A double-quoted value is JSON (writeEnv's spelling: \\, \", \n all round-trip); single-quoted is literal.
     const quoted = /^(["'])(.*?)\1\s*(?:#.*)?$/.exec(value);
-    if (quoted) value = quoted[2]!;
+    if (quoted) {
+      if (quoted[1] === '"') {
+        try {
+          value = JSON.parse(`"${quoted[2]}"`);
+        } catch {
+          value = quoted[2]!;
+        }
+      } else value = quoted[2]!;
+    }
     else value = value.replace(/\s+#.*$/, "");
     if (!names.includes(m[1]!)) names.push(m[1]!);
     if (env[m[1]!] === undefined) env[m[1]!] = value;

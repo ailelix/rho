@@ -492,3 +492,16 @@ test("the footer says the terminal is too small", () => {
   s.term.rows = 24;
   expect(s.index("too small")).toBe(-1);
 });
+
+test("the TUI masks the secret while typing (dots, never the value)", () => {
+  const s = setup();
+  s.feed({ t: "secret", id: "s1", name: "DOCS_TOKEN" });
+  s.type("hunter2");
+  // While typing, the editor shows bullets, not the value.
+  expect(s.lines().join("\n")).not.toContain("hunter2");
+  expect(s.lines().join("\n")).toContain("•");
+  s.term.input("\r");
+  expect(s.secrets).toEqual([["s1", "hunter2"]]);
+  // The transcript never holds the value.
+  expect(s.lines().join("\n")).not.toContain("hunter2");
+});

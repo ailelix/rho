@@ -133,6 +133,11 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     async execute(_id, args, signal) {
       if (args.command === undefined && args.url === undefined) return result("Give a command or a URL.", true);
       if (args.command !== undefined && args.url !== undefined) return result("Give a command or a URL, not both.", true);
+      // Names are validated before anything is fetched or asked.
+      for (const e of args.env ?? []) {
+        const name = e.includes("=") ? e.slice(0, e.indexOf("=")) : e;
+        if (!ENV_NAME.test(name)) return result(`"${name}" is not a valid environment variable name.`, true);
+      }
       const envNames = (args.env ?? []).map((e) => (e.includes("=") ? undefined : e)).filter((e): e is string => e !== undefined);
       // Pin an npx/uvx command before it is vetted, so the pinned version is what the owner sees.
       let command = args.command;
@@ -173,16 +178,18 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         ...envLines,
       ].join("\n");
       if (!(await ctx.ask(prompt, signal))) return result(DENIED, true);
-      // After approval: each bare env name is a secret, asked through the platform, written to .env.
+      // After approval: every bare env name is asked; only when all were entered is anything written.
       const env: Record<string, string> = {};
+      const secrets: Record<string, string> = {};
       for (const e of args.env ?? []) {
         const eq = e.indexOf("=");
         if (eq > 0) { env[e.slice(0, eq)] = e.slice(eq + 1); continue; }
         const value = await ctx.secret(e);
         if (value === undefined) return result(SECRET_TIMEOUT.replace("<name>", args.name), true);
         env[e] = `\${${e}}`;
-        await writeEnv(ctx.configDir, e, value);
+        secrets[e] = value;
       }
+      if (Object.keys(secrets).length) await writeEnv(ctx.configDir, secrets);
       const server: Record<string, unknown> = {};
       if (command !== undefined) {
         // pi's stdio shape: command is the program, args the rest — never an array.
@@ -247,17 +254,43 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
 }
 
 /** Appends `NAME=value` to the config dir's .env, 0600, without disturbing its other lines. */
-async function writeEnv(configDir: string, name: string, value: string): Promise<void> {
-  const { chmod, writeFile, readFile } = await import("node:fs/promises");
+/** The line a value takes in .env: quoted whenever it could not be read back exactly as-is. */
+function envLine(name: string, value: string): string {
+  const needsQuotes = value === "" || /[\n"#\s]/.test(value) || value.startsWith("'");
+  return `${name}=${needsQuotes ? JSON.stringify(value) : value}`;
+}
+
+/**
+ * Writes secrets into the config dir's `.env`: exact key matches (a shorter name never shadows a
+ * longer one), values quoted so `loadDotenv` reads them back exactly, a temp file at mode 0600
+ * renamed over the old one, and `process.env` set so `/refresh` and rho's own reads see them.
+ */
+export async function writeEnv(configDir: string, entries: Record<string, string>): Promise<void> {
+  const { readFile, rename, unlink } = await import("node:fs/promises");
   const file = join(configDir, ".env");
   let body = "";
   try { body = await readFile(file, "utf8"); } catch { /* none yet */ }
-  const line = `${name}=${value.includes("\n") || value.includes('"') ? JSON.stringify(value) : value}\n`;
-  if (body.includes(`${name}=`)) body = body.replace(new RegExp(`^${name}=.*$`, "m"), line.trimEnd());
-  else body = body.endsWith("\n") || body === "" ? body + line : `${body}\n${line}`;
-  await writeFile(file, body.endsWith("\n") ? body : `${body}\n`, { flag: "w" });
-  await chmod(file, 0o600);
+  const lines = body.split("\n").filter((l) => l !== "");
+  for (const [name, value] of Object.entries(entries)) {
+    const at = lines.findIndex((l) => new RegExp(`^${name}=`).test(l));
+    if (at >= 0) lines[at] = envLine(name, value);
+    else lines.push(envLine(name, value));
+    process.env[name] = value;
+  }
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  const { writeFile, chmod } = await import("node:fs/promises");
+  await writeFile(tmp, `${lines.join("\n")}\n`, { mode: 0o600 });
+  await chmod(tmp, 0o600);
+  try {
+    await rename(tmp, file);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
 }
+
+/** An env name rho accepts: what a shell could export. */
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 
 /** `/skill` and `/mcp`: the same paths as the tools, driven by text. */
 export function installCommands(o: { runTool: (c: CommandContext, name: string, args: Record<string, unknown>) => Promise<string> }): Command[] {

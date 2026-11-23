@@ -57,4 +57,10 @@ export class SessionSink implements Outgoing {
     if (!m) throw new Error("nobody is present to give it");
     return m.out.approval({ ...view, session: this.label(), attached: m.kind === "attached" });
   }
+  /** A secret goes wherever the session's prompts go; a platform that cannot ask resolves undefined. */
+  async secret(name: string): Promise<string | undefined> {
+    const m = this.mode;
+    if (!m) return undefined;
+    return m.out.secret?.(name);
+  }
 }

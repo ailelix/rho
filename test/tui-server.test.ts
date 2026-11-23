@@ -444,6 +444,7 @@ test("a secret ask over outgoing resolves with the client's answer; a disconnect
   server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
   const c = client(sock);
   await c.hello();
+  await until(() => c.frames.some((f) => f.t === "hello" && f.ok), "server hello");
   const out = server.outgoing();
   const asked = out.secret!("DOCS_TOKEN");
   await until(() => c.frames.some((f) => f.t === "secret"), "secret ask");

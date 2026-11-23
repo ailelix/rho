@@ -120,9 +120,8 @@ describe("the install tools", () => {
       const r = await h.run("mcp_add", { name: "docs", command: "npx -y docs", env: ["DOCS_TOKEN", "OTHER"] });
       expect(h.text(r)).toBe("A secret for docs was not entered in time; nothing was written.");
       expect(r.isError).toBe(true);
-      // Only the secret that was given is in .env; the server was not written.
-      expect(readFileSync(join(h.dirs.configDir, ".env"), "utf8")).toContain("DOCS_TOKEN=sekrit");
-      // The server was not written: a secret that never came stops the install.
+      // Nothing was written: not the earlier secret, not the server.
+      expect(existsSync(join(h.dirs.configDir, ".env"))).toBe(false);
       expect(existsSync(join(h.dirs.agentDir, "mcp.json"))).toBe(false);
 
       const ok = await h.run("mcp_add", { name: "docs2", command: "npx -y docs", env: ["DOCS_TOKEN"] });
@@ -243,7 +242,7 @@ function wired() {
   router = buildRouter({
     cfg, runtime: {} as never, envFile: join(root, ".env"), store: memSessions(), plans: memPlans(), commands,
     roles: new Map([["default", { primary: model, fallback: [] }]]), defaultRole: { primary: model, fallback: [] }, reflector: undefined, approvals,
-    describeImages: async () => "", common: {} as never, sessionDirFor: () => root,
+    describeImages: async () => "", common: (() => ({})) as never, sessionDirFor: () => root,
     toolsFor: () => [], cronOn: false, cronCtx: {} as never, cronStore: {} as CronStore,
     memPaths: {} as never, memLimits: { memoryBytes: 0, userBytes: 0 }, snapshotFor: () => { throw new Error("memory is off"); },
     dataDir: dirs.dataDir, workspace: join(root, "ws"), home: "/home/o",
@@ -441,6 +440,52 @@ describe("trust (T10)", () => {
       expect(h.trusted).toContain("docs");
       await h.run("mcp_remove", { name: "docs" });
       expect(h.trusted).not.toContain("docs");
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+});
+
+describe("writeEnv and the secret flow (T12)", () => {
+  test("a value with tricky characters round-trips; TOKEN is written even when GITHUB_TOKEN exists; .env is 0600", async () => {
+    const h = harness();
+    try {
+      // Two secrets with tricky values, plus a pre-existing GITHUB_TOKEN line.
+      writeFileSync(join(h.dirs.configDir, ".env"), "GITHUB_TOKEN=old\n", { mode: 0o600 });
+      const { writeEnv } = await import("../src/install/tools.ts");
+      await writeEnv(h.dirs.configDir, { TOKEN: 'ab"cd #1 x=y', NEW_ONE: "line1\nline2" });
+      const text = readFileSync(join(h.dirs.configDir, ".env"), "utf8");
+      expect(text).toContain("GITHUB_TOKEN=old");
+      const { loadDotenv } = await import("../src/config/load.ts");
+      const env: Record<string, string | undefined> = {};
+      loadDotenv(h.dirs.configDir + "/.env", env);
+      expect(env.TOKEN).toBe('ab"cd #1 x=y');
+      expect(env.NEW_ONE).toBe("line1\nline2");
+      expect(env.GITHUB_TOKEN).toBe("old");
+      const mode = (await import("node:fs")).statSync(join(h.dirs.configDir, ".env")).mode;
+      expect(mode & 0o777).toBe(0o600);
+      expect(process.env.TOKEN).toBe('ab"cd #1 x=y');
+    } finally {
+      delete process.env.TOKEN;
+      delete process.env.NEW_ONE;
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  });
+
+  test("a bad env name is refused before anything is asked", async () => {
+    const h = harness();
+    try {
+      const r = await h.run("mcp_add", { name: "docs", command: "npx -y docs", env: ["bad-name"] });
+      expect(h.text(r)).toBe('"bad-name" is not a valid environment variable name.');
+      expect(h.asked.length).toBe(0);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("a secret not entered in time writes nothing, and earlier secrets of the same install are not written either", async () => {
+    const h = harness({ secret: async (n) => (n === "FIRST" ? "one" : undefined) });
+    try {
+      const r = await h.run("mcp_add", { name: "docs", command: "npx -y docs", env: ["FIRST", "SECOND"] });
+      expect(h.text(r)).toBe("A secret for docs was not entered in time; nothing was written.");
+      expect(existsSync(join(h.dirs.configDir, ".env"))).toBe(false);
+      expect(existsSync(join(h.dirs.agentDir, "mcp.json"))).toBe(false);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 });

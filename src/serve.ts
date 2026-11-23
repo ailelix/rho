@@ -9,6 +9,7 @@ import { Approvals } from "./approval/service.ts";
 import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir, type OpenAgentOptions } from "./engine/agent.ts";
 import { hiddenEnvNames } from "./engine/shell.ts";
+import { loadDotenv } from "./config/load.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { sessionCommands } from "./gateway/session-commands.ts";
 import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "./gateway/commands.ts";
@@ -109,7 +110,8 @@ export interface RouterDeps {
   describeImages: (images: ImageContent[]) => Promise<string>;
   /** Replaceable so a test need not open pi. */
   openAgent: typeof openAgent;
-  common: Pick<OpenAgentOptions, "agentDir" | "envFile" | "workspace" | "timezone" | "runtime" | "compactModel" | "hiddenEnv">;
+  /** The openAgent common options, computed per open so hidden env names stay fresh. */
+  common(): Pick<OpenAgentOptions, "agentDir" | "envFile" | "workspace" | "timezone" | "runtime" | "compactModel" | "hiddenEnv">;
   sessionDirFor(platform: string): string;
   toolsFor(place: Place, out: Outgoing): ToolDefinition[];
   cronOn: boolean;
@@ -130,9 +132,10 @@ export interface RouterDeps {
 export function buildRouter(d: RouterDeps): Router {
   const {
     cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
-    openAgent, common, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
+    openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
     dataDir, workspace, home, outgoingFor,
   } = d;
+  const openCommon = commonAt;
   const router: Router = new Router({
     ...(reflector
       ? {
@@ -176,7 +179,7 @@ export function buildRouter(d: RouterDeps): Router {
     open: (r) => {
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
       return openAgent({
-        ...common,
+        ...openCommon(),
         sessionDir: sessionDirFor(r.platform),
         model: r.model,
         sessionFile: r.file,
@@ -221,7 +224,7 @@ export function buildRouter(d: RouterDeps): Router {
       // Vetting reads files an outsider wrote: it gets four tools bound to the staging directory and nothing else.
       if (sub?.vetting) {
         return openAgent({
-          ...common,
+          ...openCommon(),
           sessionDir: sessionDirFor(r.platform),
           model: r.model,
           ephemeral: true,
@@ -235,7 +238,7 @@ export function buildRouter(d: RouterDeps): Router {
       // A subagent gets the parent's tools minus the subagent tool (no nesting), the platform's message tools and
       // the install tools (it cannot install); its plan lives in memory only, as long as it does.
       return openAgent({
-        ...common,
+        ...openCommon(),
         sessionDir: sessionDirFor(r.platform),
         model: r.model,
         ephemeral: true,
@@ -313,8 +316,14 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const describeImages = visionDescriber(runtime, visionRole.primary);
 
   const envFile = join(cfg.paths.configDir, ".env");
-  const hiddenEnv = hiddenEnvNames(cfg, runtime);
-  const common = { agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary, hiddenEnv };
+  // Hidden names are computed per open: a secret written by an install after startup joins them at
+  // the next session open, not only after a restart.
+  const openCommon = () => {
+    const fresh = loadDotenv(envFile, {});
+    const hiddenEnv = hiddenEnvNames({ ...cfg, dotenvNames: [...new Set([...cfg.dotenvNames, ...fresh])] }, runtime);
+    return { agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary, hiddenEnv };
+  };
+  const common = openCommon();
   // The startup probe runs no tools, but it is a session like any other: it gets a hook that denies every call.
   const denyAll = { check: async () => ({ allow: false as const, why: "this session runs no tools", endRun: true }) };
   const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary, approval: denyAll });
@@ -378,11 +387,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const discord: Platform | undefined = io.createPlatform
     ? io.createPlatform(platformArgs)
     : cfg.discord
-      ? new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, isNewPlace, cronStore)
+      ? new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, isNewPlace, cronStore, cfg.approval.timeoutSeconds * 1000)
       : undefined;
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
+    secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
   });
   /** The platform a place lives on: the TUI has its own, everything else is Discord's. */
   const platformFor = (place: Place): Platform | undefined =>
@@ -398,7 +408,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const router = buildRouter({
     cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, approvals,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
-    describeImages, openAgent, common, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
+    describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
     memPaths, memLimits, snapshotFor, dataDir, workspace, home,
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
@@ -459,7 +469,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
       timeZone: cfg.timezone,
       everyMs: cfg.cron.tickSeconds * 1000,
       env: io.env,
-      hiddenEnv,
+      hiddenEnv: openCommon().hiddenEnv,
     })
     : undefined;
   cronScheduler.current = scheduler;

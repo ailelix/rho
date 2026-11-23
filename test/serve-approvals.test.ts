@@ -55,7 +55,7 @@ function served() {
   const router = buildRouter({
     cfg, runtime: {} as never, envFile: join(dir, ".env"), store: memSessions(), plans: memPlans(), commands,
     roles: new Map(), defaultRole: { primary: model, fallback: [] }, reflector: undefined, approvals,
-    describeImages: async () => "", common: {} as never, sessionDirFor: () => dir,
+    describeImages: async () => "", common: (() => ({})) as never, sessionDirFor: () => dir,
     toolsFor: () => [], cronOn: false, cronCtx: {} as never, cronStore: {} as CronStore,
     memPaths: {} as never, memLimits: { memoryBytes: 0, userBytes: 0 }, snapshotFor: () => { throw new Error("memory is off"); },
     dataDir: dir, workspace: join(dir, "ws"), home: "/home/o", installToolsFor: () => [],

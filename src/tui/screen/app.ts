@@ -109,6 +109,8 @@ const NO_EDGE = "\x1b_rho:no-edge\x07";
 
 /** pi-tui's editor with the status line as its top edge and no bottom edge. */
 class InputEditor extends Editor {
+  /** While a secret is being typed, the value draws as bullets, never as itself. */
+  masked = false;
   constructor(tui: TUI, private readonly edge: (width: number) => string) {
     super(tui, EDITOR, { paddingX: 1 });
   }
@@ -119,7 +121,11 @@ class InputEditor extends Editor {
     return NO_EDGE;
   }
   override render(width: number): string[] {
-    return super.render(width).filter((l) => l !== NO_EDGE);
+    const lines = super.render(width).filter((l) => l !== NO_EDGE);
+    if (!this.masked) return lines;
+    // Replace every non-space character after the padding with a bullet: the shape stays (cursor,
+    // wrapping), the value does not show. SGR runs and the padding column are left alone.
+    return lines.map((l) => l.replace(/[^\x1b\n ]/g, (ch, i) => (i <= 1 || ch === " " ? ch : "•")));
   }
 }
 
@@ -268,6 +274,7 @@ export function startScreen(o: ScreenOptions): Screen {
         return;
       case "secret":
         pendingSecret = { id: f.id, name: f.name };
+        editor.masked = true;
         add("system", `🔑 ${f.name}: type the value and press Enter (empty to skip) — it is not shown or echoed`);
         tui.requestRender();
         return;
@@ -295,6 +302,7 @@ export function startScreen(o: ScreenOptions): Screen {
     if (pendingSecret) {
       const ask = pendingSecret;
       pendingSecret = undefined;
+      editor.masked = false;
       o.view.answerSecret(ask.id, text === "" ? null : text);
       add("system", text === "" ? `🔑 ${ask.name}: left empty` : `🔑 ${ask.name}: set`);
       tui.requestRender();

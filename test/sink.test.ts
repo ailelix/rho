@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { SessionSink } from "../src/gateway/sink";
 import type { ApprovalView } from "../src/gateway/platform";
 import { recorder } from "./fakes";
@@ -131,4 +131,26 @@ test("a following sink reads the leader's mode live, forwards only approvals, la
   expect(b.approvals[0]!.attached).toBe(false);
   lead = undefined;
   await expect(s.approval(view)).rejects.toThrow("nobody is present");
+});
+
+describe("secret (T12)", () => {
+  test("forwards to wherever the session's prompts go, in both modes and through a following sink", async () => {
+    const a = recorder();
+    const sink = new SessionSink(() => ({ short: "a3f9", title: "T" }));
+    sink.point({ kind: "attached", out: a });
+    await sink.secret!("DOCS_TOKEN");
+    expect(a.secretCalls).toEqual(["DOCS_TOKEN"]);
+
+    const b = recorder();
+    sink.point({ kind: "detached", out: b });
+    await sink.secret!("OTHER");
+    expect(b.secretCalls).toEqual(["OTHER"]);
+
+    // A following sink (a subagent's) forwards too, to the leader's mode.
+    const leader = new SessionSink(() => ({ short: "a3f9", title: "T" }));
+    leader.point({ kind: "attached", out: a });
+    const follower = new SessionSink(() => ({ short: "b111", title: "Sub" }), () => leader.mode);
+    await follower.secret!("SUB_TOKEN");
+    expect(a.secretCalls).toEqual(["DOCS_TOKEN", "SUB_TOKEN"]);
+  });
 });

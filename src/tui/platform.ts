@@ -20,6 +20,8 @@ export interface TuiPlatformOptions {
   commands: CommandRegistry;
   /** The workspace, for `send_file`. */
   workspace: string;
+  /** `[approval] timeout_seconds` in ms: an unanswered secret ask resolves undefined after it. */
+  secretTimeoutMs?: number;
   log?: Logger;
 }
 
@@ -34,6 +36,7 @@ export class TuiPlatform implements Platform {
       path: this.o.path,
       gateway,
       place: TUI_PLACE,
+      ...(this.o.secretTimeoutMs !== undefined ? { secretTimeoutMs: this.o.secretTimeoutMs } : {}),
       ...(this.o.log ? { log: this.o.log } : {}),
     });
     log.info(`tui socket at ${this.o.path}`, "tui");

@@ -62,6 +62,8 @@ export class DiscordPlatform implements Platform {
     private readonly isNewPlace: (key: string) => boolean,
     /** The cron triggers, for attributing a reply to one of rho's posted outputs. */
     private readonly cron?: { byMessageId(id: string): { output: string } | undefined },
+    /** `[approval] timeout_seconds` in ms: an unanswered secret ask resolves undefined after it. */
+    private readonly secretTimeoutMs?: number,
   ) {}
 
   async start(gateway: Gateway): Promise<void> {
@@ -152,13 +154,28 @@ export class DiscordPlatform implements Platform {
     if (!channel) return undefined;
     const id = crypto.randomUUID();
     const done = Promise.withResolvers<string | undefined>();
-    this.secretAsks.set(id, { resolve: done.resolve, channel });
-    await channel.send({
+    const ask = { resolve: done.resolve, channel, message: undefined as unknown as { edit(o: unknown): Promise<unknown> } | undefined };
+    this.secretAsks.set(id, ask);
+    ask.message = await channel.send({
       content: `🔑 **${name}**: rho needs this secret for an MCP server. It goes into \`.env\` and is never shown to the model.`,
       components: [{ type: 1, components: [{ type: 2, style: 1, label: "Enter secret", custom_id: `secret:${id}` }] }],
       allowedMentions: NO_PING,
-    }).catch((e) => { log.warn(`secret prompt failed: ${errMsg(e)}`, "discord"); this.secretAsks.delete(id); done.resolve(undefined); });
-    return done.promise.finally(() => this.secretAsks.delete(id));
+    }).catch((e) => { log.warn(`secret prompt failed: ${errMsg(e)}`, "discord"); return undefined; });
+    if (ask.message === undefined) {
+      this.secretAsks.delete(id);
+      done.resolve(undefined);
+      return done.promise;
+    }
+    // The same timeout as any approval prompt: after it the ask settles unanswered and the button dies.
+    const timer = setTimeout(() => {
+      done.resolve(undefined);
+      void ask.message?.edit({ content: `🔑 **${name}**: not entered in time.`, components: [] }).catch(() => {});
+    }, this.secretTimeoutMs ?? 300_000);
+    return done.promise.finally(() => {
+      clearTimeout(timer);
+      this.secretAsks.delete(id);
+      void ask.message?.edit({ components: [{ type: 1, components: [{ type: 2, style: 1, label: "Enter secret", custom_id: `secret:${id}`, disabled: true }] }] }).catch(() => {});
+    });
   }
 
   async stop(): Promise<void> {

@@ -281,3 +281,27 @@ describe("approval buttons", () => {
     expect(b.calls).toEqual([]);
   });
 });
+
+test("a Discord channel Outgoing asks a secret", async () => {
+  // A fake client whose channels answer sends; the platform's outgoing(placeId).secret posts the
+  // button message and the modal flow resolves it.
+  const sent: { content: string; components: unknown[] }[] = [];
+  const channel = {
+    isSendable: () => true,
+    send: async (o: { content: string; components: unknown[] }) => { sent.push(o); return { id: "m1", edit: async () => {} }; },
+  };
+  const client = { channels: { fetch: async () => channel }, login: async () => {}, once: () => {}, on: () => {}, destroy: async () => {} };
+  const p = new DiscordPlatform({ tokenEnv: "T", token: "t", ownerId: "1", channels: [] }, runs, new CommandRegistry(), "/tmp/inbox", () => true);
+  // A fake client, injected where the real login would make one.
+  Reflect.set(p, "client", client);
+  const out = p.outgoing("discord:dm-9")!;
+  const asked = out.secret!("DOCS_TOKEN");
+  await new Promise((r) => setTimeout(r, 5)); // the send happens after the channel resolves
+  expect(sent.length).toBe(1);
+  expect(sent[0]!.content).toContain("DOCS_TOKEN");
+  // The modal's submission resolves the ask: drive the private map the way onModal does.
+  const asks = p["secretAsks"] as Map<string, { resolve(v: string | undefined): void }>;
+  const id = [...asks.keys()][0]!;
+  asks.get(id)!.resolve("sekrit");
+  expect(await asked).toBe("sekrit");
+});
