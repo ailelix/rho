@@ -21,6 +21,8 @@ export interface PolicyContext {
   /** The agent dir (any write under it asks) and `~/.agents` (pi loads skills from it). */
   agentDir?: string;
   homeAgents?: string;
+  /** Files under the agent dir that keep their ordinary treatment (the memory files). */
+  agentExempt?: readonly string[];
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
@@ -93,7 +95,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
@@ -129,7 +131,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     const inside = (root: string | undefined) => root !== undefined && (within(path, resolve(root)) || within(real, realish(root)));
     if (isWrite && !mcpHit) {
       if (inside(ctx.skillsDir)) always.push("writes an installed skill");
-      else if (inside(ctx.agentDir)) always.push("writes rho's agent directory");
+      else if (inside(ctx.agentDir) && !(ctx.agentExempt ?? []).some((f) => f === path || realish(f) === real)) always.push("writes rho's agent directory");
     }
     if (isWrite && inside(ctx.homeAgents)) always.push("writes ~/.agents, which pi loads skills from");
   }

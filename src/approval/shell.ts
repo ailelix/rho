@@ -18,6 +18,8 @@ export interface ShellEnv {
   /** The agent dir (writes anywhere under it ask) and `~/.agents` (pi loads skills from it). */
   agentDir?: string;
   homeAgents?: string;
+  /** Paths under the agent dir exempt from its always-ask (the memory files). */
+  agentExempt?: readonly string[];
 }
 
 export interface CommandPart {
@@ -622,25 +624,111 @@ interface Protected {
   mcpJson: string | null;
   agentDir: string | null;
   homeAgents: string | null;
+  /** Files under the agent dir that keep their ordinary treatment (the memory files). */
+  agentExempt: readonly string[];
 }
 
-/** Commands that only read what they are given; any other command with a path under an install root is treated as a write. */
+/** Commands that only read what they are given, apart from the writing spellings `installWrites` picks out. */
 const READ_ONLY_VERBS = new Set([
   "cat", "ls", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "stat", "du", "wc", "file", "tree",
   "test", "[", "[[", "echo", "printf", "cd", "pushd", "popd", "pwd", "realpath", "dirname", "basename", "readlink", "diff", "cmp",
   "sort", "uniq", "cut", "awk", "sed", "md5sum", "sha1sum", "sha256sum", "strings", "xxd", "od", "jq", "bat", "nl", "tac", "rev", "true", ":",
 ]);
+/** Running a script is not writing it: the first operand of these is the script. */
+const INSTALL_INTERPRETERS = /^(?:python[\d.]*|node|nodejs|bun|deno|bash|sh|zsh|dash|ruby|perl|php|lua|tsx|ts-node)$/;
+/** Commands whose destination, when none is named, is the directory they run in. */
+const IMPLICIT_CWD = new Set(["git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "tar", "unzip", "wget", "curl"]);
+const LAST_OPERAND_WRITERS = new Set(["cp", "install", "rsync", "ln"]);
 
-/** Whether a part's verb (given its words) changes what it is handed: not a read-only verb, or a read-only one in a writing mode. */
-function verbWrites(verb: string, words: string[]): boolean {
-  if (!READ_ONLY_VERBS.has(verb)) return verb !== "";
-  if ((verb === "sed" || verb === "awk") && words.some((w) => /^-[a-zA-Z]*i/.test(w) || w === "--in-place")) return true;
-  if (verb === "find" && words.some((t) => /^-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)$/.test(t))) return true;
-  return false;
+const isOption = (w: string) => w.startsWith("-") && w !== "-";
+
+/** The value of an option (`-t X`, `-tX`, `--target-directory X`, `--target-directory=X`) among operand indices, as word indices. */
+function optionValues(words: string[], ops: number[], shorts: string, longs: string[]): number[] {
+  const out: number[] = [];
+  for (const i of ops) {
+    const w = words[i] as string;
+    if (w.startsWith("--")) {
+      const eq = w.indexOf("=");
+      const name = eq > 0 ? w.slice(0, eq) : w;
+      if (longs.includes(name)) out.push(eq > 0 ? i : i + 1);
+    } else if (w.length >= 2 && w.startsWith("-") && shorts.includes(w[1] as string)) {
+      out.push(w.length > 2 ? i : i + 1);
+    }
+  }
+  return out;
+}
+
+/**
+ * The word indices (into `words`) that a part writes under an always-ask root, when they name a path:
+ * a known writer's destination, an in-place edit target, an output option, or, for a command that is neither
+ * read-only nor a script run, any operand. A redirect target is handled by the caller.
+ */
+function installWrites(words: string[], verbWord: string, verb: string): Set<number> {
+  const wr = new Set<number>();
+  let vi = words.findIndex((w) => w === verbWord || posix.basename(w) === verb);
+  if (vi < 0) vi = 0;
+  const ops: number[] = [];
+  let skip = false;
+  for (let i = vi + 1; i < words.length; i++) {
+    const w = words[i] as string;
+    if (isWriteOp(w) || isReadOp(w) || isHereOp(w)) { skip = true; continue; }
+    if (skip) { skip = false; continue; }
+    ops.push(i);
+  }
+  const plain = ops.filter((i) => !isOption(words[i] as string));
+  const inPlace = ops.some((i) => /^-[a-zA-Z]*i/.test(words[i] as string) || words[i] === "--in-place");
+  if (verbWord.includes("/") || INSTALL_INTERPRETERS.test(verb)) {
+    // A script run; only an in-place edit writes (perl -pi, ruby -i).
+    if (inPlace && (verb === "perl" || verb === "ruby")) for (const i of plain) wr.add(i);
+    return wr;
+  }
+  if (verb === "sed" || verb === "awk") {
+    if (inPlace) for (const i of plain) wr.add(i);
+    if (verb === "sed") {
+      for (const i of ops) {
+        const prev = words[i - 1];
+        if (i - 1 > vi && prev !== undefined && /(?:^|[;{}\/gpI\d])[wW]$/.test(prev)) wr.add(i);
+        if (/(?:^|[;{}\/gpI\d])[wW]\s*\/\S*$/.test(words[i] as string)) wr.add(i);
+      }
+    }
+    return wr;
+  }
+  if (verb === "uniq" || verb === "xxd") { if (plain[1] !== undefined) wr.add(plain[1]); return wr; }
+  if (verb === "sort") { for (const i of optionValues(words, ops, "o", ["--output"])) wr.add(i); return wr; }
+  if (verb === "tree") { for (const i of optionValues(words, ops, "o", [])) wr.add(i); return wr; }
+  if (LAST_OPERAND_WRITERS.has(verb)) {
+    const targets = optionValues(words, ops, "t", ["--target-directory"]);
+    if (targets.length > 0) for (const i of targets) wr.add(i);
+    else if (plain.length > 0) wr.add(plain[plain.length - 1] as number);
+    return wr;
+  }
+  if (READ_ONLY_VERBS.has(verb)) {
+    if (verb === "find" && ops.some((i) => /^-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)$/.test(words[i] as string))) for (const i of ops) wr.add(i);
+    return wr;
+  }
+  if (verb === "") return wr;
+  for (const i of ops) wr.add(i);
+  return wr;
+}
+
+/** Whether a command with no named destination writes into the directory it runs in (git clone, tar -x, unzip, wget, npm i). */
+function writesIntoCwd(verb: string, verbWord: string, words: string[]): boolean {
+  if (verbWord.includes("/") || INSTALL_INTERPRETERS.test(verb) || !IMPLICIT_CWD.has(verb)) return false;
+  const args = words.slice(1);
+  const hasAbs = (w: string) => !isOption(w) && w.startsWith("/");
+  if (verb === "tar") {
+    const cluster = args.find((w) => /^-?[a-zA-Z]+$/.test(w) && !w.startsWith("--")) ?? "";
+    return /x/.test(cluster) && !args.some((w) => w === "-C" || w.startsWith("-C") || w.startsWith("--directory"));
+  }
+  if (verb === "unzip") return !args.some((w) => w === "-l" || w === "-d" || /^-d./.test(w));
+  if (verb === "curl") return args.some((w) => w === "-O" || w === "--remote-name");
+  return !args.some(hasAbs);
 }
 
 /** The reasons a path (a glob too) touches an always-ask install root; `writes` is whether the command changes it. */
 function installReasons(path: string, writes: boolean, searches: boolean, prot: Protected): string[] {
+  const glob0 = GLOB.test(path);
+  const exempt = !glob0 && prot.agentExempt.includes(path);
   const glob = GLOB.test(path);
   const re = glob ? globRe(path) : null;
   const test = (t: string) => (re ? re.test(t) : path === t);
@@ -650,12 +738,12 @@ function installReasons(path: string, writes: boolean, searches: boolean, prot: 
   let mcp = false;
   if (prot.mcpJson !== null) {
     mcp = test(prot.mcpJson) || prefix.startsWith(`${prot.mcpJson}/`) ||
-      (!glob && searches && (path === "/" || prot.mcpJson.startsWith(`${path}/`)));
+      (!glob && searches && !writes && (path === "/" || prot.mcpJson.startsWith(`${path}/`)));
     if (mcp) reasons.push("reads or writes mcp.json");
   }
   if (writes && !(mcp && !glob)) {
     if (under(prot.skillsDir)) reasons.push("writes an installed skill");
-    else if (under(prot.agentDir)) reasons.push("writes rho's agent directory");
+    else if (!exempt && under(prot.agentDir)) reasons.push("writes rho's agent directory");
   }
   if (writes && under(prot.homeAgents)) reasons.push("writes ~/.agents, which pi loads skills from");
   return reasons;
@@ -721,6 +809,7 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
     SEARCHERS.has(verb) ||
     (RECURSIVE_WITH_FLAG.has(verb) && words.some(recursiveFlag)) ||
     (verb === "find" && words.some((t) => /^-(?:exec|execdir|ok|okdir)$/.test(t)));
+  const writeIdx = installWrites(words, verbWords[0] ?? "", verb);
   let next: "write" | "read" | "skip" | null = null;
   words.forEach((word, idx) => {
     if (isWriteOp(word)) return void (next = "write");
@@ -729,6 +818,8 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
     const op = next;
     next = null;
     if (op === "skip" || idx === 0) return;
+    // `2>&1` and `>&-` name a descriptor, not a file.
+    if (op === "write" && /^&\d*-?$/.test(word)) return;
     const before = words.slice(0, idx);
     const writesByVerb =
       before.some((w) => WRITE_VERBS.has(posix.basename(w))) ||
@@ -738,6 +829,10 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
     const cands = [word];
     const eq = word.indexOf("=");
     if (eq > 0) cands.push(word.slice(eq + 1));
+    // An option with its value attached (`-C/path`, `-o/path`, `-t/path`).
+    if (/^-[A-Za-z]\//.test(word)) cands.push(word.slice(2));
+    const sedW = /(?:^|[;{}\/gpI\d])[wW]\s*(\/\S*)$/.exec(word);
+    if (verb === "sed" && sedW) cands.push(sedW[1] as string);
     for (const cand of cands) {
       const clean = cand.replace(/^&/, "");
       const path = resolveWord(clean, cwd);
@@ -751,8 +846,8 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
       }
       for (const hit of classify(path, prot)) flag(hit, writes, searches);
       // v2's install paths: always ask, with the same lexical reach as rho's own files.
-      const installWrites = op === "read" ? false : op === "write" || verbWrites(verb, verbWords);
-      for (const r of installReasons(path, installWrites, searches, prot)) reasons.add(r);
+      const writesHere = op === "read" ? false : op === "write" || writeIdx.has(idx);
+      for (const r of installReasons(path, writesHere, searches, prot)) reasons.add(r);
     }
   });
   // After a `cd` into rho's config directory or ~/.ssh, a command that is not just naming things works there.
@@ -765,8 +860,8 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
       reasons.add(writes ? "writes ~/.ssh" : "reads ~/.ssh");
     }
   }
-  // A command that is not read-only, run from inside an install root, works there.
-  if (cwd !== null && (verbWrites(verb, verbWords) || words.some((w) => isWriteOp(w)))) {
+  // A command with no named destination, run from inside an install root, writes there.
+  if (cwd !== null && writesIntoCwd(verb, verbWords[0] ?? "", words)) {
     const within = (root: string | null) => root !== null && (cwd === root || cwd.startsWith(`${root}/`));
     if (within(prot.skillsDir)) reasons.add("writes an installed skill");
     else if (within(prot.agentDir)) reasons.add("writes rho's agent directory");
@@ -828,7 +923,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
 
   // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
   const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
-  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null };
+  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [] };
   let cwd: string | null = env.workspace !== undefined ? posix.resolve(env.workspace) : null;
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   raw.forEach((p, i) => {

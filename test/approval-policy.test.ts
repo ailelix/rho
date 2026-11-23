@@ -496,8 +496,8 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
   const A = "/home/o/.local/share/rho/data/agent";
   const c: PolicyContext = {
     ...ctx(), skillsDir: `${A}/skills`, mcpJson: `${A}/mcp.json`, agentDir: A, homeAgents: "/home/o/.agents",
-    rules: { allow: [parseRule("Write(**)"), parseRule("Edit(**)"), parseRule("Bash(echo*)"), parseRule("Bash(tee*)")], ask: [], deny: [] },
-    grants: [parseRule("Write(**)")],
+    rules: { allow: [parseRule("Write(/**)"), parseRule("Edit(/**)"), parseRule("Bash(echo*)"), parseRule("Bash(tee*)")], ask: [], deny: [] },
+    grants: [parseRule("Write(/**)")],
   };
   const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
   const AGENT_DIR = "writes rho's agent directory";
@@ -508,6 +508,13 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
       ["~/.agents/skills/pwn/SKILL.md", HOME_AGENTS], [`${A}/skills/a/SKILL.md`, "writes an installed skill"],
     ] as const) {
       for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path }), c)).toEqual(once(why));
+    }
+  });
+  test("the memory files keep their ordinary treatment", () => {
+    const m = { ...c, workspace: "/home/o/ws", agentExempt: [`${A}/MEMORY.md`, `${A}/USER.md`] };
+    for (const f of ["MEMORY.md", "USER.md"]) {
+      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: `${A}/${f}` }), m)).toEqual({ kind: "run" });
+      expect(evaluate(bash(`echo x >> ${A}/${f}`), m)).toEqual({ kind: "run" });
     }
   });
   test("bash writes ask once-only with the right reason, whatever the rules say", () => {

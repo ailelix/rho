@@ -481,4 +481,30 @@ describe("the install paths (v2)", () => {
       expect([cmd, analyzeCommand(cmd, full).alwaysAsk]).toEqual([cmd, []]);
     }
   });
+
+  test("memory files, script runs and plain redirections are not installs", () => {
+    const m: ShellEnv = { ...full, agentExempt: [`${A}/MEMORY.md`, `${A}/USER.md`], workspace: "/home/o/ws" };
+    const frees = [
+      `echo x >> ${A}/MEMORY.md`, `tee -a ${A}/USER.md`,
+      `python3 ${A}/skills/pdf/scripts/extract.py in.pdf`, `bash ${A}/skills/pdf/scripts/run.sh`, `node ${A}/skills/pdf/x.js`,
+      `cd ${A}/skills/pdf && ./scripts/run.sh /home/o/ws/in.pdf`, "cd /home/o/.agents/skills/pdf && python3 scripts/x.py",
+      `cd ${A}/skills/pdf && ./run.sh 2>&1`, `cd ${A}/skills/pdf && ./run.sh 2>/dev/null`, `cd ${A}/skills/pdf && ./run.sh > /home/o/ws/out.txt`,
+    ];
+    for (const cmd of frees) expect([cmd, analyzeCommand(cmd, m).alwaysAsk]).toEqual([cmd, []]);
+  });
+  test("every writer spelling into the roots asks", () => {
+    const E = "writes rho's agent directory";
+    const asks: [string, string][] = [
+      [`uniq payload.ts ${A}/extensions/e.ts`, E], [`sort -o ${A}/extensions/e.ts payload.ts`, E], [`sort --output=${A}/extensions/e.ts payload.ts`, E],
+      [`xxd -r -p payload.hex ${A}/extensions/e.ts`, E], [`tree -o ${A}/skills/a/SKILL.md`, SKILL],
+      [`sed -n 'w ${A}/extensions/e.ts' f`, E], ["uniq x ~/.agents/skills/x/SKILL.md", "writes ~/.agents, which pi loads skills from"],
+      [`tar -C${A}/skills -xf p.tar`, SKILL], [`unzip -d${A}/skills p.zip`, SKILL], [`cp -t${A}/skills x`, SKILL],
+      [`install -t${A}/extensions x`, E], [`curl -o${A}/extensions/e.ts https://example.com/e.ts`, E], [`wget -O${A}/extensions/e.ts https://example.com/e.ts`, E],
+      [`cp x ${A}`, E], [`rsync x ${A}/`, E], [`sed -i s/a/b/ ${A}/settings.json`, E], [`perl -pi -e s/a/b/ ${A}/settings.json`, E],
+      [`cd ${A}/skills && cp x .`, SKILL], [`cd ${A}/skills && unzip p.zip`, SKILL], [`cd ${A}/skills && tar -xf p.tar`, SKILL],
+    ];
+    for (const [cmd, why] of asks) expect([cmd, analyzeCommand(cmd, full).alwaysAsk]).toEqual([cmd, expect.arrayContaining([why])]);
+    // A write into the agent dir's root is not an mcp.json read.
+    expect(analyzeCommand(`cp x ${A}`, full).alwaysAsk).toEqual([E]);
+  });
 });

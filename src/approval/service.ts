@@ -5,6 +5,7 @@
  */
 import type { RhoConfig } from "../config/load.ts";
 import type { ApprovalChoice, ApprovalHandle, ApprovalView, Outgoing } from "../gateway/platform.ts";
+import { memoryPaths } from "../memory/files.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
 import { describeCall, type ToolCall } from "./call.ts";
@@ -136,6 +137,7 @@ export class Approvals implements ApprovalControl {
         workspace: this.o.workspace, home: this.o.home, protectedFiles: this.o.protectedFiles, rhoPid: this.o.rhoPid,
         trustedMcp: this.o.config.trustedMcp, skillsDir: this.o.installPaths.skillsDir, mcpJson: this.o.installPaths.mcpJson,
         agentDir: this.o.installPaths.agentDir, homeAgents: this.o.installPaths.homeAgents,
+        agentExempt: Object.values(memoryPaths(this.o.installPaths.agentDir)),
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],
           ask: [...this.configRules.ask, ...ruleFileRules.ask],
