@@ -259,6 +259,7 @@ export function startScreen(o: ScreenOptions): Screen {
 
   let stopped = false;
   let pendingSecret: { id: string; name: string } | undefined;
+  let secretTimer: ReturnType<typeof setTimeout> | undefined;
   const onFrame = (f: ServerFrame) => {
     // A frame after the screen stopped must not start a spinner that keeps the process alive.
     if (stopped) return;
@@ -304,6 +305,18 @@ export function startScreen(o: ScreenOptions): Screen {
       case "secret":
         pendingSecret = { id: f.id, name: f.name };
         editor.masked = true;
+        if (secretTimer !== undefined) clearTimeout(secretTimer);
+        // The server stops waiting at its own timeout; the field must stop asking too, or the next
+        // message would be swallowed as an answer to an ask nobody holds.
+        secretTimer = f.timeoutMs === undefined ? undefined : setTimeout(() => {
+          if (pendingSecret?.id !== f.id) return;
+          pendingSecret = undefined;
+          editor.masked = false;
+          // The half-typed value dies with the ask; unmasking it would draw it on screen.
+          editor.setText("");
+          add("system", `A secret for ${f.name} was not entered in time; nothing was written.`);
+          tui.requestRender();
+        }, f.timeoutMs);
         add("system", `🔑 ${f.name}: type the value and press Enter (empty to skip) — it is not shown or echoed`);
         tui.requestRender();
         return;
@@ -332,6 +345,7 @@ export function startScreen(o: ScreenOptions): Screen {
       const ask = pendingSecret;
       pendingSecret = undefined;
       editor.masked = false;
+      if (secretTimer !== undefined) { clearTimeout(secretTimer); secretTimer = undefined; }
       o.view.answerSecret(ask.id, text === "" ? null : text);
       add("system", text === "" ? `🔑 ${ask.name}: left empty` : `🔑 ${ask.name}: set`);
       tui.requestRender();

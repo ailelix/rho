@@ -265,6 +265,11 @@ describe("withTrustedMcp (T10)", () => {
     expect(out).toBe('[approval]\nmode = "ask"\ntrusted_mcp = []\n');
   });
 
+  test("an indented header with a comment is still the approval table", () => {
+    const out = withTrustedMcp('  [approval] # approval settings\nmode = "ask"\ntrusted_mcp = []\n', ["docs"]);
+    expect(out).toBe('  [approval] # approval settings\nmode = "ask"\ntrusted_mcp = ["docs"]\n');
+  });
+
   test("a same-named key in another table is never touched", () => {
     const other = '[providers.x]\ntrusted_mcp = ["not-approval"]\n\n[approval]\ntrusted_mcp = []\n';
     const out = withTrustedMcp(other, ["docs"]);

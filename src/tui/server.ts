@@ -76,7 +76,7 @@ export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: num
     const id = crypto.randomUUID();
     const done = Promise.withResolvers<string | undefined>();
     pendingSecrets.set(id, done.resolve);
-    send({ t: "secret", id, name });
+    send({ t: "secret", id, name, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => done.resolve(undefined), timeoutMs);
     return done.promise.finally(() => { if (timer !== undefined) clearTimeout(timer); pendingSecrets.delete(id); });
   },

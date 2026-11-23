@@ -516,3 +516,18 @@ test("the TUI masks the secret while typing (dots, never the value)", () => {
   // The transcript never holds the value.
   expect(s.lines().join("\n")).not.toContain("hunter2");
 });
+
+test("a secret ask that times out stops masking and never eats the next message", async () => {
+  const s = setup();
+  s.feed({ t: "secret", id: "s1", name: "DOCS_TOKEN", timeoutMs: 20 });
+  s.type("abc");
+  expect(s.lines().join("\n")).toContain("•••");
+  await Bun.sleep(40);
+  expect(s.lines().join("\n")).toContain("A secret for DOCS_TOKEN was not entered in time");
+  // The editor is an ordinary editor again: the next line is a message, not an answer.
+  s.type("hello");
+  expect(s.lines().join("\n")).toContain("hello");
+  s.term.input("\r");
+  expect(s.secrets).toEqual([]);
+  expect(s.sent).toEqual(["hello"]);
+});

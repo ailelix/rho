@@ -249,6 +249,26 @@ describe("fetchPackage", () => {
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
+  test("trailing junk after the last tar entry, and a body that is no archive, are refused", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
+    try {
+      const pin: PinResult = { command: "npx -y j@1.0.0", pinned: true, note: "" };
+      const fetchOf = (buf: Buffer) => (async (url: string) =>
+        url.includes("/1.0.0")
+          ? new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/j.tgz" } }))
+          : new Response(new Uint8Array(buf))) as unknown as typeof fetch;
+      // A valid entry, then 100 non-zero bytes: neither a header nor an end.
+      const good = Buffer.from(gunzipSync(npmTarball({ "a.txt": "a" })));
+      const junk = gzipSync(Buffer.concat([good.subarray(0, 1024), Buffer.alloc(100, 0x41)]));
+      await expect(fetchPackage({ pin, dataDir, id: "j1", fetch: fetchOf(junk) })).rejects.toThrow(/truncated/);
+      // A body that is not gzip at all.
+      const garbage = gzipSync(Buffer.from("not a tarball"));
+      await expect(fetchPackage({ pin, dataDir, id: "j2", fetch: fetchOf(garbage) })).rejects.toThrow(/checksum|truncated|holds no files/);
+      expect(existsSync(join(dataDir, "staging", "j1"))).toBe(false);
+      expect(existsSync(join(dataDir, "staging", "j2"))).toBe(false);
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
   test("a zip whose central directory disagrees with its entries is refused", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {

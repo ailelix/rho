@@ -29,7 +29,7 @@ export type ServerFrame =
   | { t: "status"; view: StatusView }
   | { t: "completions"; id: string; items: { value: string; label: string }[] }
   | { t: "attach"; path: string; caption?: string }
-  | { t: "secret"; id: string; name: string };
+  | { t: "secret"; id: string; name: string; timeoutMs?: number };
 
 export interface FrameError { error: string }
 
@@ -147,7 +147,9 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       if (doc.caption !== undefined && !str(doc.caption)) return err("attach.caption must be a string");
       return doc.caption === undefined ? { t: "attach", path: doc.path } : { t: "attach", path: doc.path, caption: doc.caption };
     case "secret":
-      return str(doc.id) && str(doc.name) ? { t: "secret", id: doc.id, name: doc.name } : err("secret needs an id and a name");
+      if (!str(doc.id) || !str(doc.name)) return err("secret needs an id and a name");
+      if (doc.timeoutMs !== undefined && (typeof doc.timeoutMs !== "number" || !Number.isFinite(doc.timeoutMs) || doc.timeoutMs <= 0)) return err("secret.timeoutMs must be a positive number");
+      return doc.timeoutMs === undefined ? { t: "secret", id: doc.id, name: doc.name } : { t: "secret", id: doc.id, name: doc.name, timeoutMs: doc.timeoutMs };
     default:
       return err(`unknown frame type ${JSON.stringify(doc.t)}`);
   }

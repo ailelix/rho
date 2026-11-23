@@ -512,9 +512,9 @@ describe("trust (T10)", () => {
       expect(mcp.mcpServers.docs.command).toBe("npx");
       expect(mcp.mcpServers.docs.args).toEqual(["-y", "docs@1.0.0"]); // pinned at install time
       // The prompt showed the literal, the !command and the $ reference flagged.
-      expect(h.asked[0]).toContain("environment TOKEN = lit");
-      expect(h.asked[0]).toContain("environment CMD = !sh -c x (runs at every connect)");
-      expect(h.asked[0]).toContain("environment REF = ${HOME} (reads rho's environment)");
+      expect(h.asked[0]).toContain("Environment: TOKEN = lit");
+      expect(h.asked[0]).toContain("Environment: CMD = !sh -c x (runs at every connect)");
+      expect(h.asked[0]).toContain("Environment: REF = ${HOME} (reads rho's environment)");
       // The trust question was asked and the name recorded.
       expect(h.trusted).toContain("docs");
     } finally { rmSync(h.root, { recursive: true, force: true }); }

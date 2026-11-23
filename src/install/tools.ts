@@ -155,10 +155,10 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
       }
       const envLines = (args.env ?? []).map((e) => {
         const eq = e.indexOf("=");
-        if (eq <= 0) return `environment ${e}: asked as a secret`;
+        if (eq <= 0) return `${e}: asked as a secret`;
         const v = e.slice(eq + 1);
         const flag = v.startsWith("!") ? " (runs at every connect)" : /\$\{?[A-Za-z_]/.test(v) ? " (reads rho's environment)" : "";
-        return `environment ${e.slice(0, eq)} = ${v}${flag}`;
+        return `${e.slice(0, eq)} = ${v}${flag}`;
       });
       // A pinned npx/uvx command's package is fetched as files and vetted like a skill; anything
       // else shows rho's own list only.

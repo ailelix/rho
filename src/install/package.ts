@@ -98,7 +98,8 @@ function untar(buf: Buffer, dir: string): void {
     at += size + ((512 - (size % 512)) % 512);
     if (type === "5") continue; // a directory holds nothing; the files under it make their own
     if (type !== "0" && type !== "\0") throw new Error(`the archive holds a non-file entry, ${name}`);
-    if (name === "" || name.endsWith("/")) continue;
+    if (name === "") throw new Error("the archive holds a file with no name");
+    if (name.endsWith("/")) continue;
     if (name.startsWith("/") || name.split("/").includes("..")) throw new Error(`the archive entry ${name} leaves it`);
     if (seen.has(name)) throw new Error(`the archive holds ${name} twice`);
     seen.add(name);
@@ -107,6 +108,8 @@ function untar(buf: Buffer, dir: string): void {
     mkdirSync(dirname(to), { recursive: true });
     writeFileSync(to, body);
   }
+  // Leftover bytes that are neither a full header nor zeros are a truncated archive, not an end.
+  if (at < buf.length && !buf.subarray(at).every((b) => b === 0)) throw new Error("the archive is truncated");
   if (files === 0) throw new Error("the archive holds no files");
 }
 

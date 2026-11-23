@@ -148,5 +148,8 @@ test("secret frames parse both ways; a bad one is refused", () => {
   expect(parseClientFrame(JSON.stringify({ t: "secret", id: "s1", value: null }))).toEqual({ t: "secret", id: "s1", value: null });
   expect(isFrameError(parseClientFrame(JSON.stringify({ t: "secret", id: "s1" })))).toBe(true);
   expect(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN" }))).toEqual({ t: "secret", id: "s1", name: "TOKEN" });
+  expect(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN", timeoutMs: 5000 }))).toEqual({ t: "secret", id: "s1", name: "TOKEN", timeoutMs: 5000 });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN", timeoutMs: -1 })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN", timeoutMs: "5" })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1" })))).toBe(true);
 });

@@ -52,12 +52,13 @@ export function withTrustedMcp(configText: string, names: string[]): string {
   const value = `[${names.map((n) => JSON.stringify(n)).join(", ")}]`;
   const eol = configText.includes("\r\n") ? "\r\n" : "\n";
   const lines = configText.split(/\r?\n/);
-  const header = lines.findIndex((l) => /^\[approval\][ \t]*$/.test(l));
+  // A table header may be indented and carry a comment; both are valid TOML.
+  const header = lines.findIndex((l) => /^[ \t]*\[approval\][ \t]*(?:#.*)?$/.test(l));
   // The table's body ends at the next section header (or the end).
   let end = lines.length;
   if (header >= 0) {
     for (let i = header + 1; i < lines.length; i++) {
-      if (/^\[/.test(lines[i]!)) { end = i; break; }
+      if (/^[ \t]*\[/.test(lines[i]!)) { end = i; break; }
     }
   }
   let at = -1;
