@@ -160,7 +160,7 @@ async function runPrivate(
   const env = o.env ?? process.env;
   const cfg = loadConfig(findConfigFile(env, process.execPath), env);
   let gateway: Gateway | undefined;
-  const out = outgoingOver(emit);
+  const out = outgoingOver(emit, cfg.approval.timeoutSeconds * 1000);
   const io: ServeIo = {
     env,
     exit: (code) => { throw new Error(`rho: exit ${code}`); },

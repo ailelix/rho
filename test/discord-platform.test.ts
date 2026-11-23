@@ -305,3 +305,20 @@ test("a Discord channel Outgoing asks a secret", async () => {
   asks.get(id)!.resolve("sekrit");
   expect(await asked).toBe("sekrit");
 });
+
+test("a message session's Outgoing asks a secret in its own channel", async () => {
+  let captured: Outgoing | undefined;
+  const { internals } = platform(async (r) => { captured = r.out; });
+  const { channel, sent } = fakeChannel({ dm: true });
+  await internals.onMessage(message(channel, "hello"));
+  expect(captured).toBeDefined();
+  expect(typeof captured!.secret).toBe("function");
+  const asked = captured!.secret!("DOCS_TOKEN");
+  await new Promise((r) => setTimeout(r, 5));
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("DOCS_TOKEN");
+  const asks = (internals as unknown as { secretAsks: Map<string, { resolve(v: string | undefined): void }> }).secretAsks;
+  const id = [...asks.keys()][0]!;
+  asks.get(id)!.resolve("sekrit");
+  expect(await asked).toBe("sekrit");
+});

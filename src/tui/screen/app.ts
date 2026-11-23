@@ -123,10 +123,39 @@ class InputEditor extends Editor {
   override render(width: number): string[] {
     const lines = super.render(width).filter((l) => l !== NO_EDGE);
     if (!this.masked) return lines;
-    // Replace every non-space character after the padding with a bullet: the shape stays (cursor,
-    // wrapping), the value does not show. SGR runs and the padding column are left alone.
-    return lines.map((l) => l.replace(/[^\x1b\n ]/g, (ch, i) => (i <= 1 || ch === " " ? ch : "•")));
+    // The first line is the status line (the editor's top border); the rest is the text. Mask exactly
+    // the characters the value occupies — spaces included — keeping pi-tui's own SGR colours and cursor
+    // markers whole, so nothing of the value shows and the screen is not corrupted.
+    const padding = Math.min(1, Math.floor((width - 1) / 2));
+    // The value's characters, in order, are the first ones after each line's left padding: mask that many.
+    let left = this.getText().length;
+    return lines.map((l, i) => {
+      if (i === 0) return l;
+      const r = maskVisible(l, left, padding);
+      left -= r.masked;
+      return r.line;
+    });
   }
+}
+
+/** pi-tui's own sequences in a rendered line: SGR colours and the APC cursor markers. */
+const KEEP_SEQUENCE = /^(?:\x1b\[[0-9;]*m|\x1b_pi:[^\x07]*\x07)/;
+
+/** The value's characters after the left padding become bullets; pi-tui's sequences and the padding pass through. */
+function maskVisible(line: string, budget: number, padding: number): { line: string; masked: number } {
+  let out = "";
+  let masked = 0;
+  let skip = padding;
+  for (let i = 0; i < line.length;) {
+    if (line[i] === "\x1b") {
+      const m = KEEP_SEQUENCE.exec(line.slice(i));
+      if (m) { out += m[0]; i += m[0].length; continue; }
+    }
+    if (skip > 0) { out += line[i]; skip--; i++; continue; }
+    if (masked < budget) { out += "•"; masked++; } else out += line[i];
+    i++;
+  }
+  return { line: out, masked };
 }
 
 /** The spinner and its text; the message above already ends in a blank line, so Loader's own is dropped. */

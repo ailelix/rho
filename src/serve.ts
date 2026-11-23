@@ -318,11 +318,13 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const envFile = join(cfg.paths.configDir, ".env");
   // Hidden names are computed per open: a secret written by an install after startup joins them at
   // the next session open, not only after a restart.
-  const openCommon = () => {
+  // The hidden names are read at each spawn and each job start: a secret installed after a session (or
+  // rho itself) started is in .env by then, and the agent's shell must not see it.
+  const hiddenEnv = () => {
     const fresh = loadDotenv(envFile, {});
-    const hiddenEnv = hiddenEnvNames({ ...cfg, dotenvNames: [...new Set([...cfg.dotenvNames, ...fresh])] }, runtime);
-    return { agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary, hiddenEnv };
+    return hiddenEnvNames({ ...cfg, dotenvNames: [...new Set([...cfg.dotenvNames, ...fresh])] }, runtime);
   };
+  const openCommon = () => ({ agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary, hiddenEnv });
   const common = openCommon();
   // The startup probe runs no tools, but it is a session like any other: it gets a hook that denies every call.
   const denyAll = { check: async () => ({ allow: false as const, why: "this session runs no tools", endRun: true }) };

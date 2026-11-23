@@ -29,7 +29,7 @@ export interface SchedulerOptions {
   everyMs?: number;
   env?: Record<string, string | undefined>;
   /** Removed from a job script's environment, as from the agent's shell. */
-  hiddenEnv: readonly string[];
+  hiddenEnv: readonly string[] | (() => readonly string[]);
 }
 
 const DEFAULT_TICK_MS = 30_000;

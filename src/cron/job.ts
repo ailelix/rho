@@ -50,7 +50,7 @@ export interface RunJobOptions {
   timeoutSeconds: number;
   env: Record<string, string | undefined>;
   /** Variable names the script must not see (secrets from .env, provider keys, the Discord token): the same list as the agent's shell. */
-  hiddenEnv?: readonly string[];
+  hiddenEnv?: readonly string[] | (() => readonly string[]);
   signal?: AbortSignal;
 }
 
@@ -64,7 +64,8 @@ export async function runJob(o: RunJobOptions): Promise<JobResult> {
   const problem = checkScript(o.script);
   if (problem) return { kind: "failed", text: problem };
 
-  const env = Object.fromEntries(Object.entries(o.env).filter((e): e is [string, string] => e[1] !== undefined && !o.hiddenEnv?.includes(e[0])));
+  const hidden = typeof o.hiddenEnv === "function" ? o.hiddenEnv() : o.hiddenEnv;
+  const env = Object.fromEntries(Object.entries(o.env).filter((e): e is [string, string] => e[1] !== undefined && !hidden?.includes(e[0])));
   // `setsid` makes bash a process-group leader, so a timeout can end the whole tree rather than orphan a
   // grandchild that still holds the pipes open.
   const proc = Bun.spawn(["setsid", "bash", o.script], {

@@ -494,14 +494,25 @@ test("the footer says the terminal is too small", () => {
 });
 
 test("the TUI masks the secret while typing (dots, never the value)", () => {
-  const s = setup();
+  const s = setup([{ t: "status", view: status }]);
   s.feed({ t: "secret", id: "s1", name: "DOCS_TOKEN" });
   s.type("hunter2");
   // While typing, the editor shows bullets, not the value.
   expect(s.lines().join("\n")).not.toContain("hunter2");
-  expect(s.lines().join("\n")).toContain("•");
+  expect(s.lines().join("\n")).toContain("•••••••");
+  // The status line stays whole, and pi-tui's cursor markers survive the mask (no corrupted sequences).
+  const raw = s.screen.render(80);
+  const statusLine = raw.find((l) => l.includes("a3f2:Fix TUI"))!;
+  expect(statusLine).not.toContain("•");
+  const editorLine = raw.find((l) => l.includes("•"))!;
+  expect(editorLine).toContain("\x1b_pi:");
+  // A space inside the value is masked too, so word lengths do not show.
+  s.term.input(" ");
+  s.type("x y");
+  const drawn = s.lines().join("\n");
+  expect(drawn).not.toContain("x y");
   s.term.input("\r");
-  expect(s.secrets).toEqual([["s1", "hunter2"]]);
+  expect(s.secrets).toEqual([["s1", "hunter2 x y"]]);
   // The transcript never holds the value.
   expect(s.lines().join("\n")).not.toContain("hunter2");
 });

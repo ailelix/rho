@@ -13,7 +13,7 @@ import type { Snapshots } from "../memory/snapshot.ts";
 import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
 import { vetTools } from "../install/vet-tools.ts";
-import { agentBashTool } from "./shell.ts";
+import { agentBashTool, type HiddenEnv } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 
 export interface RunEvents {
@@ -106,7 +106,7 @@ export interface OpenAgentOptions {
   /** Every tool call goes through it before it runs; there is no session without one. A vetting session ignores it and uses its own. */
   approval: ApprovalHook;
   /** Variable names the agent's shell must not see (secrets from .env, provider keys, the Discord token). */
-  hiddenEnv: readonly string[];
+  hiddenEnv: HiddenEnv;
   /** The session's memory snapshot; refreshed at the session's first run, after a compaction, and after an idle gap. */
   memory?: {
     snap: Snapshots;

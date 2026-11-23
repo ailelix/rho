@@ -19,6 +19,23 @@ describe("hiddenEnvNames", () => {
     );
     expect(names.sort()).toEqual(["ANTHROPIC_API_KEY", "DISC_TOK", "FROM_DOTENV", "X_KEY"]);
   });
+
+  test("a hidden list read at spawn hides a name added after the tool was built", async () => {
+    process.env.RHO_T_LATE = "hunter2";
+    try {
+      let names: string[] = [];
+      let seen: NodeJS.ProcessEnv | undefined;
+      const tool = agentBashTool("/tmp", () => names, {
+        operations: { exec: async (_c, _d, o) => { seen = o.env; return { exitCode: 0 }; } },
+      });
+      names = ["RHO_T_LATE"];
+      await (tool.execute as (...a: unknown[]) => Promise<unknown>)("id", { command: "printenv RHO_T_LATE" }, undefined, undefined, undefined);
+      expect("RHO_T_LATE" in seen!).toBe(false);
+      expect(process.env.RHO_T_LATE).toBe("hunter2");
+    } finally {
+      delete process.env.RHO_T_LATE;
+    }
+  });
 });
 
 describe("agentBashTool", () => {

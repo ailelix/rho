@@ -20,13 +20,16 @@ export function hiddenEnvNames(cfg: Pick<RhoConfig, "dotenvNames" | "providers" 
   return [...names];
 }
 
+/** The names to hide, or a function read at each spawn (a secret installed mid-session must not leak). */
+export type HiddenEnv = readonly string[] | (() => readonly string[]);
+
 /** pi's bash tool with `hidden` removed from every command's environment. */
-export function agentBashTool(cwd: string, hidden: readonly string[], options: BashToolOptions = {}): ToolDefinition {
+export function agentBashTool(cwd: string, hidden: HiddenEnv, options: BashToolOptions = {}): ToolDefinition {
   return createBashToolDefinition(cwd, {
     ...options,
     spawnHook: (ctx) => {
       const env = { ...ctx.env };
-      for (const name of hidden) delete env[name];
+      for (const name of typeof hidden === "function" ? hidden() : hidden) delete env[name];
       const next = { ...ctx, env };
       return options.spawnHook ? options.spawnHook(next) : next;
     },

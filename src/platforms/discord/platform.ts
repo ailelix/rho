@@ -152,6 +152,11 @@ export class DiscordPlatform implements Platform {
   private async askSecret(place: string, name: string): Promise<string | undefined> {
     const channel = await this.channelFor(place);
     if (!channel) return undefined;
+    return this.askSecretIn(channel, name);
+  }
+
+  /** The same ask in a channel already in hand (a message's channel): every attached session asks too. */
+  private async askSecretIn(channel: SendableChannels, name: string): Promise<string | undefined> {
     const id = crypto.randomUUID();
     const done = Promise.withResolvers<string | undefined>();
     const ask = { resolve: done.resolve, channel, message: undefined as unknown as { edit(o: unknown): Promise<unknown> } | undefined };
@@ -223,6 +228,7 @@ export class DiscordPlatform implements Platform {
           settle: async (outcome) => { await sent.edit({ content: approvalText(v, outcome), components: [], allowedMentions: NO_PING }); },
         };
       },
+      secret: (name) => this.askSecretIn(channel, name),
     };
   }
 
