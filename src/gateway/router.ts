@@ -19,6 +19,9 @@ import { progressLine, type PlanInLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink, type SinkMode } from "./sink.ts";
 
+/** How a subagent is opened beyond its role: a vetting run gets only the tools bound to its staging directory. */
+export interface SubagentOptions { vetting?: { stagingDir: string } }
+
 export interface OpenRequest {
   sessionId: string;
   platform: string;
@@ -60,7 +63,7 @@ export interface RouterOptions {
    * Opens a subagent's agent: the parent's tools minus the subagent tool (no nesting) and the platform's
    * message tools. Absent when no session can spawn one (tests that do not exercise it).
    */
-  openSubagent?(r: OpenRequest, parent: SessionState): Promise<Agent>;
+  openSubagent?(r: OpenRequest, parent: SessionState, o?: SubagentOptions): Promise<Agent>;
   now?(): number;
   /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
   reflect?: {
@@ -185,11 +188,11 @@ export class Router implements Gateway, RouterApi {
    * A subagent for a slash command: there is no parent run, so a transient parent stands in for the place;
    * the subagent's prompts follow `out`, where the command came from.
    */
-  runSubagentAt(place: Place, out: Outgoing, task: string, role: string): Promise<string> {
+  runSubagentAt(place: Place, out: Outgoing, task: string, role: string, o?: SubagentOptions): Promise<string> {
     const id = newSessionId();
     const parent = this.newState(id, id.slice(0, 8), place.platform, false, () => ({ kind: "attached", out }));
     parent.place = place;
-    return this.runSubagent(parent, task, role);
+    return this.runSubagent(parent, task, role, o);
   }
 
   private stateOf(id: string, platform: string): SessionState {
@@ -318,7 +321,7 @@ export class Router implements Gateway, RouterApi {
    * is. A stop or limit on the parent stops it: the parent's abort flag is checked while it runs. Its final
    * reply is the tool call's result; nothing else leaves it.
    */
-  async runSubagent(parent: SessionState, task: string, role: string): Promise<string> {
+  async runSubagent(parent: SessionState, task: string, role: string, o?: SubagentOptions): Promise<string> {
     if (!this.o.openSubagent) throw new Error("subagents are not available in this session.");
     const resolved = this.o.roles?.get(role);
     if (!resolved) throw new Error(`No role "${role}".`);
@@ -338,7 +341,7 @@ export class Router implements Gateway, RouterApi {
       }
     }, 50);
     try {
-      s.agent = await this.o.openSubagent(this.request(s, () => (parent.persist ? this.placeOf(parent.id) : parent.place!), undefined, resolved.primary), parent);
+      s.agent = await this.o.openSubagent(this.request(s, () => (parent.persist ? this.placeOf(parent.id) : parent.place!), undefined, resolved.primary), parent, o);
       const run = this.runLoop(s, { text: task, role: resolved, attended: parent.attended, preGrants: parent.preGrants, trigger: "subagent" });
       s.chain = run.then(() => {}, () => {});
       return (await run).rendered;

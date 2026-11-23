@@ -12,6 +12,7 @@ import { approvalExtension, clockExtension, compactRoleExtension, memoryExtensio
 import type { Snapshots } from "../memory/snapshot.ts";
 import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
+import { vetTools } from "../install/vet-tools.ts";
 import { agentBashTool } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 
@@ -117,6 +118,11 @@ export interface OpenAgentOptions {
   plan?: () => PlanStep[] | undefined;
   /** True for a subagent's session: the prompt says its final message is its report, and no nudge is shown. */
   subagent?: boolean;
+  /**
+   * A vetting session: its tools are exactly read, ls, grep and find, bound to stagingDir, and it has no pi
+   * built-ins, no MCP, no extensions beyond approval and clock, no memory, plan or recall, and no custom tools.
+   */
+  vetting?: { stagingDir: string };
 }
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
@@ -175,7 +181,9 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     noContextFiles: true,
     systemPromptOverride: () => RHO_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
-    extensionFactories: [
+    extensionFactories: o.vetting
+      ? [clockExtension(o.timezone), approvalExtension(o.approval)]
+      : [
       clockExtension(o.timezone),
       // A subagent gets the memory section but no nudge: it is not the owner's conversation.
       ...(o.memory
@@ -220,10 +228,15 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     sessionManager,
     settingsManager,
     // A custom tool named bash replaces pi's own: this one runs commands without the secrets in its environment.
-    customTools: [
-      agentBashTool(o.workspace, o.hiddenEnv, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }),
-      ...(o.customTools ?? []),
-    ],
+    // A vetting session's four tools replace pi's read, ls, grep and find by name, and `tools` allows only those.
+    ...(o.vetting
+      ? { customTools: vetTools(o.vetting.stagingDir), tools: ["read", "ls", "grep", "find"] }
+      : {
+        customTools: [
+          agentBashTool(o.workspace, o.hiddenEnv, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }),
+          ...(o.customTools ?? []),
+        ],
+      }),
   });
   // The thinking level follows the ref: its own level, else the one pi gives the model when none is asked for.
   // pi alone would keep the previous level across a model switch (/model x:high, then /model reset).

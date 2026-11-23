@@ -115,6 +115,27 @@ describe("Router.runSubagent", () => {
     expect(subRequests[0]!.approvalKey).not.toBe(stateOf(state).id);
   });
 
+  test("a vetting session has only the four vetting tools", async () => {
+    const { router, store } = setup();
+    const { state } = await parentIn(router, store);
+    const got: unknown[] = [];
+    (internals(router).o as { openSubagent: unknown }).openSubagent =
+      async (_r: OpenRequest, _p: unknown, o: unknown) => { got.push(o); return new FakeAgent(); };
+    await router.runSubagent(stateOf(state), "vet", "default", { vetting: { stagingDir: "/stage" } });
+    expect(got).toEqual([{ vetting: { stagingDir: "/stage" } }]);
+    await router.runSubagent(stateOf(state), "plain", "default");
+    expect(got[1]).toBeUndefined();
+  });
+
+  test("vetting leaves no session state behind", async () => {
+    const { router, store } = setup();
+    const before = internals(router).sessions.size;
+    const ids = store.ids().length;
+    await router.runSubagentAt(place, recorder(), "vet", "default", { vetting: { stagingDir: "/stage" } });
+    expect(internals(router).sessions.size).toBe(before);
+    expect(store.ids().length).toBe(ids);
+  });
+
   test("an unknown role is refused", async () => {
     const { router, store } = setup();
     const { state } = await parentIn(router, store);

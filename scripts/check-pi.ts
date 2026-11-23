@@ -37,6 +37,9 @@ check("agent-session.js lets a custom tool replace a built-in by name", has("dis
 check("tools/bash.js applies spawnHook to the spawn context", has("dist/core/tools/bash.js", "return spawnHook ? spawnHook(baseContext) : baseContext;"));
 check("resource-loader.js gates project resources on isProjectTrusted()", has("dist/core/resource-loader.js", "this.settingsManager.isProjectTrusted()"));
 check("package-manager.js skips project-scope resources when the project is untrusted", has("dist/core/package-manager.js", 'scope === "project" && !this.settingsManager.isProjectTrusted()'));
+// A vetting session runs on the `tools` allowlist (createAgentSession) with its own tools replacing read, ls, grep and find by name.
+check("sdk.js turns the `tools` option into the session's allowlist", has("dist/core/sdk.js", ': (options.tools ?? (options.noTools === "all" ? [] : undefined));'));
+check("agent-session.js enforces the allowlist with createToolNameMatcher(config.allowedToolNames)", has("dist/core/agent-session.js", "this._allowedTools = createToolNameMatcher(config.allowedToolNames);"));
 let version = "";
 try { version = JSON.parse(read("package.json")).version; } catch {}
 check(`pi-coding-agent version is 1.5.2 (found ${version || "none"})`, version === "1.5.2");

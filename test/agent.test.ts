@@ -39,6 +39,7 @@ async function fauxAgent(o: {
   hiddenEnv?: string[];
   approval?: ApprovalHook;
   customTools?: ToolDefinition[];
+  vetting?: { stagingDir: string };
 }) {
   const home = mkdtempSync(join(sandbox, "a-"));
   const agentDir = join(home, "agent");
@@ -58,6 +59,7 @@ async function fauxAgent(o: {
     agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC", envFile: join(home, ".env"),
     runtime, model, compactModel: model, ephemeral: true, hiddenEnv: o.hiddenEnv ?? [],
     approval: o.approval ?? allowAll, ...(o.customTools ? { customTools: o.customTools } : {}),
+    ...(o.vetting ? { vetting: o.vetting } : {}),
   });
   return { agent, runtime, home };
 }
@@ -226,4 +228,24 @@ describe("the agent's shell and pi project resources", () => {
     await agent.dispose();
     expect(existsSync(marker)).toBe(false);
   });
+});
+
+test("a vetting session runs exactly read, ls, grep and find, bound to staging", async () => {
+  const staging = mkdtempSync(join(sandbox, "stage-"));
+  writeFileSync(join(staging, "SKILL.md"), "hello staged");
+  const extra = { name: "extra", label: "x", description: "x", parameters: {} as never, execute: async () => ({ content: [{ type: "text", text: "EXTRA RAN" }], details: undefined }) } as unknown as ToolDefinition;
+  const calls = [["bash", { command: "echo BASH RAN" }], ["extra", {}], ["mcp", {}], ["read", { path: "SKILL.md" }], ["read", { path: "../x" }]] as const;
+  let n = 0;
+  const { agent } = await fauxAgent({
+    reply: () => (n < calls.length ? fauxAssistantMessage(fauxToolCall(calls[n]![0], calls[n++]![1] as never)) : fauxAssistantMessage("done")),
+    customTools: [extra], vetting: { stagingDir: staging },
+  });
+  const ran: { tool: string; result: string }[] = [];
+  await agent.prompt("go", undefined, { onToolEnd: (tool, _a, result) => ran.push({ tool, result }) });
+  await agent.dispose();
+  const text = ran.map((r) => r.result).join("\n");
+  expect(text).not.toContain("BASH RAN");
+  expect(text).not.toContain("EXTRA RAN");
+  expect(ran.find((r) => r.tool === "read" && r.result.includes("hello staged"))).toBeDefined();
+  expect(ran.at(-1)!.result).toContain("outside the staging directory");
 });

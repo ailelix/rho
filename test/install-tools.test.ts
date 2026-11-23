@@ -242,10 +242,9 @@ function wired() {
     openAgent: async (o) => {
       const agent = new FakeAgent();
       if (o.subagent) {
-        // The vetting run: it makes one gated call (shown where its parent's prompts go), then reports.
+        // The vetting run: its four tools are not gated, so it just reports.
         agent.script(async (a) => {
           vetCalls.push("vet");
-          await o.approval.check({ tool: "bash", input: { command: "rm -rf staged" } }, {});
           a.emit({ role: "assistant", content: [{ type: "text", text: "Looked.\nVERDICT: looks fine" }], stopReason: "stop" });
         });
       } else {
@@ -262,12 +261,10 @@ function wired() {
     writeFileSync(join(src, name, "SKILL.md"), `---\nname: ${name}\n---\n# ${name}\n`);
     return src;
   };
-  /** Answers the vetting run's own gated call, so only the install prompt is left. */
+  /** Waits for the install prompt: the vetting run asks nothing, so it is the first and only prompt. */
   const answerVet = async (out: ReturnType<typeof recorder>) => {
     await waitFor(() => out.approvals.length >= 1);
-    expect(out.approvals[0]!.tool).toBe("bash");
-    expect(await router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
-    await waitFor(() => out.approvals.length >= 2);
+    expect(out.approvals[0]!.tool).toBe("install");
   };
   return { root, dirs, router, approvals, timers, opened, vetCalls, skill, answerVet, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
@@ -284,12 +281,12 @@ describe("the install decision is a prompt", () => {
       const denyOut = recorder();
       const p1 = w.router.message(room(1), denyOut, `/skill install ${src}`);
       await w.answerVet(denyOut);
-      expect(denyOut.approvals[1]!.choices).toEqual(["once", "deny"]);
-      expect(denyOut.approvals[1]!.tool).toBe("install");
+      expect(denyOut.approvals[0]!.choices).toEqual(["once", "deny"]);
+      expect(denyOut.approvals[0]!.tool).toBe("install");
       // Nothing is written, nothing is replied, while the prompt waits.
       expect(listing(w.dirs.agentDir)).toEqual(before);
       expect(denyOut.replies).toEqual([]);
-      expect(await w.router.answerApproval(denyOut.approvals[1]!.id, "deny")).toBe(true);
+      expect(await w.router.answerApproval(denyOut.approvals[0]!.id, "deny")).toBe(true);
       await p1;
       expect(denyOut.replies).toEqual(["Not installed: the owner did not approve."]);
       expect(listing(w.dirs.agentDir)).toEqual(before);
@@ -311,7 +308,7 @@ describe("the install decision is a prompt", () => {
       const p3 = w.router.message(room(3), yesOut, `/skill install ${src}`);
       await w.answerVet(yesOut);
       expect(listing(w.dirs.agentDir)).toEqual(before);
-      expect(await w.router.answerApproval(yesOut.approvals[1]!.id, "once")).toBe(true);
+      expect(await w.router.answerApproval(yesOut.approvals[0]!.id, "once")).toBe(true);
       await p3;
       expect(readFileSync(join(w.dirs.agentDir, "skills", "pdf-tools", "SKILL.md"), "utf8")).toContain("pdf-tools");
       // The result is posted once.
@@ -335,9 +332,9 @@ describe("the install decision is a prompt", () => {
       const done = tool.execute("id", { source: src }, undefined, undefined, undefined);
       // The vetting run and the install prompt both appear in B, never in A.
       await w.answerVet(outB);
-      expect(outB.approvals.map((a) => a.tool)).toEqual(["bash", "install"]);
+      expect(outB.approvals.map((a) => a.tool)).toEqual(["install"]);
       expect(outA.approvals).toEqual([]);
-      expect(await w.router.answerApproval(outB.approvals[1]!.id, "once")).toBe(true);
+      expect(await w.router.answerApproval(outB.approvals[0]!.id, "once")).toBe(true);
       expect((await done).content[0]!.text).toContain("Installed skill pdf-tools");
       expect(outA.approvals).toEqual([]);
     } finally { w.cleanup(); }
@@ -350,8 +347,8 @@ describe("the install decision is a prompt", () => {
       const out = recorder();
       const p = w.router.message(placeA, out, `/skill install ${src}`);
       await w.answerVet(out);
-      expect(out.approvals.map((a) => a.tool)).toEqual(["bash", "install"]);
-      await w.router.answerApproval(out.approvals[1]!.id, "deny");
+      expect(out.approvals.map((a) => a.tool)).toEqual(["install"]);
+      await w.router.answerApproval(out.approvals[0]!.id, "deny");
       await p;
       expect(out.replies).toEqual(["Not installed: the owner did not approve."]);
     } finally { w.cleanup(); }
@@ -371,7 +368,7 @@ describe("the install decision is a prompt", () => {
       await w.router.whenIdle(placeA);
       expect(out.settled.filter((l) => l.includes("stopped"))).toEqual([]);
       expect(w.approvals.pending(w.router.placeApprovalKey(placeA))).toBe(true);
-      expect(await w.router.answerApproval(out.approvals[1]!.id, "once")).toBe(true);
+      expect(await w.router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
       await p;
       expect(out.replies).toEqual(["Installed skill pdf-tools. Run /refresh to use it in this session."]);
     } finally { w.cleanup(); }

@@ -32,9 +32,9 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
     secret: (name) => out.secret?.(name) ?? Promise.resolve(undefined),
   });
   const forSession = (r: OpenRequest) =>
-    context(r.sink, r.approvalKey, (task) => o.router().runSubagent(o.router().sessionState(r.sessionId), task, "default"));
+    context(r.sink, r.approvalKey, (task, stagingDir) => o.router().runSubagent(o.router().sessionState(r.sessionId), task, "default", { vetting: { stagingDir } }));
   const forCommand = (c: CommandContext) =>
-    context(c.out, o.router().placeApprovalKey(c.place), (task) => o.router().runSubagentAt(c.place, c.out, task, "default"), true);
+    context(c.out, o.router().placeApprovalKey(c.place), (task, stagingDir) => o.router().runSubagentAt(c.place, c.out, task, "default", { vetting: { stagingDir } }), true);
   return {
     toolsFor: (r) => installTools(forSession(r)),
     commands: () => installCommands({

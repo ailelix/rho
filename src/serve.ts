@@ -217,7 +217,20 @@ export function buildRouter(d: RouterDeps): Router {
       });
     },
     // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
-    openSubagent: (r) => {
+    openSubagent: (r, _parent, sub) => {
+      // Vetting reads files an outsider wrote: it gets four tools bound to the staging directory and nothing else.
+      if (sub?.vetting) {
+        return openAgent({
+          ...common,
+          sessionDir: sessionDirFor(r.platform),
+          model: r.model,
+          ephemeral: true,
+          // The four tools are read-only and refuse any path outside staging themselves, so nothing here needs the owner.
+          approval: { check: async () => ({ allow: true }) },
+          subagent: true,
+          vetting: sub.vetting,
+        });
+      }
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
       // A subagent gets the parent's tools minus the subagent tool (no nesting), the platform's message tools and
       // the install tools (it cannot install); its plan lives in memory only, as long as it does.
