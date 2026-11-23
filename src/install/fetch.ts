@@ -139,16 +139,29 @@ async function readCapped(res: Response, max: number): Promise<string> {
 function scanSkills(dir: string, fallback: string): { name: string; dir: string }[] {
   if (!existsSync(dir)) return [];
   const out: { name: string; dir: string }[] = [];
+  // A skill sits at the root, one level down (Claude plugins: skills/<n>/SKILL.md), or two down.
+  const at = (rel: string, name: string) => {
+    const file = join(dir, rel, "SKILL.md");
+    if (!existsSync(file)) return undefined;
+    // A skill's name is its frontmatter's name; the fallback covers a frontmatter without one.
+    return { name: skillNameOf(readFileSync(file, "utf8"), name), dir: rel };
+  };
+  const root = at(".", fallback);
+  if (root) out.push(root);
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
-    if (statSync(full).isDirectory() && existsSync(join(full, "SKILL.md"))) {
-      out.push({ name, dir: name });
+    if (statSync(full).isDirectory()) {
+      const one = at(name, name);
+      if (one) out.push(one);
+      else {
+        for (const sub of readdirSync(full).sort()) {
+          if (statSync(join(full, sub)).isDirectory()) {
+            const two = at(join(name, sub), sub);
+            if (two) out.push(two);
+          }
+        }
+      }
     }
-  }
-  // A staging that is itself one skill (a url source, or a git source narrowed to one path).
-  if (out.length === 0 && existsSync(join(dir, "SKILL.md"))) {
-    const name = skillNameOf(readFileSync(join(dir, "SKILL.md"), "utf8"), fallback);
-    out.push({ name, dir: "." });
   }
   return out;
 }
@@ -210,6 +223,7 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
       mkdirSync(dir, { recursive: true });
       cpSync(join(keep, "."), dir, { recursive: true });
       rmSync(keep, { recursive: true, force: true });
+      fallback = skillNameOf(readFileSync(join(dir, "SKILL.md"), "utf8"), fallback);
     } else {
       refuseLinks(dir);
     }
@@ -235,8 +249,11 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
       refuseLinks(dir);
       fallback = basename(resolve(p));
     } else if (st.isFile() && basename(p) === "SKILL.md") {
-      copyFileSync(p, join(dir, "SKILL.md"));
-      fallback = basename(dirname(resolve(p)));
+      const body = readFileSync(p, "utf8");
+      const name = skillNameOf(body, basename(dirname(resolve(p))));
+      mkdirSync(join(dir, name), { recursive: true });
+      writeFileSync(join(dir, name, "SKILL.md"), body);
+      fallback = name;
     } else if (st.isSymbolicLink()) {
       throw new Error(`The source contains a symbolic link, ${basename(p)}; rho does not install links.`);
     } else {
@@ -247,7 +264,7 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
   staged.skills = scanSkills(dir, fallback);
   if (staged.skills.length === 0) throw new Error("no skill found in the source (no directory with a SKILL.md)");
   checkNames(staged.skills);
-  if (o.source.kind !== "url" && o.source.path === undefined && staged.skills.length > 1) {
+  if (o.source.kind === "git" && o.source.path === undefined && staged.skills.length > 1) {
     throw new Error(`The source holds several skills: ${staged.skills.map((s) => s.name).join(", ")}. Give a path (#<path>) to pick one.`);
   }
   return staged;

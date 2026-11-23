@@ -1,19 +1,24 @@
 /** Reducing a Claude plugin to what rho installs (plan 4, task 2). */
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Staged } from "./fetch.ts";
 
 const PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}";
 
-/** Reads a staged plugin's `.mcp.json`, with the plugin-root placeholder rewritten to the install path. */
+/** Reads the plugin's servers: `.mcp.json` at the plugin root, plus any inline in `.claude-plugin/plugin.json`. */
 function pluginMcp(dir: string, installRoot: string): unknown | undefined {
-  const file = join(dir, ".claude-plugin", ".mcp.json");
-  if (!existsSync(file)) return undefined;
-  try {
-    return JSON.parse(readFileSync(file, "utf8").split(PLUGIN_ROOT).join(installRoot));
-  } catch {
-    return undefined;
-  }
+  let servers: Record<string, unknown> | undefined;
+  const read = (path: string, pick: (doc: Record<string, unknown>) => Record<string, unknown> | undefined) => {
+    if (!existsSync(path)) return;
+    try {
+      const doc = JSON.parse(readFileSync(path, "utf8").split(PLUGIN_ROOT).join(installRoot)) as Record<string, unknown>;
+      const found = pick(doc);
+      if (found) servers = { ...(servers ?? {}), ...found };
+    } catch { /* a bad file contributes nothing */ }
+  };
+  read(join(dir, ".mcp.json"), (d) => d.mcpServers as Record<string, unknown> | undefined);
+  read(join(dir, ".claude-plugin", "plugin.json"), (d) => d.mcpServers as Record<string, unknown> | undefined);
+  return servers === undefined ? undefined : { mcpServers: servers };
 }
 
 /** What a plugin holds beside skills and its mcp.json, so the owner can be told what was dropped. */
@@ -47,12 +52,10 @@ export function reducePlugin(o: { staged: Staged; installRoot: string }): Staged
   const keep = `${staged.dir}~keep`;
   try {
     mkdirSync(keep, { recursive: true });
-    const single = staged.skills.length === 1;
-    for (const skill of staged.skills) {
+      for (const skill of staged.skills) {
       const from = skill.dir === "." ? staged.dir : join(staged.dir, skill.dir);
-      // One skill lands at the staging root (dir "."); several keep a directory each.
-      const to = single ? join(keep, "SKILL.md") : join(keep, skill.name, "SKILL.md");
-      cpSync(join(from, "SKILL.md"), to, { recursive: true });
+      // Each skill keeps its whole directory: its scripts and references, not just its SKILL.md.
+      cpSync(from, join(keep, skill.name), { recursive: true, filter: (src) => basename(src) !== ".git" });
     }
     rmSync(staged.dir, { recursive: true, force: true });
     mkdirSync(staged.dir, { recursive: true });
@@ -60,7 +63,7 @@ export function reducePlugin(o: { staged: Staged; installRoot: string }): Staged
   } finally {
     rmSync(keep, { recursive: true, force: true });
   }
-  // One skill at the root reads as the picked one; several keep their directories.
-  const skills = staged.skills.map((s) => ({ name: s.name, dir: staged.skills.length === 1 ? "." : s.name }));
+  // Each skill keeps its own directory in the reduced staging.
+  const skills = staged.skills.map((s) => ({ name: s.name, dir: s.name }));
   return { ...staged, skills, ...(mcpJson !== undefined ? { mcpJson } : {}), skipped };
 }

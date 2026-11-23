@@ -331,8 +331,8 @@ describe("untrusted sources never leave staging", () => {
     try {
       writeFileSync(join(src, "SKILL.md"), skill("solo"));
       const staged = await fetchToStaging({ source: { kind: "local", path: join(src, "SKILL.md") }, dataDir: w.dataDir, id: "f" });
-      expect(staged.skills).toEqual([{ name: "solo", dir: "." }]);
-      expect(readFileSync(join(staged.dir, "SKILL.md"), "utf8")).toContain("solo");
+      expect(staged.skills).toEqual([{ name: "solo", dir: "solo" }]);
+      expect(readFileSync(join(staged.dir, "solo", "SKILL.md"), "utf8")).toContain("solo");
       // Another file is not a skill.
       writeFileSync(join(src, "notes.md"), "x");
       await expect(fetchToStaging({ source: { kind: "local", path: join(src, "notes.md") }, dataDir: w.dataDir, id: "g" })).rejects.toThrow("is not a directory or a SKILL.md file");

@@ -80,7 +80,15 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         if (!(await ctx.ask(r.prompt, signal))) return result(DENIED, true);
         const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir, manifest: r.manifest });
         if ("error" in applied) return result(applied.error, true);
-        return result(`Installed skill ${applied.name}. Run /refresh to use it in this session.`);
+        // A plugin's servers are merged too (its reduction carried them); each is its own trust decision later.
+        const servers = (r.staged.mcpJson as { mcpServers?: Record<string, Record<string, unknown>> } | undefined)?.mcpServers ?? {};
+        const added: string[] = [];
+        for (const [name, server] of Object.entries(servers)) {
+          const one = applyMcp({ agentDir: ctx.agentDir, name, server });
+          if ("error" in one) return result(`Installed skill ${applied.name}, but: ${one.error}`, true);
+          added.push(name);
+        }
+        return result(`Installed skill ${applied.name}.${added.length ? ` MCP servers added: ${added.join(", ")}; trust them in mcp.json or by reinstalling.` : ""} Run /refresh to use it in this session.`);
       } finally {
         // Staging is removed on every outcome, with the sibling a reduction may have left.
         rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
