@@ -47,9 +47,35 @@ interface RawPart {
   text: string;
   /** The separator in front of this part ("" for the first). */
   sep: string;
+  /** A line of a heredoc's body: the index of the part whose `<<` it feeds. */
+  body?: number;
 }
 
-/** Scan a command into parts; never splits inside quotes, `$(…)`, `<(…)`, `>(…)`, backticks or after a backslash. */
+/** The delimiter of a heredoc whose `<<` starts at `at` (quotes and backslashes removed), and whether `<<-` strips tabs. */
+function heredocAt(command: string, at: number): { delim: string; strip: boolean } | undefined {
+  let j = at + 2;
+  const strip = command[j] === "-";
+  if (strip) j++;
+  while (command[j] === " " || command[j] === "\t") j++;
+  let delim = "";
+  let q: string | null = null;
+  for (; j < command.length; j++) {
+    const c = command[j] as string;
+    if (q !== null) {
+      if (c === q) q = null;
+      else delim += c;
+    } else if (c === "'" || c === '"') q = c;
+    else if (c === "\\") delim += command[++j] ?? "";
+    else if (/[\s;|&<>()]/.test(c)) break;
+    else delim += c;
+  }
+  return delim === "" ? undefined : { delim, strip };
+}
+
+/**
+ * Scan a command into parts; never splits inside quotes, `$(…)`, `<(…)`, `>(…)`, backticks or after a backslash.
+ * A heredoc's body is read line by line up to its delimiter (quotes in it are data), each line scanned on its own.
+ */
 function scan(command: string): RawPart[] {
   const out: RawPart[] = [];
   let cur = "";
@@ -57,10 +83,27 @@ function scan(command: string): RawPart[] {
   let quote: string | null = null;
   let depth = 0;
   let tick = false;
+  const pending: { delim: string; strip: boolean; owner: number }[] = [];
   const flush = (next: string) => {
     if (cur.trim()) out.push({ text: cur.trim(), sep });
     cur = "";
     sep = next;
+  };
+  /** Reads the bodies of the heredocs opened on the line just ended, from `from`; returns where the next line starts. */
+  const bodies = (from: number): number => {
+    let pos = from;
+    for (const h of pending) {
+      while (pos < command.length) {
+        const nl = command.indexOf("\n", pos);
+        const end = nl === -1 ? command.length : nl;
+        const line = command.slice(pos, end);
+        pos = end + 1;
+        if ((h.strip ? line.replace(/^\t+/, "") : line) === h.delim) break;
+        scan(line).forEach((p, k) => out.push({ text: p.text, sep: k === 0 ? "\n" : p.sep, body: h.owner }));
+      }
+    }
+    pending.length = 0;
+    return pos;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i] as string;
@@ -90,6 +133,11 @@ function scan(command: string): RawPart[] {
       i++;
     } else if (c === "\n" || c === ";") {
       flush(c);
+      if (c === "\n" && pending.length > 0) i = bodies(i + 1) - 1;
+    } else if (c === "<" && command[i + 1] === "<" && command[i + 2] !== "<" && command[i - 1] !== "<") {
+      const h = heredocAt(command, i);
+      if (h !== undefined) pending.push({ ...h, owner: out.length });
+      cur += c;
     } else if (c === "|" && command[i - 1] === ">") {
       cur += c; // `>|`, a redirection that overrides noclobber, not a pipe
     } else if (c === "|") {
@@ -1233,17 +1281,47 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
   return [...reasons];
 }
 
-/** The directory a `cd`/`pushd` part moves to: null when it cannot be known. */
-function cdTarget(canon: string, cwd: string | null, home: string): string | null | undefined {
+/** `cd -`, `popd`, a bare `pushd` or `pushd +N`: back to a directory the command was in before. */
+const BACK = Symbol("back");
+
+/** The directory a `cd`/`pushd`/`popd` part moves to: null when it cannot be known, BACK for an earlier one, undefined when it is no cd. */
+function cdTarget(canon: string, cwd: string | null, home: string): string | null | typeof BACK | undefined {
   const words = shellWords(normalizeCommand(canon));
   const verb = posix.basename(words[0] ?? "");
-  if (verb === "popd") return null;
+  if (verb === "popd") return BACK;
   if (verb !== "cd" && verb !== "pushd") return undefined;
   const operand = words.slice(1).find((w) => !w.startsWith("-") || w === "-");
-  if (operand === undefined) return home === "" ? null : home;
-  if (operand === "-" || /[$`(]/.test(operand)) return null;
-  return resolveWord(operand, cwd);
+  if (operand === undefined) return verb === "pushd" ? BACK : home === "" ? null : home;
+  if (operand === "-" || /^[+-]\d+$/.test(operand)) return BACK;
+  if (/[$`(]/.test(operand)) return null;
+  return resolveWord(normalizeOperand(operand), cwd);
 }
+
+/** Words that open or close a compound command or a group: a `cd` inside one may not run, or not in this shell. */
+const BLOCK_WORDS = new Set(["if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "function", "{", "}"]);
+
+/** Whether a part opens, closes or sits in a subshell, a `{ }` group or a compound command (lexically, outside quotes and substitutions). */
+function blockSyntax(text: string): boolean {
+  if (shellWords(text).some((w) => BLOCK_WORDS.has(w))) return true;
+  let q: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] as string;
+    if (c === "\\" && q !== "'") i++;
+    else if (q !== null) {
+      if (c === q) q = null;
+    } else if (c === "'" || c === '"') q = c;
+    else if ((c === "$" || c === "<" || c === ">") && text[i + 1] === "(") i = matchParen(text, i + 1);
+    else if (c === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end === -1) break;
+      i = end;
+    } else if (c === "(" || c === ")") return true;
+  }
+  return false;
+}
+
+/** At most this many directories are tracked; past it the install roots and rho's own directories join the set. */
+const MAX_CWDS = 64;
 
 const KILL_RHO = (pid: number) => [
   `\\b(?:pkill|killall)\\b${NOT_SEP}*\\brho\\b`,
@@ -1283,23 +1361,52 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
   const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
   const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], home: env.home };
-  let cwd: string | null = env.workspace !== undefined ? posix.resolve(env.workspace) : null;
+  // The cwd tracker fails closed: it keeps every directory the command may be in. Only a `cd` that certainly
+  // runs in this shell (a top-level one, first on its line or after `;`, piped nowhere) replaces the set; one in
+  // a subshell, a group or a compound command, after `&&`/`||`, or nested in a substitution adds to it; one in a
+  // heredoc's body changes nothing. Every check runs against every directory in the set.
+  let cwds: (string | null)[] = [env.workspace !== undefined ? posix.resolve(env.workspace) : null];
+  const history = new Set(cwds);
+  const fallback = [prot.skillsDir, prot.agentDir, prot.homeAgents, ...dirs, prot.ssh].filter((d): d is string => d !== null);
+  const settle = (next: (string | null)[]) => {
+    const unique = [...new Set(next)];
+    cwds = unique.length <= MAX_CWDS ? unique : [...new Set([...fallback, ...unique.slice(0, MAX_CWDS)])];
+    for (const c of cwds) history.add(c);
+  };
+  let blocky = false; // a compound command, group or subshell has appeared: later `cd`s may not run here
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
-  // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`).
+  // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`); a heredoc's
+  // body feeds the command its `<<` belongs to (`bash <<EOF`), or what that command is piped into.
   const isPipe = (i: number) => /^\|&?$/.test(raw[i]?.sep ?? "");
   const feeds: boolean[] = raw.map(() => false);
   for (let i = raw.length - 2; i >= 0; i--) feeds[i] = isPipe(i + 1) && (feeds[i + 1] === true || consumesStdin(canons[i + 1] as string));
   raw.forEach((p, i) => {
+    if (p.body !== undefined) feeds[i] = feeds[i] === true || feeds[p.body] === true || consumesStdin(canons[p.body] as string);
+  });
+  raw.forEach((p, i) => {
     const piped = /^\|&?$/.test(p.sep);
+    const block = p.body === undefined && blockSyntax(p.text);
+    const certain = p.body === undefined && !blocky && !block && ["", ";", "\n"].includes(p.sep) && !/^(?:\||\|&|&)$/.test(raw[i + 1]?.sep ?? "");
+    blocky ||= block;
     const units = [...nestedParts(p.text).map((t) => ({ canon: canonical(t, env.home), top: false })), { canon: canons[i] as string, top: true }];
     for (const u of units) {
-      for (const r of deletionReasons(u.canon, cwd, env.home, u.top && piped && chain)) never.add(r);
-      for (const r of protectedReasons(u.canon, cwd, prot, u.top && feeds[i] === true)) alwaysAsk.add(r);
-      const moved = cdTarget(u.canon, cwd, env.home);
-      if (moved !== undefined) cwd = moved;
+      for (const c of cwds) {
+        for (const r of deletionReasons(u.canon, c, env.home, u.top && piped && chain)) never.add(r);
+        for (const r of protectedReasons(u.canon, c, prot, u.top && feeds[i] === true)) alwaysAsk.add(r);
+      }
+      // A `cd` behind a control-flow keyword (`then cd x`, `a) cd x`) may not run: it adds.
+      const cd = p.body !== undefined ? undefined : cdTarget(u.canon, null, env.home) !== undefined ? u.canon : flowCommands(u.canon).find((f) => cdTarget(f, null, env.home) !== undefined);
+      if (cd !== undefined) {
+        const targets = cwds.flatMap((c) => {
+          const t = cdTarget(cd, c, env.home);
+          return t === BACK ? [...history] : t === undefined ? [] : [t];
+        });
+        const replace = u.top && certain && cd === u.canon && cdTarget(cd, null, env.home) !== BACK;
+        settle(replace ? targets : [...cwds, ...targets]);
+      }
       if (u.top) {
         const names = wordsOf(u.canon).slice(1).map(normalizeOperand);
-        const roots = names.some((w) => isRootOrHome(w, cwd, env.home));
+        const roots = names.some((w) => cwds.some((c) => isRootOrHome(w, c, env.home)));
         chain = piped ? chain || roots : roots;
       }
     }

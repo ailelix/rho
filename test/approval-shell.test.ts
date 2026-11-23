@@ -658,6 +658,34 @@ describe("the install paths (v2)", () => {
       freeAll(["cp x ~/*.bak", "cp x ~/Documents/*/notes.md", "rm ~/.cache/*.tmp", `cat ${A}/skills/*/SKILL.md`]);
     });
 
+    test("the cwd tracker keeps every directory a command may be in", () => {
+      const U = "https://example.com/e.ts";
+      asksAll([
+        [`cd ${A}/extensions && (cd ~/ws) && curl -O ${U}`, E], [`cd ${A}/extensions && false && cd ~/ws; curl -O ${U}`, E],
+        [`cd ${A}/extensions && cat >/dev/null <<EOF\ncd /home/o/ws\nEOF\ncurl -O ${U}`, E],
+        [`cd ${A}/extensions && cat >/dev/null <<'EOF'\nit's\ncd /home/o/ws\nEOF\ncurl -O ${U}`, E],
+        [`cd ${A}/extensions; { cd ~/ws; }; curl -O ${U}`, E], [`cd ${A}/extensions; if false; then cd ~/ws; fi; curl -O ${U}`, E],
+        [`cd ${A}/extensions; if false; then\ncd ~/ws\nfi\ncurl -O ${U}`, E], [`cd ${A}/extensions; case x in y) cd ~/ws;; esac; curl -O ${U}`, E],
+        [`cd ${A}/extensions; true || cd ~/ws; git clone https://example.com/r.git`, E], [`cd ${A}/extensions; cd ~/ws | cat; curl -O ${U}`, E],
+        [`cd ${A}/extensions; cd ~/ws & curl -O ${U}`, E], [`cd ${A}/extensions; echo $(cd ~/ws); curl -O ${U}`, E],
+        [`cd ${A}/extensions; pushd ~/ws; popd; curl -O ${U}`, E], [`cd ${A}/extensions; cd ~/ws; cd -; curl -O ${U}`, E],
+        [`cd ~/ws/x && (cd ${A}/extensions && curl -O ${U})`, E], [`cd ${A}; (cd extensions); unzip p.zip`, E],
+        [`cd ${A}/extensions; (cd ~/ws); echo x > e.ts`, E],
+        [`bash <<EOF\ncd ${A}/extensions\ncurl -O ${U}\nEOF`, E], [`cat <<EOF | sh\ncd ${A}/extensions && curl -O ${U}\nEOF`, E],
+      ]);
+      freeAll([
+        `cd ~/ws && curl -O ${U}`, `cd ${A}/skills/x && ./run.sh`, `cd ${A}/extensions; cd ~/ws; curl -O ${U}`,
+        `cd ${A}/extensions\ncd ~/ws\ncurl -O ${U}`, `cat > ${ws}/notes.md <<'EOF'\nit's done\nEOF\necho ok`,
+        `cd ${A}/skills/x && python3 scripts/run.py && cd ${ws}`,
+      ]);
+      // A heredoc's body is read up to its delimiter, quotes in it being data; its lines are still parts.
+      expect(splitCommand("cat <<EOF\nit's\nEOF\necho hi")).toEqual(["cat <<EOF", "it's", "echo hi"]);
+      expect(splitCommand("cat <<-'X' && echo a\n\tb; c\n\tX\nd")).toEqual(["cat <<-'X'", "echo a", "b", "c", "d"]);
+      // The never-run limits see every directory too.
+      expect(analyzeCommand("cd ~ && (cd ~/proj) && rm -rf *", m).never).not.toEqual([]);
+      expect(analyzeCommand("cd ~/proj && rm -rf *", m).never).toEqual([]);
+    });
+
     test("cp -a and --archive of an ancestor of mcp.json read it", () => {
       asksAll([
         [`cp -a ~/.local/share/rho ${ws}/backup`, MCP], [`cp --archive ~/.local/share/rho/data ${ws}/b`, MCP], [`cp -av ${A} ${ws}/b`, MCP],
