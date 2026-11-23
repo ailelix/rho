@@ -8,6 +8,7 @@ import { parseSource, type Source } from "./source.ts";
 import { fetchToStaging } from "./fetch.ts";
 import { reducePlugin } from "./plugin.ts";
 import { pinCommand, type FetchLike } from "./pin.ts";
+import { fetchPackage } from "./package.ts";
 import { computeFacts, factsText, parseReport, vetPrompt } from "./vet.ts";
 import { applyMcp, applySkill, installPromptText, removeMcp } from "./apply.ts";
 import type { Staged } from "./fetch.ts";
@@ -147,10 +148,28 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         const flag = v.startsWith("!") ? " (runs at every connect)" : /\$\{?[A-Za-z_]/.test(v) ? " (reads rho's environment)" : "";
         return `environment ${e.slice(0, eq)} = ${v}${flag}`;
       });
+      // A pinned npx/uvx command's package is fetched as files and vetted like a skill; anything
+      // else shows rho's own list only.
+      let vetting = "Vetting: rho's own list only (not a package rho can fetch)";
+      let packageFacts = "";
+      if (pinned?.pinned) {
+        const id = crypto.randomUUID();
+        try {
+          const staged = await fetchPackage({ pin: pinned, dataDir: ctx.dataDir, id, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) });
+          const facts = computeFacts(staged);
+          const report = parseReport(await ctx.vet(vetPrompt(staged, facts), staged.dir));
+          vetting = `Vetting: ${report.verdict === "dangerous" ? "⚠️ dangerous" : report.verdict}\n  ${report.text.split("\n").slice(0, 6).join("\n  ")}\nCoverage: ${report.coverage}`;
+          packageFacts = factsText(facts);
+        } catch (e) {
+          vetting = `Vetting: has concerns\n  ${(e as Error).message}`;
+        } finally {
+          rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
+        }
+      }
       const prompt = [
         `🔍 Install MCP server "${args.name}" from ${command ?? args.url} @ ${pinned ? pinned.note : "unversioned"}`,
-        `Vetting: rho's own list only (not a package rho can fetch)`,
-        `rho's list: ${command !== undefined ? `command ${command}` : `url ${args.url}`}`,
+        `rho's list: ${command !== undefined ? `command ${command}` : `url ${args.url}`}${packageFacts ? `\n${packageFacts}` : ""}`,
+        vetting,
         ...envLines,
       ].join("\n");
       if (!(await ctx.ask(prompt, signal))) return result(DENIED, true);
