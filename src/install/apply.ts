@@ -44,8 +44,26 @@ export function applySkill(o: { staged: Staged; agentDir: string; name?: string;
   return { name };
 }
 
+const MCP_NAME = /^[A-Za-z0-9_-]+$/;
+
+/** pi does not expand `$$`; a literal value's dollars are doubled so the server sees them as written. */
+export function escapeEnvValue(v: string): string {
+  // split/join: replaceAll treats `$$` in the replacement as an escape for one `$` in Bun 1.4.4.
+  return v.split("$").join("$$");
+}
+
+/** Whether a value is rho's own `${NAME}` reference to a secret, which pi must expand unescaped. */
+export function isEnvReference(v: string): boolean {
+  return /^\$\{[A-Z_][A-Z0-9_]*\}$/.test(v);
+}
+
 /** Merges a server into `mcp.json`, keeping its other keys and servers; a name that exists is refused. */
 export function applyMcp(o: { agentDir: string; name: string; server: Record<string, unknown> }): { name: string } | { error: string } {
+  if (!MCP_NAME.test(o.name)) return { error: `The MCP server name "${o.name}" may use only letters, digits, "_" and "-".` };
+  const server = { ...o.server };
+  if (server.env !== undefined && typeof server.env === "object" && !Array.isArray(server.env)) {
+    server.env = Object.fromEntries(Object.entries(server.env as Record<string, unknown>).map(([k, v]) => [k, typeof v === "string" && !isEnvReference(v) ? escapeEnvValue(v) : v]));
+  }
   const file = join(o.agentDir, "mcp.json");
   let doc: Record<string, unknown> = {};
   if (existsSync(file)) {
@@ -57,7 +75,7 @@ export function applyMcp(o: { agentDir: string; name: string; server: Record<str
   }
   const servers = (doc.mcpServers ?? {}) as Record<string, unknown>;
   if (servers[o.name] !== undefined) return { error: `An MCP server named ${o.name} is already configured.` };
-  servers[o.name] = o.server;
+  servers[o.name] = server;
   doc.mcpServers = servers;
   writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
   return { name: o.name };

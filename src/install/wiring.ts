@@ -5,12 +5,18 @@ import type { Command, CommandContext } from "../gateway/commands.ts";
 import type { Outgoing } from "../gateway/platform.ts";
 import type { OpenRequest, Router } from "../gateway/router.ts";
 import { installCommands, installTools, type InstallContext } from "./tools.ts";
+import { withTrustedMcp } from "../setup/write.ts";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export interface InstallWiringOptions {
   agentDir: string;
   dataDir: string;
   configDir: string;
+  /** Read at use: the list rho rewrites and the live approvals see. */
   trustedMcp: readonly string[];
+  /** Sets the trusted list the running Approvals uses, without a restart. */
+  setTrustedMcp(names: string[]): void;
   approvals: Pick<ApprovalControl, "confirm">;
   /** Read at use: the Router is built with these tools, so it does not exist yet when they are made. */
   router(): Router;
@@ -23,6 +29,21 @@ export interface InstallWiring {
   commands(): Command[];
 }
 
+/** Rewrites trusted_mcp in the config and updates the live list; a missing file is created minimal. */
+function rewriteTrust(o: InstallWiringOptions, name: string, add: boolean): void {
+  const file = join(o.configDir, "config.toml");
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch { /* none yet: withTrustedMcp creates the [approval] table */ }
+  const names = new Set(o.trustedMcp);
+  if (add) names.add(name);
+  else names.delete(name);
+  const list = [...names];
+  writeFileSync(file, withTrustedMcp(text, list));
+  o.setTrustedMcp(list);
+}
+
 export function installWiring(o: InstallWiringOptions): InstallWiring {
   const context = (out: Outgoing, key: string, vet: InstallContext["vet"], runless = false): InstallContext => ({
     agentDir: o.agentDir, dataDir: o.dataDir, configDir: o.configDir, trustedMcp: o.trustedMcp,
@@ -30,6 +51,10 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
     ask: (prompt, signal) =>
       o.approvals.confirm(key, out, { tool: "install", detail: prompt, reasons: ["installs a skill or server"] }, { ...(signal ? { signal } : {}), ...(runless ? { runless } : {}) }),
     secret: (name) => out.secret?.(name) ?? Promise.resolve(undefined),
+    askTrust: (name) =>
+      o.approvals.confirm(`${key}#trust`, out, { tool: "install", detail: `Trust MCP server "${name}"? Its tools would run without asking.`, reasons: ["trusts an MCP server"] }),
+    trust: (name) => rewriteTrust(o, name, true),
+    untrust: (name) => rewriteTrust(o, name, false),
   });
   const forSession = (r: OpenRequest) =>
     context(r.sink, r.approvalKey, (task, stagingDir) => o.router().runSubagent(o.router().sessionState(r.sessionId), task, "default", { vetting: { stagingDir } }));

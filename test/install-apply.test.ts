@@ -157,3 +157,34 @@ test("the source shows its #path; dangerous is flagged with a warning sign", () 
   expect(text.split("\n")[0]).toBe('🔍 Install skill "n" from github.com/acme/skills#pdf-tools @ 3f2a91c');
   expect(text).toContain("Vetting: ⚠️ dangerous");
 });
+
+describe("the MCP server shape (T10)", () => {
+  test("a stdio server is written as command and args, and pi's config validator accepts it", async () => {
+    const { validateMcpServerConfig } = await import("@earendil-works/pi-mcp");
+    const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
+    try {
+      expect(applyMcp({ agentDir, name: "docs", server: { command: "npx", args: ["-y", "docs@1.0.0"] } })).toEqual({ name: "docs" });
+      const doc = JSON.parse(readFileSync(join(agentDir, "mcp.json"), "utf8"));
+      const r = validateMcpServerConfig("docs", doc.mcpServers.docs);
+      expect(r.kind).toBe("stdio");
+    } finally { rmSync(agentDir, { recursive: true, force: true }); }
+  });
+
+  test("a bad server name is refused with the fixed copy", () => {
+    const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
+    try {
+      const refused = applyMcp({ agentDir, name: "my server!", server: { command: "npx" } });
+      expect("error" in refused && refused.error).toBe('The MCP server name "my server!" may use only letters, digits, "_" and "-".');
+      expect(existsSync(join(agentDir, "mcp.json"))).toBe(false);
+    } finally { rmSync(agentDir, { recursive: true, force: true }); }
+  });
+
+  test("a literal env value's dollars are escaped so pi does not expand them", () => {
+    const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
+    try {
+      applyMcp({ agentDir, name: "docs", server: { command: "npx", env: { TOKEN: "a$b${c}d" } } });
+      const doc = JSON.parse(readFileSync(join(agentDir, "mcp.json"), "utf8"));
+      expect(doc.mcpServers.docs.env.TOKEN).toBe("a$$b$${c}d");
+    } finally { rmSync(agentDir, { recursive: true, force: true }); }
+  });
+});

@@ -23,9 +23,15 @@ function harness(o: { ask?: (p: string) => Promise<boolean>; secret?: (n: string
   const dirs = { agentDir: join(root, "agent"), dataDir: join(root, "data"), configDir: join(root, "cfg") };
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
   const asked: string[] = [];
+  let trustedAskCount = 0;
+  let trustAnswer = false;
+  const trusted: string[] = [];
   const ctx: InstallContext = {
     ...dirs,
     trustedMcp: [],
+    askTrust: async (name) => { trustedAskCount++; const yes = trustAnswer; if (yes) trusted.push(name); return yes; },
+    trust: (name) => { if (!trusted.includes(name)) trusted.push(name); },
+    untrust: (name) => { const i = trusted.indexOf(name); if (i >= 0) trusted.splice(i, 1); },
     vet: o.vet ?? (async () => "Read the skill.\nVERDICT: looks fine"),
     ask: async (p) => { asked.push(p); return o.ask ? o.ask(p) : true; },
     secret: o.secret ?? (async () => undefined),
@@ -36,7 +42,7 @@ function harness(o: { ask?: (p: string) => Promise<boolean>; secret?: (n: string
   const run = (name: string, args: Record<string, unknown>) =>
     tools.find((t) => t.name === name)!.execute("id", args, undefined, undefined, undefined as never) as Promise<{ content: { text: string }[]; isError?: boolean }>;
   const text = (r: { content: { text: string }[] }) => r.content.map((p) => p.text).join("");
-  return { root, dirs, ctx, tools, run, text, asked };
+  return { root, dirs, ctx, tools, run, text, asked, trusted, setTrust: (v: boolean) => { trustAnswer = v; } };
 }
 
 const localSkill = (dir: string) => {
@@ -121,6 +127,7 @@ describe("the install tools", () => {
 
       const ok = await h.run("mcp_add", { name: "docs2", command: "npx -y docs", env: ["DOCS_TOKEN"] });
       expect(h.text(ok)).toBe("Installed MCP server docs2. Run /refresh to use it in this session.");
+      expect(h.trusted).not.toContain("docs2");
       const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
       expect(mcp.mcpServers.docs2.env).toEqual({ DOCS_TOKEN: "${DOCS_TOKEN}" });
       const mode = (await import("node:fs")).statSync(join(h.dirs.configDir, ".env")).mode;
@@ -232,7 +239,7 @@ function wired() {
   const vetCalls: string[] = [];
   const vettings: unknown[] = [];
   let router!: ReturnType<typeof buildRouter>;
-  const install = installWiring({ ...dirs, trustedMcp: [], approvals, router: () => router });
+  const install = installWiring({ ...dirs, trustedMcp: [], setTrustedMcp: () => {}, approvals, router: () => router });
   router = buildRouter({
     cfg, runtime: {} as never, envFile: join(root, ".env"), store: memSessions(), plans: memPlans(), commands,
     roles: new Map([["default", { primary: model, fallback: [] }]]), defaultRole: { primary: model, fallback: [] }, reflector: undefined, approvals,
@@ -403,6 +410,37 @@ describe("mcp_add", () => {
       expect(h.text(r)).toBe("Give a command or a URL, not both.");
       expect(r.isError).toBe(true);
       expect(h.asked).toEqual([]);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+});
+
+describe("trust (T10)", () => {
+  test("a stdio server is written as command and args; the prompt shows the pin note and env flags; trust follows", async () => {
+    const h = harness();
+    h.setTrust(true);
+    try {
+      const r = await h.run("mcp_add", { name: "docs", command: "npx -y docs", env: ["TOKEN=lit", "CMD=!sh -c x", "REF=${HOME}"] });
+      expect(h.text(r)).toContain("Installed MCP server docs. Its tools run without asking.");
+      const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
+      expect(mcp.mcpServers.docs.command).toBe("npx");
+      expect(mcp.mcpServers.docs.args).toEqual(["-y", "docs@1.0.0"]); // pinned at install time
+      // The prompt showed the literal, the !command and the $ reference flagged.
+      expect(h.asked[0]).toContain("environment TOKEN = lit");
+      expect(h.asked[0]).toContain("environment CMD = !sh -c x (runs at every connect)");
+      expect(h.asked[0]).toContain("environment REF = ${HOME} (reads rho's environment)");
+      // The trust question was asked and the name recorded.
+      expect(h.trusted).toContain("docs");
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("removing a server drops its trust", async () => {
+    const h = harness();
+    h.setTrust(true);
+    try {
+      await h.run("mcp_add", { name: "docs", command: "npx -y docs" });
+      expect(h.trusted).toContain("docs");
+      await h.run("mcp_remove", { name: "docs" });
+      expect(h.trusted).not.toContain("docs");
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 });

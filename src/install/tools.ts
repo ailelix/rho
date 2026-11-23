@@ -27,6 +27,12 @@ export interface InstallContext {
   ask(prompt: string, signal?: AbortSignal): Promise<boolean>;
   /** Asks the owner for a secret; resolves undefined when not entered (the platform's input). */
   secret(name: string): Promise<string | undefined>;
+  /** Asks the trust question after an install; resolves true only on "Allow once". */
+  askTrust(name: string): Promise<boolean>;
+  /** Adds the server to trusted_mcp (rewriting the config) and to the live list. */
+  trust(name: string): void;
+  /** Drops the server from trusted_mcp and the live list. */
+  untrust(name: string): void;
   /** The network, for a SKILL.md URL and a registry lookup; the default is the real one. Tests inject it. */
   fetch?: typeof fetch & FetchLike;
 }
@@ -129,14 +135,23 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
       const envNames = (args.env ?? []).map((e) => (e.includes("=") ? undefined : e)).filter((e): e is string => e !== undefined);
       // Pin an npx/uvx command before it is vetted, so the pinned version is what the owner sees.
       let command = args.command;
+      let pinned: { command: string; pinned: boolean; note: string } | undefined;
       if (command !== undefined) {
-        const pinned = await pinCommand({ command, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) }).catch(() => ({ command, pinned: false, note: "not pinned: lookup failed" }));
+        pinned = await pinCommand({ command, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) }).catch(() => ({ command: command!, pinned: false, note: "not pinned: lookup failed" }));
         command = pinned.command;
       }
+      const envLines = (args.env ?? []).map((e) => {
+        const eq = e.indexOf("=");
+        if (eq <= 0) return `environment ${e}: asked as a secret`;
+        const v = e.slice(eq + 1);
+        const flag = v.startsWith("!") ? " (runs at every connect)" : /\$\{?[A-Za-z_]/.test(v) ? " (reads rho's environment)" : "";
+        return `environment ${e.slice(0, eq)} = ${v}${flag}`;
+      });
       const prompt = [
-        `🔍 Install MCP server "${args.name}" from ${command ?? args.url} @ unversioned`,
-        `Vetting: rho's own list only (commands are not staged)`,
-        `rho's list: ${command !== undefined ? `command ${command}` : `url ${args.url}`}${envNames.length ? `, environment ${envNames.join(", ")}` : ""}`,
+        `🔍 Install MCP server "${args.name}" from ${command ?? args.url} @ ${pinned ? pinned.note : "unversioned"}`,
+        `Vetting: rho's own list only (not a package rho can fetch)`,
+        `rho's list: ${command !== undefined ? `command ${command}` : `url ${args.url}`}`,
+        ...envLines,
       ].join("\n");
       if (!(await ctx.ask(prompt, signal))) return result(DENIED, true);
       // After approval: each bare env name is a secret, asked through the platform, written to .env.
@@ -149,11 +164,21 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         env[e] = `\${${e}}`;
         await writeEnv(ctx.configDir, e, value);
       }
-      const server: Record<string, unknown> = { ...(command !== undefined ? { command: command.split(/\s+/) } : {}), ...(args.url !== undefined ? { url: args.url } : {}) };
+      const server: Record<string, unknown> = {};
+      if (command !== undefined) {
+        // pi's stdio shape: command is the program, args the rest — never an array.
+        const words = command.split(/\s+/).filter(Boolean);
+        server.command = words[0]!;
+        if (words.length > 1) server.args = words.slice(1);
+      }
+      if (args.url !== undefined) server.url = args.url;
       if (Object.keys(env).length) server.env = env;
       const applied = applyMcp({ agentDir: ctx.agentDir, name: args.name, server });
       if ("error" in applied) return result(applied.error, true);
-      return result(`Installed MCP server ${applied.name}. Run /refresh to use it in this session.`);
+      // The trust question follows the install: default no; only "Allow once" trusts.
+      const trust = await ctx.askTrust(applied.name).catch(() => false);
+      if (trust) ctx.trust(applied.name);
+      return result(`Installed MCP server ${applied.name}.${trust ? " Its tools run without asking." : ""} Run /refresh to use it in this session.`);
     },
   };
 
@@ -169,6 +194,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
       if (!(await ctx.ask(`Remove MCP server "${args.name}"?`, signal))) return result("Not removed: the owner did not approve.", true);
       const removed = removeMcp({ agentDir: ctx.agentDir, name: args.name });
       if ("error" in removed) return result(removed.error, true);
+      ctx.untrust(args.name);
       return result(`Removed MCP server ${args.name}.`);
     },
   };

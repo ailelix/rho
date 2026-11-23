@@ -40,6 +40,29 @@ function readExisting(existing: string | undefined): Table {
 }
 
 /** The config text for a document: the answers applied over whatever the file already had. */
+/**
+ * Rewrites only the `[approval]` table's `trusted_mcp` line: the names given replace whatever is there.
+ * Every other byte of the config stays the same, so a hand-edited file keeps its comments and order.
+ */
+export function withTrustedMcp(configText: string, names: string[]): string {
+  const line = `trusted_mcp = [${names.map((n) => JSON.stringify(n)).join(", ")}]`;
+  const anyTrusted = /^[ \t]*trusted_mcp[ \t]*=[ \t]*\[[^\]]*\][ \t]*$/m;
+  const section = /^\[approval\][ \t]*$/m;
+  if (anyTrusted.test(configText)) {
+    // Replace the existing line where it is — the [approval] table owns it — and no other byte moves.
+    const abs = configText.search(anyTrusted);
+    const len = configText.slice(abs).match(anyTrusted)![0]!.length;
+    return configText.slice(0, abs) + line + configText.slice(abs + len);
+  }
+  if (section.test(configText)) {
+    // Add the line right after the [approval] header.
+    const at = configText.search(section);
+    const headerEnd = at + configText.slice(at).indexOf("\n") + 1;
+    return configText.slice(0, headerEnd) + line + "\n" + configText.slice(headerEnd);
+  }
+  return `${configText.trimEnd()}\n\n[approval]\n${line}\n`;
+}
+
 export function renderConfig(existing: string | undefined, a: SetupAnswers): string {
   const doc = readExisting(existing);
   const table = (key: string): Table => {

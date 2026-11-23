@@ -406,8 +406,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
 
   // The install tools and commands: the same paths, driven by the agent or by text. Their approvals are owner-only,
   // and a subagent's session never gets them (it cannot install). Each caller is bound to its own session or place.
+  // The live trust list: Approvals reads config.trustedMcp on every check, so replacing its contents
+  // updates the running policy with no restart.
+  const trustedLive = cfg.approval.trustedMcp as string[];
   const install = installWiring({
-    agentDir, dataDir, configDir: cfg.paths.configDir, trustedMcp: cfg.approval.trustedMcp, approvals,
+    agentDir, dataDir, configDir: cfg.paths.configDir, trustedMcp: trustedLive, approvals,
+    setTrustedMcp: (names) => { trustedLive.length = 0; trustedLive.push(...names); },
     router: () => router,
   });
   for (const c of install.commands()) commands.register(c);

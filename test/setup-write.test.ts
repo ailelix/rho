@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadDotenv, parseConfig } from "../src/config/load.ts";
-import {
+import { withTrustedMcp,
   defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
 } from "../src/setup/write.ts";
 
@@ -225,5 +225,43 @@ describe("review fixes: writeSetup", () => {
     expect(readFileSync(join(dir, ".env"), "utf8")).toBe("OLD=1\n");
     expect(readFileSync(mcp.file, "utf8")).toBe("{}\n");
     expect(existsSync(`${mcp.file}.tmp`)).toBe(false);
+  });
+});
+
+describe("withTrustedMcp (T10)", () => {
+  const config = [
+    "[general]",
+    'timezone = "UTC"',
+    "",
+    "[approval]",
+    'mode = "ask"',
+    "trusted_mcp = []",
+    "",
+    "[roles]",
+    'default = "p/a"',
+    "",
+  ].join("\n");
+
+  test("changes only the [approval] trusted_mcp line; every other byte stays", () => {
+    const out = withTrustedMcp(config, ["docs", "browser"]);
+    expect(out.replace(/trusted_mcp = \[[^\]]*\]/, "trusted_mcp = []")).toBe(config);
+    expect(out).toContain('trusted_mcp = ["docs", "browser"]');
+  });
+
+  test("adds the line when missing, inside [approval]; an empty list stays a line", () => {
+    const noLine = "[approval]\nmode = \"ask\"\n";
+    const out = withTrustedMcp(noLine, ["docs"]);
+    expect(out).toContain('trusted_mcp = ["docs"]');
+    expect(out).toContain('mode = "ask"');
+    // No [approval] at all: the table is created.
+    const noTable = "[general]\n";
+    const created = withTrustedMcp(noTable, []);
+    expect(created).toContain("[approval]");
+    expect(created).toContain("trusted_mcp = []");
+  });
+
+  test("removing names works the same way", () => {
+    const out = withTrustedMcp('mode = "ask"\ntrusted_mcp = ["docs", "browser"]\n', []);
+    expect(out).toContain("trusted_mcp = []");
   });
 });
