@@ -100,26 +100,53 @@ export function removeMcp(o: { agentDir: string; name: string }): { name: string
 }
 
 /**
- * The install prompt's layout, per plan 5: the head line, rho's list whole, then the vetting block,
- * then the coverage. rho's list is never cut; the model's report is, so the whole stays within
- * 1800 characters (Discord's 2000 limit, minus the label).
+ * The install prompt's layout, per plan 5's Global Constraints: the head line, rho's list whole
+ * (including an MCP server's command, URL and environment entries), the vetting verdict, as much of
+ * the report as fits, then the coverage. rho's list is never cut; the report is, so the whole stays
+ * within 1800 characters (Discord's 2000 limit, minus the label). If rho's list alone exceeds that,
+ * it is still shown whole, the report is dropped, and the platform's own limit applies.
  */
-export function installPromptText(o: { kind: "skill" | "mcp"; name: string; source: string; path?: string; commit?: string; report: VetReport; facts: string; mcp?: { command?: string; url?: string; env?: string[] } }): string {
+export function installPromptText(o: {
+  kind: "skill" | "mcp";
+  name: string;
+  source: string;
+  path?: string;
+  commit?: string;
+  report: VetReport;
+  /** rho's own list, rendered whole by factsText. */
+  facts: string;
+  /** For a server: its command or URL and each environment entry, part of rho's list. */
+  mcp?: { command?: string; url?: string; env?: string[] };
+  /** The vetting line when no vetting run happened (an unpinned server): rho's list only. */
+  verdictLine?: string;
+}): string {
   const at = o.commit !== undefined ? ` @ ${o.commit}` : " @ unversioned";
   const head = `🔍 Install ${o.kind === "skill" ? "skill" : "MCP server"} "${o.name}" from ${o.source}${o.path !== undefined ? `#${o.path}` : ""}${at}`;
-  const verdict = o.report.verdict === "dangerous" ? "Vetting: ⚠️ dangerous" : `Vetting: ${o.report.verdict}`;
-  // The fixed parts decide how much of the report fits; rho's list is never the thing that gives way.
-  const fixed = `${head}\n${o.facts}\n${verdict}\nCoverage: ${o.report.coverage}\n`;
-  // The report is indented two spaces a line, so its budget is the room minus the indent.
-  const room = 1800 - fixed.length;
-  const report = room > 0 ? o.report.text.slice(0, Math.max(0, room - 2 * o.report.text.split("\n").length)) : "";
-  const lines = [head, o.facts, verdict];
-  if (report !== "") lines.push(...report.split("\n").map((l) => (l === "" ? "" : `  ${l}`)));
-  if (o.mcp) {
-    if (o.mcp.command !== undefined) lines.push(`Command: ${o.mcp.command}`);
-    if (o.mcp.url !== undefined) lines.push(`URL: ${o.mcp.url}`);
-    if (o.mcp.env?.length) lines.push(`Environment: ${o.mcp.env.join(", ")}`);
+  const list = [
+    ...(o.facts === "" ? [] : ["rho's list:", o.facts]),
+    ...(o.mcp?.command !== undefined ? [`Command: ${o.mcp.command}`] : []),
+    ...(o.mcp?.url !== undefined ? [`URL: ${o.mcp.url}`] : []),
+    ...(o.mcp?.env ?? []).map((e) => `Environment: ${e}`),
+  ].join("\n");
+  const verdict = o.verdictLine ?? (o.report.verdict === "dangerous" ? "Vetting: ⚠️ dangerous" : `Vetting: ${o.report.verdict}`);
+  const coverage = `Coverage: ${o.report.coverage}`;
+  // Without a report the whole is this; a report (indented two spaces, one newline per line) is cut to fit.
+  const base = [head, ...(list === "" ? [] : [list]), verdict, coverage].join("\n").length;
+  let room = 1800 - base;
+  let report = "";
+  if (room > 0 && o.report.text !== "") {
+    let text = o.report.text;
+    for (;;) {
+      const lines = text.split("\n").length;
+      if (text.length + 2 * lines + 1 <= room) { report = text; break; }
+      // Over budget: drop the excess from the tail, then re-count the lines it removed.
+      const excess = text.length + 2 * lines + 1 - room;
+      if (text.length <= excess) break;
+      text = text.slice(0, text.length - excess);
+    }
   }
-  lines.push(`Coverage: ${o.report.coverage}`);
-  return lines.join("\n");
+  const out = [head, ...(list === "" ? [] : [list]), verdict];
+  if (report !== "") out.push(...report.split("\n").map((l) => (l === "" ? "" : `  ${l}`)));
+  out.push(coverage);
+  return out.join("\n");
 }

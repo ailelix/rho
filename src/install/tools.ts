@@ -155,28 +155,31 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
       });
       // A pinned npx/uvx command's package is fetched as files and vetted like a skill; anything
       // else shows rho's own list only.
-      let vetting = "Vetting: rho's own list only (not a package rho can fetch)";
+      let report: ReturnType<typeof parseReport> | undefined;
       let packageFacts = "";
       if (pinned?.pinned) {
         const id = crypto.randomUUID();
         try {
           const staged = await fetchPackage({ pin: pinned, dataDir: ctx.dataDir, id, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) });
           const facts = computeFacts(staged);
-          const report = parseReport(await ctx.vet(vetPrompt(staged, facts), staged.dir));
-          vetting = `Vetting: ${report.verdict === "dangerous" ? "⚠️ dangerous" : report.verdict}\n  ${report.text.split("\n").slice(0, 6).join("\n  ")}\nCoverage: ${report.coverage}`;
+          report = parseReport(await ctx.vet(vetPrompt(staged, facts), staged.dir));
           packageFacts = factsText(facts);
         } catch (e) {
-          vetting = `Vetting: has concerns\n  ${(e as Error).message}`;
+          report = { verdict: "has concerns", text: (e as Error).message, coverage: "nothing could be read" };
         } finally {
           rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
         }
       }
-      const prompt = [
-        `🔍 Install MCP server "${args.name}" from ${command ?? args.url} @ ${pinned ? pinned.note : "unversioned"}`,
-        `rho's list: ${command !== undefined ? `command ${command}` : `url ${args.url}`}${packageFacts ? `\n${packageFacts}` : ""}`,
-        vetting,
-        ...envLines,
-      ].join("\n");
+      const prompt = installPromptText({
+        kind: "mcp",
+        name: args.name,
+        source: command ?? args.url!,
+        ...(pinned ? { commit: pinned.note } : {}),
+        report: report ?? { verdict: "has concerns", text: "", coverage: "not vetted (nothing was fetched)" },
+        facts: packageFacts,
+        mcp: { ...(command !== undefined ? { command } : {}), ...(args.url !== undefined ? { url: args.url } : {}), env: envLines },
+        ...(report ? {} : { verdictLine: "Vetting: rho's own list only (not a package rho can fetch)" }),
+      });
       if (!(await ctx.ask(prompt, signal))) return result(DENIED, true);
       // After approval: every bare env name is asked; only when all were entered is anything written.
       const env: Record<string, string> = {};

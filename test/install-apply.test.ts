@@ -112,8 +112,11 @@ describe("installPromptText", () => {
       facts: "one server", mcp: { command: "npx -y docs@1.0.0", env: ["DOCS_TOKEN"] },
     });
     expect(mcp.split("\n")[0]).toBe('🔍 Install MCP server "docs" from npm @ unversioned');
-    expect(mcp).toContain("Command: npx -y docs@1.0.0");
-    expect(mcp).toContain("Environment: DOCS_TOKEN");
+    // rho's own list, the label included, holds the server's facts; the vetting block follows it.
+    expect(mcp).toContain("rho's list:\none server\nCommand: npx -y docs@1.0.0\nEnvironment: DOCS_TOKEN");
+    expect(mcp.indexOf("rho's list:")).toBeLessThan(mcp.indexOf("Vetting:"));
+    // The coverage is the last thing shown.
+    expect(mcp.split("\n").at(-1)).toBe(`Coverage: ${report.coverage}`);
   });
 });
 
@@ -145,8 +148,30 @@ test("rho's list is never cut, however long the report", () => {
     facts: ["SKILL.md (2 KB)", "scripts/extract.sh (1 KB)", "lib/data.bin (40 KB)"].join("\n"),
   });
   expect(text.length).toBeLessThanOrEqual(1800);
+  expect(text).toContain("rho's list:");
   expect(text).toContain("SKILL.md (2 KB)");
   expect(text).toContain("lib/data.bin (40 KB)");
+  expect(text).toContain("Coverage: c");
+});
+
+test("a list longer than the budget stays whole; the report is dropped entirely", () => {
+  const files = Array.from({ length: 200 }, (_, i) => `fixtures/file-${i}.txt (${i} KB)`).join("\n");
+  const text = installPromptText({
+    kind: "skill", name: "n", source: "s", report: { verdict: "looks fine", text: "a report that cannot fit", coverage: "c" },
+    facts: files,
+  });
+  expect(text).toContain("fixtures/file-0.txt");
+  expect(text).toContain("fixtures/file-199.txt");
+  expect(text).not.toContain("a report that cannot fit");
+  expect(text.length).toBeGreaterThan(1800); // defined: rho's list wins, the platform's limit then applies
+});
+
+test("coverage is shown on both a skill and a server", () => {
+  const r = { verdict: "looks fine" as const, text: "", coverage: "read package.json only" };
+  expect(installPromptText({ kind: "skill", name: "n", source: "s", report: r, facts: "SKILL.md (1)" }))
+    .toContain("Coverage: read package.json only");
+  expect(installPromptText({ kind: "mcp", name: "n", source: "npm", report: r, facts: "", mcp: { command: "npx x" } }))
+    .toContain("Coverage: read package.json only");
 });
 
 test("the source shows its #path; dangerous is flagged with a warning sign", () => {

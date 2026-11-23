@@ -85,16 +85,22 @@ describe("parseReport", () => {
 });
 
 describe("rho's list and the prompt (T8)", () => {
-  test("an executable binary is listed as a script (ELF and Mach-O magic)", () => {
+  test("an executable binary is listed as a script (ELF, every Mach-O magic, and fat)", () => {
+    const magic = (bytes: number[]) => Buffer.concat([Buffer.from(bytes), Buffer.alloc(20, 0x78)]);
     const { dir, staged } = stagedWith({
-      "bin/tool-elf": Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(20, 0x78)]),
-      "bin/tool-macho": Buffer.concat([Buffer.from([0xfe, 0xed, 0xfa, 0xce]), Buffer.alloc(20, 0x78)]),
+      "bin/tool-elf": magic([0x7f, 0x45, 0x4c, 0x46]),
+      "bin/tool-macho-be": magic([0xfe, 0xed, 0xfa, 0xce]),
+      "bin/tool-macho-be64": magic([0xfe, 0xed, 0xfa, 0xcf]),
+      "bin/tool-macho-le": magic([0xce, 0xfa, 0xed, 0xfe]),
+      "bin/tool-macho-le64": magic([0xcf, 0xfa, 0xed, 0xfe]),
+      "bin/tool-fat": magic([0xca, 0xfe, 0xba, 0xbe]),
       "notes.txt": "plain",
     });
     try {
       const facts = computeFacts(staged);
-      expect(facts.scripts).toContain("bin/tool-elf");
-      expect(facts.scripts).toContain("bin/tool-macho");
+      for (const f of ["bin/tool-elf", "bin/tool-macho-be", "bin/tool-macho-be64", "bin/tool-macho-le", "bin/tool-macho-le64", "bin/tool-fat"]) {
+        expect(facts.scripts).toContain(f);
+      }
       expect(facts.scripts).not.toContain("notes.txt");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

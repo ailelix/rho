@@ -31,10 +31,19 @@ function walk(dir: string, base = ""): { path: string; size: number }[] {
   return out;
 }
 
-/** An ELF or Mach-O magic number marks an executable binary. */
+/**
+ * An ELF or Mach-O magic number marks an executable binary. Mach-O comes in four byte orders (32- and
+ * 64-bit, each endian) and as a fat archive; the fat magic is also Java's class magic, and both are
+ * binaries, so listing either as a script is the safe side.
+ */
 function isBinary(buf: Buffer): boolean {
-  if (buf.length >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true; // ELF
-  return buf.length >= 4 && buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfa && (buf[3] === 0xce || buf[3] === 0xcf); // Mach-O
+  if (buf.length < 4) return false;
+  const [a, b, c, d] = [buf[0]!, buf[1]!, buf[2]!, buf[3]!];
+  if (a === 0x7f && b === 0x45 && c === 0x4c && d === 0x46) return true; // ELF
+  return (a === 0xfe && b === 0xed && c === 0xfa && (d === 0xce || d === 0xcf)) // MH_MAGIC, MH_MAGIC_64
+    || (a === 0xce && b === 0xfa && c === 0xed && d === 0xfe) // MH_CIGAM
+    || (a === 0xcf && b === 0xfa && c === 0xed && d === 0xfe) // MH_CIGAM_64
+    || (a === 0xca && b === 0xfe && c === 0xba && d === 0xbe); // FAT_MAGIC
 }
 
 /** A sha256 over the sorted path, size and content of every staged file: any later change shows. */
