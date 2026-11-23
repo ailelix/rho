@@ -284,7 +284,15 @@ function wired() {
   const vetCalls: string[] = [];
   const vettings: unknown[] = [];
   let router!: ReturnType<typeof buildRouter>;
-  const install = installWiring({ ...dirs, trustedMcp: [], setTrustedMcp: () => {}, approvals, router: () => router });
+  // The live trust list and the config file the wiring rewrites (a RHO_CONFIG-style name, not config.toml).
+  const trustedLive: string[] = [];
+  const configFile = join(dirs.configDir, "rho-test.toml");
+  writeFileSync(configFile, `[general]\ntimezone = "UTC"\n\n[approval]\nmode = "ask"\ntrusted_mcp = [] # the owner's list\n`);
+  const install = installWiring({
+    ...dirs, configFile, trustedMcp: trustedLive,
+    setTrustedMcp: (names) => { trustedLive.length = 0; trustedLive.push(...names); },
+    approvals, router: () => router,
+  });
   router = buildRouter({
     cfg, runtime: {} as never, envFile: join(root, ".env"), store: memSessions(), plans: memPlans(), commands,
     roles: new Map([["default", { primary: model, fallback: [] }]]), defaultRole: { primary: model, fallback: [] }, reflector: undefined, approvals,
@@ -323,7 +331,7 @@ function wired() {
     await waitFor(() => out.approvals.length >= 1);
     expect(out.approvals[0]!.tool).toBe("install");
   };
-  return { root, dirs, router, approvals, timers, opened, vetCalls, vettings, skill, answerVet, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, dirs, configFile, trustedLive, router, approvals, timers, opened, vetCalls, vettings, skill, answerVet, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 describe("the install decision is a prompt", () => {
@@ -371,6 +379,40 @@ describe("the install decision is a prompt", () => {
       // The result is posted once.
       expect(yesOut.replies).toEqual(["Installed skill pdf-tools. Run /refresh to use it in this session."]);
       expect(readdirSync(join(w.dirs.dataDir, "staging"))).toEqual([]);
+    } finally { w.cleanup(); }
+  });
+
+  test("mcp_add asks trust after the install; Allow once rewrites the [approval] line and the live list", async () => {
+    const w = wired();
+    try {
+      const before = readFileSync(w.configFile, "utf8");
+      const out = recorder();
+      const p = w.router.message(placeA, out, "/mcp add docs https://example.com/mcp");
+      await w.answerVet(out);
+      expect(await w.router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
+      // The trust question is its own prompt, after the install.
+      await waitFor(() => out.approvals.length >= 2);
+      expect(out.approvals[1]!.detail).toBe('Trust MCP server "docs"? Its tools would run without asking.');
+      expect(out.approvals[1]!.choices).toEqual(["once", "deny"]);
+      expect(await w.router.answerApproval(out.approvals[1]!.id, "once")).toBe(true);
+      await p;
+      expect(out.replies.at(-1)).toBe("Installed MCP server docs. Its tools run without asking. Run /refresh to use it in this session.");
+      // Only the trusted_mcp line changed; the owner's comment survived; the live list moved with it.
+      const after = readFileSync(w.configFile, "utf8");
+      expect(after).toBe(before.replace("trusted_mcp = []", 'trusted_mcp = ["docs"]'));
+      expect(w.trustedLive).toEqual(["docs"]);
+      // The written server is pi's own shape (through mcp_add, not a hand-built object).
+      const { validateMcpServerConfig } = await import("@earendil-works/pi-mcp");
+      const doc = JSON.parse(readFileSync(join(w.dirs.agentDir, "mcp.json"), "utf8"));
+      expect(validateMcpServerConfig("docs", doc.mcpServers.docs).kind).toBe("http");
+      // Removing it drops the trust, through the same config line.
+      const rm = recorder();
+      const p2 = w.router.message(placeA, rm, "/mcp remove docs");
+      await waitFor(() => rm.approvals.length >= 1);
+      expect(await w.router.answerApproval(rm.approvals[0]!.id, "once")).toBe(true);
+      await p2;
+      expect(w.trustedLive).toEqual([]);
+      expect(readFileSync(w.configFile, "utf8")).toBe(before);
     } finally { w.cleanup(); }
   });
 

@@ -16,7 +16,7 @@ export interface InstalledMcp { name: string; command?: string; url?: string; tr
 export function installedMcp(agentDir: string, trusted: readonly string[]): InstalledMcp[] {
   const file = join(agentDir, "mcp.json");
   if (!existsSync(file)) return [];
-  let doc: { mcpServers?: Record<string, { command?: string[] | string; url?: string }> };
+  let doc: { mcpServers?: Record<string, { command?: string[] | string; args?: string[]; url?: string }> };
   try {
     doc = JSON.parse(readFileSync(file, "utf8")) as typeof doc;
   } catch {
@@ -27,7 +27,7 @@ export function installedMcp(agentDir: string, trusted: readonly string[]): Inst
     .sort()
     .map((name) => {
       const s = servers[name]!;
-      const command = Array.isArray(s.command) ? s.command.join(" ") : s.command;
+      const command = Array.isArray(s.command) ? s.command.join(" ") : s.command !== undefined ? [s.command, ...(s.args ?? [])].join(" ") : undefined;
       return { name, ...(command !== undefined ? { command } : {}), ...(s.url !== undefined ? { url: s.url } : {}), trusted: trusted.includes(name) };
     });
 }

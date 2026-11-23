@@ -422,7 +422,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   // updates the running policy with no restart.
   const trustedLive = cfg.approval.trustedMcp as string[];
   const install = installWiring({
-    agentDir, dataDir, configDir: cfg.paths.configDir, trustedMcp: trustedLive, approvals,
+    agentDir, dataDir, configDir: cfg.paths.configDir, configFile: cfg.paths.configFile, trustedMcp: trustedLive, approvals,
     setTrustedMcp: (names) => { trustedLive.length = 0; trustedLive.push(...names); },
     router: () => router,
   });

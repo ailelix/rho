@@ -204,12 +204,14 @@ describe("the MCP server shape (T10)", () => {
     } finally { rmSync(agentDir, { recursive: true, force: true }); }
   });
 
-  test("a literal env value's dollars are escaped so pi does not expand them", () => {
+  test("a literal env value's dollars are escaped so pi does not expand them; a !command runs as written", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
     try {
-      applyMcp({ agentDir, name: "docs", server: { command: "npx", env: { TOKEN: "a$b${c}d" } } });
+      applyMcp({ agentDir, name: "docs", server: { command: "npx", env: { TOKEN: "a$b${c}d", KEY: "!op read $VAULT/doc" } } });
       const doc = JSON.parse(readFileSync(join(agentDir, "mcp.json"), "utf8"));
       expect(doc.mcpServers.docs.env.TOKEN).toBe("a$$b$${c}d");
+      // The command is what pi runs; doubling its dollars would change it from what the owner approved.
+      expect(doc.mcpServers.docs.env.KEY).toBe("!op read $VAULT/doc");
     } finally { rmSync(agentDir, { recursive: true, force: true }); }
   });
 });

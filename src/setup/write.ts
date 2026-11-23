@@ -44,23 +44,55 @@ function readExisting(existing: string | undefined): Table {
  * Rewrites only the `[approval]` table's `trusted_mcp` line: the names given replace whatever is there.
  * Every other byte of the config stays the same, so a hand-edited file keeps its comments and order.
  */
+/**
+ * Rewrites `trusted_mcp` in the `[approval]` table only: a same-named key in another table is never
+ * touched, a trailing comment and CRLF survive, and a one-line or multi-line array is replaced whole.
+ */
 export function withTrustedMcp(configText: string, names: string[]): string {
-  const line = `trusted_mcp = [${names.map((n) => JSON.stringify(n)).join(", ")}]`;
-  const anyTrusted = /^[ \t]*trusted_mcp[ \t]*=[ \t]*\[[^\]]*\][ \t]*$/m;
-  const section = /^\[approval\][ \t]*$/m;
-  if (anyTrusted.test(configText)) {
-    // Replace the existing line where it is — the [approval] table owns it — and no other byte moves.
-    const abs = configText.search(anyTrusted);
-    const len = configText.slice(abs).match(anyTrusted)![0]!.length;
-    return configText.slice(0, abs) + line + configText.slice(abs + len);
+  const value = `[${names.map((n) => JSON.stringify(n)).join(", ")}]`;
+  const eol = configText.includes("\r\n") ? "\r\n" : "\n";
+  const lines = configText.split(/\r?\n/);
+  const header = lines.findIndex((l) => /^\[approval\][ \t]*$/.test(l));
+  // The table's body ends at the next section header (or the end).
+  let end = lines.length;
+  if (header >= 0) {
+    for (let i = header + 1; i < lines.length; i++) {
+      if (/^\[/.test(lines[i]!)) { end = i; break; }
+    }
   }
-  if (section.test(configText)) {
-    // Add the line right after the [approval] header.
-    const at = configText.search(section);
-    const headerEnd = at + configText.slice(at).indexOf("\n") + 1;
-    return configText.slice(0, headerEnd) + line + "\n" + configText.slice(headerEnd);
+  let at = -1;
+  if (header >= 0) {
+    for (let i = header + 1; i < end; i++) {
+      if (/^[ \t]*trusted_mcp[ \t]*=/.test(lines[i]!)) { at = i; break; }
+    }
   }
-  return `${configText.trimEnd()}\n\n[approval]\n${line}\n`;
+  if (at >= 0) {
+    const first = lines[at]!;
+    const indent = first.slice(0, first.length - first.trimStart().length);
+    // The value may span lines: replace through the line that closes the array, keeping what follows it.
+    let close = at;
+    let tail = "";
+    const eq = first.indexOf("=");
+    const rest = first.slice(eq + 1);
+    if (rest.includes("]")) {
+      tail = rest.slice(rest.indexOf("]") + 1);
+    } else {
+      for (let i = at + 1; i < end; i++) {
+        if (lines[i]!.includes("]")) {
+          close = i;
+          tail = lines[i]!.slice(lines[i]!.indexOf("]") + 1);
+          break;
+        }
+      }
+    }
+    lines.splice(at, close - at + 1, `${indent}trusted_mcp = ${value}${tail}`);
+    return lines.join(eol);
+  }
+  if (header >= 0) {
+    lines.splice(header + 1, 0, `trusted_mcp = ${value}`);
+    return lines.join(eol);
+  }
+  return `${configText.replace(/\s+$/, "")}${eol}${eol}[approval]${eol}trusted_mcp = ${value}${eol}`;
 }
 
 export function renderConfig(existing: string | undefined, a: SetupAnswers): string {

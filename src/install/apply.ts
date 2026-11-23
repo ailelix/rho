@@ -62,7 +62,9 @@ export function applyMcp(o: { agentDir: string; name: string; server: Record<str
   if (!MCP_NAME.test(o.name)) return { error: `The MCP server name "${o.name}" may use only letters, digits, "_" and "-".` };
   const server = { ...o.server };
   if (server.env !== undefined && typeof server.env === "object" && !Array.isArray(server.env)) {
-    server.env = Object.fromEntries(Object.entries(server.env as Record<string, unknown>).map(([k, v]) => [k, typeof v === "string" && !isEnvReference(v) ? escapeEnvValue(v) : v]));
+    // A `!command` runs as pi writes it, so its dollars are not doubled; a literal value is escaped.
+    server.env = Object.fromEntries(Object.entries(server.env as Record<string, unknown>).map(([k, v]) =>
+      [k, typeof v === "string" && !isEnvReference(v) && !v.startsWith("!") ? escapeEnvValue(v) : v]));
   }
   const file = join(o.agentDir, "mcp.json");
   let doc: Record<string, unknown> = {};

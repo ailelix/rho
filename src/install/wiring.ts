@@ -6,13 +6,14 @@ import type { Outgoing } from "../gateway/platform.ts";
 import type { OpenRequest, Router } from "../gateway/router.ts";
 import { installCommands, installTools, type InstallContext } from "./tools.ts";
 import { withTrustedMcp } from "../setup/write.ts";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, readFileSync, renameSync, statSync, writeFileSync, unlinkSync } from "node:fs";
 
 export interface InstallWiringOptions {
   agentDir: string;
   dataDir: string;
   configDir: string;
+  /** `cfg.paths.configFile`: the file `[approval] trusted_mcp` is rewritten in (a RHO_CONFIG name too). */
+  configFile: string;
   /** Read at use: the list rho rewrites and the live approvals see. */
   trustedMcp: readonly string[];
   /** Sets the trusted list the running Approvals uses, without a restart. */
@@ -31,16 +32,27 @@ export interface InstallWiring {
 
 /** Rewrites trusted_mcp in the config and updates the live list; a missing file is created minimal. */
 function rewriteTrust(o: InstallWiringOptions, name: string, add: boolean): void {
-  const file = join(o.configDir, "config.toml");
+  const file = o.configFile;
   let text = "";
+  let mode: number | undefined;
   try {
     text = readFileSync(file, "utf8");
+    mode = statSync(file).mode & 0o777;
   } catch { /* none yet: withTrustedMcp creates the [approval] table */ }
   const names = new Set(o.trustedMcp);
   if (add) names.add(name);
   else names.delete(name);
   const list = [...names];
-  writeFileSync(file, withTrustedMcp(text, list));
+  // Through a temporary and a rename: a crash mid-write never leaves a config rho cannot start with.
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, withTrustedMcp(text, list), mode !== undefined ? { mode } : {});
+    if (mode !== undefined) chmodSync(tmp, mode);
+    renameSync(tmp, file);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* already gone */ }
+    throw e;
+  }
   o.setTrustedMcp(list);
 }
 

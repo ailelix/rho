@@ -24,11 +24,13 @@ describe("installedMcp", () => {
       expect(installedMcp(dir, [])).toEqual([]);
       writeFileSync(join(dir, "mcp.json"), JSON.stringify({
         mcpServers: {
-          docs: { command: ["npx", "-y", "docs@1.0.0"] },
+          docs: { command: "npx", args: ["-y", "docs@1.0.0"] },
+          argv: { command: ["uvx", "tool"] },
           browser: { url: "https://browser.example.com/mcp" },
         },
       }));
       expect(installedMcp(dir, ["docs"])).toEqual([
+        { name: "argv", command: "uvx tool", trusted: false },
         { name: "browser", url: "https://browser.example.com/mcp", trusted: false },
         { name: "docs", command: "npx -y docs@1.0.0", trusted: true },
       ]);

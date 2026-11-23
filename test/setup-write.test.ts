@@ -261,7 +261,32 @@ describe("withTrustedMcp (T10)", () => {
   });
 
   test("removing names works the same way", () => {
-    const out = withTrustedMcp('mode = "ask"\ntrusted_mcp = ["docs", "browser"]\n', []);
-    expect(out).toContain("trusted_mcp = []");
+    const out = withTrustedMcp('[approval]\nmode = "ask"\ntrusted_mcp = ["docs", "browser"]\n', []);
+    expect(out).toBe('[approval]\nmode = "ask"\ntrusted_mcp = []\n');
+  });
+
+  test("a same-named key in another table is never touched", () => {
+    const other = '[providers.x]\ntrusted_mcp = ["not-approval"]\n\n[approval]\ntrusted_mcp = []\n';
+    const out = withTrustedMcp(other, ["docs"]);
+    expect(out).toContain('trusted_mcp = ["not-approval"]');
+    expect(out).toContain('trusted_mcp = ["docs"]');
+    expect(out.match(/trusted_mcp/g)!.length).toBe(2);
+  });
+
+  test("a trailing comment survives", () => {
+    const out = withTrustedMcp('[approval]\ntrusted_mcp = [] # the owner\n', ["docs"]);
+    expect(out).toBe('[approval]\ntrusted_mcp = ["docs"] # the owner\n');
+  });
+
+  test("CRLF text stays CRLF, with one trusted_mcp line", () => {
+    const crlf = '[approval]\r\nmode = "ask"\r\ntrusted_mcp = []\r\n';
+    const out = withTrustedMcp(crlf, ["docs"]);
+    expect(out).toBe('[approval]\r\nmode = "ask"\r\ntrusted_mcp = ["docs"]\r\n');
+  });
+
+  test("a multi-line array is replaced whole", () => {
+    const multi = '[approval]\nmode = "ask"\ntrusted_mcp = [\n  "docs",\n]\n';
+    const out = withTrustedMcp(multi, ["browser"]);
+    expect(out).toBe('[approval]\nmode = "ask"\ntrusted_mcp = ["browser"]\n');
   });
 });
