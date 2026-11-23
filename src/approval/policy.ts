@@ -18,6 +18,9 @@ export interface PolicyContext {
   /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
   skillsDir?: string;
   mcpJson?: string;
+  /** The agent dir (any write under it asks) and `~/.agents` (pi loads skills from it). */
+  agentDir?: string;
+  homeAgents?: string;
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
@@ -90,7 +93,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
@@ -122,7 +125,13 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   if (!isBash && path !== undefined) {
     const real = realish(path);
     if (ctx.mcpJson !== undefined && (path === ctx.mcpJson || real === realish(ctx.mcpJson))) always.push("reads or writes mcp.json");
-    if (isWrite && ctx.skillsDir !== undefined && within(real, realish(ctx.skillsDir))) always.push("writes an installed skill");
+    const mcpHit = ctx.mcpJson !== undefined && real === realish(ctx.mcpJson);
+    const inside = (root: string | undefined) => root !== undefined && (within(path, resolve(root)) || within(real, realish(root)));
+    if (isWrite && !mcpHit) {
+      if (inside(ctx.skillsDir)) always.push("writes an installed skill");
+      else if (inside(ctx.agentDir)) always.push("writes rho's agent directory");
+    }
+    if (isWrite && inside(ctx.homeAgents)) always.push("writes ~/.agents, which pi loads skills from");
   }
   // A process's environment holds every variable rho was started with, provider keys included.
   if (!isBash && !isWrite && path !== undefined) {

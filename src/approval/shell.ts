@@ -15,6 +15,9 @@ export interface ShellEnv {
   /** v2's always-ask installs: writes under the agent dir's skills/, and mcp.json reads and writes. */
   skillsDir?: string;
   mcpJson?: string;
+  /** The agent dir (writes anywhere under it ask) and `~/.agents` (pi loads skills from it). */
+  agentDir?: string;
+  homeAgents?: string;
 }
 
 export interface CommandPart {
@@ -617,6 +620,45 @@ interface Protected {
   /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
   skillsDir: string | null;
   mcpJson: string | null;
+  agentDir: string | null;
+  homeAgents: string | null;
+}
+
+/** Commands that only read what they are given; any other command with a path under an install root is treated as a write. */
+const READ_ONLY_VERBS = new Set([
+  "cat", "ls", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "stat", "du", "wc", "file", "tree",
+  "test", "[", "[[", "echo", "printf", "cd", "pushd", "popd", "pwd", "realpath", "dirname", "basename", "readlink", "diff", "cmp",
+  "sort", "uniq", "cut", "awk", "sed", "md5sum", "sha1sum", "sha256sum", "strings", "xxd", "od", "jq", "bat", "nl", "tac", "rev", "true", ":",
+]);
+
+/** Whether a part's verb (given its words) changes what it is handed: not a read-only verb, or a read-only one in a writing mode. */
+function verbWrites(verb: string, words: string[]): boolean {
+  if (!READ_ONLY_VERBS.has(verb)) return verb !== "";
+  if ((verb === "sed" || verb === "awk") && words.some((w) => /^-[a-zA-Z]*i/.test(w) || w === "--in-place")) return true;
+  if (verb === "find" && words.some((t) => /^-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)$/.test(t))) return true;
+  return false;
+}
+
+/** The reasons a path (a glob too) touches an always-ask install root; `writes` is whether the command changes it. */
+function installReasons(path: string, writes: boolean, searches: boolean, prot: Protected): string[] {
+  const glob = GLOB.test(path);
+  const re = glob ? globRe(path) : null;
+  const test = (t: string) => (re ? re.test(t) : path === t);
+  const prefix = glob ? path.slice(0, path.search(/[*?[{]/)) : path;
+  const under = (root: string | null) => root !== null && (test(root) || prefix === root || prefix.startsWith(`${root}/`));
+  const reasons: string[] = [];
+  let mcp = false;
+  if (prot.mcpJson !== null) {
+    mcp = test(prot.mcpJson) || prefix.startsWith(`${prot.mcpJson}/`) ||
+      (!glob && searches && (path === "/" || prot.mcpJson.startsWith(`${path}/`)));
+    if (mcp) reasons.push("reads or writes mcp.json");
+  }
+  if (writes && !(mcp && !glob)) {
+    if (under(prot.skillsDir)) reasons.push("writes an installed skill");
+    else if (under(prot.agentDir)) reasons.push("writes rho's agent directory");
+  }
+  if (writes && under(prot.homeAgents)) reasons.push("writes ~/.agents, which pi loads skills from");
+  return reasons;
 }
 
 type Hit =
@@ -708,13 +750,9 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
         continue;
       }
       for (const hit of classify(path, prot)) flag(hit, writes, searches);
-      // v2's install paths: a write under skills/ or any touch of mcp.json is always-ask.
-      if (prot.skillsDir !== null && (path === prot.skillsDir || path.startsWith(`${prot.skillsDir}/`)) && writes) {
-        reasons.add("writes rho's skills");
-      }
-      if (prot.mcpJson !== null && path === prot.mcpJson) {
-        reasons.add(writes ? "writes rho's MCP config" : "reads rho's MCP config");
-      }
+      // v2's install paths: always ask, with the same lexical reach as rho's own files.
+      const installWrites = op === "read" ? false : op === "write" || verbWrites(verb, verbWords);
+      for (const r of installReasons(path, installWrites, searches, prot)) reasons.add(r);
     }
   });
   // After a `cd` into rho's config directory or ~/.ssh, a command that is not just naming things works there.
@@ -726,6 +764,13 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected): s
     if (prot.ssh !== null && (cwd === prot.ssh || cwd.startsWith(`${prot.ssh}/`))) {
       reasons.add(writes ? "writes ~/.ssh" : "reads ~/.ssh");
     }
+  }
+  // A command that is not read-only, run from inside an install root, works there.
+  if (cwd !== null && (verbWrites(verb, verbWords) || words.some((w) => isWriteOp(w)))) {
+    const within = (root: string | null) => root !== null && (cwd === root || cwd.startsWith(`${root}/`));
+    if (within(prot.skillsDir)) reasons.add("writes an installed skill");
+    else if (within(prot.agentDir)) reasons.add("writes rho's agent directory");
+    if (within(prot.homeAgents)) reasons.add("writes ~/.agents, which pi loads skills from");
   }
   // A write reason already says more than a read reason for the same file.
   if ([...reasons].some((r) => r.startsWith("writes rho's config"))) {
@@ -783,7 +828,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
 
   // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
   const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
-  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null };
+  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null };
   let cwd: string | null = env.workspace !== undefined ? posix.resolve(env.workspace) : null;
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   raw.forEach((p, i) => {

@@ -32,7 +32,7 @@ class FakeDecider implements ApprovalDecider {
 }
 
 const AGENT = "/home/o/.local/share/rho/data/agent";
-const installPaths = { skillsDir: `${AGENT}/skills`, mcpJson: `${AGENT}/mcp.json` };
+const installPaths = { agentDir: AGENT, skillsDir: `${AGENT}/skills`, mcpJson: `${AGENT}/mcp.json`, homeAgents: "/home/o/.agents" };
 
 function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameters<typeof Approvals>[0]> = {}) {
   const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];

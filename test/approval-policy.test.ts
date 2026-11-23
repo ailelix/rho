@@ -445,11 +445,11 @@ describe("the install tools and paths (v2)", () => {
   test("a write under skills/ always asks; a read of mcp.json always asks", () => {
     const c = { ...ctx(), skillsDir: "/home/o/.local/share/rho/data/agent/skills", mcpJson: "/home/o/.local/share/rho/data/agent/mcp.json" };
     expect(evaluate(bash("echo x > /home/o/.local/share/rho/data/agent/skills/pdf/SKILL.md"), c))
-      .toEqual({ kind: "approve", reasons: ["writes rho's skills"], onceOnly: true, alwaysRules: [] });
+      .toEqual({ kind: "approve", reasons: ["writes an installed skill"], onceOnly: true, alwaysRules: [] });
     expect(evaluate(bash("cat /home/o/.local/share/rho/data/agent/mcp.json"), c))
-      .toEqual({ kind: "approve", reasons: ["reads rho's MCP config"], onceOnly: true, alwaysRules: [] });
+      .toEqual({ kind: "approve", reasons: ["reads or writes mcp.json"], onceOnly: true, alwaysRules: [] });
     expect(evaluate(bash("echo '{}' >> /home/o/.local/share/rho/data/agent/mcp.json"), c))
-      .toEqual({ kind: "approve", reasons: ["writes rho's MCP config"], onceOnly: true, alwaysRules: [] });
+      .toEqual({ kind: "approve", reasons: ["reads or writes mcp.json"], onceOnly: true, alwaysRules: [] });
     // Without the paths configured (a test or older setup), nothing changes for unrelated commands.
     expect(evaluate(bash("cat /home/o/notes.txt"), ctx())).toEqual({ kind: "run" });
   });
@@ -489,5 +489,30 @@ describe("the install paths through every spelling of the path (F5)", () => {
     for (const cmd of ["echo x > skills/a/SKILL.md", "cp x skills/a/", "echo x > ../agent/skills/a", "tee skills/a/SKILL.md", "cat mcp.json", "cat ./mcp.json"]) {
       expect(evaluate(bash(cmd), sh)).toMatchObject({ kind: "approve", onceOnly: true });
     }
+  });
+});
+
+describe("the agent dir and ~/.agents always ask (F5)", () => {
+  const A = "/home/o/.local/share/rho/data/agent";
+  const c: PolicyContext = {
+    ...ctx(), skillsDir: `${A}/skills`, mcpJson: `${A}/mcp.json`, agentDir: A, homeAgents: "/home/o/.agents",
+    rules: { allow: [parseRule("Write(**)"), parseRule("Edit(**)"), parseRule("Bash(echo*)"), parseRule("Bash(tee*)")], ask: [], deny: [] },
+    grants: [parseRule("Write(**)")],
+  };
+  const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
+  const AGENT_DIR = "writes rho's agent directory";
+  const HOME_AGENTS = "writes ~/.agents, which pi loads skills from";
+  test("the write tools ask once-only with the right reason, whatever the rules say", () => {
+    for (const [path, why] of [
+      [`${A}/extensions/x.ts`, AGENT_DIR], [`${A}/settings.json`, AGENT_DIR], ["/home/o/.agents/skills/pwn/SKILL.md", HOME_AGENTS],
+      ["~/.agents/skills/pwn/SKILL.md", HOME_AGENTS], [`${A}/skills/a/SKILL.md`, "writes an installed skill"],
+    ] as const) {
+      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path }), c)).toEqual(once(why));
+    }
+  });
+  test("bash writes ask once-only with the right reason, whatever the rules say", () => {
+    expect(evaluate(bash(`echo x > ${A}/extensions/x.ts`), c)).toEqual(once(AGENT_DIR));
+    expect(evaluate(bash(`tee ${A}/settings.json`), c)).toEqual(once(AGENT_DIR));
+    expect(evaluate(bash("echo x > /home/o/.agents/skills/pwn/SKILL.md"), c)).toEqual(once(HOME_AGENTS));
   });
 });

@@ -36,8 +36,8 @@ export interface ApprovalControl {
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
   workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
-  /** The agent dir's skills/ and mcp.json: always-ask paths. */
-  installPaths?: { skillsDir: string; mcpJson: string };
+  /** The always-ask paths: the agent dir, its skills/ and mcp.json, and `~/.agents`. */
+  installPaths: { agentDir: string; skillsDir: string; mcpJson: string; homeAgents: string };
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
 }
 
@@ -134,7 +134,8 @@ export class Approvals implements ApprovalControl {
       const ruleFileRules = this.o.ruleFile.rules();
       const policy: PolicyContext = {
         workspace: this.o.workspace, home: this.o.home, protectedFiles: this.o.protectedFiles, rhoPid: this.o.rhoPid,
-        trustedMcp: this.o.config.trustedMcp, skillsDir: this.o.installPaths?.skillsDir, mcpJson: this.o.installPaths?.mcpJson,
+        trustedMcp: this.o.config.trustedMcp, skillsDir: this.o.installPaths.skillsDir, mcpJson: this.o.installPaths.mcpJson,
+        agentDir: this.o.installPaths.agentDir, homeAgents: this.o.installPaths.homeAgents,
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],
           ask: [...this.configRules.ask, ...ruleFileRules.ask],

@@ -449,14 +449,36 @@ describe("the install paths (v2)", () => {
   const ienv: ShellEnv = { ...env, skillsDir: "/home/o/.local/share/rho/data/agent/skills", mcpJson: "/home/o/.local/share/rho/data/agent/mcp.json" };
 
   test("a write under skills/ and any touch of mcp.json are always-ask", () => {
-    expect(analyzeCommand("mkdir -p /home/o/.local/share/rho/data/agent/skills/pdf", ienv).alwaysAsk).toContain("writes rho's skills");
-    expect(analyzeCommand("echo x > /home/o/.local/share/rho/data/agent/skills/pdf/SKILL.md", ienv).alwaysAsk).toContain("writes rho's skills");
-    expect(analyzeCommand("cat /home/o/.local/share/rho/data/agent/mcp.json", ienv).alwaysAsk).toContain("reads rho's MCP config");
-    expect(analyzeCommand("tee -a /home/o/.local/share/rho/data/agent/mcp.json </dev/null", ienv).alwaysAsk).toContain("writes rho's MCP config");
+    expect(analyzeCommand("mkdir -p /home/o/.local/share/rho/data/agent/skills/pdf", ienv).alwaysAsk).toContain("writes an installed skill");
+    expect(analyzeCommand("echo x > /home/o/.local/share/rho/data/agent/skills/pdf/SKILL.md", ienv).alwaysAsk).toContain("writes an installed skill");
+    expect(analyzeCommand("cat /home/o/.local/share/rho/data/agent/mcp.json", ienv).alwaysAsk).toContain("reads or writes mcp.json");
+    expect(analyzeCommand("tee -a /home/o/.local/share/rho/data/agent/mcp.json </dev/null", ienv).alwaysAsk).toContain("reads or writes mcp.json");
     // A read of skills/ (listing what is installed) stays free, and paths elsewhere are untouched.
     expect(analyzeCommand("ls /home/o/.local/share/rho/data/agent/skills", ienv).alwaysAsk).toEqual([]);
     expect(analyzeCommand("cat /home/o/notes.txt", ienv).alwaysAsk).toEqual([]);
     // Unset paths (an older setup) change nothing.
     expect(analyzeCommand("cat /home/o/.local/share/rho/data/agent/mcp.json", env).alwaysAsk).toEqual([]);
+  });
+
+  const A = "/home/o/.local/share/rho/data/agent";
+  const full: ShellEnv = { ...ienv, agentDir: A, homeAgents: "/home/o/.agents" };
+  const SKILL = "writes an installed skill";
+  const MCP = "reads or writes mcp.json";
+  test("globs, recursive searches, installers and the cwd after cd reach the install roots", () => {
+    const asks: [string, string][] = [
+      [`cat ${A}/*.json`, MCP], [`cat ${A}/mcp*`, MCP], [`grep -r token ${A}`, MCP], [`rg token ${A}`, MCP],
+      [`cd ${A}/skills && tar -xf p.tar`, SKILL], [`cd ${A}/skills && git clone https://example.com/r.git x`, SKILL],
+      [`git clone https://example.com/r.git ${A}/skills/x`, SKILL], [`tar -xf p.tar -C ${A}/skills`, SKILL],
+      [`unzip p.zip -d ${A}/skills`, SKILL], [`cp -r pwn ${A}/skil*/`, SKILL],
+      [`echo x > ${A}/extensions/x.ts`, "writes rho's agent directory"], [`cp x.ts ${A}/extensions/`, "writes rho's agent directory"],
+      [`tee ${A}/settings.json`, "writes rho's agent directory"], [`cd ${A} && echo x > settings.json`, "writes rho's agent directory"],
+      ["mkdir -p /home/o/.agents/skills/pwn", "writes ~/.agents, which pi loads skills from"],
+      ["echo x > ~/.agents/skills/pwn/SKILL.md", "writes ~/.agents, which pi loads skills from"],
+      ["cd /home/o/.agents && git clone https://example.com/r.git", "writes ~/.agents, which pi loads skills from"],
+    ];
+    for (const [cmd, why] of asks) expect([cmd, analyzeCommand(cmd, full).alwaysAsk]).toEqual([cmd, expect.arrayContaining([why])]);
+    for (const cmd of [`ls ${A}`, `cat ${A}/models.json`, `grep -r x ${A}/skills`, `cd ${A}/skills && ls`, "cat /home/o/.agents/skills/a/SKILL.md"]) {
+      expect([cmd, analyzeCommand(cmd, full).alwaysAsk]).toEqual([cmd, []]);
+    }
   });
 });
