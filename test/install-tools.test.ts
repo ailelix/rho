@@ -323,6 +323,26 @@ describe("the install decision is a prompt", () => {
     } finally { w.cleanup(); }
   });
 
+  test("a command's install prompt survives an unrelated run in its place, and Allow once installs", async () => {
+    const w = wired();
+    try {
+      const src = w.skill("pdf-tools");
+      const out = recorder();
+      await w.router.message(placeA, recorder(), "hi");
+      await w.router.whenIdle(placeA);
+      const p = w.router.message(placeA, out, `/skill install ${src}`);
+      await w.answerVet(out);
+      // A run starts and ends in the place while the prompt is shown.
+      await w.router.message(placeA, recorder(), "something else");
+      await w.router.whenIdle(placeA);
+      expect(out.settled.filter((l) => l.includes("stopped"))).toEqual([]);
+      expect(w.approvals.pending(w.router.placeApprovalKey(placeA))).toBe(true);
+      expect(await w.router.answerApproval(out.approvals[1]!.id, "once")).toBe(true);
+      await p;
+      expect(out.replies).toEqual(["Installed skill pdf-tools. Run /refresh to use it in this session."]);
+    } finally { w.cleanup(); }
+  });
+
   test("/approval answers a command's install prompt", async () => {
     const w = wired();
     try {

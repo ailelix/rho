@@ -646,4 +646,31 @@ describe("confirm", () => {
     svc.endRun(P);
     expect(await a).toBe(false);
   });
+
+  test("a run ending or starting does not abort a prompt that belongs to no run", async () => {
+    const { svc, out, begin } = setup();
+    const a = svc.confirm(P, out, view, { runless: true });
+    await tick();
+    svc.endRun(P);
+    begin();
+    svc.endRun(P);
+    await tick();
+    expect(svc.pending(P)).toBe(true);
+    expect(await svc.answer(P, "once")).toBe("answered");
+    expect(await a).toBe(true);
+  });
+
+  test("a run's end does not abort another run's prompt under the same key", async () => {
+    const { svc, out, begin } = setup();
+    const a = svc.confirm(P, out, view); // belongs to the first run
+    await tick();
+    svc.beginRun(P, { out, ownerText: "again", attended: true }); // the first run is over: its prompt ends
+    expect(await a).toBe(false);
+    const b = svc.confirm(P, out, view); // belongs to the second run
+    await tick();
+    expect(svc.pending(P)).toBe(true);
+    svc.endRun(P);
+    expect(await b).toBe(false);
+    void begin;
+  });
 });

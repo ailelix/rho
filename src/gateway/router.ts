@@ -176,9 +176,9 @@ export class Router implements Gateway, RouterApi {
     return s;
   }
 
-  /** The key a place's approvals are asked under: its attached session's id, else one of its own. */
-  approvalKeyFor(place: Place): string {
-    return this.o.store.attached(placeId(place))?.id ?? `place:${placeId(place)}`;
+  /** The key a command's prompts in a place are asked under: the place's own, whatever session is attached; no run owns it and no move takes it. */
+  placeApprovalKey(place: Place): string {
+    return `place:${placeId(place)}`;
   }
 
   /**
@@ -823,7 +823,7 @@ export class Router implements Gateway, RouterApi {
       // The attached session's prompt, or a running subagent's: its subagents' prompts count as its own.
       const rec = this.o.store.attached(placeId(place));
       // A command's install prompt in a place with no session is asked under the place's own key.
-      const keys = [...(rec ? [rec.id, ...[...(this.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : []), this.approvalKeyFor(place)];
+      const keys = [...(rec ? [rec.id, ...[...(this.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : []), this.placeApprovalKey(place)];
       sid = keys.find((k) => this.o.approvals?.pending(k)) ?? rec?.id;
     }
     return this.answered(sid ? ((await this.o.approvals?.answer(sid, choice)) ?? "nothing") : "nothing");

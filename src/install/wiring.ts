@@ -24,17 +24,17 @@ export interface InstallWiring {
 }
 
 export function installWiring(o: InstallWiringOptions): InstallWiring {
-  const context = (out: Outgoing, key: string, vet: InstallContext["vet"]): InstallContext => ({
+  const context = (out: Outgoing, key: string, vet: InstallContext["vet"], runless = false): InstallContext => ({
     agentDir: o.agentDir, dataDir: o.dataDir, configDir: o.configDir, trustedMcp: o.trustedMcp,
     vet,
     ask: (prompt, signal) =>
-      o.approvals.confirm(key, out, { tool: "install", detail: prompt, reasons: ["installs a skill or server"] }, signal ? { signal } : {}),
+      o.approvals.confirm(key, out, { tool: "install", detail: prompt, reasons: ["installs a skill or server"] }, { ...(signal ? { signal } : {}), ...(runless ? { runless } : {}) }),
     secret: (name) => out.secret?.(name) ?? Promise.resolve(undefined),
   });
   const forSession = (r: OpenRequest) =>
     context(r.sink, r.approvalKey, (task) => o.router().runSubagent(o.router().sessionState(r.sessionId), task, "default"));
   const forCommand = (c: CommandContext) =>
-    context(c.out, o.router().approvalKeyFor(c.place), (task) => o.router().runSubagentAt(c.place, c.out, task, "default"));
+    context(c.out, o.router().placeApprovalKey(c.place), (task) => o.router().runSubagentAt(c.place, c.out, task, "default"), true);
   return {
     toolsFor: (r) => installTools(forSession(r)),
     commands: () => installCommands({

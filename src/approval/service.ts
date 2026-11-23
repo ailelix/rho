@@ -31,7 +31,7 @@ export interface ApprovalControl {
   /** Settles the key's shown prompt with `line`, posts the same view through `out`, and keeps the call waiting. False when nothing is shown. */
   move(key: string, out: Outgoing, line: string): Promise<boolean>;
   /** An owner-only yes/no prompt under `key`: queued, timed out and answered like any prompt; true only on "once". */
-  confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o?: { signal?: AbortSignal }): Promise<boolean>;
+  confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o?: { signal?: AbortSignal; runless?: boolean }): Promise<boolean>;
 }
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
@@ -44,7 +44,7 @@ const NOBODY = "approval is needed and nobody is present to give it";
 
 interface RunState { info: RunInfo; ownerMessages: string[]; denials: number; warned: Set<string> }
 type Signal = ApprovalChoice | "timeout" | "abort";
-interface Shown { view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle; outcome: Promise<string>; settled(line: string): void }
+interface Shown { run?: RunState; view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle; outcome: Promise<string>; settled(line: string): void }
 interface Outcome { result: CheckResult; log: string }
 
 const deny = (why: string, log = `denied (${why})`, endRun = false): Outcome => ({ result: { allow: false, why, endRun }, log });
@@ -70,13 +70,19 @@ export class Approvals implements ApprovalControl {
 
   beginRun(place: string, run: RunInfo): void {
     // A run still registered under this key is over: settle its prompt rather than leave it live.
-    if (this.runs.has(place)) this.shown.get(place)?.resolve("abort");
+    this.abortOf(place, this.runs.get(place));
     this.runs.set(place, { info: run, ownerMessages: run.attended ? [run.ownerText] : [], denials: 0, warned: new Set() });
   }
   noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
   endRun(place: string): void {
+    const run = this.runs.get(place);
     this.runs.delete(place);
-    this.shown.get(place)?.resolve("abort");
+    this.abortOf(place, run);
+  }
+  /** Ends the key's shown prompt when it belongs to `run`; a prompt of another run, or of none (a command's), is left alone. */
+  private abortOf(place: string, run: RunState | undefined): void {
+    const s = this.shown.get(place);
+    if (run !== undefined && s?.run === run) s.resolve("abort");
   }
   pending(place: string): boolean { return this.shown.has(place); }
   pendingTool(place: string): string | undefined { return this.shown.get(place)?.view.tool; }
@@ -112,8 +118,9 @@ export class Approvals implements ApprovalControl {
     return true;
   }
 
-  async confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o: { signal?: AbortSignal } = {}): Promise<boolean> {
-    const outcome = await this.prompt(key, this.runs.get(key), out, o, { ...view, alwaysRules: [], choices: ["once", "deny"] });
+  async confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o: { signal?: AbortSignal; runless?: boolean } = {}): Promise<boolean> {
+    // A command's prompt (runless) belongs to no run: no run's end or start touches it.
+    const outcome = await this.prompt(key, o.runless ? undefined : this.runs.get(key), out, o, { ...view, alwaysRules: [], choices: ["once", "deny"] });
     return outcome.result.allow;
   }
 
@@ -241,7 +248,7 @@ export class Approvals implements ApprovalControl {
       let outcome: Outcome;
       let line: string;
       try {
-        const waiting = this.wait(place, view, signal, handle);
+        const waiting = this.wait(place, view, signal, handle, run);
         entry = this.shown.get(place);
         const choice = await waiting;
         switch (choice) {
@@ -286,7 +293,7 @@ export class Approvals implements ApprovalControl {
     });
   }
 
-  private wait(place: string, view: ApprovalView, signal: AbortSignal | undefined, handle: ApprovalHandle): Promise<Signal> {
+  private wait(place: string, view: ApprovalView, signal: AbortSignal | undefined, handle: ApprovalHandle, run: RunState | undefined): Promise<Signal> {
     return new Promise<Signal>((resolve) => {
       let done = false;
       let cancel = () => {};
@@ -303,7 +310,7 @@ export class Approvals implements ApprovalControl {
       cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
       let settled!: (line: string) => void;
       const outcome = new Promise<string>((r) => { settled = r; });
-      this.shown.set(place, { view, resolve: finish, handle, outcome, settled });
+      this.shown.set(place, { ...(run ? { run } : {}), view, resolve: finish, handle, outcome, settled });
       this.byId.set(view.id, place);
       if (signal?.aborted) finish("abort");
       else signal?.addEventListener("abort", onAbort, { once: true });
