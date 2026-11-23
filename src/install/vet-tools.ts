@@ -3,7 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { inside } from "./source.ts";
 
 const OUTSIDE = "outside the staging directory";
@@ -42,6 +42,38 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/** At most MAX_READ bytes of a regular file, as text, and whether the file went on past that. Never loads the rest. */
+function readHead(path: string): { text: string; cut: boolean } {
+  // Non-blocking, so a FIFO is not waited on; fstat then refuses anything but a regular file.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("not a file");
+    const buf = Buffer.alloc(MAX_READ + 1);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return { text: buf.subarray(0, Math.min(n, MAX_READ)).toString("utf8"), cut: n > MAX_READ };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * A glob of `*` (any run of characters) and `?` (one character) as a test on a path. Matched by a loop that
+ * remembers only the last `*`, so it is linear in practice and no RegExp is ever built from the model's input.
+ */
+function globTest(glob: string): (s: string) => boolean {
+  return (s) => {
+    let i = 0, g = 0, star = -1, mark = 0;
+    while (i < s.length) {
+      if (g < glob.length && (glob[g] === "?" || glob[g] === s[i])) { i++; g++; }
+      else if (g < glob.length && glob[g] === "*") { star = g++; mark = i; }
+      else if (star >= 0) { g = star + 1; i = ++mark; }
+      else return false;
+    }
+    while (glob[g] === "*") g++;
+    return g === glob.length;
+  };
+}
+
 const guard = (fn: () => string) => {
   try { return result(fn()); } catch (e) { return result((e as Error).message, true); }
 };
@@ -57,9 +89,8 @@ export function vetTools(stagingDir: string): ToolDefinition[] {
         const c = confine(stagingDir, args.path);
         if ("error" in c) return result(c.error, true);
         return guard(() => {
-          if (!lstatSync(c.path).isFile()) throw new Error(`${args.path}: not a file`);
-          const text = readFileSync(c.path, "utf8");
-          return text.length > MAX_READ ? `${text.slice(0, MAX_READ)}\n[cut at ${MAX_READ} characters]` : text;
+          const { text, cut } = readHead(c.path);
+          return cut ? `${text}\n[cut at ${MAX_READ} bytes]` : text;
         });
       },
     },
@@ -75,22 +106,26 @@ export function vetTools(stagingDir: string): ToolDefinition[] {
     },
     {
       name: "grep", label: "Search staged files",
-      description: "Search the files under a path in the staging directory for a regular expression.",
+      description: "Search the files under a path in the staging directory for a literal piece of text (not a regular expression).",
       parameters: Type.Object({
-        pattern: Type.String({ description: "A regular expression" }),
+        pattern: Type.String({ description: "The text to look for, matched literally" }),
+        ignoreCase: Type.Optional(Type.Boolean({ description: "Ignore upper and lower case (default false)" })),
         path: Type.Optional(Type.String({ description: "A file or directory inside the staging directory (default: its root)" })),
       }),
-      async execute(_id: string, args: { pattern: string; path?: string }) {
+      async execute(_id: string, args: { pattern: string; ignoreCase?: boolean; path?: string }) {
         const c = confine(stagingDir, args.path ?? ".");
         if ("error" in c) return result(c.error, true);
         return guard(() => {
-          const re = new RegExp(args.pattern);
-          const files = lstatSync(c.path).isDirectory() ? walk(c.path) : [c.path];
+          const fold = (x: string) => (args.ignoreCase ? x.toLowerCase() : x);
+          const needle = fold(args.pattern);
+          const st = lstatSync(c.path);
+          if (!st.isDirectory() && !st.isFile()) throw new Error(`${args.path}: not a file`);
+          const files = st.isDirectory() ? walk(c.path) : [c.path];
           const hits: string[] = [];
           for (const f of files) {
             let lines: string[];
-            try { lines = readFileSync(f, "utf8").split("\n"); } catch { continue; }
-            for (let i = 0; i < lines.length && hits.length < MAX_HITS; i++) if (re.test(lines[i]!)) hits.push(`${rel(f)}:${i + 1}:${lines[i]!.slice(0, 300)}`);
+            try { lines = readHead(f).text.split("\n"); } catch { continue; }
+            for (let i = 0; i < lines.length && hits.length < MAX_HITS; i++) if (fold(lines[i]!).includes(needle)) hits.push(`${rel(f)}:${i + 1}:${lines[i]!.slice(0, 300)}`);
           }
           return hits.join("\n") || "no matches";
         });
@@ -98,17 +133,17 @@ export function vetTools(stagingDir: string): ToolDefinition[] {
     },
     {
       name: "find", label: "Find staged files",
-      description: "Find files in the staging directory whose path matches a regular expression.",
+      description: "Find files in the staging directory whose path matches a glob: `*` is any run of characters, `?` is one character, everything else is literal.",
       parameters: Type.Object({
-        pattern: Type.String({ description: "A regular expression matched against each file's path" }),
+        pattern: Type.String({ description: "A glob (`*` and `?` only) matched against each file's path, relative to the staging directory" }),
         path: Type.Optional(Type.String({ description: "A directory inside the staging directory (default: its root)" })),
       }),
       async execute(_id: string, args: { pattern: string; path?: string }) {
         const c = confine(stagingDir, args.path ?? ".");
         if ("error" in c) return result(c.error, true);
         return guard(() => {
-          const re = new RegExp(args.pattern);
-          return walk(c.path).map(rel).filter((p) => re.test(p)).slice(0, MAX_HITS).join("\n") || "no matches";
+          const match = globTest(args.pattern);
+          return walk(c.path).map(rel).filter(match).slice(0, MAX_HITS).join("\n") || "no matches";
         });
       },
     },

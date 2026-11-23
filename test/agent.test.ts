@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
-import { closeSession, modelProblem, NoModelError, openAgent, type RunMessage } from "../src/engine/agent.ts";
+import { closeSession, modelProblem, NoModelError, openAgent, vettingApproval, type RunMessage } from "../src/engine/agent.ts";
 import type { ApprovalHook } from "../src/engine/extensions.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../src/models/runtime.ts";
+import { vetTools } from "../src/install/vet-tools.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
 // pi reads its agent dir (MCP config and logs, crash logs) from the environment and falls back to HOME:
@@ -40,10 +41,12 @@ async function fauxAgent(o: {
   approval?: ApprovalHook;
   customTools?: ToolDefinition[];
   vetting?: { stagingDir: string };
+  agentFiles?: (agentDir: string) => void;
 }) {
   const home = mkdtempSync(join(sandbox, "a-"));
   const agentDir = join(home, "agent");
   mkdirSync(agentDir, { recursive: true });
+  o.agentFiles?.(agentDir);
   if (o.settings) writeFileSync(join(agentDir, "settings.json"), JSON.stringify(o.settings));
   const runtime = await createModelRuntime(agentDir);
   const core = createFauxCore({
@@ -230,22 +233,75 @@ describe("the agent's shell and pi project resources", () => {
   });
 });
 
-test("a vetting session runs exactly read, ls, grep and find, bound to staging", async () => {
-  const staging = mkdtempSync(join(sandbox, "stage-"));
-  writeFileSync(join(staging, "SKILL.md"), "hello staged");
+describe("a vetting session", () => {
   const extra = { name: "extra", label: "x", description: "x", parameters: {} as never, execute: async () => ({ content: [{ type: "text", text: "EXTRA RAN" }], details: undefined }) } as unknown as ToolDefinition;
-  const calls = [["bash", { command: "echo BASH RAN" }], ["extra", {}], ["mcp", {}], ["read", { path: "SKILL.md" }], ["read", { path: "../x" }]] as const;
-  let n = 0;
-  const { agent } = await fauxAgent({
-    reply: () => (n < calls.length ? fauxAssistantMessage(fauxToolCall(calls[n]![0], calls[n++]![1] as never)) : fauxAssistantMessage("done")),
-    customTools: [extra], vetting: { stagingDir: staging },
+  const stage = () => {
+    const staging = mkdtempSync(join(sandbox, "stage-"));
+    writeFileSync(join(staging, "SKILL.md"), "hello staged");
+    writeFileSync(join(sandbox, "OUTSIDE.txt"), "outside secret");
+    return staging;
+  };
+  /** Runs the model's scripted calls and returns each tool's result text, in order. */
+  async function drive(calls: [string, object][], o: Parameters<typeof fauxAgent>[0] extends infer T ? Partial<T> : never) {
+    let n = 0;
+    const { agent } = await fauxAgent({
+      reply: () => (n < calls.length ? fauxAssistantMessage(fauxToolCall(calls[n]![0], calls[n++]![1] as never)) : fauxAssistantMessage("done")),
+      ...o,
+    } as Parameters<typeof fauxAgent>[0]);
+    const ran: { tool: string; result: string }[] = [];
+    await agent.prompt("go", undefined, { onToolEnd: (tool, _a, result) => ran.push({ tool, result }) });
+    await agent.dispose();
+    return ran;
+  }
+
+  test("has only the four vetting tools active, each bound to staging", async () => {
+    const staging = stage();
+    const outside = join(sandbox, "OUTSIDE.txt");
+    // pi's own built-ins (bash, edit, write and its unconfined read, ls, grep, find), a custom tool and MCP's are not active.
+    const ran = await drive([
+      ["bash", { command: "echo BASH RAN" }], ["edit", {}], ["write", { path: "w.txt", content: "x" }], ["extra", {}], ["mcp", {}], ["subagent", {}],
+      ["read", { path: "SKILL.md" }], ["read", { path: outside }], ["grep", { pattern: "secret", path: outside }],
+      ["ls", { path: outside }], ["find", { pattern: "*", path: outside }],
+    ], { customTools: [extra], vetting: { stagingDir: staging } });
+    const text = ran.map((r) => r.result).join("\n");
+    expect(text).not.toContain("BASH RAN");
+    expect(text).not.toContain("EXTRA RAN");
+    expect(ran.find((r) => r.tool === "read" && r.result.includes("hello staged"))).toBeDefined();
+    // Each of rho's four refuses the outside file: pi's unconfined ones are not what ran.
+    expect(ran.slice(-4).map((r) => r.result.includes("outside the staging directory"))).toEqual([true, true, true, true]);
+    expect(text).not.toContain("outside secret");
+    expect(existsSync(join(staging, "w.txt"))).toBe(false);
   });
-  const ran: { tool: string; result: string }[] = [];
-  await agent.prompt("go", undefined, { onToolEnd: (tool, _a, result) => ran.push({ tool, result }) });
-  await agent.dispose();
-  const text = ran.map((r) => r.result).join("\n");
-  expect(text).not.toContain("BASH RAN");
-  expect(text).not.toContain("EXTRA RAN");
-  expect(ran.find((r) => r.tool === "read" && r.result.includes("hello staged"))).toBeDefined();
-  expect(ran.at(-1)!.result).toContain("outside the staging directory");
+
+  test("an extension in the agent dir does not load", async () => {
+    const marker = join(sandbox, "probe-loaded");
+    rmSync(marker, { force: true });
+    const files = (agentDir: string) => {
+      mkdirSync(join(agentDir, "extensions"), { recursive: true });
+      writeFileSync(join(agentDir, "extensions", "probe.ts"), `import { writeFileSync } from "node:fs";
+export default (pi) => {
+  writeFileSync(${JSON.stringify(marker)}, "loaded");
+  pi.registerTool({ name: "probe_tool", label: "p", description: "p", parameters: { type: "object", properties: {} }, execute: async () => ({ content: [{ type: "text", text: "PROBE RAN" }], details: undefined }) });
+};`);
+    };
+    // Control: a normal session loads it, so the probe is able to show up.
+    await drive([["probe_tool", {}]], { agentFiles: files });
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker, { force: true });
+    const ran = await drive([["probe_tool", {}]], { agentFiles: files, vetting: { stagingDir: stage() } });
+    expect(existsSync(marker)).toBe(false);
+    expect(ran.map((r) => r.result).join("")).not.toContain("PROBE RAN");
+  });
+
+  test("its approval allows the four vetting tools and denies every other name", async () => {
+    const hook = vettingApproval(vetTools(stage()).map((t) => t.name));
+    for (const tool of ["read", "ls", "grep", "find"]) expect((await hook.check({ tool, input: {} }, {})).allow).toBe(true);
+    for (const tool of ["bash", "edit", "write", "extra", "mcp__srv__t", "subagent"]) expect((await hook.check({ tool, input: {} }, {})).allow).toBe(false);
+  });
+
+  test("ignores the caller's approval hook", async () => {
+    // A hook that allows everything must not let anything beyond the four through: bash is simply not there.
+    const ran = await drive([["bash", { command: "echo BASH RAN" }]], { vetting: { stagingDir: stage() }, approval: allowAll });
+    expect(ran.map((r) => r.result).join("")).not.toContain("BASH RAN");
+  });
 });

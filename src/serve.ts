@@ -225,8 +225,8 @@ export function buildRouter(d: RouterDeps): Router {
           sessionDir: sessionDirFor(r.platform),
           model: r.model,
           ephemeral: true,
-          // The four tools are read-only and refuse any path outside staging themselves, so nothing here needs the owner.
-          approval: { check: async () => ({ allow: true }) },
+          // Ignored by a vetting session, which allows only its own four tools.
+          approval: { check: (call, o) => approvals.check(r.approvalKey, call, o) },
           subagent: true,
           vetting: sub.vetting,
         });

@@ -228,6 +228,7 @@ function wired() {
   } as unknown as ReturnType<typeof loadConfig>;
   const opened: { tools: { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }[] }[] = [];
   const vetCalls: string[] = [];
+  const vettings: unknown[] = [];
   let router!: ReturnType<typeof buildRouter>;
   const install = installWiring({ ...dirs, trustedMcp: [], approvals, router: () => router });
   router = buildRouter({
@@ -241,7 +242,9 @@ function wired() {
     outgoingFor: () => undefined,
     openAgent: async (o) => {
       const agent = new FakeAgent();
-      if (o.subagent) {
+      // Only a session opened with `vetting` is the vetter; any other subagent is a plain one.
+      if (o.vetting) {
+        vettings.push(o.vetting);
         // The vetting run: its four tools are not gated, so it just reports.
         agent.script(async (a) => {
           vetCalls.push("vet");
@@ -266,7 +269,7 @@ function wired() {
     await waitFor(() => out.approvals.length >= 1);
     expect(out.approvals[0]!.tool).toBe("install");
   };
-  return { root, dirs, router, approvals, timers, opened, vetCalls, skill, answerVet, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, dirs, router, approvals, timers, opened, vetCalls, vettings, skill, answerVet, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 describe("the install decision is a prompt", () => {
@@ -337,6 +340,8 @@ describe("the install decision is a prompt", () => {
       expect(await w.router.answerApproval(outB.approvals[0]!.id, "once")).toBe(true);
       expect((await done).content[0]!.text).toContain("Installed skill pdf-tools");
       expect(outA.approvals).toEqual([]);
+      // The vetter was opened bound to this install's staging directory, through serve's real wiring.
+      expect(w.vettings).toEqual([{ stagingDir: expect.stringContaining(join(w.dirs.dataDir, "staging")) }]);
     } finally { w.cleanup(); }
   });
 

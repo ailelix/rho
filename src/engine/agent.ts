@@ -103,7 +103,7 @@ export interface OpenAgentOptions {
   sessionFile?: string;
   ephemeral?: boolean;
   customTools?: ToolDefinition[];
-  /** Every tool call goes through it before it runs; there is no session without one. */
+  /** Every tool call goes through it before it runs; there is no session without one. A vetting session ignores it and uses its own. */
   approval: ApprovalHook;
   /** Variable names the agent's shell must not see (secrets from .env, provider keys, the Discord token). */
   hiddenEnv: readonly string[];
@@ -168,21 +168,33 @@ function toolResultText(result: unknown): string {
   }
 }
 
+/** A vetting session's own approval, whatever the caller gave: exactly the vetting tools run, every other name is denied. */
+export function vettingApproval(names: readonly string[]): ApprovalHook {
+  return {
+    check: async (call) =>
+      names.includes(call.tool) ? { allow: true } : { allow: false, why: `${call.tool} is not a vetting tool`, endRun: false },
+  };
+}
+
 export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   const model = resolveModel(o.runtime, o.model, o.envFile);
 
   // The workspace is where the agent writes: nothing in it (<workspace>/.pi extensions, skills, prompts,
   // settings) may become code or instructions at the next session. Only the agent dir's resources load.
   const settingsManager = SettingsManager.create(o.workspace, o.agentDir, { projectTrusted: false });
+  const vetting = o.vetting ? vetTools(o.vetting.stagingDir) : undefined;
+  const vetNames = vetting?.map((t) => t.name) ?? [];
   const resourceLoader = new DefaultResourceLoader({
     cwd: o.workspace,
     agentDir: o.agentDir,
     settingsManager,
     noContextFiles: true,
+    // A vetting session loads nothing from the agent dir: no extensions or packages, skills or prompt templates.
+    ...(o.vetting ? { noExtensions: true, noSkills: true, noPromptTemplates: true } : {}),
     systemPromptOverride: () => RHO_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
     extensionFactories: o.vetting
-      ? [clockExtension(o.timezone), approvalExtension(o.approval)]
+      ? [clockExtension(o.timezone), approvalExtension(vettingApproval(vetNames))]
       : [
       clockExtension(o.timezone),
       // A subagent gets the memory section but no nudge: it is not the owner's conversation.
@@ -229,8 +241,8 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     settingsManager,
     // A custom tool named bash replaces pi's own: this one runs commands without the secrets in its environment.
     // A vetting session's four tools replace pi's read, ls, grep and find by name, and `tools` allows only those.
-    ...(o.vetting
-      ? { customTools: vetTools(o.vetting.stagingDir), tools: ["read", "ls", "grep", "find"] }
+    ...(vetting
+      ? { customTools: vetting, tools: vetNames }
       : {
         customTools: [
           agentBashTool(o.workspace, o.hiddenEnv, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }),

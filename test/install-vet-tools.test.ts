@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -46,7 +47,38 @@ test("they read inside staging", async () => {
   expect((await run("read", { path: "SKILL.md" })).text).toContain("hello world");
   expect((await run("ls", {})).text.split("\n")).toEqual(expect.arrayContaining(["SKILL.md", "sub/"]));
   expect((await run("grep", { pattern: "hello" })).text).toContain("sub/a.sh:1:echo hello");
-  expect((await run("find", { pattern: "\\.sh$" })).text).toBe("sub/a.sh");
+  expect((await run("find", { pattern: "*.sh" })).text).toBe("sub/a.sh");
   // A walk never follows the links, so the secret is not found through them.
   expect((await run("grep", { pattern: "hunter2" })).text).toBe("no matches");
+});
+
+test("grep matches literally and a pattern that would backtrack returns at once", async () => {
+  writeFileSync(join(staging, "evil.txt"), `${"a".repeat(60)}!\n(a+)+$ and Hello\n`);
+  const t0 = Date.now();
+  const r = await run("grep", { pattern: "(a+)+$", path: "evil.txt" });
+  expect(Date.now() - t0).toBeLessThan(500);
+  expect(r.text).toBe("evil.txt:2:(a+)+$ and Hello");
+  expect((await run("grep", { pattern: "hello", path: "evil.txt" })).text).toBe("no matches");
+  expect((await run("grep", { pattern: "hello", ignoreCase: true, path: "evil.txt" })).text).toBe("evil.txt:2:(a+)+$ and Hello");
+});
+
+test("find matches a glob of * and ? only, in linear time", async () => {
+  expect((await run("find", { pattern: "sub/?.sh" })).text).toBe("sub/a.sh");
+  expect((await run("find", { pattern: "*/a.*" })).text).toBe("sub/a.sh");
+  expect((await run("find", { pattern: "a.sh" })).text).toBe("no matches");
+  expect((await run("find", { pattern: "(a+)+$" })).text).toBe("no matches");
+  writeFileSync(join(staging, "x".repeat(100)), "");
+  const t0 = Date.now();
+  await run("find", { pattern: `${"*x".repeat(30)}y` });
+  expect(Date.now() - t0).toBeLessThan(500);
+});
+
+test("read is bounded and a FIFO is never opened blocking", async () => {
+  writeFileSync(join(staging, "big.txt"), "z".repeat(500_000));
+  const r = await run("read", { path: "big.txt" });
+  expect(r.text.length).toBeLessThan(201_000);
+  expect(r.text).toContain("[cut at 200000 bytes]");
+  execSync(`mkfifo ${JSON.stringify(join(staging, "pipe"))}`);
+  expect((await run("grep", { pattern: "x", path: "pipe" })).error).toBe(true);
+  expect((await run("read", { path: "pipe" })).error).toBe(true);
 });
