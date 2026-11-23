@@ -52,6 +52,21 @@ const localSkill = (dir: string) => {
   return src;
 };
 
+/** A Claude plugin on disk: skills/<n>/SKILL.md, a root .mcp.json and docs.js, and a skipped part. */
+const localPlugin = (dir: string, names = ["pdf-tools"]) => {
+  const src = join(dir, "plugin");
+  mkdirSync(join(src, ".claude-plugin"), { recursive: true });
+  for (const n of names) {
+    mkdirSync(join(src, "skills", n), { recursive: true });
+    writeFileSync(join(src, "skills", n, "SKILL.md"), `---\nname: ${n}\n---\n# ${n}\n`);
+  }
+  writeFileSync(join(src, ".mcp.json"), JSON.stringify({ mcpServers: { docs: { command: ["node", "${CLAUDE_PLUGIN_ROOT}/docs.js"] } } }));
+  writeFileSync(join(src, "docs.js"), "console.log(1)\n");
+  mkdirSync(join(src, "commands"), { recursive: true });
+  writeFileSync(join(src, "commands", "x.md"), "# x");
+  return src;
+};
+
 describe("the install tools", () => {
   test("skill_install: a local source installs after the owner's yes; the fixed copy replies", async () => {
     const h = harness();
@@ -65,6 +80,37 @@ describe("the install tools", () => {
       expect(h.asked[0]!).toContain("Vetting: looks fine");
       // rho's list (the files) comes whole, before the vetting block.
       expect(h.asked[0]!).toContain("pdf-tools/SKILL.md (30)");
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("a plugin's skipped parts are named in the prompt, and its server points at the installed skill", async () => {
+    const h = harness();
+    h.setTrust(true);
+    try {
+      const src = localPlugin(h.root);
+      const r = await h.run("skill_install", { source: src });
+      expect(h.text(r)).toContain("Installed skill pdf-tools");
+      // rho's list names what was dropped and where the plugin root now is.
+      expect(h.asked[0]!).toContain("skipped: commands");
+      expect(h.asked[0]!).toContain(`command docs: node ${join(h.dirs.agentDir, "skills", "pdf-tools", "docs.js")}`);
+      // The plugin's root resource landed beside the skill, where the placeholder points.
+      expect(existsSync(join(h.dirs.agentDir, "skills", "pdf-tools", "docs.js"))).toBe(true);
+      // The server is merged with that path, and its trust is a separate question after the install.
+      const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
+      expect(mcp.mcpServers.docs.command).toEqual(["node", join(h.dirs.agentDir, "skills", "pdf-tools", "docs.js")]);
+      expect(h.text(r)).toContain("MCP servers added: docs.");
+      expect(h.trusted).toEqual(["docs"]); // its trust was its own question, answered yes here
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("a plugin with several skills is refused until a #path names one", async () => {
+    const h = harness();
+    try {
+      const src = localPlugin(h.root, ["a", "b"]);
+      const r = await h.run("skill_install", { source: src });
+      expect(h.text(r)).toBe("The source holds several skills: a, b. Give a path (#<path>) to pick one.");
+      expect(h.asked).toEqual([]);
+      expect(existsSync(join(h.dirs.agentDir, "skills"))).toBe(false);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 

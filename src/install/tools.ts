@@ -52,7 +52,11 @@ async function stageAndVet(ctx: InstallContext, source: Source, id: string, sign
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
-  staged = reducePlugin({ staged, installRoot: join(ctx.agentDir, "skills") });
+  // A plugin lands as one skill directory: its servers' ${CLAUDE_PLUGIN_ROOT} points there.
+  staged = reducePlugin({ staged, installRoot: join(ctx.agentDir, "skills", staged.skills[0]!.name) });
+  if (staged.skills.length > 1) {
+    return { ok: false, error: `The source holds several skills: ${staged.skills.map((s) => s.name).join(", ")}. Give a path (#<path>) to pick one.` };
+  }
   const facts = computeFacts(staged);
   const vetText = await ctx.vet(vetPrompt(staged, facts), staged.dir).catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
   const report = parseReport(vetText);
@@ -60,7 +64,7 @@ async function stageAndVet(ctx: InstallContext, source: Source, id: string, sign
   const prompt = installPromptText({
     kind: "skill", name: staged.skills[0]!.name, source: sourceUrl(source),
     ...(source.kind === "git" && source.path !== undefined ? { path: source.path } : {}),
-    commit: staged.commit, report, facts: factsText(facts),
+    commit: staged.commit, report, facts: factsText(facts), ...(staged.skipped.length ? { skipped: staged.skipped } : {}),
   });
   return { ok: true, staged, report, prompt, manifest: facts.manifest };
 }
@@ -94,8 +98,11 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
           const one = applyMcp({ agentDir: ctx.agentDir, name, server });
           if ("error" in one) return result(`Installed skill ${applied.name}, but: ${one.error}`, true);
           added.push(name);
+          // Each server is its own trust decision, after the install (the same question as mcp_add's).
+          const trust = await ctx.askTrust(one.name).catch(() => false);
+          if (trust) ctx.trust(one.name);
         }
-        return result(`Installed skill ${applied.name}.${added.length ? ` MCP servers added: ${added.join(", ")}; trust them in mcp.json or by reinstalling.` : ""} Run /refresh to use it in this session.`);
+        return result(`Installed skill ${applied.name}.${added.length ? ` MCP servers added: ${added.join(", ")}.` : ""} Run /refresh to use it in this session.`);
       } finally {
         // Staging is removed on every outcome, with the sibling a reduction may have left.
         rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });

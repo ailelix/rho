@@ -140,3 +140,21 @@ describe("rho's list and the prompt (T8)", () => {
     expect(parseReport("COVERAGE: the entry point and package.json\nVERDICT: looks fine").coverage).toBe("the entry point and package.json");
   });
 });
+
+describe("rho's facts show a server whole (T9)", () => {
+  test("command plus args, a server with no command or URL, and other keys are all named", () => {
+    const { dir, staged } = stagedWith({ "SKILL.md": "---\nname: x\n---\n" }, {
+      mcpServers: {
+        docs: { command: "npx", args: ["-y", "docs@1.0.0"], env: { TOKEN: "x" } },
+        auth: { type: "sse", headers: { Authorization: "Bearer x" } },
+      },
+    });
+    try {
+      const facts = computeFacts(staged);
+      expect(facts.mcp!.commands).toEqual(["docs: npx -y docs@1.0.0"]);
+      expect(facts.mcp!.servers).toContain("server auth: no command or URL");
+      expect(facts.mcp!.servers).toContain("server auth also sets: type, headers");
+      expect(factsText(facts)).toContain("server auth also sets: type, headers");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

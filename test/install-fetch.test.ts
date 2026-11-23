@@ -77,6 +77,33 @@ describe("fetchToStaging", () => {
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
+  test("git with a #path at a plugin directory (no root SKILL.md) stages its skills without a raw ENOENT", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "rho-fetch-"));
+    try {
+      const { spawn } = spawnOf([
+        { match: (a) => a[1] === "clone", out: "" },
+        { match: (a) => a[1] === "rev-parse", out: "def5678\n" },
+      ]);
+      const staged = await fetchToStaging({
+        source: { kind: "git", url: "https://github.com/acme/marketplace.git", path: "plugins/foo" },
+        dataDir, id: "t4",
+        spawn: (command, o) => {
+          if (command[1] === "clone") {
+            const d = join(dataDir, "staging", "t4", "plugins", "foo");
+            mkdirSync(join(d, ".claude-plugin"), { recursive: true });
+            for (const n of ["a", "b"]) {
+              mkdirSync(join(d, "skills", n), { recursive: true });
+              writeFileSync(join(d, "skills", n, "SKILL.md"), skill(n));
+            }
+          }
+          return spawn(command, o);
+        },
+      });
+      expect(staged.skills.map((s) => s.name)).toEqual(["a", "b"]);
+      expect(staged.commit).toBe("def5678");
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
   test("several skills with no path is the fixed error", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-fetch-"));
     try {

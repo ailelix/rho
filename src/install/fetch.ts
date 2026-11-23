@@ -223,7 +223,9 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
       mkdirSync(dir, { recursive: true });
       cpSync(join(keep, "."), dir, { recursive: true });
       rmSync(keep, { recursive: true, force: true });
-      fallback = skillNameOf(readFileSync(join(dir, "SKILL.md"), "utf8"), fallback);
+      // A #path at a plugin directory has no root SKILL.md; its skills sit under skills/.
+      const rootSkill = join(dir, "SKILL.md");
+      if (existsSync(rootSkill)) fallback = skillNameOf(readFileSync(rootSkill, "utf8"), fallback);
     } else {
       refuseLinks(dir);
     }
@@ -264,7 +266,9 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
   staged.skills = scanSkills(dir, fallback);
   if (staged.skills.length === 0) throw new Error("no skill found in the source (no directory with a SKILL.md)");
   checkNames(staged.skills);
-  if (o.source.kind === "git" && o.source.path === undefined && staged.skills.length > 1) {
+  // A plugin is reduced after the fetch: its skills are all part of one plugin, and the choice (or a
+  // refusal naming them) is made there. Any other source with several skills needs a #path.
+  if (o.source.kind === "git" && o.source.path === undefined && staged.skills.length > 1 && !existsSync(join(dir, ".claude-plugin"))) {
     throw new Error(`The source holds several skills: ${staged.skills.map((s) => s.name).join(", ")}. Give a path (#<path>) to pick one.`);
   }
   return staged;

@@ -119,6 +119,8 @@ export function installPromptText(o: {
   mcp?: { command?: string; url?: string; env?: string[] };
   /** The vetting line when no vetting run happened (an unpinned server): rho's list only. */
   verdictLine?: string;
+  /** A plugin's parts rho dropped, named in rho's list. */
+  skipped?: string[];
 }): string {
   const at = o.commit !== undefined ? ` @ ${o.commit}` : " @ unversioned";
   const head = `🔍 Install ${o.kind === "skill" ? "skill" : "MCP server"} "${o.name}" from ${o.source}${o.path !== undefined ? `#${o.path}` : ""}${at}`;
@@ -127,6 +129,7 @@ export function installPromptText(o: {
     ...(o.mcp?.command !== undefined ? [`Command: ${o.mcp.command}`] : []),
     ...(o.mcp?.url !== undefined ? [`URL: ${o.mcp.url}`] : []),
     ...(o.mcp?.env ?? []).map((e) => `Environment: ${e}`),
+    ...(o.skipped?.length ? [`skipped: ${o.skipped.join(", ")}`] : []),
   ].join("\n");
   const verdict = o.verdictLine ?? (o.report.verdict === "dangerous" ? "Vetting: ⚠️ dangerous" : `Vetting: ${o.report.verdict}`);
   const coverage = `Coverage: ${o.report.coverage}`;

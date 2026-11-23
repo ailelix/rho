@@ -8,7 +8,8 @@ export interface VetFacts {
   files: { path: string; size: number }[];
   /** Every file that looks executable or is named as a script: extension, shebang, the executable bit, or an ELF/Mach-O magic. */
   scripts: string[];
-  mcp?: { commands: string[]; urls: string[]; env: string[]; bangCommands: string[] };
+  /** Servers whose shape is not the usual command/url pair are still named, with what else they set. */
+  mcp?: { commands: string[]; urls: string[]; env: string[]; bangCommands: string[]; servers: string[] };
   /** A sha256 over the sorted `path\0size\0sha256(content)` entries: what applySkill re-checks. */
   manifest: string;
 }
@@ -67,21 +68,34 @@ export function computeFacts(staged: Staged): VetFacts {
     })
     .map((f) => f.path);
   const facts: VetFacts = { files, scripts, manifest: manifestOf(staged.dir, files) };
-  const mcp = staged.mcpJson as { mcpServers?: Record<string, { command?: string[] | string; url?: string; env?: Record<string, string> }> } | undefined;
+  const mcp = staged.mcpJson as { mcpServers?: Record<string, unknown> } | undefined;
   if (mcp?.mcpServers) {
     const commands: string[] = [];
     const urls: string[] = [];
     const env: string[] = [];
     const bangCommands: string[] = [];
-    for (const [name, s] of Object.entries(mcp.mcpServers)) {
-      if (s.command !== undefined) commands.push(`${name}: ${Array.isArray(s.command) ? s.command.join(" ") : s.command}`);
+    const servers: string[] = [];
+    for (const [name, raw] of Object.entries(mcp.mcpServers)) {
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        servers.push(`server ${name}: not a server object`);
+        continue;
+      }
+      const s = raw as { command?: string | string[]; args?: string[]; url?: string; env?: Record<string, unknown> };
+      // pi's shape is command plus args; a plugin's .mcp.json may hold an argv array. Show either whole.
+      if (s.command !== undefined) {
+        const argv = Array.isArray(s.command) ? s.command : [s.command, ...(Array.isArray(s.args) ? s.args : [])];
+        commands.push(`${name}: ${argv.join(" ")}`);
+      }
       if (s.url !== undefined) urls.push(`${name}: ${s.url}`);
       for (const [k, v] of Object.entries(s.env ?? {})) {
         env.push(`${name}.${k}`);
         if (typeof v === "string" && v.startsWith("!")) bangCommands.push(`${name}.${k} = ${v}`);
       }
+      if (s.command === undefined && s.url === undefined) servers.push(`server ${name}: no command or URL`);
+      const other = Object.keys(s).filter((k) => k !== "command" && k !== "args" && k !== "url" && k !== "env");
+      if (other.length) servers.push(`server ${name} also sets: ${other.join(", ")}`);
     }
-    facts.mcp = { commands, urls, env, bangCommands };
+    facts.mcp = { commands, urls, env, bangCommands, servers };
   }
   return facts;
 }
@@ -95,6 +109,7 @@ export function factsText(facts: VetFacts): string {
     ...(facts.mcp?.urls ?? []).map((u) => `url ${u}`),
     ...(facts.mcp?.env.length ? [`environment: ${facts.mcp.env.join(", ")}`] : []),
     ...(facts.mcp?.bangCommands ?? []).map((b) => `runs at connect: ${b}`),
+    ...(facts.mcp?.servers ?? []),
   ].join("\n");
 }
 
@@ -117,6 +132,7 @@ export function vetPrompt(staged: Staged, facts: VetFacts): string {
     lines.push(...facts.mcp.urls.map((u) => `- url ${u}`));
     if (facts.mcp.env.length) lines.push(`- environment variables: ${facts.mcp.env.join(", ")}`);
     if (facts.mcp.bangCommands.length) lines.push(...facts.mcp.bangCommands.map((b) => `- runs at connect: ${b}`));
+    lines.push(...facts.mcp.servers.map((s) => `- ${s}`));
   }
   lines.push("", `The staging directory: ${staged.dir}`, "Read only inside it.");
   return lines.join("\n");

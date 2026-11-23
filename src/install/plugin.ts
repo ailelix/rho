@@ -57,6 +57,15 @@ export function reducePlugin(o: { staged: Staged; installRoot: string }): Staged
       // Each skill keeps its whole directory: its scripts and references, not just its SKILL.md.
       cpSync(from, join(keep, skill.name), { recursive: true, filter: (src) => basename(src) !== ".git" });
     }
+    // One nested skill: the plugin's own resources (a server's ${CLAUDE_PLUGIN_ROOT}/…) ride beside
+    // it, at the path the placeholder names; the skipped parts do not.
+    if (staged.skills.length === 1 && staged.skills[0]!.dir !== ".") {
+      const skip = new Set([".git", ".claude-plugin", "skills", "commands", "agents", "hooks"]);
+      for (const entry of readdirSync(staged.dir)) {
+        if (skip.has(entry)) continue;
+        cpSync(join(staged.dir, entry), join(keep, staged.skills[0]!.name, entry), { recursive: true, filter: (src) => basename(src) !== ".git" });
+      }
+    }
     rmSync(staged.dir, { recursive: true, force: true });
     mkdirSync(staged.dir, { recursive: true });
     cpSync(keep, staged.dir, { recursive: true });
