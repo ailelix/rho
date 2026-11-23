@@ -92,6 +92,8 @@ interface SessionState {
   persist: boolean;
   /** The agent closes once the current run ends, so the next run opens it again (with the new platform's tools). */
   reopenAfterRun: boolean;
+  /** /refresh came during a run: reload before the next queued message, or when the run ends. */
+  reloadWanted: boolean;
   agent: Agent | undefined;
   chain: Promise<void>;
   pending: number;
@@ -160,7 +162,7 @@ export class Router implements Gateway, RouterApi {
 
   private newState(id: string, short: string, platform: string, persist: boolean, follow?: () => SinkMode | undefined): SessionState {
     const state: SessionState = {
-      id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false,
+      id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
       agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0,
       lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, place: undefined,
     };
@@ -172,6 +174,22 @@ export class Router implements Gateway, RouterApi {
     const s = this.sessions.get(id);
     if (!s) throw new Error(`no session ${id}`);
     return s;
+  }
+
+  /** The key a place's approvals are asked under: its attached session's id, else one of its own. */
+  approvalKeyFor(place: Place): string {
+    return this.o.store.attached(placeId(place))?.id ?? `place:${placeId(place)}`;
+  }
+
+  /**
+   * A subagent for a slash command: there is no parent run, so a transient parent stands in for the place;
+   * the subagent's prompts follow `out`, where the command came from.
+   */
+  runSubagentAt(place: Place, out: Outgoing, task: string, role: string): Promise<string> {
+    const id = newSessionId();
+    const parent = this.newState(id, id.slice(0, 8), place.platform, false, () => ({ kind: "attached", out }));
+    parent.place = place;
+    return this.runSubagent(parent, task, role);
   }
 
   private stateOf(id: string, platform: string): SessionState {
@@ -421,7 +439,7 @@ export class Router implements Gateway, RouterApi {
   private enqueue(s: SessionState, place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
     s.pending++;
     s.chain = s.chain
-      .then(() => this.run(s, placeId(place), out, text, images, trigger, ownerText))
+      .then(async () => { await this.reloadIfWanted(s); await this.run(s, placeId(place), out, text, images, trigger, ownerText); })
       .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, this.ctx(s)))
       .finally(() => { s.pending--; });
   }
@@ -804,7 +822,8 @@ export class Router implements Gateway, RouterApi {
     } else {
       // The attached session's prompt, or a running subagent's: its subagents' prompts count as its own.
       const rec = this.o.store.attached(placeId(place));
-      const keys = rec ? [rec.id, ...[...(this.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : [];
+      // A command's install prompt in a place with no session is asked under the place's own key.
+      const keys = [...(rec ? [rec.id, ...[...(this.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : []), this.approvalKeyFor(place)];
       sid = keys.find((k) => this.o.approvals?.pending(k)) ?? rec?.id;
     }
     return this.answered(sid ? ((await this.o.approvals?.answer(sid, choice)) ?? "nothing") : "nothing");
@@ -867,10 +886,9 @@ export class Router implements Gateway, RouterApi {
     const busy = s.running || s.pending > 0;
     if (busy) {
       s.pending++;
-      s.chain = s.chain
-        .then(() => s.agent?.reload())
-        .catch((e) => this.log.warn(`refresh failed: ${errMsg(e)}`, this.ctx(s)))
-        .finally(() => { s.pending--; });
+      // The reload happens before the next queued message starts: whichever step of the chain comes first does it.
+      s.reloadWanted = true;
+      s.chain = s.chain.then(() => this.reloadIfWanted(s)).finally(() => { s.pending--; });
       return "Will refresh when this run ends.";
     }
     try {
@@ -879,6 +897,16 @@ export class Router implements Gateway, RouterApi {
       return "Reloaded skills and MCP servers.";
     } catch (e) {
       return `Could not refresh: ${errMsg(e)}`;
+    }
+  }
+
+  private async reloadIfWanted(s: SessionState): Promise<void> {
+    if (!s.reloadWanted) return;
+    s.reloadWanted = false;
+    try {
+      await s.agent?.reload();
+    } catch (e) {
+      this.log.warn(`refresh failed: ${errMsg(e)}`, this.ctx(s));
     }
   }
 

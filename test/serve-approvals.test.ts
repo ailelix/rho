@@ -57,7 +57,7 @@ function served() {
     describeImages: async () => "", common: {} as never, sessionDirFor: () => dir,
     toolsFor: () => [], cronOn: false, cronCtx: {} as never, cronStore: {} as CronStore,
     memPaths: {} as never, memLimits: { memoryBytes: 0, userBytes: 0 }, snapshotFor: () => { throw new Error("memory is off"); },
-    dataDir: dir, workspace: join(dir, "ws"), home: "/home/o", installSinks: new Map(), installToolList: () => [],
+    dataDir: dir, workspace: join(dir, "ws"), home: "/home/o", installToolsFor: () => [],
     outgoingFor: () => undefined,
     openAgent: async (o) => {
       const agent = new FakeAgent();

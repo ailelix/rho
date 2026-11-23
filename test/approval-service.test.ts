@@ -591,3 +591,59 @@ describe("an unattended run beside the owner's run at the same place", () => {
     expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: true });
   });
 });
+
+describe("confirm", () => {
+  const view = { tool: "install", detail: 'Install skill "x"', reasons: ["installs a skill or server"] };
+
+  test("confirm waits for the owner: once is true, deny and timeout are false", async () => {
+    const { svc, out, timers } = setup();
+    let settled = false;
+    const yes = svc.confirm(P, out, view).then((v) => { settled = v; return v; });
+    await tick();
+    expect(settled).toBe(false);
+    expect(out.approvals).toHaveLength(1);
+    expect(out.approvals[0]!.choices).toEqual(["once", "deny"]);
+    expect(out.approvals[0]!.alwaysRules).toEqual([]);
+    await svc.answer(P, "once");
+    expect(await yes).toBe(true);
+
+    const no = svc.confirm(P, out, view);
+    await tick();
+    await svc.answer(P, "deny");
+    expect(await no).toBe(false);
+
+    const late = svc.confirm(P, out, view);
+    await tick();
+    timers.filter((t) => !t.cancelled)[0]!.fn();
+    expect(await late).toBe(false);
+    expect(out.settled.at(-1)).toBe("⌛ Timed out; not run");
+
+    // No run under the key: it still waits and asks.
+    const bare = svc.confirm("place:discord:c9", out, view);
+    await tick();
+    expect(svc.pending("place:discord:c9")).toBe(true);
+    await svc.answer("place:discord:c9", "once");
+    expect(await bare).toBe(true);
+  });
+
+  test("a button answers a confirm by id; /approval answers it by key", async () => {
+    const { svc, out } = setup();
+    const a = svc.confirm(P, out, view);
+    await tick();
+    expect(await svc.answerById(out.approvals[0]!.id, "session")).toBe(false);
+    expect(await svc.answerById(out.approvals[0]!.id, "once")).toBe(true);
+    expect(await a).toBe(true);
+    const b = svc.confirm("place:x", out, view);
+    await tick();
+    expect(await svc.answer("place:x", "once")).toBe("answered");
+    expect(await b).toBe(true);
+  });
+
+  test("a stop of the run ends the confirm", async () => {
+    const { svc, out } = setup();
+    const a = svc.confirm(P, out, view);
+    await tick();
+    svc.endRun(P);
+    expect(await a).toBe(false);
+  });
+});

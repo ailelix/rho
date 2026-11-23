@@ -23,8 +23,8 @@ export interface InstallContext {
   trustedMcp: readonly string[];
   /** Runs the vetting subagent on the staging; the Router's runSubagent on the default role. */
   vet(task: string, stagingDir: string): Promise<string>;
-  /** Shows the owner-only install prompt; resolves true on Install, false on Don't install or timeout. */
-  ask(prompt: string): Promise<boolean>;
+  /** Shows the owner-only install prompt where the caller is; resolves true only on "Allow once" (a deny, a timeout or a stop is false). */
+  ask(prompt: string, signal?: AbortSignal): Promise<boolean>;
   /** Asks the owner for a secret; resolves undefined when not entered (the platform's input). */
   secret(name: string): Promise<string | undefined>;
 }
@@ -33,11 +33,10 @@ const DENIED = "Not installed: the owner did not approve.";
 const SECRET_TIMEOUT = "A secret for <name> was not entered in time; nothing was written.";
 
 /** One install's shared flow: fetch, reduce, vet, ask. Returns what the tool should reply. */
-async function stageAndVet(ctx: InstallContext, source: Source): Promise<
+async function stageAndVet(ctx: InstallContext, source: Source, id: string): Promise<
   | { ok: true; staged: Staged; report: ReturnType<typeof parseReport>; prompt: string }
   | { ok: false; error: string }
 > {
-  const id = crypto.randomUUID();
   let staged;
   try {
     staged = await fetchToStaging({ source, dataDir: ctx.dataDir, id });
@@ -65,15 +64,21 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     label: "Install a skill",
     description: "Install a skill from a git URL (with #path), an HTTPS URL of one SKILL.md, or a local path. The owner approves each install.",
     parameters: skillInstallParams,
-    async execute(_id, args) {
+    async execute(_id, args, signal) {
       const source = parseSource(args.source, (p) => existsSync(p));
       if ("error" in source) return result(source.error, true);
-      const r = await stageAndVet(ctx, source);
-      if (!r.ok) return result(r.error, true);
-      if (!(await ctx.ask(r.prompt))) return result(DENIED, true);
-      const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir });
-      if ("error" in applied) return result(applied.error, true);
-      return result(`Installed skill ${applied.name}. Run /refresh to use it in this session.`);
+      const id = crypto.randomUUID();
+      try {
+        const r = await stageAndVet(ctx, source, id);
+        if (!r.ok) return result(r.error, true);
+        if (!(await ctx.ask(r.prompt, signal))) return result(DENIED, true);
+        const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir });
+        if ("error" in applied) return result(applied.error, true);
+        return result(`Installed skill ${applied.name}. Run /refresh to use it in this session.`);
+      } finally {
+        // Staging is removed on every outcome.
+        rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
+      }
     },
   };
 
@@ -83,10 +88,10 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     label: "Remove a skill",
     description: "Remove an installed skill by name. The owner approves each removal.",
     parameters: skillRemoveParams,
-    async execute(_id, args) {
+    async execute(_id, args, signal) {
       const hit = installedSkills(ctx.agentDir).find((s) => s.name === args.name);
       if (!hit) return result(`No skill named ${args.name}.`, true);
-      if (!(await ctx.ask(`Remove skill "${args.name}"?`))) return result("Not removed: the owner did not approve.", true);
+      if (!(await ctx.ask(`Remove skill "${args.name}"?`, signal))) return result("Not removed: the owner did not approve.", true);
       rmSync(hit.dir, { recursive: true, force: true });
       return result(`Removed skill ${args.name}.`);
     },
@@ -103,8 +108,9 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     label: "Add an MCP server",
     description: "Add an MCP server by command (npx/uvx are pinned at install time) or URL, with optional env names (a valueless name is a secret rho asks for). The owner approves each install.",
     parameters: mcpAddParams,
-    async execute(_id, args) {
+    async execute(_id, args, signal) {
       if (args.command === undefined && args.url === undefined) return result("Give a command or a URL.", true);
+      if (args.command !== undefined && args.url !== undefined) return result("Give a command or a URL, not both.", true);
       const envNames = (args.env ?? []).map((e) => (e.includes("=") ? undefined : e)).filter((e): e is string => e !== undefined);
       // Pin an npx/uvx command before it is vetted, so the pinned version is what the owner sees.
       let command = args.command;
@@ -117,7 +123,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         `Vetting: rho's own list only (commands are not staged)`,
         `rho's list: ${command !== undefined ? `command ${command}` : `url ${args.url}`}${envNames.length ? `, environment ${envNames.join(", ")}` : ""}`,
       ].join("\n");
-      if (!(await ctx.ask(prompt))) return result(DENIED, true);
+      if (!(await ctx.ask(prompt, signal))) return result(DENIED, true);
       // After approval: each bare env name is a secret, asked through the platform, written to .env.
       const env: Record<string, string> = {};
       for (const e of args.env ?? []) {
@@ -142,10 +148,10 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     label: "Remove an MCP server",
     description: "Remove a configured MCP server by name; it also loses the owner's trust. The owner approves each removal.",
     parameters: mcpRemoveParams,
-    async execute(_id, args) {
+    async execute(_id, args, signal) {
       const hit = installedMcp(ctx.agentDir, ctx.trustedMcp).find((s) => s.name === args.name);
       if (!hit) return result(`No MCP server named ${args.name}.`, true);
-      if (!(await ctx.ask(`Remove MCP server "${args.name}"?`))) return result("Not removed: the owner did not approve.", true);
+      if (!(await ctx.ask(`Remove MCP server "${args.name}"?`, signal))) return result("Not removed: the owner did not approve.", true);
       const removed = removeMcp({ agentDir: ctx.agentDir, name: args.name });
       if ("error" in removed) return result(removed.error, true);
       return result(`Removed MCP server ${args.name}.`);
@@ -194,12 +200,9 @@ async function writeEnv(configDir: string, name: string, value: string): Promise
 }
 
 /** `/skill` and `/mcp`: the same paths as the tools, driven by text. */
-export function installCommands(o: { tools: ToolDefinition[]; runTool: (name: string, args: Record<string, unknown>) => Promise<string> }): Command[] {
-  const one = async (name: string, args: Record<string, unknown>, c: CommandContext): Promise<string> => {
-    const r = await o.runTool(name, args);
-    await c.out.reply(r).catch(() => {});
-    return r;
-  };
+export function installCommands(o: { runTool: (c: CommandContext, name: string, args: Record<string, unknown>) => Promise<string> }): Command[] {
+  // The command's text result is posted once, by the command runner.
+  const one = (name: string, args: Record<string, unknown>, c: CommandContext): Promise<string> => o.runTool(c, name, args);
   return [
     {
       name: "skill", aliases: [], usage: "list | install <source> | remove <name>",
@@ -207,7 +210,7 @@ export function installCommands(o: { tools: ToolDefinition[]; runTool: (name: st
       async run(c) {
         const [sub = "", ...rest] = c.args.split(/\s+/).filter(Boolean);
         const arg = rest.join(" ");
-        if (sub === "list") return o.runTool("skill_list", {});
+        if (sub === "list") return o.runTool(c, "skill_list", {});
         if (sub === "install" && arg) return one("skill_install", { source: arg }, c);
         if (sub === "remove" && arg) return one("skill_remove", { name: arg }, c);
         return "Usage: /skill list | install <source> | remove <name>";
@@ -218,7 +221,7 @@ export function installCommands(o: { tools: ToolDefinition[]; runTool: (name: st
       description: "List, add or remove MCP servers",
       async run(c) {
         const [sub = "", name = "", ...rest] = c.args.split(/\s+/).filter(Boolean);
-        if (sub === "list") return o.runTool("mcp_list", {});
+        if (sub === "list") return o.runTool(c, "mcp_list", {});
         if (sub === "remove" && name) return one("mcp_remove", { name }, c);
         if (sub === "add" && name) {
           const env: string[] = [];
@@ -227,7 +230,11 @@ export function installCommands(o: { tools: ToolDefinition[]; runTool: (name: st
             const v = words.shift()!;
             env.push(v === "--env" ? (words.shift() ?? "") : v.slice(6));
           }
-          if (words[0] === "--") words.shift();
+          const sawDash = words[0] === "--";
+          if (sawDash) words.shift();
+          if (!sawDash && words.length === 1 && /^https?:\/\//.test(words[0]!)) {
+            return one("mcp_add", { name, url: words[0], ...(env.length ? { env } : {}) }, c);
+          }
           const command = words.join(" ");
           if (command === "" && !/https?:\/\//.test(name)) return "Usage: /mcp add <name> [--env NAME[=value]]… -- <command…> | add <name> <url>";
           if (/https?:\/\//.test(name) && command === "") return one("mcp_add", { name: crypto.randomUUID().slice(0, 8), url: name, env }, c);

@@ -106,6 +106,7 @@ function fakeApprovals() {
     answerById: async (id, c) => { calls.push(`byId:${id}:${c}`); return f.byId; },
     clearSession: (file) => { calls.push(`clear:${file}`); },
     move: async (key, _out, line) => { calls.push(`move:${key}:${line}`); return true; },
+    confirm: async (key) => { calls.push(`confirm:${key}`); return true; },
   };
   return f;
 }
@@ -2298,6 +2299,22 @@ describe("/refresh", () => {
     await h.router.whenIdle(place);
     expect((h.router.sessionState(h.sid()).agent as FakeAgent).reloaded).toBe(1);
     expect(out.replies).toEqual(["done"]);
+  });
+
+  test("/refresh during a run reloads before the next queued message", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const order: string[] = [];
+    await h.router.message(place, recorder(), "go");
+    await waitFor(() => a.isStreaming);
+    a.script(() => { order.push(`second run (reloaded ${a.reloaded})`); });
+    await h.router.message(place, recorder(), "/queue later");
+    expect(await h.router.refresh(place)).toBe("Will refresh when this run ends.");
+    hold.release("done");
+    await h.router.whenIdle(place);
+    expect(order).toEqual(["second run (reloaded 1)"]);
+    expect(a.reloaded).toBe(1);
   });
 
   test("a reload that fails only warns; the reply says what went wrong", async () => {

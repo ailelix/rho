@@ -2,6 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { readdirSync, statSync } from "node:fs";
+import { RuleFile } from "../src/approval/rules.ts";
+import { Approvals } from "../src/approval/service.ts";
+import type { loadConfig } from "../src/config/load.ts";
+import type { Agent } from "../src/engine/agent.ts";
+import { approvalCommands, CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
+import type { Place } from "../src/gateway/platform.ts";
+import { sessionCommands } from "../src/gateway/session-commands.ts";
+import { installWiring } from "../src/install/wiring.ts";
+import type { CronStore } from "../src/cron/store.ts";
+import { buildRouter } from "../src/serve.ts";
+import { GrantStore, openDb } from "../src/store/db.ts";
+import { FakeAgent, memPlans, memSessions, recorder } from "./fakes.ts";
 import { installCommands, installTools, type InstallContext } from "../src/install/tools.ts";
 
 function harness(o: { ask?: (p: string) => Promise<boolean>; secret?: (n: string) => Promise<string | undefined>; vet?: (t: string, d: string) => Promise<string> } = {}) {
@@ -99,7 +113,7 @@ describe("the install commands", () => {
     const h = harness();
     try {
       const calls: string[] = [];
-      const commands = installCommands({ tools: h.tools, runTool: async (name, args) => { calls.push(`${name}:${JSON.stringify(args)}`); return "ok"; } });
+      const commands = installCommands({ runTool: async (_c, name, args) => { calls.push(`${name}:${JSON.stringify(args)}`); return "ok"; } });
       const skill = commands.find((c) => c.name === "skill")!;
       const mcp = commands.find((c) => c.name === "mcp")!;
       const out = { reply: async () => {}, typing: async () => {}, progress: async () => {}, finishProgress: async () => {}, ack: async () => {}, attach: async () => {}, approval: async () => ({ settle: async () => {} }) };
@@ -111,6 +125,7 @@ describe("the install commands", () => {
       await mcp.run(c("add docs --env TOKEN -- npx -y docs"));
       await mcp.run(c("add https://server.example/mcp"));
       await mcp.run(c("remove docs"));
+      await mcp.run(c("add docs https://server.example/mcp"));
       const want = [
         'skill_list:{}',
         'skill_install:{"source":"/tmp/x"}',
@@ -119,9 +134,217 @@ describe("the install commands", () => {
         'mcp_add:{"name":"docs","command":"npx -y docs","env":["TOKEN"]}',
         /^mcp_add:{"name":"[0-9a-f]{8}","url":"https:\/\/server.example\/mcp","env":\[\]}$/,
         'mcp_remove:{"name":"docs"}',
+        'mcp_add:{"name":"docs","url":"https://server.example/mcp"}',
       ];
       expect(calls.length).toBe(want.length);
       calls.forEach((c, i) => expect(want[i] instanceof RegExp ? (want[i] as RegExp).test(c) : c === want[i]).toBe(true));
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+});
+
+const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
+const model = { provider: "p", model: "a" };
+const placeA: Place = { platform: "discord", key: "a", title: "A" };
+const placeB: Place = { platform: "discord", key: "b", title: "B" };
+
+async function waitFor(cond: () => boolean) {
+  for (let i = 0; i < 300 && !cond(); i++) await new Promise((r) => setTimeout(r, 1));
+  expect(cond()).toBe(true);
+}
+
+/** Every file under a directory with its size and hash; a missing directory is an empty listing. */
+function listing(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) { out.push(`${p}/`); walk(p); } else out.push(`${p} ${statSync(p).size} ${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return out;
+}
+
+/** serve's real wiring: buildRouter, a real Approvals (timeouts fired by hand), the install wiring; only the model's agents are fake. */
+function wired() {
+  const root = mkdtempSync(join(tmpdir(), "rho-install-wired-"));
+  const dirs = { agentDir: join(root, "agent"), dataDir: join(root, "data"), configDir: join(root, "cfg") };
+  for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
+  const timers: { fn: () => void; cancelled: boolean }[] = [];
+  let n = 0;
+  const approvals = new Approvals({
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] },
+    ruleFile: new RuleFile(join(root, "rules.toml"), quiet),
+    grants: new GrantStore(openDb(":memory:")),
+    decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
+    workspace: join(root, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
+    after: (fn) => { const t = { fn, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; },
+    log: quiet,
+    newId: () => `p${++n}`,
+  });
+  const commands = new CommandRegistry();
+  for (const c of v1Commands()) commands.register(c);
+  for (const c of sessionCommands()) commands.register(c);
+  for (const c of approvalCommands()) commands.register(c);
+  const cfg = {
+    runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" },
+    sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+    memory: { enabled: false },
+    approval: { trustedMcp: [] },
+  } as unknown as ReturnType<typeof loadConfig>;
+  const opened: { tools: { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }[] }[] = [];
+  const vetCalls: string[] = [];
+  let router!: ReturnType<typeof buildRouter>;
+  const install = installWiring({ ...dirs, trustedMcp: [], approvals, router: () => router });
+  router = buildRouter({
+    cfg, runtime: {} as never, envFile: join(root, ".env"), store: memSessions(), plans: memPlans(), commands,
+    roles: new Map([["default", { primary: model, fallback: [] }]]), defaultRole: { primary: model, fallback: [] }, reflector: undefined, approvals,
+    describeImages: async () => "", common: {} as never, sessionDirFor: () => root,
+    toolsFor: () => [], cronOn: false, cronCtx: {} as never, cronStore: {} as CronStore,
+    memPaths: {} as never, memLimits: { memoryBytes: 0, userBytes: 0 }, snapshotFor: () => { throw new Error("memory is off"); },
+    dataDir: dirs.dataDir, workspace: join(root, "ws"), home: "/home/o",
+    installToolsFor: (r) => install.toolsFor(r),
+    outgoingFor: () => undefined,
+    openAgent: async (o) => {
+      const agent = new FakeAgent();
+      if (o.subagent) {
+        // The vetting run: it makes one gated call (shown where its parent's prompts go), then reports.
+        agent.script(async (a) => {
+          vetCalls.push("vet");
+          await o.approval.check({ tool: "bash", input: { command: "rm -rf staged" } }, {});
+          a.emit({ role: "assistant", content: [{ type: "text", text: "Looked.\nVERDICT: looks fine" }], stopReason: "stop" });
+        });
+      } else {
+        opened.push({ tools: o.customTools as never });
+      }
+      return agent as Agent;
+    },
+  });
+  install.commands().forEach((c) => commands.register(c));
+  commands.register(helpCommand(commands));
+  const skill = (name: string) => {
+    const src = join(root, `src-${name}`);
+    mkdirSync(join(src, name), { recursive: true });
+    writeFileSync(join(src, name, "SKILL.md"), `---\nname: ${name}\n---\n# ${name}\n`);
+    return src;
+  };
+  /** Answers the vetting run's own gated call, so only the install prompt is left. */
+  const answerVet = async (out: ReturnType<typeof recorder>) => {
+    await waitFor(() => out.approvals.length >= 1);
+    expect(out.approvals[0]!.tool).toBe("bash");
+    expect(await router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
+    await waitFor(() => out.approvals.length >= 2);
+  };
+  return { root, dirs, router, approvals, timers, opened, vetCalls, skill, answerVet, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+describe("the install decision is a prompt", () => {
+  test("/skill install waits for the owner and writes nothing on deny or timeout", async () => {
+    const w = wired();
+    try {
+      const src = w.skill("pdf-tools");
+      const before = listing(w.dirs.agentDir);
+      const room = (i: number) => ({ platform: "discord", key: `c${i}`, title: "t" });
+
+      // Deny.
+      const denyOut = recorder();
+      const p1 = w.router.message(room(1), denyOut, `/skill install ${src}`);
+      await w.answerVet(denyOut);
+      expect(denyOut.approvals[1]!.choices).toEqual(["once", "deny"]);
+      expect(denyOut.approvals[1]!.tool).toBe("install");
+      // Nothing is written, nothing is replied, while the prompt waits.
+      expect(listing(w.dirs.agentDir)).toEqual(before);
+      expect(denyOut.replies).toEqual([]);
+      expect(await w.router.answerApproval(denyOut.approvals[1]!.id, "deny")).toBe(true);
+      await p1;
+      expect(denyOut.replies).toEqual(["Not installed: the owner did not approve."]);
+      expect(listing(w.dirs.agentDir)).toEqual(before);
+      expect(existsSync(join(w.dirs.dataDir, "staging", ""))).toBe(true);
+      expect(readdirSync(join(w.dirs.dataDir, "staging"))).toEqual([]);
+
+      // Timeout.
+      const slowOut = recorder();
+      const p2 = w.router.message(room(2), slowOut, `/skill install ${src}`);
+      await w.answerVet(slowOut);
+      w.timers.filter((t) => !t.cancelled).at(-1)!.fn();
+      await p2;
+      expect(slowOut.replies).toEqual(["Not installed: the owner did not approve."]);
+      expect(listing(w.dirs.agentDir)).toEqual(before);
+      expect(readdirSync(join(w.dirs.dataDir, "staging"))).toEqual([]);
+
+      // Allow once installs.
+      const yesOut = recorder();
+      const p3 = w.router.message(room(3), yesOut, `/skill install ${src}`);
+      await w.answerVet(yesOut);
+      expect(listing(w.dirs.agentDir)).toEqual(before);
+      expect(await w.router.answerApproval(yesOut.approvals[1]!.id, "once")).toBe(true);
+      await p3;
+      expect(readFileSync(join(w.dirs.agentDir, "skills", "pdf-tools", "SKILL.md"), "utf8")).toContain("pdf-tools");
+      // The result is posted once.
+      expect(yesOut.replies).toEqual(["Installed skill pdf-tools. Run /refresh to use it in this session."]);
+      expect(readdirSync(join(w.dirs.dataDir, "staging"))).toEqual([]);
+    } finally { w.cleanup(); }
+  });
+
+  test("an install prompt goes to the calling session's place", async () => {
+    const w = wired();
+    try {
+      const src = w.skill("pdf-tools");
+      const outA = recorder();
+      const outB = recorder();
+      await w.router.message(placeA, outA, "hi");
+      await w.router.message(placeB, outB, "hi");
+      await w.router.whenIdle(placeA);
+      await w.router.whenIdle(placeB);
+      expect(w.opened).toHaveLength(2);
+      const tool = w.opened[1]!.tools.find((t) => t.name === "skill_install")!;
+      const done = tool.execute("id", { source: src }, undefined, undefined, undefined);
+      // The vetting run and the install prompt both appear in B, never in A.
+      await w.answerVet(outB);
+      expect(outB.approvals.map((a) => a.tool)).toEqual(["bash", "install"]);
+      expect(outA.approvals).toEqual([]);
+      expect(await w.router.answerApproval(outB.approvals[1]!.id, "once")).toBe(true);
+      expect((await done).content[0]!.text).toContain("Installed skill pdf-tools");
+      expect(outA.approvals).toEqual([]);
+    } finally { w.cleanup(); }
+  });
+
+  test("a command install with no session in its place asks there and does not throw", async () => {
+    const w = wired();
+    try {
+      const src = w.skill("pdf-tools");
+      const out = recorder();
+      const p = w.router.message(placeA, out, `/skill install ${src}`);
+      await w.answerVet(out);
+      expect(out.approvals.map((a) => a.tool)).toEqual(["bash", "install"]);
+      await w.router.answerApproval(out.approvals[1]!.id, "deny");
+      await p;
+      expect(out.replies).toEqual(["Not installed: the owner did not approve."]);
+    } finally { w.cleanup(); }
+  });
+
+  test("/approval answers a command's install prompt", async () => {
+    const w = wired();
+    try {
+      const src = w.skill("pdf-tools");
+      const out = recorder();
+      const p = w.router.message(placeA, out, `/skill install ${src}`);
+      await w.answerVet(out);
+      await w.router.message(placeA, recorder(), "/approval once");
+      await p;
+      expect(out.replies).toEqual(["Installed skill pdf-tools. Run /refresh to use it in this session."]);
+    } finally { w.cleanup(); }
+  });
+});
+
+describe("mcp_add", () => {
+  test("command and url together are refused", async () => {
+    const h = harness();
+    try {
+      const r = await h.run("mcp_add", { name: "docs", command: "npx -y docs", url: "https://x.example/mcp" });
+      expect(h.text(r)).toBe("Give a command or a URL, not both.");
+      expect(r.isError).toBe(true);
+      expect(h.asked).toEqual([]);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 });

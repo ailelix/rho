@@ -30,6 +30,8 @@ export interface ApprovalControl {
   clearSession(sessionFile: string): void;
   /** Settles the key's shown prompt with `line`, posts the same view through `out`, and keeps the call waiting. False when nothing is shown. */
   move(key: string, out: Outgoing, line: string): Promise<boolean>;
+  /** An owner-only yes/no prompt under `key`: queued, timed out and answered like any prompt; true only on "once". */
+  confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o?: { signal?: AbortSignal }): Promise<boolean>;
 }
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
@@ -108,6 +110,11 @@ export class Approvals implements ApprovalControl {
     if (!s || s.view.id !== id || !s.view.choices.includes(choice)) return false;
     s.resolve(choice);
     return true;
+  }
+
+  async confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o: { signal?: AbortSignal } = {}): Promise<boolean> {
+    const outcome = await this.prompt(key, this.runs.get(key), out, o, { ...view, alwaysRules: [], choices: ["once", "deny"] });
+    return outcome.result.allow;
   }
 
   async check(place: string, call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal }): Promise<CheckResult> {
@@ -202,7 +209,7 @@ export class Approvals implements ApprovalControl {
 
   /** Shows the view and waits for the owner, the timeout or the abort; one prompt at a time per place. */
   private async prompt(
-    place: string, run: RunState, out: Outgoing, o: { sessionFile?: string; signal?: AbortSignal },
+    place: string, run: RunState | undefined, out: Outgoing, o: { sessionFile?: string; signal?: AbortSignal },
     fields: Omit<ApprovalView, "id">,
   ): Promise<Outcome> {
     const stopped = deny("the run was stopped", "stopped");
@@ -216,7 +223,7 @@ export class Approvals implements ApprovalControl {
     this.tails.set(place, tail);
     void tail.then(() => { if (this.tails.get(place) === tail) this.tails.delete(place); });
     try {
-      if (!(await this.waitTurn(prev, signal)) || this.runs.get(place) !== run) return stopped;
+      if (!(await this.waitTurn(prev, signal)) || this.ended(place, run)) return stopped;
       const view: ApprovalView = { id: this.newId(), ...fields };
       let handle;
       try {
@@ -227,7 +234,7 @@ export class Approvals implements ApprovalControl {
       let entry: Shown | undefined; // the shown entry outlives wait(); a move changes its handle
       const settle = (line: string) =>
         Promise.resolve().then(() => (entry?.handle ?? handle).settle(line)).catch((e) => this.log.warn(`could not settle the prompt: ${errMsg(e)}`, place));
-      if (this.runs.get(place) !== run) {
+      if (this.ended(place, run)) {
         await settle("⏹️ Not run: the run was stopped.");
         return stopped;
       }
@@ -262,6 +269,11 @@ export class Approvals implements ApprovalControl {
     } finally {
       release();
     }
+  }
+
+  /** A prompt asked within a run ends with it; one asked with no run (a command's) has none to end. */
+  private ended(place: string, run: RunState | undefined): boolean {
+    return run !== undefined && this.runs.get(place) !== run;
   }
 
   /** Waits for the previous prompt to settle; false when the signal aborts first. */
