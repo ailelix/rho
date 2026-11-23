@@ -27,7 +27,7 @@ import {
   type TUI,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import type { StatusView } from "../../gateway/platform.ts";
+import type { ApprovalChoice, StatusView } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import type { ServerFrame } from "../protocol.ts";
 import type { TuiView } from "../run.ts";
@@ -101,8 +101,8 @@ const EDITOR: EditorTheme = {
   },
 };
 
-/** `/approval [scope]` or `/deny` with no id: the Router answers the attached session's prompt with it. */
-const BARE_ANSWER = /^\/(?:approval(?:\s+(?:once|session|always))?|deny)$/i;
+/** `/approval [scope]` or `/deny` with no id: while a prompt is shown it answers that prompt, by its id. */
+const BARE_ANSWER = /^\/(?:approval(?:\s+(once|session|always))?|(deny))$/i;
 
 /** A zero-width APC string no editor line can equal: the bottom edge the editor does not draw. */
 const NO_EDGE = "\x1b_rho:no-edge\x07";
@@ -302,13 +302,21 @@ export function startScreen(o: ScreenOptions): Screen {
     }
     const typed = text.trim();
     if (!typed) return;
-    // The popup shows the oldest prompt of any session, so a bare answer names the shown prompt's session:
-    // otherwise it would answer the attached session's, which may be one the owner cannot see.
-    const short = model.shown?.session?.short;
-    const t = short && BARE_ANSWER.test(typed) ? `${typed.replace(/\s+/g, " ")} ${short}` : typed;
-    add("you", t);
+    add("you", typed);
     editor.addToHistory(typed);
-    o.view.send(t);
+    // A bare answer goes to the prompt the owner sees, by its id: as text it would answer the attached
+    // session's prompt, which may be another one.
+    const bare = BARE_ANSWER.exec(typed);
+    const shown = model.shown;
+    if (bare && shown) {
+      const word = bare[1] ?? bare[2] ?? "once";
+      const choice = word.toLowerCase() as ApprovalChoice;
+      if (shown.choices.includes(choice)) o.view.answer(shown.id, choice);
+      else add("system", `${word} is not offered for this prompt.`);
+      tui.requestRender();
+      return;
+    }
+    o.view.send(typed);
   };
 
   // The clock is redrawn at each minute boundary.

@@ -237,9 +237,9 @@ test("Tab in a slash command completes it and never moves into the popup", async
   expect(s.index("empty the editor to answer")).toBeGreaterThanOrEqual(0);
   s.term.input("\r");
   await settle();
-  expect(s.answers).toEqual([]);
-  expect(s.sent.length).toBe(1);
-  expect(s.sent[0]).toStartWith("/deny");
+  // A typed /deny answers the shown prompt by its id; it is never sent as text.
+  expect(s.answers).toEqual([["p1", "deny"]]);
+  expect(s.sent).toEqual([]);
 });
 
 test("Tab in a command argument with no completions stays the editor's", async () => {
@@ -329,25 +329,30 @@ test("a popup taller than the terminal never takes a key", () => {
   expect(s.answers).toEqual([["p1", "once"]]);
 });
 
-test("a bare /approval or /deny names the shown prompt's session, and the you line shows what was sent", () => {
+test("a typed /approval or /deny answers the shown prompt by its id, never as text", () => {
   const s = setup();
-  // Two prompts from different sessions: the oldest, a3f2's, is shown.
-  s.feed({ t: "approval", view: prompt });
-  s.feed({ t: "approval", view: { ...prompt, id: "p2", session: { short: "b7c1", title: "Other" }, attached: false } });
-  for (const typed of ["/deny", "/approval", "/approval session", "/APPROVAL  Always", "/deny b7c1", "/approval once b7c1"]) {
-    s.type(typed);
-    s.term.input("\r");
-  }
-  expect(s.sent).toEqual([
-    "/deny a3f2",
-    "/approval a3f2",
-    "/approval session a3f2",
-    "/APPROVAL Always a3f2",
-    "/deny b7c1",
-    "/approval once b7c1",
-  ]);
-  expect(s.index("/approval session a3f2")).toBeGreaterThanOrEqual(0);
+  // An install prompt (no session label) is shown; a session's prompt waits behind it.
+  s.feed({ t: "approval", view: { id: "inst", tool: "install", detail: "Install skill x", reasons: ["r"], alwaysRules: [], choices: ["once", "deny"] } });
+  s.feed({ t: "approval", view: { ...prompt, id: "p2" } });
+  s.type("/approval");
+  s.term.input("\r");
+  expect(s.answers).toEqual([["inst", "once"]]);
+  s.type("/DENY");
+  s.term.input("\r");
+  expect(s.answers).toEqual([["inst", "once"], ["inst", "deny"]]);
+  expect(s.sent).toEqual([]);
+  // The you line shows what was typed.
+  expect(s.index("/approval")).toBeGreaterThanOrEqual(0);
+});
+
+test("a scope the shown prompt does not offer says so and answers nothing", () => {
+  const s = setup();
+  s.feed({ t: "approval", view: { id: "inst", tool: "install", detail: "Install skill x", reasons: ["r"], alwaysRules: [], choices: ["once", "deny"] } });
+  s.type("/approval Always");
+  s.term.input("\r");
   expect(s.answers).toEqual([]);
+  expect(s.sent).toEqual([]);
+  expect(s.index("Always is not offered for this prompt.")).toBeGreaterThanOrEqual(0);
 });
 
 test("with no prompt shown, /approval and /deny are sent as typed", () => {
