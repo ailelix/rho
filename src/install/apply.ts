@@ -1,6 +1,7 @@
 /** Writing an approved install into the agent dir (plan 4, task 5). */
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { inside, notPlainName, plainName } from "./source.ts";
 import type { Staged } from "./fetch.ts";
 import type { VetReport } from "./vet.ts";
 
@@ -8,11 +9,16 @@ import type { VetReport } from "./vet.ts";
 export function applySkill(o: { staged: Staged; agentDir: string; name?: string }): { name: string } | { error: string } {
   const skill = o.staged.skills[0]!;
   const name = o.name ?? skill.name;
-  const dest = join(o.agentDir, "skills", name);
+  // The name is a path under skills/: only a plain one is written (fetch checked it; this is the last door).
+  if (!plainName(name)) return { error: notPlainName(name) };
+  const skills = join(o.agentDir, "skills");
+  const dest = join(skills, name);
+  const from = skill.dir === "." ? o.staged.dir : join(o.staged.dir, skill.dir);
+  if (!inside(skills, dest) || dest === skills || !inside(o.staged.dir, from)) return { error: notPlainName(name) };
   if (existsSync(dest)) return { error: `A skill named ${name} is already installed; remove it first.` };
   mkdirSync(dest, { recursive: true });
-  const from = skill.dir === "." ? o.staged.dir : join(o.staged.dir, skill.dir);
-  cpSync(from, dest, { recursive: true });
+  // Links were refused at fetch; .git is never installed.
+  cpSync(from, dest, { recursive: true, dereference: false, filter: (src) => basename(src) !== ".git" });
   return { name };
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseSource, skillNameOf, type Source } from "../src/install/source.ts";
+import { inside, parseSource, plainName, skillNameOf, type Source } from "../src/install/source.ts";
 
 const errorOf = (r: Source | { error: string }): string | undefined => ("error" in r ? r.error : undefined);
 
@@ -48,5 +48,25 @@ describe("skillNameOf", () => {
     expect(skillNameOf("---\nname: pdf-tools\ndescription: x\n---\n# PDF", "fallback")).toBe("pdf-tools");
     expect(skillNameOf("# No frontmatter", "pdf-tools.md")).toBe("pdf-tools");
     expect(skillNameOf("---\nname:   \n---\nbody", "Fallback.md")).toBe("Fallback");
+  });
+});
+
+describe("untrusted sources", () => {
+  test("http:// is refused", () => {
+    for (const arg of ["http://example.com/x.git", "http://example.com/x/SKILL.md", "http://example.com/x.git#a", "http://github.com/a/b/tree/main/c"]) {
+      expect(parseSource(arg, () => false)).toEqual({ error: "Only https:// sources are fetched." });
+    }
+  });
+
+  test("plainName takes one plain segment and nothing else", () => {
+    for (const ok of ["pdf-tools", "a", "A1._-b", "x".repeat(64)]) expect(plainName(ok)).toBe(true);
+    for (const bad of ["", ".", "..", "../x", "a/b", "a\\b", ".hidden", "-x", "a b", "a\nb", "x".repeat(65), "é"]) expect(plainName(bad)).toBe(false);
+  });
+
+  test("inside is by path, not by prefix", () => {
+    expect(inside("/a/b", "/a/b")).toBe(true);
+    expect(inside("/a/b", "/a/b/c/../d")).toBe(true);
+    expect(inside("/a/b", "/a/b/../c")).toBe(false);
+    expect(inside("/a/b", "/a/bc")).toBe(false);
   });
 });

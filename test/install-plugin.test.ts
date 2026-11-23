@@ -68,3 +68,17 @@ describe("reducePlugin", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe("reducePlugin failures", () => {
+  test("a reduction that throws leaves no ~keep sibling behind", () => {
+    const { dir, staged } = pluginDir();
+    try {
+      rmSync(join(dir, "skills", "pdf-tools", "SKILL.md"));
+      expect(() => reducePlugin({ staged, installRoot: "/agent/skills/pdf-tools" })).toThrow();
+      expect(existsSync(`${dir}~keep`)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(`${dir}~keep`, { recursive: true, force: true });
+    }
+  });
+});

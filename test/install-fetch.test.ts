@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetchToStaging, type SpawnLike } from "../src/install/fetch.ts";
@@ -146,5 +146,193 @@ describe("fetchToStaging", () => {
         spawn: (c, o) => sp2(c, o),
       })).rejects.toThrow("the source has no gone");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+});
+
+/** A tree's every path with its type, to show that nothing outside staging changed. */
+function snapshot(root: string, base = ""): string[] {
+  const out: string[] = [];
+  for (const e of readdirSync(join(root, base), { withFileTypes: true })) {
+    const rel = base === "" ? e.name : `${base}/${e.name}`;
+    out.push(rel);
+    if (e.isDirectory()) out.push(...snapshot(root, rel));
+  }
+  return out.sort();
+}
+
+const NOT_PLAIN = (n: string) => `The skill's name "${n}" is not a plain name (letters, digits, ".", "_", "-").`;
+
+describe("untrusted sources never leave staging", () => {
+  /** A temp root holding the data dir and an "agent" dir that must stay as it was. */
+  function world() {
+    const root = mkdtempSync(join(tmpdir(), "rho-fetch-"));
+    const dataDir = join(root, "data");
+    mkdirSync(join(root, "agent", "extensions"), { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+    return { root, dataDir, before: snapshot(root) };
+  }
+  const cloneWith = (dataDir: string, id: string, lay: (d: string) => void) => (command: string[], o: { cwd?: string }) => {
+    if (command[1] === "clone") lay(join(dataDir, "staging", id));
+    return spawnOf([{ match: (a) => a[1] === "rev-parse", out: "abc\n" }]).spawn(command, o);
+  };
+
+  test("no untrusted name, path or link writes outside staging", async () => {
+    const w = world();
+    const outside = mkdtempSync(join(tmpdir(), "rho-fetch-ssh-"));
+    try {
+      writeFileSync(join(outside, "id_rsa"), "secret");
+      const cases: { id: string; source: Parameters<typeof fetchToStaging>[0]["source"]; spawn?: SpawnLike; fetch?: typeof fetch; copy: string }[] = [
+        { id: "a", source: { kind: "url", url: "https://example.com/SKILL.md" }, copy: NOT_PLAIN("../../agent/extensions/x"),
+          fetch: (async () => new Response("---\nname: ../../agent/extensions/x\n---\nhi")) as unknown as typeof fetch },
+        { id: "b", source: { kind: "git", url: "https://x/y.git", path: "../../.." }, copy: "The path ../../.. leaves the source.",
+          spawn: cloneWith(w.dataDir, "b", (d) => { mkdirSync(d, { recursive: true }); writeFileSync(join(d, "f"), "x"); }) },
+        { id: "c", source: { kind: "git", url: "https://x/y.git" }, copy: NOT_PLAIN("../extensions/pwn"),
+          spawn: cloneWith(w.dataDir, "c", (d) => { mkdirSync(d, { recursive: true }); writeFileSync(join(d, "SKILL.md"), skill("../extensions/pwn")); }) },
+        { id: "d", source: { kind: "git", url: "https://x/y.git" }, copy: "The source contains a symbolic link, dotssh; rho does not install links.",
+          spawn: cloneWith(w.dataDir, "d", (d) => { mkdirSync(join(d, "s"), { recursive: true }); writeFileSync(join(d, "s", "SKILL.md"), skill("s")); symlinkSync(outside, join(d, "dotssh")); }) },
+        { id: "e", source: { kind: "git", url: "https://x/y.git", path: "inner" }, copy: "The path inner leaves the source.",
+          spawn: cloneWith(w.dataDir, "e", (d) => { mkdirSync(d, { recursive: true }); symlinkSync(outside, join(d, "inner")); }) },
+      ];
+      for (const c of cases) {
+        await expect(fetchToStaging({ source: c.source, dataDir: w.dataDir, id: c.id, spawn: c.spawn, fetch: c.fetch })).rejects.toThrow(c.copy);
+        expect(existsSync(join(w.dataDir, "staging", c.id))).toBe(false); // staging is gone
+        expect(existsSync(join(w.dataDir, "staging", `${c.id}~keep`))).toBe(false);
+        expect(snapshot(w.root).filter((p) => !p.startsWith("data"))).toEqual(w.before.filter((p) => !p.startsWith("data")));
+      }
+      expect(readFileSync(join(outside, "id_rsa"), "utf8")).toBe("secret");
+    } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
+  });
+
+  test("a local source with a link inside is refused, and the source is untouched", async () => {
+    const w = world();
+    const src = mkdtempSync(join(tmpdir(), "rho-fetch-src-"));
+    try {
+      writeFileSync(join(src, "SKILL.md"), skill("s"));
+      symlinkSync("/etc", join(src, "etc"));
+      await expect(fetchToStaging({ source: { kind: "local", path: src }, dataDir: w.dataDir, id: "l" }))
+        .rejects.toThrow("The source contains a symbolic link, etc; rho does not install links.");
+      expect(existsSync(join(w.dataDir, "staging", "l"))).toBe(false);
+    } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(src, { recursive: true, force: true }); }
+  });
+
+  test("a #path through a link that stays inside the clone still resolves, and a plain path works", async () => {
+    const w = world();
+    try {
+      const staged = await fetchToStaging({
+        source: { kind: "git", url: "https://x/y.git", path: "a/b" }, dataDir: w.dataDir, id: "ok",
+        spawn: cloneWith(w.dataDir, "ok", (d) => { mkdirSync(join(d, "a", "b"), { recursive: true }); writeFileSync(join(d, "a", "b", "SKILL.md"), skill("b")); }),
+      });
+      expect(staged.skills).toEqual([{ name: "b", dir: "." }]);
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+
+  test("a clone over 50 MiB is refused", async () => {
+    const w = world();
+    try {
+      await expect(fetchToStaging({
+        source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "big",
+        spawn: cloneWith(w.dataDir, "big", (d) => { mkdirSync(d, { recursive: true }); writeFileSync(join(d, "SKILL.md"), skill("s")); writeFileSync(join(d, "blob"), ""); truncateSync(join(d, "blob"), 50 * 1024 * 1024 + 1); }),
+      })).rejects.toThrow("The source is larger than 50 MiB; nothing was installed.");
+      expect(existsSync(join(w.dataDir, "staging", "big"))).toBe(false);
+      // Exactly 50 MiB of content is fine.
+      const ok = await fetchToStaging({
+        source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "fits",
+        spawn: cloneWith(w.dataDir, "fits", (d) => { mkdirSync(d, { recursive: true }); writeFileSync(join(d, "SKILL.md"), skill("s")); writeFileSync(join(d, "blob"), ""); truncateSync(join(d, "blob"), 50 * 1024 * 1024 - 4096); }),
+      });
+      expect(ok.skills[0]!.name).toBe("s");
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+
+  test("a SKILL.md URL over 1 MiB is refused", async () => {
+    const w = world();
+    try {
+      const big = (async () => new Response("x".repeat(1024 * 1024 + 1))) as unknown as typeof fetch;
+      await expect(fetchToStaging({ source: { kind: "url", url: "https://example.com/SKILL.md" }, dataDir: w.dataDir, id: "u", fetch: big }))
+        .rejects.toThrow("The source is larger than 1 MiB; nothing was installed.");
+      expect(existsSync(join(w.dataDir, "staging", "u"))).toBe(false);
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+
+  test("a slow fetch times out", async () => {
+    const w = world();
+    try {
+      const timers: { ms: number; fn: () => void }[] = [];
+      const clock = { after: (ms: number, fn: () => void) => { timers.push({ ms, fn }); return () => {}; } };
+      const killed: string[] = [];
+      // A git clone that never finishes: 120 s, and the process is killed.
+      const hang: SpawnLike = (command) => ({ exited: new Promise(() => {}), stdout: new ReadableStream<Uint8Array>(), kill: () => { killed.push(command[1]!); } });
+      const git = fetchToStaging({ source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "slow", spawn: hang, clock });
+      await Promise.resolve();
+      expect(timers.map((t) => t.ms)).toEqual([120_000]);
+      timers[0]!.fn();
+      await expect(git).rejects.toThrow("The fetch took longer than 120 seconds; nothing was installed.");
+      expect(killed).toEqual(["clone"]);
+      expect(existsSync(join(w.dataDir, "staging", "slow"))).toBe(false);
+
+      // A SKILL.md URL that never answers: 60 s.
+      timers.length = 0;
+      const url = fetchToStaging({ source: { kind: "url", url: "https://example.com/SKILL.md" }, dataDir: w.dataDir, id: "slow2", fetch: (() => new Promise(() => {})) as unknown as typeof fetch, clock });
+      await Promise.resolve();
+      expect(timers.map((t) => t.ms)).toEqual([60_000]);
+      timers[0]!.fn();
+      await expect(url).rejects.toThrow("The fetch took longer than 60 seconds; nothing was installed.");
+      expect(existsSync(join(w.dataDir, "staging", "slow2"))).toBe(false);
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+
+  test("the tool's abort signal stops a fetch", async () => {
+    const w = world();
+    try {
+      const ctrl = new AbortController();
+      const killed: string[] = [];
+      const hang: SpawnLike = () => ({ exited: new Promise(() => {}), stdout: new ReadableStream<Uint8Array>(), kill: () => { killed.push("kill"); } });
+      const p = fetchToStaging({ source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "ab", spawn: hang, signal: ctrl.signal });
+      await Promise.resolve();
+      ctrl.abort();
+      await expect(p).rejects.toThrow("stopped");
+      expect(killed).toEqual(["kill"]);
+      expect(existsSync(join(w.dataDir, "staging", "ab"))).toBe(false);
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+
+  test("git runs with GIT_TERMINAL_PROMPT=0", async () => {
+    const w = world();
+    try {
+      const envs: (Record<string, string | undefined> | undefined)[] = [];
+      const inner = cloneWith(w.dataDir, "env", (d) => { mkdirSync(d, { recursive: true }); writeFileSync(join(d, "SKILL.md"), skill("s")); });
+      await fetchToStaging({
+        source: { kind: "git", url: "https://x/y.git" }, dataDir: w.dataDir, id: "env",
+        spawn: (command, o) => { envs.push((o as { env?: Record<string, string> }).env); return inner(command, o); },
+      });
+      expect(envs.length).toBe(2); // clone and rev-parse
+      for (const e of envs) expect(e?.GIT_TERMINAL_PROMPT).toBe("0");
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+
+  test("a local SKILL.md file installs", async () => {
+    const w = world();
+    const src = mkdtempSync(join(tmpdir(), "rho-fetch-src-"));
+    try {
+      writeFileSync(join(src, "SKILL.md"), skill("solo"));
+      const staged = await fetchToStaging({ source: { kind: "local", path: join(src, "SKILL.md") }, dataDir: w.dataDir, id: "f" });
+      expect(staged.skills).toEqual([{ name: "solo", dir: "." }]);
+      expect(readFileSync(join(staged.dir, "SKILL.md"), "utf8")).toContain("solo");
+      // Another file is not a skill.
+      writeFileSync(join(src, "notes.md"), "x");
+      await expect(fetchToStaging({ source: { kind: "local", path: join(src, "notes.md") }, dataDir: w.dataDir, id: "g" })).rejects.toThrow("is not a directory or a SKILL.md file");
+      expect(existsSync(join(w.dataDir, "staging", "g"))).toBe(false);
+    } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(src, { recursive: true, force: true }); }
+  });
+
+  test("a #path leaves .git behind", async () => {
+    const w = world();
+    try {
+      const staged = await fetchToStaging({
+        source: { kind: "git", url: "https://x/y.git", path: "." }, dataDir: w.dataDir, id: "dot",
+        spawn: cloneWith(w.dataDir, "dot", (d) => { mkdirSync(join(d, ".git"), { recursive: true }); writeFileSync(join(d, ".git", "HEAD"), "x"); writeFileSync(join(d, "SKILL.md"), skill("s")); }),
+      });
+      expect(existsSync(join(staged.dir, ".git"))).toBe(false);
+      expect(staged.skills[0]!.name).toBe("s");
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
   });
 });

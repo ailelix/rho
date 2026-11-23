@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyMcp, applySkill, installPromptText, removeMcp } from "../src/install/apply.ts";
@@ -24,6 +24,41 @@ describe("applySkill", () => {
       expect(existsSync(join(agentDir, "skills", "pdf-tools", "SKILL.md"))).toBe(true);
       expect(applySkill({ staged, agentDir })).toEqual({ error: "A skill named pdf-tools is already installed; remove it first." });
       expect(applySkill({ staged, agentDir, name: "other" })).toEqual({ name: "other" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(agentDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("applySkill on untrusted input", () => {
+  test("a name that is not plain is refused and writes nothing", () => {
+    const { dir, staged } = stagedOne("pdf-tools");
+    const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
+    try {
+      for (const name of ["../extensions/pwn", "..", ".", "a/b"]) {
+        const r = applySkill({ staged: { ...staged, skills: [{ name, dir: "pdf-tools" }] }, agentDir });
+        expect(r).toEqual({ error: `The skill's name "${name}" is not a plain name (letters, digits, ".", "_", "-").` });
+      }
+      expect(applySkill({ staged, agentDir, name: "../x" })).toEqual({ error: `The skill's name "../x" is not a plain name (letters, digits, ".", "_", "-").` });
+      expect(readdirSync(agentDir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(agentDir, { recursive: true, force: true });
+    }
+  });
+
+  test(".git is not copied", () => {
+    const { dir, staged } = stagedOne("pdf-tools");
+    const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
+    try {
+      mkdirSync(join(dir, "pdf-tools", ".git"), { recursive: true });
+      writeFileSync(join(dir, "pdf-tools", ".git", "config"), "x");
+      mkdirSync(join(dir, "pdf-tools", "sub", ".git"), { recursive: true });
+      expect(applySkill({ staged, agentDir })).toEqual({ name: "pdf-tools" });
+      expect(existsSync(join(agentDir, "skills", "pdf-tools", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(agentDir, "skills", "pdf-tools", ".git"))).toBe(false);
+      expect(existsSync(join(agentDir, "skills", "pdf-tools", "sub", ".git"))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(agentDir, { recursive: true, force: true });

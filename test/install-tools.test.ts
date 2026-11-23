@@ -29,6 +29,8 @@ function harness(o: { ask?: (p: string) => Promise<boolean>; secret?: (n: string
     vet: o.vet ?? (async () => "Read the skill.\nVERDICT: looks fine"),
     ask: async (p) => { asked.push(p); return o.ask ? o.ask(p) : true; },
     secret: o.secret ?? (async () => undefined),
+    // Offline: a registry lookup answers 1.0.0 for any package.
+    fetch: (async () => new Response(JSON.stringify({ version: "1.0.0", info: { version: "1.0.0" } }))) as unknown as typeof fetch,
   };
   const tools = installTools(ctx);
   const run = (name: string, args: Record<string, unknown>) =>
@@ -68,6 +70,38 @@ describe("the install tools", () => {
       expect(r.isError).toBe(true);
       const bad = await h.run("skill_install", { source: "/nope/nope" });
       expect(h.text(bad)).toContain("Not a source");
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("staging is removed after success, deny and error", async () => {
+    const staging = (h: ReturnType<typeof harness>) => { const d = join(h.dirs.dataDir, "staging"); return existsSync(d) ? readdirSync(d) : []; };
+    const seen: string[][] = [];
+    const ok = harness({ ask: async () => true });
+    const denied = harness({ ask: async () => false });
+    const boom = harness({ ask: async () => { throw new Error("the prompt broke"); } });
+    try {
+      for (const h of [ok, denied, boom]) {
+        // While the owner is being asked, the staging exists.
+        const inner = h.ctx.ask;
+        h.ctx.ask = async (p, s) => { seen.push(staging(h)); return inner(p, s); };
+      }
+      const tools = (h: ReturnType<typeof harness>) => installTools(h.ctx).find((t) => t.name === "skill_install")!;
+      const call = (h: ReturnType<typeof harness>) => tools(h).execute("id", { source: localSkill(h.root) }, undefined, undefined, undefined as never);
+      await call(ok);
+      await call(denied);
+      await expect(call(boom)).rejects.toThrow("the prompt broke");
+      expect(seen.map((s) => s.length)).toEqual([1, 1, 1]);
+      for (const h of [ok, denied, boom]) expect(staging(h)).toEqual([]);
+      expect(existsSync(join(ok.dirs.agentDir, "skills", "pdf-tools"))).toBe(true);
+      expect(existsSync(join(denied.dirs.agentDir, "skills"))).toBe(false);
+    } finally { for (const h of [ok, denied, boom]) rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("a pin lookup is offline here: the injected fetch pins the command", async () => {
+    const h = harness();
+    try {
+      await h.run("mcp_add", { name: "docs", command: "npx -y docs" });
+      expect(h.asked[0]!).toContain("npx -y docs@1.0.0");
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 

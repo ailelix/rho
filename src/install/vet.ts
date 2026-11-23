@@ -1,5 +1,5 @@
 /** The vetting run: rho's own facts about a staged source, and the prompt its subagent gets (plan 4, task 4). */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Staged } from "./fetch.ts";
 
@@ -21,8 +21,9 @@ function walk(dir: string, base = ""): { path: string; size: number }[] {
     if (name === ".git") continue;
     const full = join(dir, name);
     const rel = base === "" ? name : `${base}/${name}`;
-    if (statSync(full).isDirectory()) out.push(...walk(full, rel));
-    else out.push({ path: rel, size: statSync(full).size });
+    const st = lstatSync(full); // a link is never followed (fetch refuses them; this keeps the walk inside staging regardless)
+    if (st.isDirectory()) out.push(...walk(full, rel));
+    else out.push({ path: rel, size: st.size });
   }
   return out;
 }

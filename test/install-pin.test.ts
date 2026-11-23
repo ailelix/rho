@@ -147,13 +147,63 @@ describe("pinCommand", () => {
   });
 });
 
-test("a flag's next-token value is not taken for the package", async () => {
+test("a flag's next-token value that is not the package is skipped", async () => {
   // --registry's URL would corrupt the command if pinned; the bin after it is the package.
   const a = recorded({ "https://registry.npmjs.org/some-bin/latest": { body: { version: "1.0.0" } } });
   const r = await pinCommand({ command: "npx --registry https://example.com some-bin", fetch: a.fetcher });
   expect(r).toEqual({ command: "npx --registry https://example.com some-bin@1.0.0", pinned: true, note: "pinned to some-bin@1.0.0 (npm latest)" });
-  // -p names the package to run from; the bin after it is what runs, and pinning the -p value was the old bug.
-  const b = recorded({ "https://registry.npmjs.org/some-bin/latest": { body: { version: "2.0.0" } } });
-  const p = await pinCommand({ command: "npx -p lodash some-bin", fetch: b.fetcher });
-  expect(p).toEqual({ command: "npx -p lodash some-bin@2.0.0", pinned: true, note: "pinned to some-bin@2.0.0 (npm latest)" });
+});
+
+test("npx -p <pkg> <bin> pins the package", async () => {
+  const b = recorded({ "https://registry.npmjs.org/lodash/latest": { body: { version: "4.17.21" } } });
+  const p = await pinCommand({ command: "npx -p lodash some-bin --flag", fetch: b.fetcher });
+  expect(p).toEqual({ command: "npx -p lodash@4.17.21 some-bin --flag", pinned: true, note: "pinned to lodash@4.17.21 (npm latest)" });
+  expect(b.urls).toEqual(["https://registry.npmjs.org/lodash/latest"]);
+  const c = recorded({ "https://registry.npmjs.org/lodash/latest": { body: { version: "4.17.21" } } });
+  const q = await pinCommand({ command: "npx --package=lodash some-bin", fetch: c.fetcher });
+  expect(q.command).toBe("npx --package=lodash@4.17.21 some-bin");
+});
+
+test("uvx --from <pkg> <bin> pins the package", async () => {
+  const a = recorded({ "https://pypi.org/pypi/mcp-server-fetch/json": { body: { info: { version: "0.5.0" } } } });
+  const r = await pinCommand({ command: "uvx --from mcp-server-fetch mcp-fetch", fetch: a.fetcher });
+  expect(r).toEqual({ command: "uvx --from mcp-server-fetch==0.5.0 mcp-fetch", pinned: true, note: "pinned to mcp-server-fetch==0.5.0 (PyPI latest)" });
+  // A --from that is not a registry package (a URL or a path) is left alone.
+  const none = recorded({});
+  for (const command of ["uvx --from git+https://github.com/a/b.git b", "uvx --from ./local b"]) {
+    expect((await pinCommand({ command, fetch: none.fetcher })).pinned).toBe(false);
+  }
+  expect(none.urls).toEqual([]);
+});
+
+test("<pkg>@latest is resolved and pinned", async () => {
+  const a = recorded({ "https://registry.npmjs.org/some-bin/latest": { body: { version: "1.4.0" } } });
+  const r = await pinCommand({ command: "npx -y some-bin@latest", fetch: a.fetcher });
+  expect(r.command).toBe("npx -y some-bin@1.4.0");
+  expect(r.pinned).toBe(true);
+  const b = recorded({ "https://registry.npmjs.org/@s/some-bin/latest": { body: { version: "1.4.0" } } });
+  expect((await pinCommand({ command: "npx -y @s/some-bin@latest", fetch: b.fetcher })).command).toBe("npx -y @s/some-bin@1.4.0");
+  const c = recorded({ "https://pypi.org/pypi/mcp-server-fetch/json": { body: { info: { version: "0.5.0" } } } });
+  expect((await pinCommand({ command: "uvx mcp-server-fetch@latest", fetch: c.fetcher })).command).toBe("uvx mcp-server-fetch==0.5.0");
+});
+
+test("a pin lookup that takes over 15 seconds gives up, and honours the abort signal", async () => {
+  const timers: { ms: number; fn: () => void }[] = [];
+  const clock = { after: (ms: number, fn: () => void) => { timers.push({ ms, fn }); return () => {}; } };
+  const hang: FetchLike = () => new Promise(() => {});
+  const pending = pinCommand({ command: "npx -y slow-pkg", fetch: hang, clock });
+  expect(timers.map((t) => t.ms)).toEqual([15_000]);
+  timers[0]!.fn();
+  const r = await pending;
+  expect(r.pinned).toBe(false);
+  expect(r.note).toContain("not pinned");
+  expect(r.note).toContain("15 seconds");
+
+  let seen: AbortSignal | undefined;
+  const ctrl = new AbortController();
+  const listening: FetchLike = (_u, init) => { seen = init?.signal; return new Promise(() => {}); };
+  const stopped = pinCommand({ command: "npx -y slow-pkg", fetch: listening, signal: ctrl.signal, clock });
+  ctrl.abort();
+  expect((await stopped).pinned).toBe(false);
+  expect(seen?.aborted).toBe(true);
 });

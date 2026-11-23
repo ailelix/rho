@@ -7,7 +7,7 @@ import type { Command, CommandContext } from "../gateway/commands.ts";
 import { parseSource, type Source } from "./source.ts";
 import { fetchToStaging } from "./fetch.ts";
 import { reducePlugin } from "./plugin.ts";
-import { pinCommand } from "./pin.ts";
+import { pinCommand, type FetchLike } from "./pin.ts";
 import { computeFacts, parseReport, vetPrompt } from "./vet.ts";
 import { applyMcp, applySkill, installPromptText, removeMcp } from "./apply.ts";
 import type { Staged } from "./fetch.ts";
@@ -27,19 +27,21 @@ export interface InstallContext {
   ask(prompt: string, signal?: AbortSignal): Promise<boolean>;
   /** Asks the owner for a secret; resolves undefined when not entered (the platform's input). */
   secret(name: string): Promise<string | undefined>;
+  /** The network, for a SKILL.md URL and a registry lookup; the default is the real one. Tests inject it. */
+  fetch?: typeof fetch & FetchLike;
 }
 
 const DENIED = "Not installed: the owner did not approve.";
 const SECRET_TIMEOUT = "A secret for <name> was not entered in time; nothing was written.";
 
 /** One install's shared flow: fetch, reduce, vet, ask. Returns what the tool should reply. */
-async function stageAndVet(ctx: InstallContext, source: Source, id: string): Promise<
+async function stageAndVet(ctx: InstallContext, source: Source, id: string, signal?: AbortSignal): Promise<
   | { ok: true; staged: Staged; report: ReturnType<typeof parseReport>; prompt: string }
   | { ok: false; error: string }
 > {
   let staged;
   try {
-    staged = await fetchToStaging({ source, dataDir: ctx.dataDir, id });
+    staged = await fetchToStaging({ source, dataDir: ctx.dataDir, id, ...(signal ? { signal } : {}), ...(ctx.fetch ? { fetch: ctx.fetch } : {}) });
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
@@ -69,15 +71,16 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
       if ("error" in source) return result(source.error, true);
       const id = crypto.randomUUID();
       try {
-        const r = await stageAndVet(ctx, source, id);
+        const r = await stageAndVet(ctx, source, id, signal);
         if (!r.ok) return result(r.error, true);
         if (!(await ctx.ask(r.prompt, signal))) return result(DENIED, true);
         const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir });
         if ("error" in applied) return result(applied.error, true);
         return result(`Installed skill ${applied.name}. Run /refresh to use it in this session.`);
       } finally {
-        // Staging is removed on every outcome.
+        // Staging is removed on every outcome, with the sibling a reduction may have left.
         rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
+        rmSync(join(ctx.dataDir, "staging", `${id}~keep`), { recursive: true, force: true });
       }
     },
   };
@@ -115,7 +118,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
       // Pin an npx/uvx command before it is vetted, so the pinned version is what the owner sees.
       let command = args.command;
       if (command !== undefined) {
-        const pinned = await pinCommand({ command }).catch(() => ({ command, pinned: false, note: "not pinned: lookup failed" }));
+        const pinned = await pinCommand({ command, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) }).catch(() => ({ command, pinned: false, note: "not pinned: lookup failed" }));
         command = pinned.command;
       }
       const prompt = [

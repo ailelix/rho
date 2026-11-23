@@ -45,18 +45,21 @@ export function reducePlugin(o: { staged: Staged; installRoot: string }): Staged
   const skipped = skippedOf(staged.dir);
   // Outside the staging: the rewrite deletes staged.dir, and keep must survive it.
   const keep = `${staged.dir}~keep`;
-  mkdirSync(keep, { recursive: true });
-  const single = staged.skills.length === 1;
-  for (const skill of staged.skills) {
-    const from = skill.dir === "." ? staged.dir : join(staged.dir, skill.dir);
-    // One skill lands at the staging root (dir "."); several keep a directory each.
-    const to = single ? join(keep, "SKILL.md") : join(keep, skill.name, "SKILL.md");
-    cpSync(join(from, "SKILL.md"), to, { recursive: true });
+  try {
+    mkdirSync(keep, { recursive: true });
+    const single = staged.skills.length === 1;
+    for (const skill of staged.skills) {
+      const from = skill.dir === "." ? staged.dir : join(staged.dir, skill.dir);
+      // One skill lands at the staging root (dir "."); several keep a directory each.
+      const to = single ? join(keep, "SKILL.md") : join(keep, skill.name, "SKILL.md");
+      cpSync(join(from, "SKILL.md"), to, { recursive: true });
+    }
+    rmSync(staged.dir, { recursive: true, force: true });
+    mkdirSync(staged.dir, { recursive: true });
+    cpSync(keep, staged.dir, { recursive: true });
+  } finally {
+    rmSync(keep, { recursive: true, force: true });
   }
-  rmSync(staged.dir, { recursive: true, force: true });
-  mkdirSync(staged.dir, { recursive: true });
-  cpSync(keep, staged.dir, { recursive: true });
-  rmSync(keep, { recursive: true, force: true });
   // One skill at the root reads as the picked one; several keep their directories.
   const skills = staged.skills.map((s) => ({ name: s.name, dir: staged.skills.length === 1 ? "." : s.name }));
   return { ...staged, skills, ...(mcpJson !== undefined ? { mcpJson } : {}), skipped };
