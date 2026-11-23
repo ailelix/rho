@@ -1,5 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { RoleDecider } from "./approval/decider.ts";
 import { RuleFile } from "./approval/rules.ts";
 import { Approvals } from "./approval/service.ts";
 import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
-import { modelProblem, NoModelError, openAgent, setPiAgentDir } from "./engine/agent.ts";
+import { modelProblem, NoModelError, openAgent, setPiAgentDir, type OpenAgentOptions } from "./engine/agent.ts";
 import { hiddenEnvNames } from "./engine/shell.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
 import { sessionCommands } from "./gateway/session-commands.ts";
@@ -16,14 +16,14 @@ import { placeId, type Outgoing, type Place, type Platform } from "./gateway/pla
 import { TUI_PLACE } from "./tui/platform.ts";
 import { Router, type OpenRequest } from "./gateway/router.ts";
 import { log } from "./log.ts";
-import { RoleReflector } from "./reflect/reflect.ts";
+import { RoleReflector, type Reflector } from "./reflect/reflect.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
-import { resolveRoles } from "./models/roles.ts";
+import { resolveRoles, type ResolvedRole } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { acquireDataDirLock } from "./store/lock.ts";
 import { GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "./store/db.ts";
-import { RoleTitler } from "./tui/title.ts";
+import { RoleTitler, type Titler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
@@ -90,6 +90,166 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   return async () => {
     try { await stop(); } finally { release(); }
   };
+}
+
+/** What the Router's wiring is made of: the gateway's pieces, so a test can build the same Router with fakes. */
+export interface RouterDeps {
+  cfg: ReturnType<typeof loadConfig>;
+  runtime: ModelRuntime;
+  envFile: string;
+  store: SessionStore;
+  plans: PlanStore;
+  commands: CommandRegistry;
+  roles: ReturnType<typeof resolveRoles>;
+  defaultRole: ResolvedRole;
+  reflector: Reflector | undefined;
+  titler?: Titler;
+  /** The real service: the Router begins each run on it and answers its prompts, and every session's tool hook asks it. */
+  approvals: Approvals;
+  describeImages: (images: ImageContent[]) => Promise<string>;
+  /** Replaceable so a test need not open pi. */
+  openAgent: typeof openAgent;
+  common: Pick<OpenAgentOptions, "agentDir" | "envFile" | "workspace" | "timezone" | "runtime" | "compactModel" | "hiddenEnv">;
+  sessionDirFor(platform: string): string;
+  toolsFor(place: Place, out: Outgoing): ToolDefinition[];
+  cronOn: boolean;
+  cronCtx: Omit<Parameters<typeof cronTools>[0], "ownPlace">;
+  cronStore: CronStore;
+  memPaths: ReturnType<typeof memoryPaths>;
+  memLimits: { memoryBytes: number; userBytes: number };
+  snapshotFor(r: OpenRequest): ReturnType<typeof createSnapshots>;
+  dataDir: string;
+  workspace: string;
+  home: string;
+  installSinks: Map<string, Outgoing>;
+  /** Read when a session opens: the install tools are built after the Router, from it. */
+  installToolList(): ToolDefinition[];
+  outgoingFor(placeId: string): Outgoing | undefined;
+}
+
+/** The Router with serve's wiring. */
+export function buildRouter(d: RouterDeps): Router {
+  const {
+    cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
+    openAgent, common, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
+    dataDir, workspace, home, installSinks, outgoingFor,
+  } = d;
+  const router: Router = new Router({
+    ...(reflector
+      ? {
+        reflect: {
+          reflector,
+          maxChars: cfg.reflect.maxChars,
+          withheld: cfg.reflect.withheldResults,
+          revise: async (agent, view, verdict) => {
+            // The Router only calls this for a concern or a blocker.
+            const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
+            const kind = verdict.kind === "blocker" ? "BLOCKER" : "CONCERN";
+            const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the owner asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
+            const r = await agent.prompt(text);
+            const last = [...r.assistantMessages].reverse().find((m) => m.role === "assistant");
+            const content = last?.content;
+            if (typeof content === "string") return content.trim() || undefined;
+            if (!Array.isArray(content)) return undefined;
+            const joined = content.filter((p): p is { type: "text"; text: string } => (p as { type?: string }).type === "text").map((p) => p.text).join("\n").trim();
+            return joined || undefined;
+          },
+        },
+      }
+      : {}),
+    store,
+    ...(titler ? { titler } : {}),
+    defaultRole,
+    roles,
+    plans,
+    runs: cfg.runs,
+    sessions: cfg.sessions,
+    commands,
+    approvals,
+    describeImages,
+    agentSeesImages: (agent) => {
+      try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
+    },
+    contextWindow: (ref) => {
+      try { return findModel(runtime, parseModelRef(ref)).contextWindow; } catch { return null; }
+    },
+    checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
+    open: (r) => {
+      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      // The install tools ask and take secrets through this session's sink, where its owner is.
+      installSinks.set(r.sessionId, r.sink);
+      // Bounded: only the most recent sessions' sinks are kept; the tools use the last one anyway.
+      for (const k of [...installSinks.keys()].slice(0, -8)) installSinks.delete(k);
+      return openAgent({
+        ...common,
+        sessionDir: sessionDirFor(r.platform),
+        model: r.model,
+        sessionFile: r.file,
+        ephemeral: !r.persist,
+        customTools: [
+          ...toolsFor(r.place(), r.sink),
+          ...(cronOn
+            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
+            : []),
+          ...(snap
+            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
+            : []),
+          updatePlanTool({ get: () => plans.get(r.sessionId), set: (steps) => plans.set(r.sessionId, steps) }),
+          ...d.installToolList(),
+          subagentTool({
+            run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
+            roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
+          }),
+        ],
+        approval: {
+          check: async (call, o) => {
+            // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+            return denied ?? approvals.check(r.approvalKey, call, o);
+          },
+        },
+        ...(snap
+          ? {
+            memory: {
+              snap,
+              idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
+              ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
+                ? { nudge: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }
+                : {}),
+            },
+          }
+          : {}),
+      });
+    },
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    openSubagent: (r) => {
+      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      // A subagent gets the parent's tools minus the subagent tool (no nesting) and the platform's message
+      // tools; its plan lives only as long as it does, so it reads the same store keyed by its own id.
+      return openAgent({
+        ...common,
+        sessionDir: sessionDirFor(r.platform),
+        model: r.model,
+        ephemeral: true,
+        customTools: [
+          ...(cronOn ? [cronHistoryTool(cronStore)] : []),
+          ...(snap ? [recallTool({ root: dataDir })] : []),
+          // No install tools and no subagent tool: a subagent neither installs nor nests.
+        ],
+        approval: {
+          check: async (call, o) => {
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+            return denied ?? approvals.check(r.approvalKey, call, o);
+          },
+        },
+        ...(snap ? { memory: { snap, idleRefreshMinutes: cfg.memory.idleRefreshMinutes } } : {}),
+        subagent: true,
+      });
+    },
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    outgoingFor,
+  });
+  return router;
 }
 
 async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Promise<() => Promise<void>> {
@@ -221,119 +381,14 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   // Reflect is off unless the role is set: no second model, no extra latency.
   const reflectRole = roles.get("reflect");
   const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000) : undefined;
+  const installSinks = new Map<string, Outgoing>();
   const titleRole = roles.get("title");
-  const router = new Router({
-    ...(reflector
-      ? {
-        reflect: {
-          reflector,
-          maxChars: cfg.reflect.maxChars,
-          withheld: cfg.reflect.withheldResults,
-          revise: async (agent, view, verdict) => {
-            // The Router only calls this for a concern or a blocker.
-            const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
-            const kind = verdict.kind === "blocker" ? "BLOCKER" : "CONCERN";
-            const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the owner asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
-            const r = await agent.prompt(text);
-            const last = [...r.assistantMessages].reverse().find((m) => m.role === "assistant");
-            const content = last?.content;
-            if (typeof content === "string") return content.trim() || undefined;
-            if (!Array.isArray(content)) return undefined;
-            const joined = content.filter((p): p is { type: "text"; text: string } => (p as { type?: string }).type === "text").map((p) => p.text).join("\n").trim();
-            return joined || undefined;
-          },
-        },
-      }
-      : {}),
-    store,
+  const router = buildRouter({
+    cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, approvals,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
-    defaultRole,
-    roles,
-    plans,
-    runs: cfg.runs,
-    sessions: cfg.sessions,
-    commands,
-    describeImages,
-    agentSeesImages: (agent) => {
-      try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
-    },
-    contextWindow: (ref) => {
-      try { return findModel(runtime, parseModelRef(ref)).contextWindow; } catch { return null; }
-    },
-    checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
-    open: (r) => {
-      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
-      // The install tools ask and take secrets through this session's sink, where its owner is.
-      installSinks.set(r.sessionId, r.sink);
-      // Bounded: only the most recent sessions' sinks are kept; the tools use the last one anyway.
-      for (const k of [...installSinks.keys()].slice(0, -8)) installSinks.delete(k);
-      return openAgent({
-        ...common,
-        sessionDir: sessionDirFor(r.platform),
-        model: r.model,
-        sessionFile: r.file,
-        ephemeral: !r.persist,
-        customTools: [
-          ...toolsFor(r.place(), r.sink),
-          ...(cronOn
-            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
-            : []),
-          ...(snap
-            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
-            : []),
-          updatePlanTool({ get: () => plans.get(r.sessionId), set: (steps) => plans.set(r.sessionId, steps) }),
-          ...installToolList,
-          subagentTool({
-            run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
-            roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
-          }),
-        ],
-        approval: {
-          check: async (call, o) => {
-            // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
-            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
-            return denied ?? approvals.check(r.approvalKey, call, o);
-          },
-        },
-        ...(snap
-          ? {
-            memory: {
-              snap,
-              idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
-              ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
-                ? { nudge: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }
-                : {}),
-            },
-          }
-          : {}),
-      });
-    },
-    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
-    openSubagent: (r) => {
-      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
-      // A subagent gets the parent's tools minus the subagent tool (no nesting) and the platform's message
-      // tools; its plan lives only as long as it does, so it reads the same store keyed by its own id.
-      return openAgent({
-        ...common,
-        sessionDir: sessionDirFor(r.platform),
-        model: r.model,
-        ephemeral: true,
-        customTools: [
-          ...(cronOn ? [cronHistoryTool(cronStore)] : []),
-          ...(snap ? [recallTool({ root: dataDir })] : []),
-          // No install tools and no subagent tool: a subagent neither installs nor nests.
-        ],
-        approval: {
-          check: async (call, o) => {
-            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
-            return denied ?? approvals.check(r.approvalKey, call, o);
-          },
-        },
-        ...(snap ? { memory: { snap, idleRefreshMinutes: cfg.memory.idleRefreshMinutes } } : {}),
-        subagent: true,
-      });
-    },
-    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    describeImages, openAgent, common, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
+    memPaths, memLimits, snapshotFor, dataDir, workspace, home, installSinks,
+    installToolList: () => installToolList,
     outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
   });
 
@@ -341,7 +396,6 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   // owner-only (the policy's onceOnly path), and a subagent's session never gets them (it cannot install).
   // The vetting run is a subagent on the default role; its prompts and the install prompt go to the
   // outgoing the current run is writing to, which the tools hold through the sink.
-  const installSinks = new Map<string, Outgoing>();
   const lastSink = () => [...installSinks.values()].at(-1);
   const installCtx: InstallContext = {
     agentDir, dataDir, configDir: cfg.paths.configDir,
