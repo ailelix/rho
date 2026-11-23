@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { openDb, PlanStore, type PlanStep } from "../src/store/db.ts";
-import { planProblem, updatePlanTool } from "../src/engine/plan.ts";
+import { planProblem, planSlot, updatePlanTool } from "../src/engine/plan.ts";
 
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 
@@ -43,10 +43,27 @@ describe("update_plan", () => {
     expect(planProblem([{ text: "x".repeat(200), status: "pending" }])).toBeUndefined();
   });
 
-  test("an empty array clears the plan", async () => {
+  test("update_plan([]) deletes; 51 steps is refused", async () => {
     const { store, run } = harness([{ text: "gone", status: "pending" }]);
     const r = await run([]);
     expect(textOf(r)).toBe("Plan saved.");
-    expect(store.get("s")).toEqual([]);
+    expect(store.get("s")).toBeUndefined();
+    const fifty = Array.from({ length: 50 }, () => ({ text: "x", status: "pending" }));
+    expect(textOf(await run(fifty))).toBe("Plan saved.");
+    const big = await run([...fifty, { text: "x", status: "pending" }]);
+    expect(textOf(big)).toBe("Plan not saved: at most 50 steps.");
+    expect(big.isError).toBe(true);
+    expect(store.get("s")).toHaveLength(50);
+  });
+
+  test("a cron session's plan is never stored", () => {
+    const store = new PlanStore(openDb(":memory:"));
+    const slot = planSlot(store, "cron-1", false);
+    slot.set([{ text: "a", status: "pending" }]);
+    expect(slot.get()).toEqual([{ text: "a", status: "pending" }]);
+    expect(store.get("cron-1")).toBeUndefined();
+    const kept = planSlot(store, "s1", true);
+    kept.set([{ text: "a", status: "pending" }]);
+    expect(store.get("s1")).toEqual([{ text: "a", status: "pending" }]);
   });
 });

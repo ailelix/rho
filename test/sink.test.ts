@@ -109,3 +109,26 @@ test("a detached short that lengthens later shows the new value", async () => {
   expect(r.replies).toEqual(["**T** (a3f9)\n\none", "**T** (a3f9c)\n\ntwo"]);
   expect(r.approvals[0]!.session).toEqual({ short: "a3f9c", title: "T" });
 });
+
+test("a following sink reads the leader's mode live, forwards only approvals, labelled with its own session", async () => {
+  const a = recorder();
+  const b = recorder();
+  let lead: { kind: "attached" | "detached"; out: typeof a } | undefined = { kind: "attached", out: a };
+  const s = new SessionSink(() => ({ short: "sub1", title: "sub" }), () => lead);
+  s.point({ kind: "attached", out: b });
+  await s.reply("r");
+  await s.progress("p");
+  await s.finishProgress(true);
+  await s.typing();
+  await s.ack("queued");
+  await s.attach("/x");
+  expect([a.replies, a.progressLines, a.finished, a.typings, a.acks, b.replies]).toEqual([[], [], [], 0, [], []]);
+  await s.approval(view);
+  expect(a.approvals).toEqual([{ ...view, session: { short: "sub1", title: "sub" }, attached: true }]);
+  lead = { kind: "detached", out: b };
+  expect(s.mode).toBe(lead);
+  await s.approval(view);
+  expect(b.approvals[0]!.attached).toBe(false);
+  lead = undefined;
+  await expect(s.approval(view)).rejects.toThrow("nobody is present");
+});

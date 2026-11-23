@@ -194,7 +194,9 @@ export class PlanStore {
     return r ? JSON.parse(r.steps) as PlanStep[] : undefined;
   }
 
+  /** An empty plan is no plan: the row is deleted. */
   set(sessionId: string, steps: PlanStep[]): void {
+    if (steps.length === 0) return this.delete(sessionId);
     this.db.query("INSERT INTO plans(session_id, steps) VALUES(?, ?) ON CONFLICT(session_id) DO UPDATE SET steps = excluded.steps")
       .run(sessionId, JSON.stringify(steps));
   }

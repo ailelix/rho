@@ -30,7 +30,7 @@ import { CronStore } from "./cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
 import { subagentTool } from "./engine/subagent.ts";
 import { installCommands, installTools, type InstallContext } from "./install/tools.ts";
-import { updatePlanTool } from "./engine/plan.ts";
+import { planSlot, updatePlanTool } from "./engine/plan.ts";
 import { ensureFiles, memoryPaths } from "./memory/files.ts";
 import { createSnapshots } from "./memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "./memory/tools.ts";
@@ -194,7 +194,7 @@ export function buildRouter(d: RouterDeps): Router {
           ...(snap
             ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
             : []),
-          updatePlanTool({ get: () => plans.get(r.sessionId), set: (steps) => plans.set(r.sessionId, steps) }),
+          updatePlanTool(planSlot(plans, r.sessionId, r.persist)),
           ...d.installToolList(),
           subagentTool({
             run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
@@ -224,17 +224,21 @@ export function buildRouter(d: RouterDeps): Router {
     // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
     openSubagent: (r) => {
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
-      // A subagent gets the parent's tools minus the subagent tool (no nesting) and the platform's message
-      // tools; its plan lives only as long as it does, so it reads the same store keyed by its own id.
+      // A subagent gets the parent's tools minus the subagent tool (no nesting), the platform's message tools and
+      // the install tools (it cannot install); its plan lives in memory only, as long as it does.
       return openAgent({
         ...common,
         sessionDir: sessionDirFor(r.platform),
         model: r.model,
         ephemeral: true,
         customTools: [
-          ...(cronOn ? [cronHistoryTool(cronStore)] : []),
-          ...(snap ? [recallTool({ root: dataDir })] : []),
-          // No install tools and no subagent tool: a subagent neither installs nor nests.
+          ...(cronOn
+            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
+            : []),
+          ...(snap
+            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
+            : []),
+          updatePlanTool(planSlot(plans, r.sessionId, false)),
         ],
         approval: {
           check: async (call, o) => {
@@ -401,8 +405,10 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     agentDir, dataDir, configDir: cfg.paths.configDir,
     trustedMcp: cfg.approval.trustedMcp,
     vet: async (task) => {
-      const parent = router.sessionState(`vet:${crypto.randomUUID()}`);
-      return router.runSubagent(parent, task, "default");
+      // The vetting run follows the session whose tool call is installing, which is the last to open.
+      const id = [...installSinks.keys()].at(-1);
+      if (!id) throw new Error("no session is installing");
+      return router.runSubagent(router.sessionState(id), task, "default");
     },
     ask: async (prompt) => {
       const out = lastSink();

@@ -5,6 +5,11 @@ import { openDb, SessionStore } from "../src/store/db.ts";
 import { subagentTool } from "../src/engine/subagent.ts";
 import { FakeAgent, recorder } from "./fakes.ts";
 import { CommandRegistry } from "../src/gateway/commands.ts";
+import { RuleFile } from "../src/approval/rules.ts";
+import { Approvals } from "../src/approval/service.ts";
+import { join } from "node:path";
+import { GrantStore } from "../src/store/db.ts";
+import type { Recorder } from "./fakes.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
@@ -134,30 +139,161 @@ describe("Router.runSubagent", () => {
     expect(reply).toBe("partial\n\n⏹️ Stopped: reached 2 turns.");
     expect(sub.aborted).toBe(1);
   });
+});
 
-  test("a stop on the parent stops the subagent", async () => {
-    const { router, store } = setup();
-    const { state } = await parentIn(router, store);
-    const sub = new FakeAgent();
-    const hold = sub.hold();
-    (internals(router).o as { openSubagent: () => Promise<FakeAgent> }).openSubagent = async () => sub;
-    const run = router.runSubagent(stateOf(state), "t", "smol");
-    await new Promise((r) => setTimeout(r, 120)); // let the stop watcher's interval tick at least once
-    setState(state, { abortRequested: true });
-    setState(state, { stopRequested: true });
-    hold.release("");
-    expect(await run).toContain("Done (no text reply)");
+/**
+ * A Router with a real Approvals in ask mode. The parent's agent runs one subagent from inside its own run, the way
+ * the subagent tool does; the subagent makes `calls` gated bash calls through the approval hook it was opened with.
+ */
+function withApprovals(o: { calls?: number; preGrants?: string[] } = {}) {
+  const store = new SessionStore(openDb(":memory:"));
+  const approvals = new Approvals({
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] },
+    ruleFile: new RuleFile(join(import.meta.dir, ".never-written", "rules.toml"), quiet),
+    grants: new GrantStore(openDb(":memory:")),
+    decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
+    workspace: "/ws", home: "/home/o", protectedFiles: [], rhoPid: 4242,
+    after: () => () => {},
+    log: quiet,
+  });
+  const outs = new Map<string, Recorder>();
+  const outFor = (key: string) => { let r = outs.get(key); if (!r) { r = recorder(); outs.set(key, r); } return r; };
+  const ran: string[] = [];
+  const denied: string[] = [];
+  const sub = { agent: undefined as FakeAgent | undefined, hold: undefined as ReturnType<FakeAgent["hold"]> | undefined, parent: undefined as FakeAgent | undefined, reply: "" };
+  let router!: Router;
+  const gated = async (key: string, n: number) => {
+    for (let i = 0; i < n; i++) {
+      const r = await approvals.check(key, { tool: "bash", input: { command: `rm -rf build${i}` } }, { sessionFile: "/s/a.jsonl" });
+      if (r.allow) ran.push(`build${i}`); else denied.push(r.why);
+    }
+  };
+  router = new Router({
+    store, approvals,
+    open: async (r) => {
+      const a = new FakeAgent();
+      a.script(async (self) => {
+        sub.reply = await router.runSubagent(router.sessionState(r.sessionId), "t", "smol");
+        self.emit({ role: "assistant", content: [{ type: "text", text: "parent done" }], stopReason: "stop" });
+      });
+      sub.parent = a;
+      return a;
+    },
+    openSubagent: async (r) => {
+      const a = new FakeAgent();
+      if (o.calls === 0) { sub.hold = a.hold(); } else a.script(async (self) => { await gated(r.approvalKey, o.calls ?? 1); self.emit({ role: "assistant", content: [{ type: "text", text: "sub done" }], stopReason: "stop" }); });
+      sub.agent = a;
+      return a;
+    },
+    outgoingFor: outFor,
+    defaultRole: { primary, fallback: [] },
+    roles, runs, sessions, commands: new CommandRegistry(), now: () => 1_000_000, log: quiet,
+  });
+  return { router, store, approvals, outFor, ran, denied, sub };
+}
+
+async function waitFor(cond: () => boolean) {
+  for (let i = 0; i < 300 && !cond(); i++) await new Promise((r) => setTimeout(r, 1));
+  expect(cond()).toBe(true);
+}
+
+describe("a subagent follows its parent", () => {
+  test("a subagent's gated call prompts where the parent's prompts go, labelled with the subagent", async () => {
+    const h = withApprovals();
+    const out = h.outFor("discord:c1");
+    await h.router.message(place, out, "go");
+    await waitFor(() => out.approvals.length === 1);
+    const parentShort = h.store.attached("discord:c1")!.id.slice(0, 4);
+    expect(out.approvals[0]!.tool).toBe("bash");
+    expect(out.approvals[0]!.attached).toBe(true);
+    expect(out.approvals[0]!.session!.short).not.toBe(parentShort);
+    expect(await h.router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
+    await h.router.whenIdle(place);
+    expect(h.ran).toEqual(["build0"]);
+    expect(h.sub.reply).toContain("sub done");
   });
 
-  test("a gated call in the subagent prompts through the parent's sink", async () => {
-    const { router, store } = setup();
-    const { state, out } = await parentIn(router, store);
-    const sub = new FakeAgent();
-    sub.replyWith("done");
-    void internals(router).o; async () => sub;
-    await router.runSubagent(stateOf(state), "t", "smol");
-    // The parent's sink mode was pointed at the recorder by the run; the subagent's prompts would land there.
-    expect(stateOf(state).sink.mode).toBeDefined();
-    expect(out.replies).toEqual(["ok"]);
+  test("after /new mid-subagent, the subagent's prompt moves with the parent's place (redirect too)", async () => {
+    const h = withApprovals({ calls: 2 });
+    const out = h.outFor("discord:c1");
+    await h.router.message(place, out, "go");
+    await waitFor(() => out.approvals.length === 1);
+    const pid = h.store.attached("discord:c1")!.id;
+    await h.router.offload(place, out);
+    // The second prompt follows the parent, now detached: headed, not attached.
+    await h.router.answerApproval(out.approvals[0]!.id, "once");
+    await waitFor(() => out.approvals.length === 2);
+    expect(out.approvals[1]!.attached).toBe(false);
+    // Redirect the parent to another place: the shown prompt moves there.
+    const other: Place = { platform: "discord", key: "c2", title: "other" };
+    const there = h.outFor("discord:c2");
+    expect(await h.router.redirect(other, pid)).toContain("will report here");
+    expect(there.approvals).toHaveLength(1);
+    expect(there.approvals[0]!.attached).toBe(false);
+    expect(out.settled.at(-1)).toContain("Moved to other");
+    await h.router.answerApproval(there.approvals[0]!.id, "once");
+    await waitFor(() => h.ran.length === 2);
+  });
+
+  test("a bare /approval answers a running subagent's prompt", async () => {
+    const h = withApprovals();
+    const out = h.outFor("discord:c1");
+    await h.router.message(place, out, "go");
+    await waitFor(() => out.approvals.length === 1);
+    expect(await h.router.approve(place, "once")).toBeUndefined();
+    await h.router.whenIdle(place);
+    expect(h.ran).toEqual(["build0"]);
+  });
+
+  test("/deny <subagent short> resolves", async () => {
+    const h = withApprovals();
+    const out = h.outFor("discord:c1");
+    await h.router.message(place, out, "go");
+    await waitFor(() => out.approvals.length === 1);
+    expect(await h.router.deny(place, out.approvals[0]!.session!.short)).toBeUndefined();
+    await h.router.whenIdle(place);
+    expect(h.ran).toEqual([]);
+    expect(h.denied).toEqual(["the owner denied it"]);
+  });
+
+  test("a cron parent's subagent is unattended and gets the parent's pre-grants", async () => {
+    const h = withApprovals();
+    const reply = await h.router.unattended(place, "cron work", ["Bash(rm -rf*)"], { primary, fallback: [] });
+    expect(reply).toContain("parent done");
+    expect(h.ran).toEqual(["build0"]);
+    expect(h.outFor("discord:c1").approvals).toEqual([]);
+  });
+
+  test("a subagent's turns never touch the parent's progress line", async () => {
+    const h = withApprovals();
+    const out = h.outFor("discord:c1");
+    let sub: FakeAgent | undefined;
+    (h.router as unknown as { o: { openSubagent: () => Promise<FakeAgent> } }).o.openSubagent = async () => { sub = new FakeAgent(); sub.turns(25, "bash", { command: "ls" }); return sub; };
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(sub).toBeDefined();
+    expect(out.progressLines).toEqual([]);
+    expect(out.typings).toBe(1);
+  });
+
+  test("a stop on the parent aborts the subagent", async () => {
+    const h = withApprovals({ calls: 0 });
+    const out = h.outFor("discord:c1");
+    await h.router.message(place, out, "go");
+    await waitFor(() => h.sub.agent !== undefined && h.sub.agent.isStreaming);
+    expect(await h.router.stop(place)).toBe("Stopped.");
+    await waitFor(() => h.sub.agent!.aborted > 0);
+    await h.router.whenIdle(place);
+    expect(h.sub.agent!.aborted).toBeGreaterThan(0);
+  });
+
+  test("shutdown posts no restart notice for a subagent", async () => {
+    const h = withApprovals({ calls: 0 });
+    const out = h.outFor("discord:c1");
+    await h.router.message(place, out, "go");
+    await waitFor(() => h.sub.agent !== undefined && h.sub.agent.isStreaming);
+    await h.router.shutdown();
+    const notices = out.replies.filter((r) => r.includes("restarting"));
+    expect(notices).toHaveLength(1); // the parent's own, not a second one for the subagent
   });
 });

@@ -17,7 +17,7 @@ import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { progressLine, type PlanInLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
-import { SessionSink } from "./sink.ts";
+import { SessionSink, type SinkMode } from "./sink.ts";
 
 export interface OpenRequest {
   sessionId: string;
@@ -103,6 +103,13 @@ interface SessionState {
   /** Turns taken by the current (or last) run, for /session list and info. */
   turns: number;
   lastActive: number;
+  /** The subagents this session's run has going: their prompts follow it, and /approval answers them. */
+  subagents: Set<SessionState>;
+  /** Recorded from the current run, so a subagent it starts is attended exactly when it is, with its grants. */
+  attended: boolean;
+  preGrants: string[] | undefined;
+  /** Where a session that is not stored (a cron task) belongs, for the tools its subagents are given. */
+  place: Place | undefined;
 }
 
 /** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, or a parent's tool call. */
@@ -151,18 +158,20 @@ export class Router implements Gateway, RouterApi {
     this.log = o.log ?? defaultLog;
   }
 
-  private newState(id: string, short: string, platform: string, persist: boolean): SessionState {
+  private newState(id: string, short: string, platform: string, persist: boolean, follow?: () => SinkMode | undefined): SessionState {
     const state: SessionState = {
-      id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED })), platform, persist, reopenAfterRun: false,
+      id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false,
       agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0,
-      lastActive: this.now(),
+      lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, place: undefined,
     };
     return state;
   }
 
   /** The state of a session the Router knows, for serve's tool wiring. */
   sessionState(id: string): SessionState {
-    return this.stateOf(id, this.o.store.get(id)?.platform ?? "discord");
+    const s = this.sessions.get(id);
+    if (!s) throw new Error(`no session ${id}`);
+    return s;
   }
 
   private stateOf(id: string, platform: string): SessionState {
@@ -270,6 +279,7 @@ export class Router implements Gateway, RouterApi {
   async unattended(place: Place, text: string, preGrants: string[], role: ResolvedRole): Promise<string> {
     const id = newSessionId();
     const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, place.platform, false);
+    s.place = place;
     this.sessions.set(id, s);
     s.running = true;
     try {
@@ -295,8 +305,10 @@ export class Router implements Gateway, RouterApi {
     const resolved = this.o.roles?.get(role);
     if (!resolved) throw new Error(`No role "${role}".`);
     const id = newSessionId();
-    const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, parent.platform, false);
+    // Its sink follows the parent's mode live, so its prompts go wherever the parent's do, labelled with it.
+    const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, parent.platform, false, () => parent.sink.mode);
     this.sessions.set(id, s);
+    parent.subagents.add(s);
     s.running = true;
     // The parent's stop must reach the subagent while it runs: its stop flag mirrors the parent's and its
     // agent is aborted, so a held run settles instead of outliving the parent that asked for the stop.
@@ -308,16 +320,14 @@ export class Router implements Gateway, RouterApi {
       }
     }, 50);
     try {
-      s.agent = await this.o.openSubagent(this.request(s, () => this.placeOf(parent.id), undefined, resolved.primary), parent);
-      // Its prompts go where the parent's go: the parent's sink, labelled with the subagent's own session.
-      const mode = parent.sink.mode;
-      if (mode) s.sink.point(mode);
-      const run = this.runLoop(s, { text: task, role: resolved, attended: true, trigger: "subagent" });
+      s.agent = await this.o.openSubagent(this.request(s, () => (parent.persist ? this.placeOf(parent.id) : parent.place!), undefined, resolved.primary), parent);
+      const run = this.runLoop(s, { text: task, role: resolved, attended: parent.attended, preGrants: parent.preGrants, trigger: "subagent" });
       s.chain = run.then(() => {}, () => {});
       return (await run).rendered;
     } finally {
       clearInterval(stopWatch);
       s.running = false;
+      parent.subagents.delete(s);
       this.sessions.delete(id);
       await this.closeAgent(s);
     }
@@ -497,6 +507,8 @@ export class Router implements Gateway, RouterApi {
     s.stopRequested = false;
     s.abortRequested = false;
     s.turns = 0;
+    s.attended = o.attended;
+    s.preGrants = o.preGrants;
     const { sink } = s;
     this.o.approvals?.beginRun(s.id, {
       out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
@@ -698,7 +710,8 @@ export class Router implements Gateway, RouterApi {
     this.shuttingDown = true;
     const states = [...this.sessions.values()];
     for (const s of states) if (s.running) s.stopRequested = true;
-    await Promise.all(states.filter((s) => s.running).map((s) =>
+    // A subagent's run is a tool call of its parent's: the parent's notice covers it.
+    await Promise.all(states.filter((s) => s.running && s.persist).map((s) =>
       s.sink.reply(this.restartNotice(s)).catch((e) => this.log.warn(`restart notice failed: ${errMsg(e)}`, this.ctx(s)))));
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
@@ -769,8 +782,9 @@ export class Router implements Gateway, RouterApi {
   }
 
   /** The state of a session named by id (any length of prefix), or the error text. */
-  private byId(id: string): { id: string } | { error: string } {
-    return resolveId(id, this.o.store.ids());
+  private byId(id: string, withSubagents = false): { id: string } | { error: string } {
+    const live = withSubagents ? [...this.sessions.values()].flatMap((s) => [...s.subagents].map((x) => x.id)) : [];
+    return resolveId(id, [...this.o.store.ids(), ...live]);
   }
 
   async approve(place: Place, scope: "once" | "session" | "always", id?: string): Promise<string | void> {
@@ -784,11 +798,14 @@ export class Router implements Gateway, RouterApi {
   private async answerFor(place: Place, choice: ApprovalChoice, id?: string): Promise<string | void> {
     let sid: string | undefined;
     if (id) {
-      const r = this.byId(id);
+      const r = this.byId(id, true);
       if ("error" in r) return r.error;
       sid = r.id;
     } else {
-      sid = this.o.store.attached(placeId(place))?.id;
+      // The attached session's prompt, or a running subagent's: its subagents' prompts count as its own.
+      const rec = this.o.store.attached(placeId(place));
+      const keys = rec ? [rec.id, ...[...(this.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : [];
+      sid = keys.find((k) => this.o.approvals?.pending(k)) ?? rec?.id;
     }
     return this.answered(sid ? ((await this.o.approvals?.answer(sid, choice)) ?? "nothing") : "nothing");
   }
@@ -801,7 +818,7 @@ export class Router implements Gateway, RouterApi {
   async stop(place: Place, id?: string): Promise<string> {
     let s: SessionState | undefined;
     if (id) {
-      const r = this.byId(id);
+      const r = this.byId(id, true);
       if ("error" in r) return r.error;
       s = this.sessions.get(r.id);
     } else {
@@ -948,9 +965,11 @@ export class Router implements Gateway, RouterApi {
     // reporting here). It is posted through the Outgoing the sink is about to point at, which gives the handle
     // the attached sink would; so a post that fails changes nothing, and the prompt stays answerable where it is.
     const shownHere = rec.attachedPlace === null && rec.reportPlace === key;
-    if (approvals?.pending(rec.id) && !shownHere) {
+    if (!shownHere) {
       try {
-        await approvals.move(rec.id, s.sink.through({ kind: "attached", out: here }), `↪ Moved to ${place.title}.`);
+        const line = `↪ Moved to ${place.title}.`;
+        if (approvals?.pending(rec.id)) await approvals.move(rec.id, s.sink.through({ kind: "attached", out: here }), line);
+        for (const sub of s.subagents) await approvals?.move(sub.id, sub.sink.through({ kind: "attached", out: here }), line);
       } catch (e) {
         return `Could not move the prompt: ${errMsg(e)}`;
       }
@@ -995,6 +1014,8 @@ export class Router implements Gateway, RouterApi {
     this.pointDetached(s!);
     try {
       await this.o.approvals?.move(rec.id, s!.sink, `↪ Moved to ${place.title}.`);
+      // A running subagent's sink follows the parent's, now pointed here.
+      for (const sub of s!.subagents) await this.o.approvals?.move(sub.id, sub.sink, `↪ Moved to ${place.title}.`);
     } catch (e) {
       store.setReport(rec.id, rec.reportPlace, rec.reportTitle);
       if (prev) s!.sink.point(prev);
