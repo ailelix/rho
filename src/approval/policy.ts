@@ -24,6 +24,10 @@ export interface PolicyContext {
   homeAgents?: string;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
   agentExempt?: readonly string[];
+  /** pi's credential stores (piCredentialFiles): any read asks once-only. Never protectedFiles, whose directory is a config directory. */
+  credentialFiles?: readonly string[];
+  /** rho's install staging (`<data_dir>/staging`): any write under it asks once-only; reads stay free. */
+  stagingDir?: string;
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
@@ -33,6 +37,15 @@ export type Verdict =
   | { kind: "run" }
   | { kind: "block"; why: string }
   | { kind: "approve"; reasons: string[]; onceOnly: boolean; alwaysRules: string[] };
+
+/**
+ * The files pi keeps credentials in, under its agent dir: `auth.json` (provider keys and OAuth logins) and
+ * `mcp-auth.json` (pi-mcp's OAuth tokens for MCP servers: pi-coding-agent's McpOAuthCredentialStore, a
+ * FileAuthStorageBackend on `<agentDir>/mcp-auth.json`).
+ */
+export function piCredentialFiles(agentDir: string): string[] {
+  return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json")];
+}
 
 const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
 
@@ -106,7 +119,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt, credentialFiles: ctx.credentialFiles, stagingDir: ctx.stagingDir });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
@@ -138,6 +151,8 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   if (!isBash && path !== undefined) {
     const real = realish(path);
     if (ctx.mcpJson !== undefined && (path === ctx.mcpJson || real === realish(ctx.mcpJson))) always.push("reads or writes mcp.json");
+    // pi's credentials: every tool that can show the file's content (a plain write only replaces it, and asks anyway).
+    if (call.tool !== "write" && (ctx.credentialFiles ?? []).some((f) => f === path || realish(f) === real)) always.push("reads pi's credentials");
     const mcpHit = ctx.mcpJson !== undefined && real === realish(ctx.mcpJson);
     const inside = (root: string | undefined) => root !== undefined && (within(path, resolve(root)) || within(real, realish(root)));
     // A memory file is matched by where its directory really is, never by following a link at the file itself;
@@ -149,6 +164,8 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
       else if (inside(ctx.agentDir) && !memoryFile) always.push("writes rho's agent directory");
     }
     if (isWrite && inside(ctx.homeAgents)) always.push("writes ~/.agents, which pi loads skills from");
+    // What the vetting reads and the install applies: a write there would change what the owner approves.
+    if (isWrite && inside(ctx.stagingDir)) always.push("writes rho's install staging");
   }
   // A process's environment holds every variable rho was started with, provider keys included.
   if (!isBash && !isWrite && path !== undefined) {
@@ -171,6 +188,9 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     }
     if (ctx.mcpJson !== undefined && searchReaches(path, ctx.mcpJson, typeof glob === "string" ? glob : undefined) && !always.includes("reads or writes mcp.json")) {
       always.push("reads or writes mcp.json");
+    }
+    if ((ctx.credentialFiles ?? []).some((f) => searchReaches(path, f, typeof glob === "string" ? glob : undefined)) && !always.includes("reads pi's credentials")) {
+      always.push("reads pi's credentials");
     }
   }
   // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only

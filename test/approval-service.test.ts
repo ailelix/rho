@@ -32,7 +32,7 @@ class FakeDecider implements ApprovalDecider {
 }
 
 const AGENT = "/home/o/.local/share/rho/data/agent";
-const installPaths = { agentDir: AGENT, skillsDir: `${AGENT}/skills`, mcpJson: `${AGENT}/mcp.json`, homeAgents: "/home/o/.agents" };
+const installPaths = { agentDir: AGENT, skillsDir: `${AGENT}/skills`, mcpJson: `${AGENT}/mcp.json`, homeAgents: "/home/o/.agents", stagingDir: "/home/o/.local/share/rho/data/staging" };
 
 function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameters<typeof Approvals>[0]> = {}) {
   const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
@@ -704,6 +704,28 @@ describe("the install paths always ask (F5)", () => {
     expect(out.approvals[0]!.reasons).toEqual(["reads or writes mcp.json"]);
   });
 
+  test("reading pi's credentials asks once-only, never the approval model (final fix wave)", async () => {
+    for (const [c, file] of [
+      [{ tool: "read", input: { path: `${AGENT}/auth.json` } }, "auth.json"],
+      [bash(`cat ${AGENT}/mcp-auth.json`), "mcp-auth.json"],
+    ] as [ToolCall, string][]) {
+      const { svc, out, decider } = setup("auto");
+      void svc.check(P, c, { sessionFile: SF });
+      await tick();
+      expect([file, out.approvals[0]?.choices, out.approvals[0]?.reasons]).toEqual([file, OWNER_ONLY, ["reads pi's credentials"]]);
+      expect(decider.reqs).toEqual([]);
+    }
+  });
+
+  test("writing rho's install staging asks once-only, never the approval model (final fix wave)", async () => {
+    const { svc, out, decider } = setup("auto");
+    void svc.check(P, write("/home/o/.local/share/rho/data/staging/abc/SKILL.md"), { sessionFile: SF });
+    await tick();
+    expect(out.approvals[0]?.choices).toEqual(OWNER_ONLY);
+    expect(out.approvals[0]?.reasons).toEqual(["writes rho's install staging"]);
+    expect(decider.reqs).toEqual([]);
+  });
+
   test("cat mcp.json in bash asks once-only", async () => {
     const { svc, out } = setup("auto");
     void svc.check(P, bash(`cat ${AGENT}/mcp.json`), { sessionFile: SF });
@@ -729,7 +751,7 @@ describe("the install paths always ask (F5)", () => {
     const agent = join(dir, "agent");
     mkdirSync(join(agent, "extensions"), { recursive: true });
     symlinkSync("extensions/new.ts", join(agent, "MEMORY.md"));
-    const paths = { agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), homeAgents: "/home/o/.agents" };
+    const paths = { agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), homeAgents: "/home/o/.agents", stagingDir: join(dir, "staging") };
     for (const mode of ["ask", "auto"] as const) {
       const { svc, out, decider } = setup(mode, {
         installPaths: paths,

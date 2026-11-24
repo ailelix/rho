@@ -10,7 +10,7 @@ import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
 import { describeCall, type ToolCall } from "./call.ts";
 import type { ApprovalDecider, Decision } from "./decider.ts";
-import { evaluate, type PolicyContext } from "./policy.ts";
+import { evaluate, piCredentialFiles, type PolicyContext } from "./policy.ts";
 import { parseRule, preGrantProblem, type Rule, type RuleFile } from "./rules.ts";
 
 export const denialMessage = (why: string): string =>
@@ -37,8 +37,8 @@ export interface ApprovalControl {
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
   workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
-  /** The always-ask paths: the agent dir, its skills/ and mcp.json, and `~/.agents`. */
-  installPaths: { agentDir: string; skillsDir: string; mcpJson: string; homeAgents: string };
+  /** The always-ask paths: the agent dir, its skills/ and mcp.json, `~/.agents`, and rho's install staging. */
+  installPaths: { agentDir: string; skillsDir: string; mcpJson: string; homeAgents: string; stagingDir: string };
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
 }
 
@@ -138,6 +138,7 @@ export class Approvals implements ApprovalControl {
         trustedMcp: this.o.config.trustedMcp, skillsDir: this.o.installPaths.skillsDir, mcpJson: this.o.installPaths.mcpJson,
         agentDir: this.o.installPaths.agentDir, homeAgents: this.o.installPaths.homeAgents,
         agentExempt: Object.values(memoryPaths(this.o.installPaths.agentDir)),
+        credentialFiles: piCredentialFiles(this.o.installPaths.agentDir), stagingDir: this.o.installPaths.stagingDir,
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],
           ask: [...this.configRules.ask, ...ruleFileRules.ask],

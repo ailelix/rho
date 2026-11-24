@@ -20,6 +20,10 @@ export interface ShellEnv {
   homeAgents?: string;
   /** Paths under the agent dir exempt from its always-ask (the memory files). */
   agentExempt?: readonly string[];
+  /** pi's credential stores (`<agentDir>/auth.json`, its MCP OAuth tokens in `<agentDir>/mcp-auth.json`): a read asks. */
+  credentialFiles?: readonly string[];
+  /** rho's install staging (`<data_dir>/staging`): a write under it asks; reads stay free. */
+  stagingDir?: string;
 }
 
 export interface CommandPart {
@@ -676,6 +680,9 @@ interface Protected {
   homeAgents: string | null;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
   agentExempt: readonly string[];
+  /** pi's credential stores, and rho's install staging. */
+  credentials: readonly string[];
+  stagingDir: string | null;
   home: string;
 }
 
@@ -687,7 +694,7 @@ const READ_ONLY_VERBS = new Set([
 ]);
 const SCRIPT_RUNNERS = /^(?:python[\d.]*|node|nodejs|bun|deno|bash|sh|zsh|dash|ksh|ruby|perl|php|lua|tsx|ts-node|uv)$/;
 /** Commands whose destination, when none is named, is the directory they run in. */
-const IMPLICIT_CWD = new Set(["git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "tar", "unzip", "wget", "curl"]);
+const IMPLICIT_CWD = new Set(["git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "tar", "unzip", "wget", "curl", "ln", "cpio"]);
 
 const isOption = (w: string) => w.startsWith("-") && w !== "-";
 
@@ -908,11 +915,8 @@ function inPlaceEdit(words: string[], vi: number, verb: string): boolean {
   return interpreterRun(words, vi, verb)?.inPlace === true;
 }
 
-/**
- * The places an `ln`'s relative targets name, resolved as the kernel does: against the directory the link is
- * made in (the destination's directory, or the destination itself when it is a directory, or `-t`'s).
- */
-function lnTargets(words: string[], vi: number, cwd: string | null): { idx: number; path: string }[] {
+/** An `ln`'s operands (word indices) and its `-t`/`--target-directory`, option values left out. */
+function lnOperands(words: string[], vi: number): { operands: number[]; tdir: string | null } {
   const operands: number[] = [];
   let tdir: string | null = null;
   let dashdash = false;
@@ -934,6 +938,15 @@ function lnTargets(words: string[], vi: number, cwd: string | null): { idx: numb
       if (body[c] === "S") { if (c + 1 >= body.length) k++; break; }
     }
   }
+  return { operands, tdir };
+}
+
+/**
+ * The places an `ln`'s relative targets name, resolved as the kernel does: against the directory the link is
+ * made in (the destination's directory, or the destination itself when it is a directory, or `-t`'s).
+ */
+function lnTargets(words: string[], vi: number, cwd: string | null): { idx: number; path: string }[] {
+  const { operands, tdir } = lnOperands(words, vi);
   let dirs: string[];
   let targets: number[];
   if (tdir !== null) {
@@ -1044,11 +1057,14 @@ function installReasons(path: string, writes: boolean, searches: boolean, prot: 
     mcp = r.under;
     if (mcp || (searches && r.ancestor)) reasons.push("reads or writes mcp.json");
   }
+  // Every touch of pi's credentials, and a search or archive of a directory that holds them, as for mcp.json.
+  if (prot.credentials.some((f) => { const r = reach(path, f); return r.under || (searches && r.ancestor); })) reasons.push("reads pi's credentials");
   if (writes && !(mcp && !glob)) {
     if (under(prot.skillsDir)) reasons.push("writes an installed skill");
     else if (!exempt && under(prot.agentDir)) reasons.push("writes rho's agent directory");
   }
   if (writes && under(prot.homeAgents)) reasons.push("writes ~/.agents, which pi loads skills from");
+  if (writes && under(prot.stagingDir)) reasons.push("writes rho's install staging");
   return reasons;
 }
 
@@ -1072,13 +1088,33 @@ function wordPaths(word: string, cwd: string | null, home: string): string[] {
   return out;
 }
 
-/** Whether a command with no named destination writes into the directory it runs in (git clone, tar -x, unzip, wget, npm i). */
-function writesIntoCwd(verb: string, verbWord: string, args: string[]): boolean {
+/** A short-option cluster (`-xvf`), or tar's dashless first word (`xzf`), holding `letter`. */
+const clusterHas = (operands: string[], letter: string, dashless: boolean): boolean =>
+  operands.some((w, k) => (/^-[a-zA-Z]+$/.test(w) || (dashless && k === 0 && /^[a-zA-Z]+$/.test(w))) && w.includes(letter));
+
+/**
+ * Whether a command with no named destination writes into the directory it runs in (git clone, tar -x, cpio -i,
+ * a single-operand ln, unzip, wget, npm i).
+ */
+function writesIntoCwd(words: string[], vi: number, verb: string, verbWord: string): boolean {
   if (verbWord.includes("/") || SCRIPT_RUNNERS.test(verb) || !IMPLICIT_CWD.has(verb)) return false;
+  const args = words.slice(vi + 1);
+  const operands = operandIndices(words, vi).map((i) => words[i] as string);
   const hasAbs = (w: string) => !isOption(w) && w.startsWith("/");
   if (verb === "tar") {
-    const cluster = args.find((w) => /^-?[a-zA-Z]+$/.test(w) && !w.startsWith("--")) ?? "";
-    return /x/.test(cluster) && !args.some((w) => w === "-C" || w.startsWith("-C") || w.startsWith("--directory"));
+    // Extracting: an `x` in any cluster, or --extract/--get (and their abbreviations).
+    const extracts = clusterHas(operands, "x", true) || operands.some((w) => /^--(?:ext(?:r(?:a(?:ct?)?)?)?|get?)$/.test(w));
+    return extracts && !args.some((w) => w === "-C" || w.startsWith("-C") || w.startsWith("--directory"));
+  }
+  if (verb === "cpio") {
+    // Copy-in (extract) mode, unless -D/--directory names where.
+    const extracts = clusterHas(operands, "i", false) || operands.some((w) => /^--ext(?:r(?:a(?:ct?)?)?)?$/.test(w));
+    return extracts && !args.some((w) => w === "-D" || w.startsWith("-D") || w.startsWith("--directory"));
+  }
+  if (verb === "ln") {
+    // `ln [-s] <target>`: the link is made in the directory it runs in, named after the target.
+    const { operands: ops, tdir } = lnOperands(words, vi);
+    return tdir === null && ops.length === 1;
   }
   if (verb === "unzip") return !args.some((w) => w === "-l" || w === "-d" || /^-d./.test(w));
   if (verb === "curl") return args.some((w) => w === "-O" || w === "--remote-name");
@@ -1268,11 +1304,12 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
     }
   }
   // A command with no named destination, run from inside an install root, writes there.
-  if (cwd !== null && writesIntoCwd(verb, verbWord, words.slice(vi + 1))) {
+  if (cwd !== null && writesIntoCwd(words, vi, verb, verbWord)) {
     const within = (root: string | null) => root !== null && (cwd === root || cwd.startsWith(`${root}/`));
     if (within(prot.skillsDir)) reasons.add("writes an installed skill");
     else if (within(prot.agentDir)) reasons.add("writes rho's agent directory");
     if (within(prot.homeAgents)) reasons.add("writes ~/.agents, which pi loads skills from");
+    if (within(prot.stagingDir)) reasons.add("writes rho's install staging");
   }
   // A write reason already says more than a read reason for the same file.
   if ([...reasons].some((r) => r.startsWith("writes rho's config"))) {
@@ -1297,27 +1334,10 @@ function cdTarget(canon: string, cwd: string | null, home: string): string | nul
   return resolveWord(normalizeOperand(operand), cwd);
 }
 
-/** Words that open or close a compound command or a group: a `cd` inside one may not run, or not in this shell. */
-const BLOCK_WORDS = new Set(["if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "function", "{", "}"]);
-
-/** Whether a part opens, closes or sits in a subshell, a `{ }` group or a compound command (lexically, outside quotes and substitutions). */
-function blockSyntax(text: string): boolean {
-  if (shellWords(text).some((w) => BLOCK_WORDS.has(w))) return true;
-  let q: string | null = null;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i] as string;
-    if (c === "\\" && q !== "'") i++;
-    else if (q !== null) {
-      if (c === q) q = null;
-    } else if (c === "'" || c === '"') q = c;
-    else if ((c === "$" || c === "<" || c === ">") && text[i + 1] === "(") i = matchParen(text, i + 1);
-    else if (c === "`") {
-      const end = text.indexOf("`", i + 1);
-      if (end === -1) break;
-      i = end;
-    } else if (c === "(" || c === ")") return true;
-  }
-  return false;
+/** The words after a `cd`/`pushd`: where a target nobody can know (`$(…)`, backticks, `$VAR`) comes from. */
+function cdOperandWords(canon: string): string[] {
+  const rest = normalizeCommand(canon).replace(/^\S+/, "");
+  return /[$`(]/.test(rest) ? wordsOf(rest) : [];
 }
 
 /** At most this many directories are tracked; past it the install roots and rho's own directories join the set. */
@@ -1360,20 +1380,27 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
 
   // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
   const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
-  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], home: env.home };
-  // The cwd tracker fails closed: it keeps every directory the command may be in. Only a `cd` that certainly
-  // runs in this shell (a top-level one, first on its line or after `;`, piped nowhere) replaces the set; one in
-  // a subshell, a group or a compound command, after `&&`/`||`, or nested in a substitution adds to it; one in a
-  // heredoc's body changes nothing. Every check runs against every directory in the set.
+  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], credentials: env.credentialFiles ?? [], stagingDir: env.stagingDir ?? null, home: env.home };
+  // The cwd tracker fails closed: it keeps every directory the command may be in. A `cd` never replaces the set,
+  // since one that runs can still fail (`cd /nonexistent`, `cd ''`, `cd ~nobody`) and leave the shell where it was:
+  // every `cd`, `pushd`, `popd` and `cd -` adds to it, and one in a heredoc's body changes nothing. Every check runs
+  // against every directory in the set.
   let cwds: (string | null)[] = [env.workspace !== undefined ? posix.resolve(env.workspace) : null];
   const history = new Set(cwds);
-  const fallback = [prot.skillsDir, prot.agentDir, prot.homeAgents, ...dirs, prot.ssh].filter((d): d is string => d !== null);
+  const fallback = [prot.skillsDir, prot.agentDir, prot.homeAgents, prot.stagingDir, ...dirs, prot.ssh].filter((d): d is string => d !== null);
   const settle = (next: (string | null)[]) => {
     const unique = [...new Set(next)];
     cwds = unique.length <= MAX_CWDS ? unique : [...new Set([...fallback, ...unique.slice(0, MAX_CWDS)])];
     for (const c of cwds) history.add(c);
   };
-  let blocky = false; // a compound command, group or subshell has appeared: later `cd`s may not run here
+  // A target nobody can know lands near a root when its substitution, or any assignment in the command, names a
+  // root or an ancestor of one: `cd "$(echo <root>)"`, `D=<root>; cd "$D"`. Then the roots join the set.
+  const assigned = [...canons, ...raw.flatMap((p) => nestedParts(p.text)).map((t) => canonical(t, env.home))]
+    .flatMap((c) => wordsOf(c))
+    .filter((w) => ASSIGNMENT.test(w))
+    .map((w) => w.slice(w.indexOf("=") + 1));
+  const nearRoot = (words: string[], c: string | null) =>
+    [...words, ...assigned].some((w) => wordPaths(w, c, env.home).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`); a heredoc's
   // body feeds the command its `<<` belongs to (`bash <<EOF`), or what that command is piped into.
@@ -1385,9 +1412,6 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   });
   raw.forEach((p, i) => {
     const piped = /^\|&?$/.test(p.sep);
-    const block = p.body === undefined && blockSyntax(p.text);
-    const certain = p.body === undefined && !blocky && !block && ["", ";", "\n"].includes(p.sep) && !/^(?:\||\|&|&)$/.test(raw[i + 1]?.sep ?? "");
-    blocky ||= block;
     const units = [...nestedParts(p.text).map((t) => ({ canon: canonical(t, env.home), top: false })), { canon: canons[i] as string, top: true }];
     for (const u of units) {
       for (const c of cwds) {
@@ -1399,10 +1423,10 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
       if (cd !== undefined) {
         const targets = cwds.flatMap((c) => {
           const t = cdTarget(cd, c, env.home);
+          if (t === null) return nearRoot(cdOperandWords(cd), c) ? [null, ...fallback] : [null];
           return t === BACK ? [...history] : t === undefined ? [] : [t];
         });
-        const replace = u.top && certain && cd === u.canon && cdTarget(cd, null, env.home) !== BACK;
-        settle(replace ? targets : [...cwds, ...targets]);
+        settle([...cwds, ...targets]);
       }
       if (u.top) {
         const names = wordsOf(u.canon).slice(1).map(normalizeOperand);

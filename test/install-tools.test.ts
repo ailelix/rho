@@ -265,7 +265,7 @@ function wired() {
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
     workspace: join(root, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
-    installPaths: { agentDir: dirs.agentDir, skillsDir: join(dirs.agentDir, "skills"), mcpJson: join(dirs.agentDir, "mcp.json"), homeAgents: "/home/o/.agents" },
+    installPaths: { agentDir: dirs.agentDir, skillsDir: join(dirs.agentDir, "skills"), mcpJson: join(dirs.agentDir, "mcp.json"), homeAgents: "/home/o/.agents", stagingDir: join(dirs.dataDir, "staging") },
     after: (fn) => { const t = { fn, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; },
     log: quiet,
     newId: () => `p${++n}`,

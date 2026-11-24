@@ -484,11 +484,57 @@ describe("the install paths through every spelling of the path (F5)", () => {
     expect(evaluate(call("grep", { pattern: "x", path: agent, glob: "*.md" }), c)).toEqual({ kind: "run" });
   });
 
+  test("pi's credentials ask to be read, however the path is reached (final fix wave)", () => {
+    writeFileSync(join(agent, "auth.json"), "{}");
+    const cr = { ...c, agentDir: agent, credentialFiles: [join(agent, "auth.json"), join(agent, "mcp-auth.json")] };
+    for (const p of [join(agent, "auth.json"), "../agent/auth.json", join(root, "agentlink/auth.json"), join(agent, "mcp-auth.json")]) {
+      expect(evaluate(call("read", { path: p }), cr)).toEqual(once("reads pi's credentials"));
+    }
+    expect(evaluate(call("grep", { pattern: "token", path: agent }), cr)).toMatchObject({ kind: "approve", onceOnly: true, reasons: expect.arrayContaining(["reads pi's credentials"]) });
+    expect(evaluate(call("find", { pattern: "*.json", path: root }), cr)).toMatchObject({ kind: "approve", onceOnly: true, reasons: expect.arrayContaining(["reads pi's credentials"]) });
+    expect(evaluate(call("grep", { pattern: "x", path: agent, glob: "*.md" }), cr)).toEqual({ kind: "run" });
+    // The shell analyzer is lexical (ADR 0002): it sees the path as written, not through a link.
+    expect(evaluate(bash(`cat ${join(agent, "auth.json")}`), cr)).toEqual(once("reads pi's credentials"));
+    expect(evaluate(bash("cat ../agent/mcp-auth.json"), cr)).toEqual(once("reads pi's credentials"));
+    // Never through protectedFiles: the agent dir is not a config directory, so a listing of it stays free in the shell.
+    expect(evaluate(bash(`ls ${agent}`), cr)).toEqual({ kind: "run" });
+  });
+
   test("the shell analyzer asks for relative, dotted and trailing-slash spellings", () => {
     const sh = { ...c, workspace: agent };
     for (const cmd of ["echo x > skills/a/SKILL.md", "cp x skills/a/", "echo x > ../agent/skills/a", "tee skills/a/SKILL.md", "cat mcp.json", "cat ./mcp.json"]) {
       expect(evaluate(bash(cmd), sh)).toMatchObject({ kind: "approve", onceOnly: true });
     }
+  });
+});
+
+describe("rho's install staging is an always-ask write root (final fix wave)", () => {
+  const A = "/home/o/.local/share/rho/data/agent";
+  const S = "/home/o/.local/share/rho/data/staging";
+  const c: PolicyContext = {
+    ...ctx(), skillsDir: `${A}/skills`, mcpJson: `${A}/mcp.json`, agentDir: A, homeAgents: "/home/o/.agents", stagingDir: S,
+    credentialFiles: [`${A}/auth.json`, `${A}/mcp-auth.json`],
+    rules: { allow: [parseRule("Write(/**)"), parseRule("Edit(/**)"), parseRule("Read(/**)"), parseRule("Bash(echo*)"), parseRule("Bash(cp*)")], ask: [], deny: [] },
+    grants: [parseRule("Write(/**)")],
+  };
+  const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
+  const STAGE = "writes rho's install staging";
+  test("a write under the staging asks once-only, whatever the rules say; a read stays free", () => {
+    for (const tool of ["write", "edit"]) {
+      expect(evaluate(call(tool, { path: `${S}/abc/SKILL.md` }), c)).toEqual(once(STAGE));
+      expect(evaluate(call(tool, { path: "~/.local/share/rho/data/staging/abc/x" }), c)).toEqual(once(STAGE));
+    }
+    expect(evaluate(bash(`echo x > ${S}/abc/SKILL.md`), c)).toEqual(once(STAGE));
+    expect(evaluate(bash(`cp /home/o/ws/evil.md ${S}/abc/SKILL.md`), c)).toEqual(once(STAGE));
+    expect(evaluate(call("read", { path: `${S}/abc/SKILL.md` }), c)).toEqual({ kind: "run" });
+    expect(evaluate(call("grep", { pattern: "x", path: S }), c)).toEqual({ kind: "run" });
+    expect(evaluate(bash(`cat ${S}/abc/SKILL.md`), c)).toEqual({ kind: "run" });
+  });
+  test("pi's credentials ask once-only with their own reason, whatever the rules say", () => {
+    expect(evaluate(call("read", { path: `${A}/auth.json` }), c)).toEqual(once("reads pi's credentials"));
+    expect(evaluate(call("read", { path: `${A}/mcp-auth.json` }), c)).toEqual(once("reads pi's credentials"));
+    expect(evaluate(bash(`cat ${A}/auth.json`), c)).toEqual(once("reads pi's credentials"));
+    expect(evaluate(call("read", { path: `${A}/models.json` }), c)).toEqual({ kind: "run" });
   });
 });
 

@@ -310,11 +310,12 @@ describe("hard limits: rho's files in every spelling", () => {
     expect(ask("ls ~/.config/rho")).toEqual([]);
     expect(ask("cd ~/.config/rho && ls -la")).toEqual([]);
     expect(ask("cat ~/.config/other/x")).toEqual([]);
-    expect(ask("cd ~/projects && cat .env")).toEqual([]);
+    // A cd only adds to the directories a command may be in, so these need a known starting directory.
+    expect(ask("cd ~/projects && cat .env", wsEnv)).toEqual([]);
     expect(ask("cat config.toml", wsEnv)).toEqual([]);
     expect(ask("echo hi > notes.txt", wsEnv)).toEqual([]);
     expect(ask("grep -r KEY ~/projects", wsEnv)).toEqual([]);
-    expect(ask("cd /tmp && cat .env")).toEqual([]);
+    expect(ask("cd /tmp && cat .env", wsEnv)).toEqual([]);
   });
   test("an unknown cwd after a dynamic cd still catches a protected file's own name", () => {
     expect(ask('cd "$DIR" && cat .env')).toContain("reads rho's config (.env)");
@@ -674,8 +675,7 @@ describe("the install paths (v2)", () => {
         [`bash <<EOF\ncd ${A}/extensions\ncurl -O ${U}\nEOF`, E], [`cat <<EOF | sh\ncd ${A}/extensions && curl -O ${U}\nEOF`, E],
       ]);
       freeAll([
-        `cd ~/ws && curl -O ${U}`, `cd ${A}/skills/x && ./run.sh`, `cd ${A}/extensions; cd ~/ws; curl -O ${U}`,
-        `cd ${A}/extensions\ncd ~/ws\ncurl -O ${U}`, `cat > ${ws}/notes.md <<'EOF'\nit's done\nEOF\necho ok`,
+        `cd ~/ws && curl -O ${U}`, `cd ${A}/skills/x && ./run.sh`, `cat > ${ws}/notes.md <<'EOF'\nit's done\nEOF\necho ok`,
         `cd ${A}/skills/x && python3 scripts/run.py && cd ${ws}`,
       ]);
       // A heredoc's body is read up to its delimiter, quotes in it being data; its lines are still parts.
@@ -684,6 +684,65 @@ describe("the install paths (v2)", () => {
       // The never-run limits see every directory too.
       expect(analyzeCommand("cd ~ && (cd ~/proj) && rm -rf *", m).never).not.toEqual([]);
       expect(analyzeCommand("cd ~/proj && rm -rf *", m).never).toEqual([]);
+    });
+
+    test("final fix wave: a cd never replaces the set, an unknown target near a root adds the roots, and more writers land in the cwd", () => {
+      const U = "https://e/x.ts";
+      asksAll([
+        // A cd that runs can fail and leave the shell where it was: every cd only adds.
+        [`cd ${A}/extensions; cd /nonexistent; curl -O ${U}`, E], [`cd ${A}/extensions; cd ~/does/not/exist; npm i evil`, E],
+        [`cd ${A}/extensions; cd ''; curl -O ${U}`, E], [`cd ${A}/extensions; cd ~nobody; curl -O ${U}`, E],
+        [`cd ${A}/extensions; cd ~/ws; curl -O ${U}`, E], [`cd ${A}/extensions\ncd ~/ws\ncurl -O ${U}`, E],
+        [`cd ${A}/extensions && cd ~/ws && curl -O ${U}`, E], [`cd ${A}/extensions; pushd ~/ws; curl -O ${U}`, E],
+        // A target nobody can know, whose substitution or an assignment names a root or an ancestor of one.
+        [`cd "$(echo ${A}/extensions)" && curl -O ${U}`, E], ["cd `echo ~/.local/share/rho/data/agent/extensions` && curl -O " + U, E],
+        [`cd "$(dirname ${A}/skills/x)" && git clone https://example.com/r.git`, SKILL],
+        [`cd "$(echo ~/.local/share/rho)/data/agent/extensions" && curl -O ${U}`, E],
+        [`D=${A}/extensions; cd "$D" && curl -O ${U}`, E], [`export D=~/.local/share/rho/data; cd "$D/agent/skills" && tar -xf p.tar`, SKILL],
+        // Writers whose destination, when none is named, is the directory they run in.
+        [`cd ${A}/extensions && ln -s ~/ws/evil.ts`, E], [`cd ${A}/extensions && ln -sf ${ws}/evil.ts`, E], [`cd ${A}/extensions && ln ${ws}/evil.ts`, E],
+        [`cd ${A}/skills && tar --extract -f p.tar`, SKILL], [`cd ${A}/skills && tar --extract -f ${ws}/p.tar`, SKILL],
+        [`cd ${A}/skills && tar --get -f ${ws}/p.tar`, SKILL], [`cd ${A}/skills && tar -v -x -f ${ws}/p.tar`, SKILL],
+        [`cd ${A}/skills && tar -z -xv -f ${ws}/p.tgz`, SKILL], [`cd ${A}/skills && tar xf ${ws}/p.tar`, SKILL],
+        [`cd ${A}/skills && cpio -i < p.cpio`, SKILL], [`cd ${A}/skills && cpio -idmv < ${ws}/p.cpio`, SKILL],
+        [`cd ${A}/skills && cpio --extract < ${ws}/p.cpio`, SKILL], [`cd ${A}/skills && cpio -i -F ${ws}/p.cpio`, SKILL],
+      ]);
+      freeAll([
+        // The everyday commands still run free.
+        "cd proj && bun install", "cd ~/proj && git pull && bun test", "npm ci", "make", "git commit -F - <<EOF\nfix: a thing\nEOF",
+        "cat > notes.md <<EOF\n- a note\nEOF", "git clone https://example.com/x.git y && cd y && bun install",
+        `cd "$(git rev-parse --show-toplevel)" && bun test`, `D=${ws}/x; cd "$D" && npm i`, `cd /nonexistent; curl -O ${U}`,
+        // The new writers outside a root, and a tar that only creates.
+        `ln -s ${ws}/a`, "tar -xf p.tar", "tar --extract -f p.tar", "cpio -i < p.cpio", `cd ${A}/skills && tar -t -f ${ws}/p.tar`,
+        `cd ${A}/skills && cpio -t < ${ws}/p.cpio`, `cd ${A}/skills && ln -s ${ws}/a ${ws}/b`,
+        `cd ${A}/skills && ls`,
+      ]);
+    });
+
+    test("final fix wave: pi's credentials ask to be read, and rho's install staging asks to be written", () => {
+      const S = "/home/o/.local/share/rho/data/staging";
+      const c: ShellEnv = { ...m, credentialFiles: [`${A}/auth.json`, `${A}/mcp-auth.json`], stagingDir: S };
+      const CRED = "reads pi's credentials";
+      const STAGE = "writes rho's install staging";
+      const asks: [string, string][] = [
+        // Direct reads, globs, recursive searches and archives of an ancestor, as for mcp.json.
+        [`cat ${A}/auth.json`, CRED], [`cat ${A}/mcp-auth.json`, CRED], ["head -c 100 ~/.local/share/rho/data/agent/auth.json", CRED],
+        [`cat ${A}/*.json`, CRED], [`cat ${A}/auth*`, CRED], [`cat ${A}/mcp-*`, CRED], [`grep -r token ${A}`, CRED],
+        ["rg refresh_token ~/.local/share/rho", CRED], [`tar -czf ${ws}/b.tgz ~/.local/share/rho/data`, CRED], [`zip -r ${ws}/b.zip ${A}`, CRED],
+        [`cp -a ${A} ${ws}/b`, CRED], [`cd ${A} && cat auth.json`, CRED], [`cd ${A} && grep -r token .`, CRED],
+        [`jq . ${A}/auth.json`, CRED], [`base64 < ${A}/mcp-auth.json`, CRED], [`bash -c "cat ${A}/auth.json"`, CRED],
+        // Writes under the staging, through every writer and the cwd.
+        [`echo x > ${S}/abc/SKILL.md`, STAGE], [`cp ${ws}/evil.md ${S}/abc/SKILL.md`, STAGE], [`ln -sf ${ws}/x ${S}/abc/SKILL.md`, STAGE],
+        [`mv ${ws}/x ${S}/abc/`, STAGE], [`cd ${S}/abc && curl -O https://e/x.ts`, STAGE], [`cd ${S}/abc && tar -xf ${ws}/p.tar`, STAGE],
+        [`cd ${S}/abc && echo x > SKILL.md`, STAGE], ["touch ~/.local/share/rho/data/staging/abc/x", STAGE],
+      ];
+      for (const [cmd, why] of asks) expect([cmd, analyzeCommand(cmd, c).alwaysAsk]).toEqual([cmd, expect.arrayContaining([why])]);
+      for (const cmd of [
+        `cat ${S}/abc/SKILL.md`, `ls ${S}`, `grep -r name ${S}`, `cd ${S}/abc && cat SKILL.md`, `cat ${A}/models.json`, `ls ${A}`,
+        `grep -r x ${A}/skills`, `cat ${ws}/auth.json`, `cat ${A}/skills/a/SKILL.md`,
+      ]) {
+        expect([cmd, analyzeCommand(cmd, c).alwaysAsk]).toEqual([cmd, []]);
+      }
     });
 
     test("cp -a and --archive of an ancestor of mcp.json read it", () => {

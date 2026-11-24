@@ -35,7 +35,7 @@ function served() {
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
     workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
-    installPaths: { agentDir: "/home/o/agent", skillsDir: "/home/o/agent/skills", mcpJson: "/home/o/agent/mcp.json", homeAgents: "/home/o/.agents" },
+    installPaths: { agentDir: "/home/o/agent", skillsDir: "/home/o/agent/skills", mcpJson: "/home/o/agent/mcp.json", homeAgents: "/home/o/.agents", stagingDir: "/home/o/staging" },
     after: () => () => {},
     log: quiet,
   });
