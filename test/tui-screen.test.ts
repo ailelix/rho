@@ -625,13 +625,16 @@ test("a secret ask that times out stops masking and never eats the next message"
 
 const graphemes = (s: string) => [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)].map((g) => g.segment);
 
-test("the mask draws one bullet per column of each grapheme, so wide and combined characters never widen a line", () => {
+test("the mask draws one bullet per column of each grapheme, so wide and combined characters never widen a line", async () => {
   const s = setup([{ t: "status", view: status }]);
   s.term.columns = 40;
   s.feed({ t: "secret", id: "s1", name: "TOKEN" });
   // Decomposed accents (2 code units, 1 column), ZWJ families (8 units, 2 columns), wide CJK and emoji, a space.
   const value = `${"e\u0301".repeat(30)}${"👨‍👩‍👧".repeat(10)}日本${"🎉".repeat(5)}a b`;
   for (const g of graphemes(value)) s.term.input(g);
+  // The real draw to the terminal runs too: a line wider than the terminal would make it throw.
+  await Bun.sleep(20);
+  expect(s.term.writes.join("")).toContain("••");
   const raw = s.screen.render(40);
   for (const l of raw) expect(visibleWidth(l)).toBeLessThanOrEqual(40);
   const drawn = raw.map(stripTerminalSequences).join("\n");
