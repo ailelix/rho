@@ -24,8 +24,11 @@ export interface InstallContext {
   trustedMcp: readonly string[];
   /** Runs the vetting subagent on the staging; the Router's runSubagent on the default role. */
   vet(task: string, stagingDir: string): Promise<string>;
-  /** Shows the owner-only install prompt where the caller is; resolves true only on "Allow once" (a deny, a timeout or a stop is false). */
-  ask(prompt: string, signal?: AbortSignal): Promise<boolean>;
+  /**
+   * Shows the owner-only install prompt where the caller is; resolves true only on "Allow once" (a deny, a timeout or
+   * a stop is false). `action` names what the owner approves, for the prompt's reason: an install (the default) or a removal.
+   */
+  ask(prompt: string, signal?: AbortSignal, action?: "install" | "remove"): Promise<boolean>;
   /** Asks the owner for a secret; resolves undefined when not entered (the platform's input). */
   secret(name: string): Promise<string | undefined>;
   /** Asks the trust question after an install; resolves true only on "Allow once". */
@@ -120,7 +123,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     async execute(_id, args, signal) {
       const hit = installedSkills(ctx.agentDir).find((s) => s.name === args.name);
       if (!hit) return result(`No skill named ${args.name}.`, true);
-      if (!(await ctx.ask(`Remove skill "${args.name}"?`, signal))) return result("Not removed: the owner did not approve.", true);
+      if (!(await ctx.ask(`Remove skill "${args.name}"?`, signal, "remove"))) return result("Not removed: the owner did not approve.", true);
       rmSync(hit.dir, { recursive: true, force: true });
       return result(`Removed skill ${args.name}.`);
     },
@@ -227,7 +230,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     async execute(_id, args, signal) {
       const hit = installedMcp(ctx.agentDir, ctx.trustedMcp).find((s) => s.name === args.name);
       if (!hit) return result(`No MCP server named ${args.name}.`, true);
-      if (!(await ctx.ask(`Remove MCP server "${args.name}"?`, signal))) return result("Not removed: the owner did not approve.", true);
+      if (!(await ctx.ask(`Remove MCP server "${args.name}"?`, signal, "remove"))) return result("Not removed: the owner did not approve.", true);
       const removed = removeMcp({ agentDir: ctx.agentDir, name: args.name });
       if ("error" in removed) return result(removed.error, true);
       ctx.untrust(args.name);

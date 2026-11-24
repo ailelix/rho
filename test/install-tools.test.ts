@@ -389,6 +389,7 @@ describe("the install decision is a prompt", () => {
       const out = recorder();
       const p = w.router.message(placeA, out, "/mcp add docs https://example.com/mcp");
       await w.answerVet(out);
+      expect(out.approvals[0]!.reasons).toEqual(["installs a skill or server"]);
       expect(await w.router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
       // The trust question is its own prompt, after the install.
       await waitFor(() => out.approvals.length >= 2);
@@ -409,10 +410,33 @@ describe("the install decision is a prompt", () => {
       const rm = recorder();
       const p2 = w.router.message(placeA, rm, "/mcp remove docs");
       await waitFor(() => rm.approvals.length >= 1);
+      // A removal says what it does: it removes, it does not install.
+      expect(rm.approvals[0]!.reasons).toEqual(["removes a skill or server"]);
       expect(await w.router.answerApproval(rm.approvals[0]!.id, "once")).toBe(true);
       await p2;
       expect(w.trustedLive).toEqual([]);
       expect(readFileSync(w.configFile, "utf8")).toBe(before);
+    } finally { w.cleanup(); }
+  });
+
+  test("a skill's removal prompt says it removes", async () => {
+    const w = wired();
+    try {
+      const src = w.skill("pdf-tools");
+      const out = recorder();
+      const p = w.router.message(placeA, out, `/skill install ${src}`);
+      await w.answerVet(out);
+      expect(await w.router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
+      await p;
+      const rm = recorder();
+      const p2 = w.router.message(placeA, rm, "/skill remove pdf-tools");
+      await waitFor(() => rm.approvals.length >= 1);
+      expect(rm.approvals[0]!.detail).toBe('Remove skill "pdf-tools"?');
+      expect(rm.approvals[0]!.reasons).toEqual(["removes a skill or server"]);
+      expect(rm.approvals[0]!.choices).toEqual(["once", "deny"]);
+      expect(await w.router.answerApproval(rm.approvals[0]!.id, "once")).toBe(true);
+      await p2;
+      expect(rm.replies).toEqual(["Removed skill pdf-tools."]);
     } finally { w.cleanup(); }
   });
 

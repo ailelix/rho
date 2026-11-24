@@ -60,8 +60,8 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
   const context = (out: Outgoing, key: string, vet: InstallContext["vet"], runless = false): InstallContext => ({
     agentDir: o.agentDir, dataDir: o.dataDir, configDir: o.configDir, trustedMcp: o.trustedMcp,
     vet,
-    ask: (prompt, signal) =>
-      o.approvals.confirm(key, out, { tool: "install", detail: prompt, reasons: ["installs a skill or server"] }, { ...(signal ? { signal } : {}), ...(runless ? { runless } : {}) }),
+    ask: (prompt, signal, action = "install") =>
+      o.approvals.confirm(key, out, { tool: "install", detail: prompt, reasons: [action === "remove" ? "removes a skill or server" : "installs a skill or server"] }, { ...(signal ? { signal } : {}), ...(runless ? { runless } : {}) }),
     secret: (name) => out.secret?.(name) ?? Promise.resolve(undefined),
     askTrust: (name) =>
       o.approvals.confirm(`${key}#trust`, out, { tool: "install", detail: `Trust MCP server "${name}"? Its tools would run without asking.`, reasons: ["trusts an MCP server"] }),
