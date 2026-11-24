@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { stripTerminalSequences, type Terminal } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type Terminal, visibleWidth } from "@earendil-works/pi-tui";
 import type { ApprovalView, StatusView } from "../src/gateway/platform.ts";
 import { log } from "../src/log.ts";
 import type { ServerFrame } from "../src/tui/protocol.ts";
@@ -176,13 +176,14 @@ test("a prompt too narrow to draw never takes a key", () => {
   s.term.columns = 10;
   s.feed({ t: "approval", view: prompt });
   s.clock.t = 600;
+  // The editor's Enter: an empty submit, which arms the popup for SEND_ARM_MS.
   s.term.input("\r");
   expect(s.answers).toEqual([]);
-  // Wide enough again, the popup is drawn and takes the keys.
+  // Wide enough again, the popup is drawn and takes the keys, once the arm has passed.
   s.term.columns = 80;
   s.term.input("\r");
   expect(s.answers).toEqual([]);
-  s.clock.t = 1200;
+  s.clock.t = 600 + 1200;
   s.term.input("\r");
   expect(s.answers).toEqual([["p1", "once"]]);
 });
@@ -280,14 +281,14 @@ test("a second Enter right after sending a draft does not answer until the arm d
   s.term.input("\r");
   expect(s.sent).toEqual(["hi"]);
   expect(s.answers).toEqual([]);
-  s.clock.t = 1499;
+  s.clock.t = 2199;
   s.term.input("\r");
   expect(s.answers).toEqual([]);
-  // The Enter at 1499 restarted the arm.
-  s.clock.t = 1900;
+  // The Enter at 2199 restarted the 1200 ms arm.
+  s.clock.t = 3000;
   s.term.input("\r");
   expect(s.answers).toEqual([]);
-  s.clock.t = 2400;
+  s.clock.t = 4200;
   s.term.input("\r");
   expect(s.answers).toEqual([["p1", "once"]]);
 });
@@ -334,6 +335,7 @@ test("a typed /approval or /deny answers the shown prompt by its id, never as te
   // An install prompt (no session label) is shown; a session's prompt waits behind it.
   s.feed({ t: "approval", view: { id: "inst", tool: "install", detail: "Install skill x", reasons: ["r"], alwaysRules: [], choices: ["once", "deny"] } });
   s.feed({ t: "approval", view: { ...prompt, id: "p2" } });
+  s.clock.t = 600;
   s.type("/approval");
   s.term.input("\r");
   expect(s.answers).toEqual([["inst", "once"]]);
@@ -348,6 +350,7 @@ test("a typed /approval or /deny answers the shown prompt by its id, never as te
 test("a scope the shown prompt does not offer says so and answers nothing", () => {
   const s = setup();
   s.feed({ t: "approval", view: { id: "inst", tool: "install", detail: "Install skill x", reasons: ["r"], alwaysRules: [], choices: ["once", "deny"] } });
+  s.clock.t = 600;
   s.type("/approval Always");
   s.term.input("\r");
   expect(s.answers).toEqual([]);
@@ -355,13 +358,88 @@ test("a scope the shown prompt does not offer says so and answers nothing", () =
   expect(s.index("Always is not offered for this prompt.")).toBeGreaterThanOrEqual(0);
 });
 
-test("with no prompt shown, /approval and /deny are sent as typed", () => {
+test("with no prompt shown, a bare /approval or /deny says so locally and sends nothing", () => {
   const s = setup();
   s.type("/deny");
   s.term.input("\r");
   s.type("/approval session");
   s.term.input("\r");
-  expect(s.sent).toEqual(["/deny", "/approval session"]);
+  expect(s.sent).toEqual([]);
+  expect(s.answers).toEqual([]);
+  expect(s.lines().filter((l) => l.includes("Nothing is waiting for approval.")).length).toBe(2);
+  // With an id it is an ordinary command, sent as typed.
+  s.type("/deny a3f2");
+  s.term.input("\r");
+  expect(s.sent).toEqual(["/deny a3f2"]);
+});
+
+const CHANGED = "The prompt changed while you typed; nothing was answered.";
+const install = (id: string): ApprovalView => ({ id, tool: "install", detail: `Install skill ${id}`, reasons: ["r"], alwaysRules: [], choices: ["once", "deny"] });
+
+test("a typed answer goes nowhere when another prompt took the place of the one seen at the draft's start", () => {
+  const s = setup();
+  s.feed({ t: "approval", view: install("A") });
+  s.clock.t = 1000;
+  s.type("/approval");
+  s.clock.t = 1500;
+  s.feed({ t: "settle", id: "A", outcome: "Allowed once." });
+  s.clock.t = 1990;
+  s.feed({ t: "approval", view: install("B") });
+  s.clock.t = 2000;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  expect(s.sent).toEqual([]);
+  expect(s.index(CHANGED)).toBeGreaterThanOrEqual(0);
+});
+
+test("a typed answer goes nowhere when the prompt appeared while it was typed", () => {
+  const s = setup();
+  s.clock.t = 1000;
+  s.type("/deny");
+  s.clock.t = 1990;
+  s.feed({ t: "approval", view: install("B") });
+  s.clock.t = 2000;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  expect(s.sent).toEqual([]);
+  expect(s.index(CHANGED)).toBeGreaterThanOrEqual(0);
+  // Typed again with B on screen for the arm delay, it answers B.
+  s.clock.t = 2600;
+  s.type("/deny");
+  s.term.input("\r");
+  expect(s.answers).toEqual([["B", "deny"]]);
+});
+
+test("a typed answer needs the prompt on screen for the arm delay", () => {
+  const s = setup();
+  s.clock.t = 1000;
+  s.feed({ t: "approval", view: install("A") });
+  s.clock.t = 1100;
+  s.type("/approval");
+  s.clock.t = 1499;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  expect(s.index(CHANGED)).toBeGreaterThanOrEqual(0);
+});
+
+test("below the popup's minimum width a typed answer answers nothing and says why", () => {
+  const s = setup();
+  s.term.columns = 11;
+  s.feed({ t: "approval", view: install("A") });
+  s.clock.t = 1000;
+  s.type("/approval");
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  expect(s.sent).toEqual([]);
+  // Widened, the popup is drawn; the prompt counts as shown from then on, not from when it arrived.
+  s.term.columns = 80;
+  s.clock.t = 1100;
+  s.type("/approval");
+  s.clock.t = 1300;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  expect(s.index(CHANGED)).toBeGreaterThanOrEqual(0);
+  expect(s.index("The prompt is not shown; widen the terminal to answer.")).toBeGreaterThanOrEqual(0);
 });
 
 test("quitting finishes even when draining the input fails", async () => {
@@ -424,13 +502,22 @@ function afterSend() {
 
 test("a held Enter never answers", () => {
   for (const repeat of ["\r", "\x1b[13;1:2u"]) {
-    const s = afterSend();
     // Legacy terminals repeat a plain \r; kitty ones say it is a repeat. 3 s at 33 ms.
+    const s = afterSend();
     for (let ms = 33; ms <= 3000; ms += 33) {
       s.clock.t = 1000 + ms;
       s.term.input(repeat);
     }
     expect(s.answers).toEqual([]);
+    // Real repeat delays: GNOME 500 ms, KDE/Sway/Hyprland 600, X11 660; the first repeat lands after them.
+    for (const delay of [600, 700]) {
+      const r = afterSend();
+      for (let ms = delay; ms <= delay + 3000; ms += 40) {
+        r.clock.t = 1000 + ms;
+        r.term.input(repeat);
+      }
+      expect([repeat, delay, r.answers]).toEqual([repeat, delay, []]);
+    }
   }
 });
 
@@ -456,8 +543,8 @@ test("a resize that makes the popup fit re-arms it", () => {
   const s = setup();
   s.term.rows = 6;
   s.feed({ t: "approval", view: prompt });
+  // Long after the prompt appeared, the terminal grows: an Enter already in flight finds the popup armed again.
   s.clock.t = 1000;
-  s.term.input("\r");
   s.term.rows = 24;
   s.clock.t = 1050;
   s.term.input("\r");
@@ -467,9 +554,13 @@ test("a resize that makes the popup fit re-arms it", () => {
   expect(s.answers).toEqual([["p1", "once"]]);
 });
 
-test("a deliberate Enter answers 500 ms after the send", () => {
+test("a deliberate Enter answers 1200 ms after the send, not before", () => {
+  const early = afterSend();
+  early.clock.t = 1000 + 1199;
+  early.term.input("\r");
+  expect(early.answers).toEqual([]);
   const s = afterSend();
-  s.clock.t = 1600;
+  s.clock.t = 1000 + 1300;
   s.term.input("\r");
   expect(s.answers).toEqual([["p1", "once"]]);
 });
@@ -530,4 +621,83 @@ test("a secret ask that times out stops masking and never eats the next message"
   s.term.input("\r");
   expect(s.secrets).toEqual([]);
   expect(s.sent).toEqual(["hello"]);
+});
+
+const graphemes = (s: string) => [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)].map((g) => g.segment);
+
+test("the mask draws one bullet per column of each grapheme, so wide and combined characters never widen a line", () => {
+  const s = setup([{ t: "status", view: status }]);
+  s.term.columns = 40;
+  s.feed({ t: "secret", id: "s1", name: "TOKEN" });
+  // Decomposed accents (2 code units, 1 column), ZWJ families (8 units, 2 columns), wide CJK and emoji, a space.
+  const value = `${"e\u0301".repeat(30)}${"👨‍👩‍👧".repeat(10)}日本${"🎉".repeat(5)}a b`;
+  for (const g of graphemes(value)) s.term.input(g);
+  const raw = s.screen.render(40);
+  for (const l of raw) expect(visibleWidth(l)).toBeLessThanOrEqual(40);
+  const drawn = raw.map(stripTerminalSequences).join("\n");
+  for (const g of ["e\u0301", "👨", "日", "🎉", "a b"]) expect(drawn).not.toContain(g);
+  expect([...drawn].filter((c) => c === "•").length).toBe(visibleWidth(value));
+  s.term.input("\r");
+  expect(s.secrets).toEqual([["s1", value]]);
+});
+
+test("a secret ask that ends leaves nothing of the value to undo or yank back", async () => {
+  // Timed out, answered and skipped: after each, undo (Ctrl+-) and yank (Ctrl+Y) bring nothing back.
+  for (const end of ["timeout", "answer", "skip"] as const) {
+    const s = setup();
+    s.feed({ t: "secret", id: "s1", name: "DOCS_TOKEN", ...(end === "timeout" ? { timeoutMs: 20 } : {}) });
+    s.type("hunter2 xyz");
+    // Ctrl+W kills the last word into the kill ring.
+    s.term.input("\x17");
+    if (end === "timeout") await Bun.sleep(40);
+    else {
+      if (end === "skip") for (let i = 0; i < 8; i++) s.term.input("\x7f");
+      s.term.input("\r");
+    }
+    for (let i = 0; i < 20; i++) s.term.input("\x1f");
+    s.term.input("\x19");
+    expect([end, s.lines().join("\n")]).not.toEqual([end, expect.stringContaining("hunter")]);
+    expect([end, s.lines().join("\n")]).not.toEqual([end, expect.stringContaining("xyz")]);
+    s.term.input("\r");
+    expect([end, s.sent]).toEqual([end, []]);
+  }
+});
+
+test("while a secret is asked, the empty Enter that skips it never answers the popup; Tab still moves in", () => {
+  const s = setup();
+  s.feed({ t: "approval", view: prompt });
+  s.feed({ t: "secret", id: "s1", name: "TOKEN" });
+  expect(s.index("Tab to answer")).toBeGreaterThanOrEqual(0);
+  s.clock.t = 2000;
+  s.term.input("\r");
+  expect(s.answers).toEqual([]);
+  expect(s.secrets).toEqual([["s1", null]]);
+  // During the next ask, Tab moves into the popup and Enter answers it.
+  s.feed({ t: "secret", id: "s2", name: "OTHER" });
+  s.clock.t = 4000;
+  s.term.input("\t");
+  s.clock.t = 4600;
+  s.term.input("\r");
+  expect(s.answers).toEqual([["p1", "once"]]);
+  expect(s.secrets).toEqual([["s1", null]]);
+});
+
+test("a secret asked during a draft starts empty and gives the draft back afterwards", async () => {
+  for (const end of ["answer", "skip", "timeout"] as const) {
+    const s = setup();
+    s.type("half a message");
+    s.feed({ t: "secret", id: "s1", name: "TOKEN", ...(end === "timeout" ? { timeoutMs: 20 } : {}) });
+    // The masked field starts empty: the draft is neither drawn nor masked nor part of the value.
+    expect(s.lines().join("\n")).not.toContain("half a message");
+    expect(s.lines().join("\n")).not.toContain("•");
+    if (end === "answer") s.type("tok");
+    if (end === "timeout") await Bun.sleep(40);
+    else s.term.input("\r");
+    expect(s.secrets).toEqual(end === "answer" ? [["s1", "tok"]] : end === "skip" ? [["s1", null]] : []);
+    // The draft is back, unmasked, and sends as itself; nothing of the secret can be undone back into it.
+    expect([end, s.lines().join("\n")]).toEqual([end, expect.stringContaining("half a message")]);
+    for (let i = 0; i < 5; i++) s.term.input("\x1f");
+    s.term.input("\r");
+    expect([end, s.sent]).toEqual([end, ["half a message"]]);
+  }
 });

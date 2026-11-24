@@ -3,11 +3,18 @@ import type { ApprovalChoice, ApprovalView } from "../../gateway/platform.ts";
 import { plainCut, visible } from "./status-line.ts";
 
 /**
- * Enter is ignored this long after the last arm event: a prompt became the shown one, Tab moved in, the screen
- * called `rearm()` (the editor was submitted or emptied, the popup fits the terminal again), or an Enter arrived
- * during the arm. So a key already in flight, a second Enter after sending a draft, and a held Enter cannot answer.
+ * Enter is ignored this long after an arm event: a prompt became the shown one, Tab moved in, or the screen called
+ * `rearm()` because the popup fits the terminal again. So a key already in flight cannot answer.
  */
 export const ARM_MS = 500;
+/**
+ * The arm after the editor is submitted or emptied: longer than any keyboard's repeat delay (GNOME 500 ms,
+ * KDE/Sway/Hyprland 600, X11 660), so the first repeat of the Enter that sent a draft still lands inside it.
+ */
+export const SEND_ARM_MS = 1200;
+/** Every Enter inside an arm restarts it with the same length, so a held Enter keeps waiting however long it is held. */
+/** The narrowest terminal the popup is drawn in; below it nothing of the prompt is on screen. */
+export const MIN_WIDTH = 12;
 /** The most detail lines shown; a longer command is cut so the status line and editor stay on screen. */
 export const DETAIL_LINES = 6;
 /** The most lines the popup takes: its title, the detail, `why:`, the buttons and the footer. */
@@ -67,8 +74,9 @@ const LABEL: Record<ApprovalChoice, string> = {
 /** The queue of waiting prompts and the keys that answer the shown one. Pure: the clock is injected. */
 export class PopupModel {
   private queue: ApprovalView[] = [];
-  /** The last arm event; Enter waits ARM_MS from here. */
+  /** The arm in effect: Enter waits `armMs` from `armedAt`. */
   private armedAt = 0;
+  private armMs = ARM_MS;
   private cursor: ApprovalChoice | undefined;
   private tabbedIn = false;
   private inFlight = false;
@@ -89,13 +97,20 @@ export class PopupModel {
     if (i === 0) this.show();
   }
 
-  /** Restarts the arm: the screen says the keys came back (a draft was sent, the editor emptied, the popup fits again). */
-  rearm(): void {
-    this.armedAt = this.now();
+  /**
+   * Starts an arm of `ms`: the screen says the keys came back (a draft was sent or the editor emptied: SEND_ARM_MS;
+   * the popup fits again: ARM_MS). An arm that would end sooner than the one in effect leaves that one alone.
+   */
+  rearm(ms: number = ARM_MS): void {
+    const t = this.now();
+    if (t + ms >= this.armedAt + this.armMs) {
+      this.armedAt = t;
+      this.armMs = ms;
+    }
   }
 
   private show(): void {
-    this.armedAt = this.now();
+    this.rearm(ARM_MS);
     // Tab-moved-in belongs to the prompt it was pressed for, never to a later one.
     this.tabbedIn = false;
     this.inFlight = false;
@@ -141,7 +156,7 @@ export class PopupModel {
       // whether or not its dropdown is open yet) or a dropdown owns it.
       if (k === "tab" && !ctx.slashDraft && !ctx.menuOpen) {
         this.tabbedIn = true;
-        this.armedAt = this.now();
+        this.rearm(ARM_MS);
         return CONSUME;
       }
       return PASS;
@@ -158,7 +173,7 @@ export class PopupModel {
       }
       case "enter": {
         // An Enter inside the arm restarts it, so a held Enter keeps waiting however long it is held.
-        if (this.now() - this.armedAt < ARM_MS) {
+        if (this.now() - this.armedAt < this.armMs) {
           this.armedAt = this.now();
           return CONSUME;
         }
@@ -238,7 +253,7 @@ export function popupLines(
   style: PopupStyle = PLAIN,
 ): string[] {
   const v = m.shown;
-  if (!v || width < 12) return [];
+  if (!v || width < MIN_WIDTH) return [];
   const inner = width - 4;
   const row = (content: string) => `${style.border("│ ")}${pad(content, inner)}${style.border(" │")}`;
 

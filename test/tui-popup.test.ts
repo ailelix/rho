@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { ApprovalChoice, ApprovalView } from "../src/gateway/platform.ts";
-import { ARM_MS, classifyKey, DETAIL_LINES, POPUP_LINES, PopupModel, popupLines } from "../src/tui/screen/popup.ts";
+import { ARM_MS, classifyKey, DETAIL_LINES, POPUP_LINES, PopupModel, popupLines, SEND_ARM_MS } from "../src/tui/screen/popup.ts";
 
 const ALL: ApprovalChoice[] = ["once", "session", "always", "deny"];
 const view = (id: string, choices: ApprovalChoice[] = ALL, short = "a3f2", detail = "rm -rf build"): ApprovalView => ({
@@ -300,6 +300,26 @@ test("Enter right after the editor is emptied is ignored for the arm delay", () 
   expect(m.key("enter", empty)).toEqual({ kind: "consume" });
   clock.t = 1000 + ARM_MS;
   expect(m.key("enter", empty)).toEqual({ kind: "answer", id: "1", choice: "once" });
+});
+
+test("the arm after a send outlasts a keyboard's repeat delay, and a shorter arm event never cuts it", () => {
+  const { m, clock } = setup();
+  expect(SEND_ARM_MS).toBe(1200);
+  // An Enter sent a draft at 1000 (no prompt yet); a prompt appears 100 ms later; Tab moves in at 1150.
+  clock.t = 1000;
+  m.rearm(SEND_ARM_MS);
+  clock.t = 1100;
+  m.add(view("1"));
+  clock.t = 1150;
+  expect(m.key("tab", draft)).toEqual({ kind: "consume" });
+  // The held Enter's first repeat, at X11's 660 ms delay, lands inside the send's arm.
+  clock.t = 1660;
+  expect(m.key("enter", draft)).toEqual({ kind: "consume" });
+  // It restarted the arm with its own length: SEND_ARM_MS from 1660.
+  clock.t = 1660 + SEND_ARM_MS - 1;
+  expect(m.key("enter", draft)).toEqual({ kind: "consume" });
+  clock.t += SEND_ARM_MS;
+  expect(m.key("enter", draft)).toEqual({ kind: "answer", id: "1", choice: "once" });
 });
 
 test("Tab-in restarts the arm delay", () => {

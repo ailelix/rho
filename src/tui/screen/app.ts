@@ -26,13 +26,14 @@ import {
   TUI_KEYBINDINGS,
   type TUI,
   TuiMainScreen,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { ApprovalChoice, StatusView } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import type { ServerFrame } from "../protocol.ts";
 import type { TuiView } from "../run.ts";
 import { commandProvider } from "./commands.ts";
-import { classifyKey, type KeyContext, PopupModel, popupLines, type PopupStyle } from "./popup.ts";
+import { ARM_MS, classifyKey, type KeyContext, MIN_WIDTH, PopupModel, popupLines, type PopupStyle, SEND_ARM_MS } from "./popup.ts";
 import { type StatusStyle, statusLine, visible } from "./status-line.ts";
 
 export interface ScreenOptions {
@@ -101,11 +102,23 @@ const EDITOR: EditorTheme = {
   },
 };
 
-/** `/approval [scope]` or `/deny` with no id: while a prompt is shown it answers that prompt, by its id. */
+/**
+ * `/approval [scope]` or `/deny` with no id: it answers the prompt on screen, by its id, and only one the owner saw
+ * when the draft began and has had on screen for the arm delay. Otherwise it answers nothing and says why.
+ */
 const BARE_ANSWER = /^\/(?:approval(?:\s+(once|session|always))?|(deny))$/i;
+const NOTHING_WAITING = "Nothing is waiting for approval.";
+const NOT_SHOWN = "The prompt is not shown; widen the terminal to answer.";
+const CHANGED = "The prompt changed while you typed; nothing was answered.";
 
 /** A zero-width APC string no editor line can equal: the bottom edge the editor does not draw. */
 const NO_EDGE = "\x1b_rho:no-edge\x07";
+
+/** The parts of pi-tui's Editor (1.5.2, private there) that can give back text after it is gone from the editor. */
+interface Recall { undoStack: { clear(): void }; killRing: { ring: string[] } }
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const graphemeCount = (s: string) => [...GRAPHEMES.segment(s)].length;
 
 /** pi-tui's editor with the status line as its top edge and no bottom edge. */
 class InputEditor extends Editor {
@@ -113,6 +126,15 @@ class InputEditor extends Editor {
   masked = false;
   constructor(tui: TUI, private readonly edge: (width: number) => string) {
     super(tui, EDITOR, { paddingX: 1 });
+    // forget() reaches into pi-tui; fail at startup, not at a secret's end, if that ever changes.
+    const r = this as unknown as Partial<Recall>;
+    if (typeof r.undoStack?.clear !== "function" || !Array.isArray(r.killRing?.ring)) throw new Error("pi-tui's Editor no longer has the undo stack and kill ring rho clears");
+  }
+  /** Drops everything the editor could bring back: the undo history and the kill ring (Ctrl+Y yanks a killed word). */
+  forget(): void {
+    const r = this as unknown as Recall;
+    r.undoStack.clear();
+    r.killRing.ring.length = 0;
   }
   protected override renderTopBorder(width: number): string {
     return this.edge(width);
@@ -124,11 +146,12 @@ class InputEditor extends Editor {
     const lines = super.render(width).filter((l) => l !== NO_EDGE);
     if (!this.masked) return lines;
     // The first line is the status line (the editor's top border); the rest is the text. Mask exactly
-    // the characters the value occupies — spaces included — keeping pi-tui's own SGR colours and cursor
-    // markers whole, so nothing of the value shows and the screen is not corrupted.
+    // the graphemes the value occupies — spaces included — one bullet per column, keeping pi-tui's own SGR
+    // colours and cursor markers whole, so nothing of the value shows and no line gets wider.
     const padding = Math.min(1, Math.floor((width - 1) / 2));
-    // The value's characters, in order, are the first ones after each line's left padding: mask that many.
-    let left = this.getText().length;
+    // The value's graphemes, in order, are the first ones after each line's left padding: mask that many. The
+    // editor's own lines are what it draws (a paste is drawn as its marker); a line break is not drawn.
+    let left = this.getLines().reduce((n, l) => n + graphemeCount(l), 0);
     return lines.map((l, i) => {
       if (i === 0) return l;
       const r = maskVisible(l, left, padding);
@@ -141,7 +164,11 @@ class InputEditor extends Editor {
 /** pi-tui's own sequences in a rendered line: SGR colours and the APC cursor markers. */
 const KEEP_SEQUENCE = /^(?:\x1b\[[0-9;]*m|\x1b_pi:[^\x07]*\x07)/;
 
-/** The value's characters after the left padding become bullets; pi-tui's sequences and the padding pass through. */
+/**
+ * The value's graphemes after the left padding become bullets, one per column each takes (pi-tui's
+ * visibleWidth), so a wide, combined or joined character keeps its width; pi-tui's sequences and the padding
+ * pass through.
+ */
 function maskVisible(line: string, budget: number, padding: number): { line: string; masked: number } {
   let out = "";
   let masked = 0;
@@ -151,9 +178,14 @@ function maskVisible(line: string, budget: number, padding: number): { line: str
       const m = KEEP_SEQUENCE.exec(line.slice(i));
       if (m) { out += m[0]; i += m[0].length; continue; }
     }
-    if (skip > 0) { out += line[i]; skip--; i++; continue; }
-    if (masked < budget) { out += "•"; masked++; } else out += line[i];
-    i++;
+    // The plain text up to the next sequence, grapheme by grapheme.
+    const next = line.indexOf("\x1b", i + 1);
+    const end = next === -1 ? line.length : next;
+    for (const { segment: g } of GRAPHEMES.segment(line.slice(i, end))) {
+      if (skip > 0) { out += g; skip--; continue; }
+      if (masked < budget) { out += "•".repeat(visibleWidth(g)); masked++; } else out += g;
+    }
+    i = end;
   }
   return { line: out, masked };
 }
@@ -189,9 +221,17 @@ export function startScreen(o: ScreenOptions): Screen {
   const editor = new InputEditor(tui, (width) => statusLine(status, width, now(), STATUS));
   editor.setAutocompleteProvider(commandProvider(() => o.view.commands, (text) => o.view.complete(text), () => model.shown?.session?.short));
   // A draft the Router would run as a command (it trims the text) counts as one, so Tab stays the editor's there.
+  // While a secret is asked the editor's Enter is the secret's (an empty one skips it): the popup is reachable
+  // only through Tab, and the masked value is never a command.
+  let pendingSecret: { id: string; name: string } | undefined;
+  // The prompt on screen when the draft began (its first key), kept for the submit: the editor reports itself
+  // empty just before it hands the text over.
+  let draft: { prompt: string | undefined } | undefined;
+  let submitted: { prompt: string | undefined } | undefined;
   const editorCtx = (): KeyContext => {
     const text = editor.getText();
-    return { editorEmpty: text === "", slashDraft: text.trimStart().startsWith("/"), menuOpen: editor.capturesViewportInput };
+    const secret = pendingSecret !== undefined;
+    return { editorEmpty: text === "" && !secret, slashDraft: !secret && text.trimStart().startsWith("/"), menuOpen: editor.capturesViewportInput };
   };
 
   /**
@@ -206,11 +246,15 @@ export function startScreen(o: ScreenOptions): Screen {
   // resize, a shorter draft) at an unknown moment, and a key already in flight must not answer it. Sampled wherever
   // the answer can change, so no key finds a stale value.
   let reachable = false;
+  // The prompt on screen (drawn: the terminal is at least MIN_WIDTH wide) and since when, for a typed answer.
+  let seen: { id: string | undefined; since: number } = { id: undefined, since: 0 };
   const syncGate = (width = terminal.columns) => {
-    const now = fits(width);
-    if (now && !reachable) model.rearm();
-    reachable = now;
-    return now;
+    const id = width >= MIN_WIDTH ? model.shown?.id : undefined;
+    if (id !== seen.id) seen = { id, since: now().getTime() };
+    const fit = fits(width);
+    if (fit && !reachable) model.rearm();
+    reachable = fit;
+    return fit;
   };
 
   const messages = new Container();
@@ -258,8 +302,33 @@ export function startScreen(o: ScreenOptions): Screen {
   };
 
   let stopped = false;
-  let pendingSecret: { id: string; name: string } | undefined;
   let secretTimer: ReturnType<typeof setTimeout> | undefined;
+  // A draft being typed when a secret is asked waits here, with the prompt its typing began on.
+  let stash: { text: string; draft: typeof draft } | undefined;
+  const beginSecret = (ask: { id: string; name: string }) => {
+    if (pendingSecret === undefined) {
+      const text = editor.getText();
+      stash = text === "" ? undefined : { text, draft };
+    }
+    // The masked field starts empty: neither the draft nor a value half-typed for an earlier ask is part of it.
+    editor.masked = true;
+    editor.setText("");
+    editor.forget();
+    pendingSecret = ask;
+  };
+  // However the ask ends, the value dies with it: nothing to undo or yank back, then the draft returns.
+  const endSecret = () => {
+    pendingSecret = undefined;
+    if (secretTimer !== undefined) { clearTimeout(secretTimer); secretTimer = undefined; }
+    editor.setText("");
+    editor.masked = false;
+    if (stash !== undefined) {
+      editor.setText(stash.text);
+      draft = stash.draft;
+      stash = undefined;
+    }
+    editor.forget();
+  };
   const onFrame = (f: ServerFrame) => {
     // A frame after the screen stopped must not start a spinner that keeps the process alive.
     if (stopped) return;
@@ -303,17 +372,14 @@ export function startScreen(o: ScreenOptions): Screen {
         add("system", f.outcome);
         return;
       case "secret":
-        pendingSecret = { id: f.id, name: f.name };
-        editor.masked = true;
         if (secretTimer !== undefined) clearTimeout(secretTimer);
+        beginSecret({ id: f.id, name: f.name });
         // The server stops waiting at its own timeout; the field must stop asking too, or the next
         // message would be swallowed as an answer to an ask nobody holds.
         secretTimer = f.timeoutMs === undefined ? undefined : setTimeout(() => {
           if (pendingSecret?.id !== f.id) return;
-          pendingSecret = undefined;
-          editor.masked = false;
           // The half-typed value dies with the ask; unmasking it would draw it on screen.
-          editor.setText("");
+          endSecret();
           add("system", `A secret for ${f.name} was not entered in time; nothing was written.`);
           tui.requestRender();
         }, f.timeoutMs);
@@ -331,21 +397,24 @@ export function startScreen(o: ScreenOptions): Screen {
     }
   };
 
-  // A draft that ends up empty (deleted, sent) hands the editor's keys to the popup: Enter waits again.
+  // A draft that ends up empty (deleted, sent) hands the editor's keys to the popup: Enter waits again, longer
+  // than a keyboard's repeat delay, so the held Enter that sent the draft cannot answer.
   editor.onChange = (text) => {
-    if (text === "") model.rearm();
+    if (text === "") {
+      model.rearm(SEND_ARM_MS);
+      submitted = draft;
+      draft = undefined;
+    } else if (draft === undefined) draft = { prompt: seen.id };
   };
 
   // The editor has already cleared itself when this runs.
   editor.onSubmit = (text) => {
-    model.rearm();
+    model.rearm(SEND_ARM_MS);
     // A pending secret takes the next line as its value (masked: not added to the transcript or history,
     // and never sent as a message). Empty leaves it unanswered.
     if (pendingSecret) {
       const ask = pendingSecret;
-      pendingSecret = undefined;
-      editor.masked = false;
-      if (secretTimer !== undefined) { clearTimeout(secretTimer); secretTimer = undefined; }
+      endSecret();
       o.view.answerSecret(ask.id, text === "" ? null : text);
       add("system", text === "" ? `🔑 ${ask.name}: left empty` : `🔑 ${ask.name}: set`);
       tui.requestRender();
@@ -356,14 +425,23 @@ export function startScreen(o: ScreenOptions): Screen {
     add("you", typed);
     editor.addToHistory(typed);
     // A bare answer goes to the prompt the owner sees, by its id: as text it would answer the attached
-    // session's prompt, which may be another one.
+    // session's prompt, which may be another one. It has an arm of its own: the prompt must be the one on screen
+    // when the draft began, on screen for ARM_MS, so a prompt that appears or changes while it is typed is never
+    // the one it answers.
     const bare = BARE_ANSWER.exec(typed);
-    const shown = model.shown;
-    if (bare && shown) {
-      const word = bare[1] ?? bare[2] ?? "once";
-      const choice = word.toLowerCase() as ApprovalChoice;
-      if (shown.choices.includes(choice)) o.view.answer(shown.id, choice);
-      else add("system", `${word} is not offered for this prompt.`);
+    if (bare) {
+      const shown = model.shown;
+      const began = submitted;
+      submitted = undefined;
+      if (!shown) add("system", NOTHING_WAITING);
+      else if (terminal.columns < MIN_WIDTH) add("system", NOT_SHOWN);
+      else if (began?.prompt !== shown.id || seen.id !== shown.id || now().getTime() - seen.since < ARM_MS) add("system", CHANGED);
+      else {
+        const word = bare[1] ?? bare[2] ?? "once";
+        const choice = word.toLowerCase() as ApprovalChoice;
+        if (shown.choices.includes(choice)) o.view.answer(shown.id, choice);
+        else add("system", `${word} is not offered for this prompt.`);
+      }
       tui.requestRender();
       return;
     }
