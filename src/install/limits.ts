@@ -11,6 +11,40 @@ export const realClock: Clock = {
 };
 
 export const STOPPED = "The install was stopped.";
+export const HTTPS_ONLY = "Only https:// sources are fetched.";
+const MAX_REDIRECTS = 5;
+
+export interface HttpsResponseLike {
+  status: number;
+  url?: string;
+  headers?: { get(name: string): string | null };
+}
+
+/**
+ * Fetches an HTTPS URL, checking `https://` before every hop (up to 5 manual redirects) and on the
+ * final response URL so an `http://` redirect is never followed.
+ */
+export async function fetchHttps<R extends HttpsResponseLike>(
+  url: string,
+  o: { fetch?: (url: string, init?: { signal?: AbortSignal; redirect?: "manual" }) => Promise<R>; signal?: AbortSignal } = {},
+): Promise<R> {
+  const fetcher = o.fetch ?? (fetch as unknown as (url: string, init?: { signal?: AbortSignal; redirect?: "manual" }) => Promise<R>);
+  let current = url;
+  for (let hops = 0; ; hops++) {
+    if (!/^https:\/\//i.test(current)) throw new Error(HTTPS_ONLY);
+    const res = await fetcher(current, { ...(o.signal ? { signal: o.signal } : {}), redirect: "manual" });
+    if (res.url && !/^https:\/\//i.test(res.url)) throw new Error(HTTPS_ONLY);
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.get?.("location");
+      if (loc) {
+        if (hops >= MAX_REDIRECTS) throw new Error("too many redirects");
+        current = new URL(loc, current).toString();
+        continue;
+      }
+    }
+    return res;
+  }
+}
 
 /**
  * Runs `work` with a signal that aborts when the caller's signal does or after `ms`. A timeout rejects

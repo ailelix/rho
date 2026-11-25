@@ -20,7 +20,7 @@ import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink, type SinkMode } from "./sink.ts";
 
 /** How a subagent is opened beyond its role: a vetting run gets only the tools bound to its staging directory. */
-export interface SubagentOptions { vetting?: { stagingDir: string } }
+export interface SubagentOptions { vetting?: { stagingDir: string }; signal?: AbortSignal }
 
 export interface OpenRequest {
   sessionId: string;
@@ -152,6 +152,7 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class Router implements Gateway, RouterApi {
   private readonly sessions = new Map<string, SessionState>();
+  private readonly commandAborts = new Map<string, Set<AbortController>>();
   private readonly now: () => number;
   private readonly after: (fn: () => void, ms: number) => () => void;
   private readonly log: Logger;
@@ -334,18 +335,28 @@ export class Router implements Gateway, RouterApi {
     // The parent's stop must reach the subagent while it runs: its stop flag mirrors the parent's and its
     // agent is aborted, so a held run settles instead of outliving the parent that asked for the stop.
     const stopWatch = setInterval(() => {
-      if ((parent.abortRequested || parent.stopRequested) && !s.abortRequested) {
+      if ((parent.abortRequested || parent.stopRequested || o?.signal?.aborted) && !s.abortRequested) {
         s.stopRequested = true;
         s.abortRequested = true;
         void s.agent?.abort();
       }
     }, 50);
+    const onSignalAbort = () => {
+      if (!s.abortRequested) {
+        s.stopRequested = true;
+        s.abortRequested = true;
+        void s.agent?.abort();
+      }
+    };
+    o?.signal?.addEventListener("abort", onSignalAbort, { once: true });
     try {
+      if (o?.signal?.aborted) throw new Error("The install was stopped.");
       s.agent = await this.o.openSubagent(this.request(s, () => (parent.persist ? this.placeOf(parent.id) : parent.place!), undefined, resolved.primary), parent, o);
       const run = this.runLoop(s, { text: task, role: resolved, attended: parent.attended, preGrants: parent.preGrants, trigger: "subagent" });
       s.chain = run.then(() => {}, () => {});
       return (await run).rendered;
     } finally {
+      o?.signal?.removeEventListener("abort", onSignalAbort);
       clearInterval(stopWatch);
       s.running = false;
       parent.subagents.delete(s);
@@ -357,14 +368,27 @@ export class Router implements Gateway, RouterApi {
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void> {
     const m = this.o.commands.match(text);
     if (m) {
-      this.log.info(`command /${m.command.name}`, placeId(place));
+      const key = placeId(place);
+      this.log.info(`command /${m.command.name}`, key);
+      const ctrl = m.command.name === "stop" ? undefined : new AbortController();
+      let set: Set<AbortController> | undefined;
+      if (ctrl) {
+        set = this.commandAborts.get(key) ?? new Set();
+        set.add(ctrl);
+        this.commandAborts.set(key, set);
+      }
       try {
-        const r = await m.command.run({ place, out, args: m.args, router: this });
+        const r = await m.command.run({ place, out, args: m.args, router: this, ...(ctrl ? { signal: ctrl.signal } : {}) });
         if (r) await out.reply(r);
       } catch (e) {
         await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
+      } finally {
+        if (ctrl && set) {
+          set.delete(ctrl);
+          if (set.size === 0) this.commandAborts.delete(key);
+        }
       }
-      this.pushStatus(placeId(place));
+      this.pushStatus(key);
       return;
     }
     const s = this.sessionFor(place);
@@ -729,6 +753,7 @@ export class Router implements Gateway, RouterApi {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    for (const set of this.commandAborts.values()) for (const c of [...set]) c.abort();
     const states = [...this.sessions.values()];
     for (const s of states) if (s.running) s.stopRequested = true;
     // A subagent's run is a tool call of its parent's: the parent's notice covers it.
@@ -839,14 +864,20 @@ export class Router implements Gateway, RouterApi {
 
   async stop(place: Place, id?: string): Promise<string> {
     let s: SessionState | undefined;
+    let stoppedCommand = false;
     if (id) {
       const r = this.byId(id, true);
       if ("error" in r) return r.error;
       s = this.sessions.get(r.id);
     } else {
+      const ctrls = this.commandAborts.get(placeId(place));
+      if (ctrls && ctrls.size > 0) {
+        for (const c of [...ctrls]) c.abort();
+        stoppedCommand = true;
+      }
       s = this.attachedState(place);
     }
-    if (!s || !(s.running || s.agent?.isStreaming)) return "Nothing is running.";
+    if (!s || !(s.running || s.agent?.isStreaming)) return stoppedCommand ? "Stopped." : "Nothing is running.";
     s.stopRequested = true;
     s.abortRequested = true;
     await s.agent?.abort();

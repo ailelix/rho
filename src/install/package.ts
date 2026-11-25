@@ -5,27 +5,22 @@
  */
 import { gunzipSync, inflateRawSync } from "node:zlib";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Staged } from "./fetch.ts";
+import { fetchHttps, withLimit, type Clock } from "./limits.ts";
 import type { PinResult } from "./pin.ts";
+import { hasControl } from "../utils/visible.ts";
 
 const MiB = 1024 * 1024;
 const ARCHIVE_LIMIT = 50 * MiB;
-
-/** The pinned package a command names: `npx -y docs@1.0.0` → ("npm", "docs", "1.0.0"). */
-function pinnedPackage(pin: PinResult): { registry: "npm" | "pypi"; name: string; version: string } | undefined {
-  const words = pin.command.split(/\s+/).filter(Boolean).slice(1).filter((w) => !w.startsWith("-"));
-  const pkg = words.find((w) => !w.startsWith(".") && !w.startsWith("/"));
-  if (pkg === undefined) return undefined;
-  const npm = /^(.+)@([^@]+)$/.exec(pkg);
-  if (npm) return { registry: "npm", name: npm[1]!, version: npm[2]! };
-  const pypi = /^(.+)==([^=]+)$/.exec(pkg);
-  if (pypi) return { registry: "pypi", name: pypi[1]!, version: pypi[2]! };
-  return undefined;
-}
+const FETCH_SECONDS = 60;
+const MAX_ENTRIES = 10_000;
 
 /** The uncompressed archive limit, applied to the bytes written as well as to the buffer. */
 const TOO_BIG = "The source is larger than 50 MiB; nothing was installed.";
+const TOO_SLOW = `The fetch took longer than ${FETCH_SECONDS} seconds; nothing was installed.`;
+const TOO_MANY = "The archive has more than 10,000 entries; nothing was installed.";
+const CONTROL_CHAR = "The source contains a file name with control characters; rho does not install it.";
 
 /** Reads a response body with a hard cap, so a huge (or endless) archive is cut off while it streams. */
 async function readBodyCapped(res: Response, max: number): Promise<Buffer> {
@@ -78,6 +73,7 @@ function tarSize(h: Buffer): number {
 function untar(buf: Buffer, dir: string): void {
   let at = 0;
   let files = 0;
+  let entries = 0;
   const seen = new Set<string>();
   while (at + 512 <= buf.length) {
     const h = buf.subarray(at, at + 512);
@@ -96,11 +92,13 @@ function untar(buf: Buffer, dir: string): void {
     const body = buf.subarray(at, at + size);
     if (body.length < size) throw new Error(`the archive is truncated at ${name}`);
     at += size + ((512 - (size % 512)) % 512);
+    if (++entries > MAX_ENTRIES) throw new Error(TOO_MANY);
+    if (hasControl(name)) throw new Error(CONTROL_CHAR);
+    if (name.startsWith("/") || name.split("/").includes("..")) throw new Error(`the archive entry ${name} leaves it`);
     if (type === "5") continue; // a directory holds nothing; the files under it make their own
     if (type !== "0" && type !== "\0") throw new Error(`the archive holds a non-file entry, ${name}`);
     if (name === "") throw new Error("the archive holds a file with no name");
     if (name.endsWith("/")) continue;
-    if (name.startsWith("/") || name.split("/").includes("..")) throw new Error(`the archive entry ${name} leaves it`);
     if (seen.has(name)) throw new Error(`the archive holds ${name} twice`);
     seen.add(name);
     files++;
@@ -136,7 +134,9 @@ function unzip(buf: Buffer, dir: string): void {
     const data = buf.subarray(at + 30 + nameLen + extraLen, at + 30 + nameLen + extraLen + size);
     if (data.length < size) throw new Error(`the archive is truncated at ${name}`);
     at += 30 + nameLen + extraLen + size;
+    if (localEntries.length + 1 > MAX_ENTRIES) throw new Error(TOO_MANY);
     if (name === "") throw new Error("the archive holds an entry with no name");
+    if (hasControl(name)) throw new Error(CONTROL_CHAR);
     if (name.startsWith("/") || name.split("/").includes("..")) throw new Error(`the archive entry ${name} leaves it`);
     if (seen.has(name)) throw new Error(`the archive holds ${name} twice`);
     seen.add(name);
@@ -191,33 +191,52 @@ function unzip(buf: Buffer, dir: string): void {
  * them like a skill's. A package that cannot be fetched or parsed throws with the reason; the caller
  * shows `Vetting: has concerns` with it.
  */
-export async function fetchPackage(o: { pin: PinResult; dataDir: string; id: string; fetch?: typeof fetch; signal?: AbortSignal }): Promise<Staged> {
-  const pkg = pinnedPackage(o.pin);
+export async function fetchPackage(o: {
+  pin: PinResult; dataDir: string; id: string; fetch?: typeof fetch; signal?: AbortSignal; clock?: Clock;
+}): Promise<Staged & { archiveFile: string }> {
+  const pkg = o.pin.package;
   if (pkg === undefined) throw new Error("the command's package is not pinned to a version");
 
   const metaUrl = pkg.registry === "npm"
     ? `https://registry.npmjs.org/${pkg.name}/${pkg.version}`
     : `https://pypi.org/pypi/${pkg.name}/${pkg.version}/json`;
-  const archiveUrl = await (async () => {
-    const res = await (o.fetch ?? fetch)(metaUrl, ...(o.signal ? [{ signal: o.signal }] : []));
-    if (!res.ok) throw new Error(`${pkg.registry} replied ${res.status} for ${pkg.name}@${pkg.version}`);
-    const doc = (await res.json()) as { dist?: { tarball?: string }; urls?: { filename?: string; url?: string }[] };
+  const limit = {
+    ms: FETCH_SECONDS * 1000,
+    tooSlow: TOO_SLOW,
+    ...(o.signal ? { signal: o.signal } : {}),
+    ...(o.clock ? { clock: o.clock } : {}),
+  };
+
+  const { archiveUrl, archiveFile, body } = await withLimit(limit, async (signal) => {
+    const metaRes = await fetchHttps(metaUrl, { ...(o.fetch ? { fetch: o.fetch } : {}), signal });
+    if (!metaRes.ok) throw new Error(`${pkg.registry} replied ${metaRes.status} for ${pkg.name}@${pkg.version}`);
+    const metaBuf = await readBodyCapped(metaRes, ARCHIVE_LIMIT);
+    const doc = JSON.parse(metaBuf.toString("utf8")) as { dist?: { tarball?: string }; urls?: { filename?: string; url?: string }[] };
+    let pickedUrl: string;
+    let pickedFile: string;
     if (pkg.registry === "npm") {
       const t = doc.dist?.tarball;
       if (t === undefined) throw new Error("npm reported no tarball");
-      return t;
+      pickedUrl = t;
+      try { pickedFile = basename(new URL(t).pathname) || `${pkg.name}-${pkg.version}.tgz`; } catch { pickedFile = `${pkg.name}-${pkg.version}.tgz`; }
+    } else {
+      // A pure-Python wheel (py3-none-any, else any none-any) when there is one, else the first wheel listed.
+      const wheels = (doc.urls ?? []).filter((u) => u.filename?.endsWith(".whl"));
+      const pick = wheels.find((u) => u.filename?.includes("py3-none-any"))
+        ?? wheels.find((u) => u.filename?.includes("none-any"))
+        ?? wheels[0];
+      if (pick?.url === undefined) throw new Error("PyPI reported no wheel");
+      pickedUrl = pick.url;
+      pickedFile = pick.filename ?? basename(pickedUrl);
     }
-    // A pure-Python wheel when there is one, else the first wheel listed; the prompt names the file.
-    const wheels = (doc.urls ?? []).filter((u) => u.filename?.endsWith(".whl"));
-    const pick = wheels.find((u) => u.filename?.includes("py3-none-any")) ?? wheels[0];
-    if (pick?.url === undefined) throw new Error("PyPI reported no wheel");
-    return pick.url;
-  })();
 
-  const res = await (o.fetch ?? fetch)(archiveUrl, ...(o.signal ? [{ signal: o.signal }] : []));
-  if (!res.ok) throw new Error(`the archive replied ${res.status}`);
-  // The wire is capped too: the body is never read past the limit, whatever the headers say.
-  const body = await readBodyCapped(res, ARCHIVE_LIMIT);
+    const res = await fetchHttps(pickedUrl, { ...(o.fetch ? { fetch: o.fetch } : {}), signal });
+    if (!res.ok) throw new Error(`the archive replied ${res.status}`);
+    // The wire is capped too: the body is never read past the limit, whatever the headers say.
+    const raw = await readBodyCapped(res, ARCHIVE_LIMIT);
+    return { archiveUrl: pickedUrl, archiveFile: pickedFile, body: raw };
+  });
+
   const dir = join(o.dataDir, "staging", o.id);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -242,5 +261,5 @@ export async function fetchPackage(o: { pin: PinResult; dataDir: string; id: str
     rmSync(dir, { recursive: true, force: true });
     throw e;
   }
-  return { dir, skills: [], skipped: [], commit: `${pkg.name}@${pkg.version}` };
+  return { dir, skills: [], skipped: [], commit: `${pkg.name}@${pkg.version}`, archiveFile };
 }

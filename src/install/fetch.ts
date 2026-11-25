@@ -1,8 +1,9 @@
 /** Fetching an install source into a staging directory (plan 4, task 1). Staging never runs fetched code. */
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { inside, notPlainName, plainName, skillNameOf, type Source } from "./source.ts";
-import { withLimit, type Clock } from "./limits.ts";
+import { fetchHttps, withLimit, type Clock } from "./limits.ts";
+import { hasControl } from "../utils/visible.ts";
 
 export interface Staged {
   /** The staging directory, under `<data_dir>/staging/<id>`. */
@@ -71,12 +72,14 @@ async function run(spawn: SpawnLike, command: string[], signal: AbortSignal, exi
   return out;
 }
 
-/** What a tree holds, by lstat: its bytes, and the first symbolic link (outside `.git`, which is never installed). */
-function scan(dir: string, base = "", links = true): { bytes: number; link?: string } {
+/** What a tree holds, by lstat: its bytes, the first symbolic link, and the first control-char entry name (outside `.git`). */
+function scan(dir: string, base = "", links = true): { bytes: number; link?: string; control?: string } {
   let bytes = 0;
   let link: string | undefined;
+  let control: string | undefined;
   for (const name of readdirSync(dir)) {
     const rel = base === "" ? name : `${base}/${name}`;
+    if (links && hasControl(name)) control ??= rel;
     const st = lstatSync(join(dir, name));
     if (st.isSymbolicLink()) {
       if (links) link ??= rel;
@@ -87,15 +90,17 @@ function scan(dir: string, base = "", links = true): { bytes: number; link?: str
       const sub = scan(join(dir, name), rel, links && !(base === "" && name === ".git"));
       bytes += sub.bytes;
       link ??= sub.link;
+      control ??= sub.control;
     }
   }
-  return { bytes, ...(link !== undefined ? { link } : {}) };
+  return { bytes, ...(link !== undefined ? { link } : {}), ...(control !== undefined ? { control } : {}) };
 }
 
-/** Refuses a tree that holds a symbolic link. */
-function refuseLinks(dir: string): void {
-  const { link } = scan(dir);
+/** Refuses a tree that holds a symbolic link or a control character in a file name. */
+function refuseUnsafe(dir: string): void {
+  const { link, control } = scan(dir);
   if (link !== undefined) throw new Error(`The source contains a symbolic link, ${link}; rho does not install links.`);
+  if (control !== undefined) throw new Error("The source contains a file name with control characters; rho does not install it.");
 }
 
 /** The `#path` as a real directory inside the clone, or the fixed error: a `..`, an absolute path or a link out all leave it. */
@@ -217,7 +222,7 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
     if (scan(dir).bytes > GIT_LIMIT.bytes) throw new Error(tooBig(GIT_LIMIT.bytes / MiB));
     if (git.path !== undefined) {
       const picked = pickedPath(dir, git.path);
-      refuseLinks(picked);
+      refuseUnsafe(picked);
       cpSync(picked, keep, { recursive: true, filter: (src) => basename(src) !== ".git" });
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
@@ -227,14 +232,13 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
       const rootSkill = join(dir, "SKILL.md");
       if (existsSync(rootSkill)) fallback = skillNameOf(readFileSync(rootSkill, "utf8"), fallback);
     } else {
-      refuseLinks(dir);
+      refuseUnsafe(dir);
     }
   } else if (o.source.kind === "url") {
     const url = o.source.url;
     const body = await withLimit(limit(URL_LIMIT), async (signal) => {
-      const res = await (o.fetch ?? fetch)(url, { signal });
+      const res = await fetchHttps(url, { ...(o.fetch ? { fetch: o.fetch } : {}), signal });
       if (!res.ok) throw new Error(`the URL replied ${res.status}`);
-      if (res.url !== "" && !res.url.startsWith("https://")) throw new Error("Only https:// sources are fetched.");
       return readCapped(res, URL_LIMIT.bytes);
     });
     const name = skillNameOf(body, basename(new URL(url).pathname));
@@ -248,11 +252,14 @@ async function fill(o: Parameters<typeof fetchToStaging>[0], dir: string, keep: 
     if (st.isDirectory()) {
       // Copy first, then look at what was copied: a link made after a look at the live source cannot get in.
       cpSync(p, dir, { recursive: true, filter: (src) => basename(src) !== ".git" });
-      refuseLinks(dir);
+      refuseUnsafe(dir);
       fallback = basename(resolve(p));
     } else if (st.isFile() && basename(p) === "SKILL.md") {
+      if (hasControl(basename(p))) throw new Error("The source contains a file name with control characters; rho does not install it.");
       const body = readFileSync(p, "utf8");
       const name = skillNameOf(body, basename(dirname(resolve(p))));
+      // The name becomes a path: checked before anything is made, as the URL branch does.
+      if (!plainName(name)) throw new Error(notPlainName(name));
       mkdirSync(join(dir, name), { recursive: true });
       writeFileSync(join(dir, name, "SKILL.md"), body);
       fallback = name;

@@ -1,6 +1,6 @@
 import type { Outgoing, Place } from "./platform.ts";
 
-export interface CommandContext { place: Place; out: Outgoing; args: string; router: RouterApi }
+export interface CommandContext { place: Place; out: Outgoing; args: string; router: RouterApi; signal?: AbortSignal }
 
 /** Implemented by Router (Task 9). */
 export interface RouterApi {

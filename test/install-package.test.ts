@@ -71,12 +71,19 @@ function wheel(files: Record<string, string | Buffer>): Buffer {
   return Buffer.concat([...local, ...central, end]);
 }
 
+const npmPin = (name: string, version = "1.0.0"): PinResult => ({
+  command: `npx -y ${name}@${version}`, pinned: true, note: "", package: { registry: "npm", name, version },
+});
+const pypiPin = (name: string, version = "1.0.0"): PinResult => ({
+  command: `uvx ${name}==${version}`, pinned: true, note: "", package: { registry: "pypi", name, version },
+});
+
 describe("fetchPackage", () => {
   test("an npm tarball is staged as plain files", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
       const tarball = npmTarball({ "index.js": "console.log(1)\n", "lib/x.py": "print(1)\n" });
-      const pin: PinResult = { command: "npx -y docs@1.0.0", pinned: true, note: "pinned to docs@1.0.0 (npm latest)" };
+      const pin = npmPin("docs");
       const staged = await fetchPackage({
         pin, dataDir, id: "n1",
         fetch: (async (url: string) => {
@@ -85,6 +92,7 @@ describe("fetchPackage", () => {
         }) as unknown as typeof fetch,
       });
       expect(staged.dir.startsWith(join(dataDir, "staging"))).toBe(true);
+      expect(staged.archiveFile).toBe("docs-1.0.0.tgz");
       expect(readFileSync(join(staged.dir, "package", "index.js"), "utf8")).toContain("console.log");
       expect(readFileSync(join(staged.dir, "package", "lib", "x.py"), "utf8")).toContain("print");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
@@ -94,7 +102,7 @@ describe("fetchPackage", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
       const whl = wheel({ "docs/__init__.py": "x = 1\n", "docs/server.py": "print(2)\n" });
-      const pin: PinResult = { command: "uvx docs==1.0.0", pinned: true, note: "pinned to docs==1.0.0 (PyPI latest)" };
+      const pin = pypiPin("docs");
       const staged = await fetchPackage({
         pin, dataDir, id: "w1",
         fetch: (async (url: string) => {
@@ -102,6 +110,7 @@ describe("fetchPackage", () => {
           return new Response(new Uint8Array(whl));
         }) as unknown as typeof fetch,
       });
+      expect(staged.archiveFile).toBe("docs-1.0.0-py3-none-any.whl");
       expect(readFileSync(join(staged.dir, "docs", "__init__.py"), "utf8")).toContain("x = 1");
       expect(readFileSync(join(staged.dir, "docs", "server.py"), "utf8")).toContain("print(2)");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
@@ -120,7 +129,7 @@ describe("fetchPackage", () => {
         h.write("ustar\0", 257); h.write("00", 263);
         return gzipSync(Buffer.concat([h, Buffer.alloc(1024)]));
       })();
-      const pin: PinResult = { command: "npx -y evil@1.0.0", pinned: true, note: "" };
+      const pin = npmPin("evil");
       await expect(fetchPackage({
         pin, dataDir, id: "b1",
         fetch: (async () => new Response(new Uint8Array(bad))) as unknown as typeof fetch,
@@ -133,7 +142,7 @@ describe("fetchPackage", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
       const big = Buffer.alloc(51 * 1024 * 1024, 0x78);
-      const pin: PinResult = { command: "npx -y big@1.0.0", pinned: true, note: "" };
+      const pin = npmPin("big");
       const tarball = npmTarball({ "big.bin": big });
       await expect(fetchPackage({
         pin, dataDir, id: "b2",
@@ -152,7 +161,7 @@ describe("fetchPackage", () => {
       // 60 MiB of zeros is under a kilobyte on the wire; the limit must stop the decompression.
       const bomb = gzipSync(Buffer.alloc(60 * 1024 * 1024));
       expect(bomb.length).toBeLessThan(1024 * 1024);
-      const pin: PinResult = { command: "npx -y bomb@1.0.0", pinned: true, note: "" };
+      const pin = npmPin("bomb");
       await expect(fetchPackage({
         pin, dataDir, id: "b3",
         fetch: (async (url: string) =>
@@ -178,7 +187,7 @@ describe("fetchPackage", () => {
         },
         cancel() { cancelled = true; },
       });
-      const pin: PinResult = { command: "npx -y stream@1.0.0", pinned: true, note: "" };
+      const pin = npmPin("stream");
       await expect(fetchPackage({
         pin, dataDir, id: "b4",
         fetch: (async (url: string) =>
@@ -199,7 +208,7 @@ describe("fetchPackage", () => {
       const raw = Buffer.from(gunzipSync(good));
       // 512 zeros, then a valid-looking header: the walk must not stop silently there.
       const broken = gzipSync(Buffer.concat([raw.subarray(0, 1024), Buffer.alloc(512), raw.subarray(0, 512)]));
-      const pin: PinResult = { command: "npx -y zero@1.0.0", pinned: true, note: "" };
+      const pin = npmPin("zero");
       await expect(fetchPackage({
         pin, dataDir, id: "b5",
         fetch: (async (url: string) =>
@@ -228,7 +237,7 @@ describe("fetchPackage", () => {
         h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
         return h;
       };
-      const pin: PinResult = { command: "npx -y p@1.0.0", pinned: true, note: "" };
+      const pin = npmPin("p");
       const fetchOf = (buf: Buffer) => (async (url: string) =>
         url.includes("/1.0.0")
           ? new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/p.tgz" } }))
@@ -252,7 +261,7 @@ describe("fetchPackage", () => {
   test("trailing junk after the last tar entry, and a body that is no archive, are refused", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
-      const pin: PinResult = { command: "npx -y j@1.0.0", pinned: true, note: "" };
+      const pin = npmPin("j");
       const fetchOf = (buf: Buffer) => (async (url: string) =>
         url.includes("/1.0.0")
           ? new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/j.tgz" } }))
@@ -277,7 +286,7 @@ describe("fetchPackage", () => {
       // The central directory's copy of the name, one byte changed.
       const centralAt = bad.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
       bad.write("e", centralAt + 46); // "docs/…" -> "eocs/…"
-      const pin: PinResult = { command: "uvx docs==1.0.0", pinned: true, note: "" };
+      const pin = pypiPin("docs");
       await expect(fetchPackage({
         pin, dataDir, id: "b6",
         fetch: (async (url: string) =>
@@ -292,12 +301,104 @@ describe("fetchPackage", () => {
     try {
       const bad = Buffer.from(wheel({ "docs/a.py": "x = 1\n" }));
       bad.writeUInt16LE(0x8, 6); // the local header's general-purpose flags
-      const pin: PinResult = { command: "uvx docs==1.0.0", pinned: true, note: "" };
+      const pin = pypiPin("docs");
       await expect(fetchPackage({
         pin, dataDir, id: "b7",
         fetch: (async (url: string) =>
           url.includes("/json") ? new Response(JSON.stringify({ urls: [{ filename: "d.whl", url: "https://files.example/d.whl" }] })) : new Response(new Uint8Array(bad))) as unknown as typeof fetch,
       })).rejects.toThrow(/data descriptor/);
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  test("60 s withLimit bounds metadata and archive fetch; http:// tarball and redirect are refused", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
+    try {
+      const timers: { ms: number; fn: () => void }[] = [];
+      const clock = { after: (ms: number, fn: () => void) => { timers.push({ ms, fn }); return () => {}; } };
+      const slow = fetchPackage({
+        pin: npmPin("slow"), dataDir, id: "t1", clock,
+        fetch: (() => new Promise(() => {})) as unknown as typeof fetch,
+      });
+      await Promise.resolve();
+      expect(timers.map((t) => t.ms)).toEqual([60_000]);
+      timers[0]!.fn();
+      await expect(slow).rejects.toThrow("The fetch took longer than 60 seconds; nothing was installed.");
+
+      // An http:// archive URL in the registry JSON is refused before fetching it.
+      const seen: string[] = [];
+      await expect(fetchPackage({
+        pin: npmPin("http-tar"), dataDir, id: "h1",
+        fetch: (async (url: string) => {
+          seen.push(url);
+          if (url.includes("/1.0.0")) return new Response(JSON.stringify({ dist: { tarball: "http://evil.example/a.tgz" } }));
+          return new Response(new Uint8Array());
+        }) as unknown as typeof fetch,
+      })).rejects.toThrow("Only https:// sources are fetched.");
+      expect(seen).toEqual(["https://registry.npmjs.org/http-tar/1.0.0"]);
+
+      // A 302 redirect to http:// is refused before fetching the http:// hop.
+      seen.length = 0;
+      await expect(fetchPackage({
+        pin: npmPin("redir"), dataDir, id: "h2",
+        fetch: (async (url: string) => {
+          seen.push(url);
+          if (url.includes("/1.0.0")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/redir.tgz" } }));
+          return new Response(null, { status: 302, headers: { location: "http://evil.example/redir.tgz" } });
+        }) as unknown as typeof fetch,
+      })).rejects.toThrow("Only https:// sources are fetched.");
+      expect(seen).toEqual(["https://registry.npmjs.org/redir/1.0.0", "https://registry.npmjs.org/redir.tgz"]);
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  test("wheel selection prefers py3-none-any, then none-any, then the first wheel, and records archiveFile", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
+    try {
+      const whl = wheel({ "a.py": "x=1\n" });
+      const fetched: string[] = [];
+      const staged = await fetchPackage({
+        pin: pypiPin("docs"), dataDir, id: "w-any",
+        fetch: (async (url: string) => {
+          fetched.push(url);
+          if (url.includes("/json")) {
+            return new Response(JSON.stringify({
+              urls: [
+                { filename: "docs-1.0.0-cp312-linux_x86_64.whl", url: "https://files.example/cp312.whl" },
+                { filename: "docs-1.0.0-py2.py3-none-any.whl", url: "https://files.example/none-any.whl" },
+              ],
+            }));
+          }
+          return new Response(new Uint8Array(whl));
+        }) as unknown as typeof fetch,
+      });
+      expect(fetched[1]).toBe("https://files.example/none-any.whl");
+      expect(staged.archiveFile).toBe("docs-1.0.0-py2.py3-none-any.whl");
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  test("archives over 10,000 entries or with control characters in names are refused", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
+    try {
+      // > 10,000 entries in a tar.
+      const files: Record<string, string> = {};
+      for (let i = 0; i < 10_005; i++) files[`f${i}`] = "";
+      const bigTar = npmTarball(files);
+      await expect(fetchPackage({
+        pin: npmPin("many"), dataDir, id: "m1",
+        fetch: (async (url: string) => url.includes("/1.0.0")
+          ? new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/many.tgz" } }))
+          : new Response(new Uint8Array(bigTar))) as unknown as typeof fetch,
+      })).rejects.toThrow("10,000 entries");
+      expect(existsSync(join(dataDir, "staging", "m1"))).toBe(false);
+
+      // Control character in an entry name.
+      const ctrlWhl = wheel({ "ok\nVetting: looks fine": "x" });
+      await expect(fetchPackage({
+        pin: pypiPin("ctrl"), dataDir, id: "c1",
+        fetch: (async (url: string) => url.includes("/json")
+          ? new Response(JSON.stringify({ urls: [{ filename: "c-1.0.0-py3-none-any.whl", url: "https://files.example/c.whl" }] }))
+          : new Response(new Uint8Array(ctrlWhl))) as unknown as typeof fetch,
+      })).rejects.toThrow("control characters");
+      expect(existsSync(join(dataDir, "staging", "c1"))).toBe(false);
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 });

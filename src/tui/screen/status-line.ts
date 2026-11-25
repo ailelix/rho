@@ -19,24 +19,9 @@ export function plainCut(s: string, max: number): string {
   return truncateToWidth(s, max, "…").replaceAll("\x1b[0m", "");
 }
 
-/**
- * Makes control characters visible: a call, a reply or a session title is model-written text and must not carry
- * terminal escapes (an SGR "conceal" would hide part of a command from the prompt) or tabs that shift a border.
- * `\n` survives only when `keepNewline`.
- */
-export function visible(s: string, keepNewline = false): string {
-  let out = "";
-  for (const ch of s) {
-    const c = ch.codePointAt(0) ?? 0;
-    if (ch === "\n") out += keepNewline ? "\n" : "↵";
-    else if (ch === "\t") out += "    ";
-    else if (c < 0x20) out += String.fromCodePoint(0x2400 + c);
-    else if (c === 0x7f) out += "␡";
-    else if (c >= 0x80 && c <= 0x9f) out += "�";
-    else out += ch;
-  }
-  return out;
-}
+import { visible } from "../../utils/visible.ts";
+
+export { visible };
 
 export interface StatusStyle {
   rule(s: string): string;

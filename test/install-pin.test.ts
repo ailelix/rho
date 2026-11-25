@@ -29,6 +29,7 @@ describe("pinCommand", () => {
       command: "npx -y @modelcontextprotocol/server-filesystem@1.0.2 /tmp/data",
       pinned: true,
       note: "pinned to @modelcontextprotocol/server-filesystem@1.0.2 (npm latest)",
+      package: { registry: "npm", name: "@modelcontextprotocol/server-filesystem", version: "1.0.2" },
     });
     expect(urls).toEqual([NPM_URL]);
   });
@@ -47,6 +48,7 @@ describe("pinCommand", () => {
       command: "uvx mcp-server-fetch==0.5.0",
       pinned: true,
       note: "pinned to mcp-server-fetch==0.5.0 (PyPI latest)",
+      package: { registry: "pypi", name: "mcp-server-fetch", version: "0.5.0" },
     });
     expect(urls).toEqual([PYPI_URL]);
   });
@@ -94,19 +96,21 @@ describe("pinCommand", () => {
     expect(urls).toEqual([]);
   });
 
-  test("a package that already names a version is left alone", async () => {
+  test("a package that already names a version is left alone, but still returns package for vetting", async () => {
     const { fetcher, urls } = recorded({});
     const npm = await pinCommand({ command: "npx -y @modelcontextprotocol/server-memory@2025.1.2", fetch: fetcher });
     expect(npm).toEqual({
       command: "npx -y @modelcontextprotocol/server-memory@2025.1.2",
       pinned: false,
       note: "not pinned: @modelcontextprotocol/server-memory@2025.1.2 already names a version",
+      package: { registry: "npm", name: "@modelcontextprotocol/server-memory", version: "2025.1.2" },
     });
     const pypi = await pinCommand({ command: "uvx mcp-server-fetch==0.5.0", fetch: fetcher });
     expect(pypi).toEqual({
       command: "uvx mcp-server-fetch==0.5.0",
       pinned: false,
       note: "not pinned: mcp-server-fetch==0.5.0 already names a version",
+      package: { registry: "pypi", name: "mcp-server-fetch", version: "0.5.0" },
     });
     expect(urls).toEqual([]);
   });
@@ -148,16 +152,25 @@ describe("pinCommand", () => {
 });
 
 test("a flag's next-token value that is not the package is skipped", async () => {
-  // --registry's URL would corrupt the command if pinned; the bin after it is the package.
-  const a = recorded({ "https://registry.npmjs.org/some-bin/latest": { body: { version: "1.0.0" } } });
-  const r = await pinCommand({ command: "npx --registry https://example.com some-bin", fetch: a.fetcher });
-  expect(r).toEqual({ command: "npx --registry https://example.com some-bin@1.0.0", pinned: true, note: "pinned to some-bin@1.0.0 (npm latest)" });
+  const a = recorded({ "https://pypi.org/pypi/some-bin/json": { body: { info: { version: "1.0.0" } } } });
+  const r = await pinCommand({ command: "uvx --python 3.12 some-bin", fetch: a.fetcher });
+  expect(r).toEqual({
+    command: "uvx --python 3.12 some-bin==1.0.0",
+    pinned: true,
+    note: "pinned to some-bin==1.0.0 (PyPI latest)",
+    package: { registry: "pypi", name: "some-bin", version: "1.0.0" },
+  });
 });
 
 test("npx -p <pkg> <bin> pins the package", async () => {
   const b = recorded({ "https://registry.npmjs.org/lodash/latest": { body: { version: "4.17.21" } } });
   const p = await pinCommand({ command: "npx -p lodash some-bin --flag", fetch: b.fetcher });
-  expect(p).toEqual({ command: "npx -p lodash@4.17.21 some-bin --flag", pinned: true, note: "pinned to lodash@4.17.21 (npm latest)" });
+  expect(p).toEqual({
+    command: "npx -p lodash@4.17.21 some-bin --flag",
+    pinned: true,
+    note: "pinned to lodash@4.17.21 (npm latest)",
+    package: { registry: "npm", name: "lodash", version: "4.17.21" },
+  });
   expect(b.urls).toEqual(["https://registry.npmjs.org/lodash/latest"]);
   const c = recorded({ "https://registry.npmjs.org/lodash/latest": { body: { version: "4.17.21" } } });
   const q = await pinCommand({ command: "npx --package=lodash some-bin", fetch: c.fetcher });
@@ -167,11 +180,43 @@ test("npx -p <pkg> <bin> pins the package", async () => {
 test("uvx --from <pkg> <bin> pins the package", async () => {
   const a = recorded({ "https://pypi.org/pypi/mcp-server-fetch/json": { body: { info: { version: "0.5.0" } } } });
   const r = await pinCommand({ command: "uvx --from mcp-server-fetch mcp-fetch", fetch: a.fetcher });
-  expect(r).toEqual({ command: "uvx --from mcp-server-fetch==0.5.0 mcp-fetch", pinned: true, note: "pinned to mcp-server-fetch==0.5.0 (PyPI latest)" });
-  // A --from that is not a registry package (a URL or a path) is left alone.
+  expect(r).toEqual({
+    command: "uvx --from mcp-server-fetch==0.5.0 mcp-fetch",
+    pinned: true,
+    note: "pinned to mcp-server-fetch==0.5.0 (PyPI latest)",
+    package: { registry: "pypi", name: "mcp-server-fetch", version: "0.5.0" },
+  });
+  // A --from that is not a registry package (a URL or a path) is left alone and marked unvettable.
   const none = recorded({});
   for (const command of ["uvx --from git+https://github.com/a/b.git b", "uvx --from ./local b"]) {
-    expect((await pinCommand({ command, fetch: none.fetcher })).pinned).toBe(false);
+    const res = await pinCommand({ command, fetch: none.fetcher });
+    expect(res.pinned).toBe(false);
+    expect(res.package).toBeUndefined();
+    expect(res.unvettable).toBe("--from points outside PyPI");
+  }
+  expect(none.urls).toEqual([]);
+});
+
+test("disqualifying flags and version ranges are marked unvettable with no package", async () => {
+  const none = recorded({});
+  const cases: [string, string][] = [
+    ["npx --registry https://evil.example some-bin", "uses --registry"],
+    ["npx --registry=https://evil.example some-bin", "uses --registry"],
+    ["uvx --index-url https://evil.example pkg", "custom Python index"],
+    ["uvx --extra-index-url https://evil.example pkg", "custom Python index"],
+    ["uvx -i https://evil.example pkg", "custom Python index"],
+    ["uvx --with extra pkg", "extra packages"],
+    ["uvx --with=extra pkg", "extra packages"],
+    ["npx --package=./local bin", "--package cannot be resolved"],
+    ["npx -p a -p b bin", "multiple packages"],
+    ["npx -y pkg@^1.2.3", "version range"],
+    ["uvx pkg>=1.0", "version range"],
+  ];
+  for (const [command, why] of cases) {
+    const res = await pinCommand({ command, fetch: none.fetcher });
+    expect(res.pinned).toBe(false);
+    expect(res.package).toBeUndefined();
+    expect(res.unvettable).toContain(why);
   }
   expect(none.urls).toEqual([]);
 });
