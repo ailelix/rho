@@ -273,26 +273,39 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
   };
 }
 
+/** Key grammar shared by `.env` reading (`loadDotenv`), setup (`renderEnv`) and install (`writeEnv`). */
+export const ENV_KEY_RE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+
+/** Quotes a `.env` value with `JSON.stringify` whenever needed, escaping U+2028/U+2029 so line splits preserve it. */
+export function quoteEnvValue(value: string): string {
+  const needsQuotes = value === "" || /[\r\n"#\s\\'\u2028\u2029\x00-\x1f\x7f]/.test(value);
+  if (!needsQuotes) return value;
+  return JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
 /** Loads `.env` into env without overwriting; returns every variable name the file defines. */
 export function loadDotenv(path: string, env: Env): string[] {
   const names: string[] = [];
   if (!existsSync(path)) return names;
   for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    const m = ENV_KEY_RE.exec(line);
     if (!m) continue;
-    let value = m[2]!;
-    // A quoted value ends at its closing quote; anything after it may only be a comment. A double-quoted value is JSON (writeEnv's spelling: \\, \", \n all round-trip); single-quoted is literal.
-    const quoted = /^(["'])(.*?)\1\s*(?:#.*)?$/.exec(value);
-    if (quoted) {
-      if (quoted[1] === '"') {
-        try {
-          value = JSON.parse(`"${quoted[2]}"`);
-        } catch {
-          value = quoted[2]!;
-        }
-      } else value = quoted[2]!;
+    const raw = line.slice(m[0].length).replace(/^[ \t]+|[ \t]+$/g, "");
+    // Double-quoted values are JSON strings (handles escaped `\"`, `\\`, `\n`, `\u2028`, `#`) plus an optional comment.
+    const dq = /^("(?:[^"\\]|\\.)*")\s*(?:#.*)?$/.exec(raw);
+    const sq = !dq ? /^'([^']*)'\s*(?:#.*)?$/.exec(raw) : null;
+    let value: string;
+    if (dq) {
+      try {
+        value = JSON.parse(dq[1]!);
+      } catch {
+        value = dq[1]!.slice(1, -1);
+      }
+    } else if (sq) {
+      value = sq[1]!;
+    } else {
+      value = raw.replace(/\s+#.*$/, "");
     }
-    else value = value.replace(/\s+#.*$/, "");
     if (!names.includes(m[1]!)) names.push(m[1]!);
     if (env[m[1]!] === undefined) env[m[1]!] = value;
   }

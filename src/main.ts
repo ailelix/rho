@@ -59,10 +59,24 @@ export function buildProgram(): Command {
       }
     });
 
+  program
+    .command("mcp-exec", { hidden: true })
+    .allowUnknownOption(true)
+    .allowExcessArguments(true)
+    .helpOption(false)
+    .action(async () => {
+      const { runMcpExec } = await import("./mcp-exec.ts");
+      process.exit(await runMcpExec(process.argv.slice(3)));
+    });
+
   tab(program as any, { completionCommandName: "completion" } as any);
   return program as unknown as Command;
 }
 
 if (import.meta.main) {
+  if (process.argv[2] === "mcp-exec") {
+    const { runMcpExec } = await import("./mcp-exec.ts");
+    process.exit(await runMcpExec(process.argv.slice(3)));
+  }
   await buildProgram().parseAsync();
 }

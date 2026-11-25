@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
-import { ConfigError, parseConfig, type RhoConfig } from "../config/load.ts";
+import { ConfigError, parseConfig, quoteEnvValue, type RhoConfig } from "../config/load.ts";
 import { resolveRoles } from "../models/roles.ts";
 
 export interface McpAnswer { name: string; command: string; args?: string[]; trusted?: boolean }
@@ -67,6 +67,7 @@ export function withTrustedMcp(configText: string, names: string[]): string {
       if (/^[ \t]*trusted_mcp[ \t]*=/.test(lines[i]!)) { at = i; break; }
     }
   }
+  let result: string;
   if (at >= 0) {
     const first = lines[at]!;
     const indent = first.slice(0, first.length - first.trimStart().length);
@@ -87,13 +88,19 @@ export function withTrustedMcp(configText: string, names: string[]): string {
       }
     }
     lines.splice(at, close - at + 1, `${indent}trusted_mcp = ${value}${tail}`);
-    return lines.join(eol);
-  }
-  if (header >= 0) {
+    result = lines.join(eol);
+  } else if (header >= 0) {
     lines.splice(header + 1, 0, `trusted_mcp = ${value}`);
-    return lines.join(eol);
+    result = lines.join(eol);
+  } else {
+    result = `${configText.replace(/\s+$/, "")}${eol}${eol}[approval]${eol}trusted_mcp = ${value}${eol}`;
   }
-  return `${configText.replace(/\s+$/, "")}${eol}${eol}[approval]${eol}trusted_mcp = ${value}${eol}`;
+  try {
+    parseToml(result);
+  } catch (e) {
+    throw new ConfigError(`could not update trusted_mcp in config.toml: ${(e as Error).message}`);
+  }
+  return result;
 }
 
 export function renderConfig(existing: string | undefined, a: SetupAnswers): string {
@@ -171,27 +178,14 @@ export function renderEnv(existing: string | undefined, secrets: Record<string, 
     seen.add(key);
     const value = secrets[key];
     if (value === undefined) continue;    // dropped on purpose
-    kept.push(`${key}=${quoteEnv(value)}`);
+    kept.push(`${key}=${quoteEnvValue(value)}`);
   }
   while (kept.length && kept[kept.length - 1]!.trim() === "") kept.pop();
   for (const [key, value] of Object.entries(secrets)) {
     if (value === undefined || seen.has(key)) continue;
-    kept.push(`${key}=${quoteEnv(value)}`);
+    kept.push(`${key}=${quoteEnvValue(value)}`);
   }
   return `${kept.join("\n").replace(/\n+$/, "")}\n`;
-}
-
-/**
- * A value with a space, `#` or quote is quoted; anything else stays bare, as the loader accepts both. The loader
- * does not unescape, so the quote kind is chosen to need no escape; a value with both kinds, or a newline, cannot
- * be written to a .env file and is refused.
- */
-function quoteEnv(v: string): string {
-  if (/[\r\n]/.test(v)) throw new ConfigError("a secret cannot contain a line break");
-  if (!/[\s#"']/.test(v)) return v;
-  if (!v.includes('"')) return `"${v}"`;
-  if (!v.includes("'")) return `'${v}'`;
-  throw new ConfigError("a secret that contains both ' and \" cannot be stored in .env");
 }
 
 /**

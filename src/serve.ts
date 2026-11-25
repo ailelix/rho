@@ -30,6 +30,7 @@ import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
 import { subagentTool } from "./engine/subagent.ts";
+import { writtenEnvNames } from "./install/tools.ts";
 import { installWiring } from "./install/wiring.ts";
 import { planSlot, updatePlanTool } from "./engine/plan.ts";
 import { ensureFiles, memoryPaths } from "./memory/files.ts";
@@ -322,7 +323,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   // rho itself) started is in .env by then, and the agent's shell must not see it.
   const hiddenEnv = () => {
     const fresh = loadDotenv(envFile, {});
-    return hiddenEnvNames({ ...cfg, dotenvNames: [...new Set([...cfg.dotenvNames, ...fresh])] }, runtime);
+    return hiddenEnvNames({ ...cfg, dotenvNames: [...new Set([...cfg.dotenvNames, ...fresh, ...writtenEnvNames()])] }, runtime);
   };
   const openCommon = () => ({ agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary, hiddenEnv });
   const common = openCommon();
@@ -424,6 +425,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const install = installWiring({
     agentDir, dataDir, configDir: cfg.paths.configDir, configFile: cfg.paths.configFile, trustedMcp: trustedLive, approvals,
     setTrustedMcp: (names) => { trustedLive.length = 0; trustedLive.push(...names); },
+    reservedEnv: hiddenEnv,
     router: () => router,
   });
   for (const c of install.commands()) commands.register(c);

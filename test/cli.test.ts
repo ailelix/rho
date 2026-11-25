@@ -32,6 +32,32 @@ test("rho tui is a registered command with its own log level", () => {
   expect(tui!.description()).toContain("terminal");
 });
 
+test("mcp-exec is hidden from --help, filters env to allowlist + --keep, and passes stdio through", async () => {
+  const helpOut: string[] = [];
+  const p = buildProgram().exitOverride().configureOutput({ writeOut: (s) => helpOut.push(s) });
+  await expect(p.parseAsync(["--help"], { from: "user" })).rejects.toThrow();
+  expect(helpOut.join("")).not.toContain("mcp-exec");
+
+  const proc = Bun.spawn([process.execPath, join("src", "main.ts"), "mcp-exec", "--keep", "FOO", "--", "env"], {
+    env: { ...process.env, FOO: "bar", DISCORD_TOKEN: "secret-tok", OPENAI_API_KEY: "sk-secret" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+  expect(code).toBe(0);
+  expect(stdout).toContain("FOO=bar");
+  expect(stdout).not.toContain("DISCORD_TOKEN");
+  expect(stdout).not.toContain("OPENAI_API_KEY");
+
+  const echoProc = Bun.spawn([process.execPath, join("src", "main.ts"), "mcp-exec", "--", "cat"], {
+    stdin: new TextEncoder().encode("hello-mcp\n"),
+    stdout: "pipe",
+  });
+  const [echoCode, echoOut] = await Promise.all([echoProc.exited, new Response(echoProc.stdout).text()]);
+  expect(echoCode).toBe(0);
+  expect(echoOut).toBe("hello-mcp\n");
+});
+
 test("only src/tui/screen imports pi-tui, and only main.ts reaches the screen, with import()", () => {
   const screen = join("src", "tui", "screen") + sep;
   const imports = (f: string) => {

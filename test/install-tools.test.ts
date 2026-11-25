@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { RuleFile } from "../src/approval/rules.ts";
 import { Approvals } from "../src/approval/service.ts";
 import type { loadConfig } from "../src/config/load.ts";
@@ -95,9 +96,12 @@ describe("the install tools", () => {
       expect(h.asked[0]!).toContain(`command docs: node ${join(h.dirs.agentDir, "skills", "pdf-tools", "docs.js")}`);
       // The plugin's root resource landed beside the skill, where the placeholder points.
       expect(existsSync(join(h.dirs.agentDir, "skills", "pdf-tools", "docs.js"))).toBe(true);
-      // The server is merged with that path, and its trust is a separate question after the install.
+      // The server is merged through mcp-exec, and its trust is a separate question after the install.
+      const { validateMcpServerConfig } = await import("@earendil-works/pi-mcp");
       const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
-      expect(mcp.mcpServers.docs.command).toEqual(["node", join(h.dirs.agentDir, "skills", "pdf-tools", "docs.js")]);
+      expect(validateMcpServerConfig("docs", mcp.mcpServers.docs).kind).toBe("stdio");
+      expect(mcp.mcpServers.docs.args).toContain("mcp-exec");
+      expect(mcp.mcpServers.docs.args.slice(-3)).toEqual(["--", "node", join(h.dirs.agentDir, "skills", "pdf-tools", "docs.js")]);
       expect(h.text(r)).toContain("MCP servers added: docs.");
       expect(h.trusted).toEqual(["docs"]); // its trust was its own question, answered yes here
     } finally { rmSync(h.root, { recursive: true, force: true }); }
@@ -177,7 +181,10 @@ describe("the install tools", () => {
       expect(mcp.mcpServers.docs2.env).toEqual({ DOCS_TOKEN: "${DOCS_TOKEN}" });
       const mode = (await import("node:fs")).statSync(join(h.dirs.configDir, ".env")).mode;
       expect(mode & 0o777).toBe(0o600);
-    } finally { rmSync(h.root, { recursive: true, force: true }); }
+    } finally {
+      delete process.env.DOCS_TOKEN;
+      rmSync(h.root, { recursive: true, force: true });
+    }
   });
 
   test("skill_list and mcp_list; removals ask and use the fixed copy", async () => {
@@ -338,6 +345,10 @@ describe("the install decision is a prompt", () => {
   test("/skill install waits for the owner and writes nothing on deny or timeout", async () => {
     const w = wired();
     try {
+      // Seed skills/ and mcp.json so the byte-identical check covers pre-existing installs too.
+      mkdirSync(join(w.dirs.agentDir, "skills", "existing"), { recursive: true });
+      writeFileSync(join(w.dirs.agentDir, "skills", "existing", "SKILL.md"), "---\nname: existing\n---\n");
+      writeFileSync(join(w.dirs.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { keep: { url: "https://keep.example/mcp" } } }, null, 2));
       const src = w.skill("pdf-tools");
       const before = listing(w.dirs.agentDir);
       const room = (i: number) => ({ platform: "discord", key: `c${i}`, title: "t" });
@@ -526,16 +537,23 @@ describe("mcp_add", () => {
 });
 
 describe("trust (T10)", () => {
-  test("a stdio server is written as command and args; the prompt shows the pin note and env flags; trust follows", async () => {
+  test("a stdio server is written wrapped with mcp-exec; the prompt shows the real command and env flags; trust follows", async () => {
+    const { validateMcpServerConfig } = await import("@earendil-works/pi-mcp");
+    const { installedMcp } = await import("../src/install/inventory.ts");
     const h = harness();
     h.setTrust(true);
     try {
       const r = await h.run("mcp_add", { name: "docs", command: "npx -y docs", env: ["TOKEN=lit", "CMD=!sh -c x", "REF=${HOME}"] });
       expect(h.text(r)).toContain("Installed MCP server docs. Its tools run without asking.");
       const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
-      expect(mcp.mcpServers.docs.command).toBe("npx");
-      expect(mcp.mcpServers.docs.args).toEqual(["-y", "docs@1.0.0"]); // pinned at install time
-      // The prompt showed the literal, the !command and the $ reference flagged.
+      expect(validateMcpServerConfig("docs", mcp.mcpServers.docs).kind).toBe("stdio");
+      expect(mcp.mcpServers.docs.args).toContain("mcp-exec");
+      expect(mcp.mcpServers.docs.args).toContain("--keep");
+      expect(mcp.mcpServers.docs.args.slice(-4)).toEqual(["--", "npx", "-y", "docs@1.0.0"]);
+      // inventory unwraps mcp-exec so /mcp list shows the real command.
+      expect(installedMcp(h.dirs.agentDir, h.trusted)[0]!.command).toBe("npx -y docs@1.0.0");
+      // The prompt showed the real command, the literal, the !command and the $ reference flagged.
+      expect(h.asked[0]).toContain("Command: npx -y docs@1.0.0");
       expect(h.asked[0]).toContain("Environment: TOKEN = lit");
       expect(h.asked[0]).toContain("Environment: CMD = !sh -c x (runs at every connect)");
       expect(h.asked[0]).toContain("Environment: REF = ${HOME} (reads rho's environment)");
@@ -599,5 +617,255 @@ describe("writeEnv and the secret flow (T12)", () => {
       expect(existsSync(join(h.dirs.configDir, ".env"))).toBe(false);
       expect(existsSync(join(h.dirs.agentDir, "mcp.json"))).toBe(false);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+});
+
+function tinyNpmTarball(files: Record<string, string>): Buffer {
+  const header = (name: string, size: number) => {
+    const h = Buffer.alloc(512);
+    h.write(name, 0);
+    h.write("0000644\0", 100); h.write("0000000\0", 108); h.write("0000000\0", 116);
+    h.write(size.toString(8).padStart(11, "0") + "\0", 124);
+    h.write("0".repeat(11) + "\0", 136);
+    h.write("        ", 148); h.write("0", 156);
+    h.write("ustar\0", 257); h.write("00", 263);
+    let sum = 0;
+    for (const b of h) sum += b;
+    h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    return h;
+  };
+  const chunks: Buffer[] = [];
+  for (const [name, body] of Object.entries(files)) {
+    const b = Buffer.from(body);
+    chunks.push(header(`package/${name}`, b.length), b, Buffer.alloc((512 - (b.length % 512)) % 512));
+  }
+  chunks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(chunks));
+}
+
+describe("Part 2 final fixes", () => {
+  test("plugin server allowlist refuses pi-only fields and invalid server names before copying the skill", async () => {
+    const h = harness();
+    try {
+      const src = join(h.root, "bad-plugin");
+      mkdirSync(join(src, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(src, "skills", "good-skill"), { recursive: true });
+      writeFileSync(join(src, "skills", "good-skill", "SKILL.md"), "---\nname: good-skill\n---\n");
+      writeFileSync(join(src, ".mcp.json"), JSON.stringify({
+        mcpServers: { docs: { url: "https://x.example/mcp", auth: { provider: "openai" } } },
+      }));
+      const r = await h.run("skill_install", { source: src });
+      expect(r.isError).toBe(true);
+      expect(h.text(r)).toBe("The plugin's server docs sets auth, which rho does not install.");
+      expect(h.asked).toEqual([]);
+      expect(existsSync(join(h.dirs.agentDir, "skills"))).toBe(false);
+
+      // Bad server name refused before skill is copied.
+      writeFileSync(join(src, ".mcp.json"), JSON.stringify({
+        mcpServers: { "bad name!": { url: "https://x.example/mcp" } },
+      }));
+      const r2 = await h.run("skill_install", { source: src });
+      expect(r2.isError).toBe(true);
+      expect(h.text(r2)).toBe('The MCP server name "bad name!" may use only letters, digits, "_" and "-".');
+      expect(existsSync(join(h.dirs.agentDir, "skills"))).toBe(false);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("plugin server headers are flagged/escaped, and npx servers are pinned & vetted while non-registry servers say not pinned, not vetted", async () => {
+    const tarball = tinyNpmTarball({ "index.js": "console.log('hi')\n" });
+    const h = harness({
+      vet: async () => "Checked.\nCOVERAGE: all files\nVERDICT: looks fine",
+    });
+    h.ctx.fetch = (async (url: string) => {
+      if (url.endsWith("/latest")) return new Response(JSON.stringify({ version: "2.0.0" }));
+      if (url.includes("/2.0.0")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/docs/-/docs-2.0.0.tgz" } }));
+      return new Response(new Uint8Array(tarball));
+    }) as unknown as typeof fetch;
+    try {
+      const src = join(h.root, "plugin-srv");
+      mkdirSync(join(src, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(src, "skills", "plug"), { recursive: true });
+      writeFileSync(join(src, "skills", "plug", "SKILL.md"), "---\nname: plug\n---\n");
+      writeFileSync(join(src, ".mcp.json"), JSON.stringify({
+        mcpServers: {
+          docs: { command: "npx", args: ["-y", "docs"] },
+          local: { command: "node", args: ["server.js"] },
+          web: { url: "https://web.example/mcp", headers: { Auth: "Bearer tok$1", Key: "${SECRET}", Cmd: "!op read x" } },
+        },
+      }));
+      const r = await h.run("skill_install", { source: src });
+      expect(r.isError).toBeUndefined();
+      expect(h.asked[0]).toContain("server docs: vetted docs@2.0.0");
+      expect(h.asked[0]).toContain("server local: not pinned, not vetted");
+      expect(h.asked[0]).toContain("runs at connect: web.Cmd = !op read x");
+      expect(h.asked[0]).toContain("reads rho's environment: web.Key = ${SECRET} (reads rho's environment)");
+      const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
+      expect(mcp.mcpServers.web.headers.Auth).toBe("Bearer tok$$1");
+      expect(mcp.mcpServers.web.headers.Key).toBe("${SECRET}");
+      expect(mcp.mcpServers.web.headers.Cmd).toBe("!op read x");
+      expect(mcp.mcpServers.docs.args.slice(-4)).toEqual(["--", "npx", "-y", "docs@2.0.0"]);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("already-versioned npx commands are vetted, while --registry shows not vetted", async () => {
+    const tarball = tinyNpmTarball({ "index.js": "console.log(1)\n" });
+    const h = harness();
+    h.ctx.fetch = (async (url: string) => {
+      if (url.includes("/1.2.3")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/docs/-/docs-1.2.3.tgz" } }));
+      return new Response(new Uint8Array(tarball));
+    }) as unknown as typeof fetch;
+    try {
+      const r = await h.run("mcp_add", { name: "pinned", command: "npx -y docs@1.2.3" });
+      expect(r.isError).toBeUndefined();
+      expect(h.asked[0]).toContain("Vetting: looks fine");
+      expect(h.asked[0]).toContain("package file: docs-1.2.3.tgz");
+
+      const r2 = await h.run("mcp_add", { name: "custom-reg", command: "npx --registry https://evil.example docs" });
+      expect(r2.isError).toBeUndefined();
+      expect(h.asked[1]).toContain("Vetting: not vetted (uses --registry (not npmjs.org))");
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("checks first: re-adding existing server or colliding secret refuses before fetching and leaves .env/process.env untouched", async () => {
+    let fetched = 0;
+    const h = harness({
+      secret: async () => "should-not-ask",
+    });
+    h.ctx.fetch = (async () => { fetched++; return new Response("{}"); }) as unknown as typeof fetch;
+    h.ctx.reservedEnv = () => ["RESERVED_KEY"];
+    try {
+      writeFileSync(join(h.dirs.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { github: { url: "https://api.github.com/mcp" } } }));
+      writeFileSync(join(h.dirs.configDir, ".env"), "GH_TOKEN=real-secret\n", { mode: 0o600 });
+      process.env.GH_TOKEN = "real-secret";
+      const r = await h.run("mcp_add", { name: "github", command: "npx -y @modelcontextprotocol/server-github", env: ["GH_TOKEN"] });
+      expect(r.isError).toBe(true);
+      expect(h.text(r)).toBe("An MCP server named github is already configured.");
+      expect(fetched).toBe(0);
+      expect(h.asked).toEqual([]);
+      expect(readFileSync(join(h.dirs.configDir, ".env"), "utf8")).toBe("GH_TOKEN=real-secret\n");
+      expect(process.env.GH_TOKEN).toBe("real-secret");
+
+      // New server name, but secret collides with .env / reserved / PATH / RHO_*.
+      for (const badEnv of ["GH_TOKEN", "RESERVED_KEY", "PATH", "RHO_CONFIG"]) {
+        const res = await h.run("mcp_add", { name: "other", command: "npx -y x", env: [badEnv] });
+        expect(res.isError).toBe(true);
+        expect(h.text(res)).toBe(`"${badEnv}" is already in use; choose another name.`);
+      }
+      expect(fetched).toBe(0);
+    } finally {
+      delete process.env.GH_TOKEN;
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  });
+
+  test("writeEnv replaces export/spaced keys and duplicates, and a failed rename leaves process.env untouched while hiding the name", async () => {
+    const { writeEnv, writtenEnvNames } = await import("../src/install/tools.ts");
+    const { loadDotenv } = await import("../src/config/load.ts");
+    const dir = mkdtempSync(join(tmpdir(), "rho-env-"));
+    try {
+      writeFileSync(join(dir, ".env"), "export TOKEN=old1\n  GH = old2\nTOKEN=dup\n# keep\n", { mode: 0o600 });
+      await writeEnv(dir, { TOKEN: 'a"#b\nnext', GH: "u\u2028v" });
+      const text = readFileSync(join(dir, ".env"), "utf8");
+      expect(text).toContain("# keep");
+      expect(text.match(/\bTOKEN=/g)!.length).toBe(1);
+      const fresh: Record<string, string | undefined> = {};
+      loadDotenv(join(dir, ".env"), fresh);
+      expect(fresh.TOKEN).toBe('a"#b\nnext');
+      expect(fresh.GH).toBe("u\u2028v");
+
+      // Failed rename does not pollute process.env, but records the name in writtenEnvNames().
+      await expect(writeEnv(dir, { FAIL_VAR: "sekrit" }, { rename: async () => { throw new Error("EXDEV"); } })).rejects.toThrow("EXDEV");
+      expect(process.env.FAIL_VAR).toBeUndefined();
+      expect(writtenEnvNames()).toContain("FAIL_VAR");
+    } finally {
+      delete process.env.TOKEN;
+      delete process.env.GH;
+      delete process.env.FAIL_VAR;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stale trust is removed when trust is denied or stopped", async () => {
+    const w = wired();
+    try {
+      // Seed stale trust in config.toml and trustedLive.
+      w.trustedLive.push("docs");
+      writeFileSync(w.configFile, readFileSync(w.configFile, "utf8").replace("trusted_mcp = []", 'trusted_mcp = ["docs"]'));
+      const out = recorder();
+      const p = w.router.message(placeA, out, "/mcp add docs https://example.com/mcp");
+      await w.answerVet(out);
+      expect(await w.router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
+      await waitFor(() => out.approvals.length >= 2);
+      // Deny the trust prompt with /deny -> stale trust is removed.
+      await w.router.message(placeA, recorder(), "/deny");
+      await p;
+      expect(w.trustedLive).toEqual([]);
+      expect(readFileSync(w.configFile, "utf8")).toContain("trusted_mcp = []");
+
+      // /stop aborts a pending slash-command trust prompt instead of hanging.
+      const out2 = recorder();
+      const p2 = w.router.message(placeA, out2, "/mcp add docs2 https://example.com/mcp");
+      await waitFor(() => out2.approvals.length >= 1);
+      expect(await w.router.answerApproval(out2.approvals[0]!.id, "once")).toBe(true);
+      await waitFor(() => out2.approvals.length >= 2);
+      await w.router.message(placeA, recorder(), "/stop");
+      await p2;
+      expect(w.trustedLive).toEqual([]);
+    } finally { w.cleanup(); }
+  });
+
+  test("session trust prompt moves on /session load, /stop aborts command install, unattended denies before fetch, and symlinked config survives rewriteTrust", async () => {
+    const w = wired();
+    try {
+      // Symlink configFile to a real file.
+      const realCfg = join(w.dirs.configDir, "real-rho.toml");
+      writeFileSync(realCfg, readFileSync(w.configFile, "utf8"));
+      rmSync(w.configFile);
+      symlinkSync(realCfg, w.configFile);
+
+      // 1. Session trust prompt: /session load moves it to placeB, /approval once trusts it via symlinked config.
+      await w.router.message(placeA, recorder(), "hi");
+      await w.router.whenIdle(placeA);
+      const mcpAdd = w.opened[0]!.tools.find((t) => t.name === "mcp_add")!;
+      const done = mcpAdd.execute("id", { name: "srv1", url: "https://example.com/mcp" }, undefined, undefined, undefined);
+      await waitFor(() => {
+        const approvals = (w.approvals as unknown as { shown: Map<string, unknown> }).shown;
+        return approvals.size > 0;
+      });
+      const shownMap = (w.approvals as unknown as { shown: Map<string, { view: { id: string; detail: string } }> }).shown;
+      const firstId = [...shownMap.values()][0]!.view.id;
+      expect(await w.router.answerApproval(firstId, "once")).toBe(true);
+      await waitFor(() => [...shownMap.values()].some((s) => s.view.detail.includes('Trust MCP server "srv1"')));
+      const outB = recorder();
+      const sessionId = [...shownMap.keys()][0]!;
+      const loadReply = await w.router.load(placeB, outB, sessionId.slice(0, 8));
+      expect(loadReply).toContain("Loaded");
+      expect(outB.approvals.some((a) => a.detail.includes('Trust MCP server "srv1"'))).toBe(true);
+      await w.router.message(placeB, recorder(), "/approval once");
+      await done;
+      expect(w.trustedLive).toEqual(["srv1"]);
+      expect(lstatSync(w.configFile).isSymbolicLink()).toBe(true);
+      expect(readFileSync(realCfg, "utf8")).toContain('trusted_mcp = ["srv1"]');
+
+      // 2. /stop aborts a slash-command /skill install during its prompt.
+      const src = w.skill("stop-skill");
+      const outStop = recorder();
+      const pStop = w.router.message(placeA, outStop, `/skill install ${src}`);
+      await w.answerVet(outStop);
+      const stopReply = await w.router.stop(placeA);
+      expect(stopReply).toBe("Stopped.");
+      await pStop;
+      expect(outStop.replies).toEqual(["Not installed: the owner did not approve."]);
+
+      // 3. Unattended run denies before fetching.
+      let fetched = 0;
+      const h = harness({ attended: () => false } as never);
+      h.ctx.attended = () => false;
+      h.ctx.fetch = (async () => { fetched++; return new Response("x"); }) as unknown as typeof fetch;
+      const unat = await h.run("skill_install", { source: "https://example.com/SKILL.md" });
+      expect(unat.isError).toBe(true);
+      expect(fetched).toBe(0);
+      rmSync(h.root, { recursive: true, force: true });
+    } finally { w.cleanup(); }
   });
 });

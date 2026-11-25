@@ -1,16 +1,17 @@
-/** The install tools and commands, wired through the Router's subagent and approval paths (plan 4, tasks 6-7). */
+/** The install tools and commands, bound per caller: each asks, takes secrets and vets where its caller is. */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { join } from "node:path";
 import { existsSync, rmSync } from "node:fs";
 import type { Command, CommandContext } from "../gateway/commands.ts";
+import { ENV_KEY_RE, loadDotenv, quoteEnvValue } from "../config/load.ts";
 import { parseSource, type Source } from "./source.ts";
 import { fetchToStaging } from "./fetch.ts";
 import { reducePlugin } from "./plugin.ts";
-import { pinCommand, type FetchLike } from "./pin.ts";
+import { pinCommand, type FetchLike, type PinResult } from "./pin.ts";
 import { fetchPackage } from "./package.ts";
-import { computeFacts, factsText, parseReport, vetPrompt } from "./vet.ts";
-import { applyMcp, applySkill, installPromptText, removeMcp } from "./apply.ts";
+import { computeFacts, envValueFlag, factsText, parseReport, vetPrompt, type VetFacts, type VetReport, type VetVerdict } from "./vet.ts";
+import { applyMcp, applySkill, checkMcpSlot, installPromptText, removeMcp } from "./apply.ts";
 import type { Staged } from "./fetch.ts";
 import { installedMcp, installedSkills } from "./inventory.ts";
 
@@ -28,25 +29,83 @@ export interface InstallContext {
    * Shows the owner-only install prompt where the caller is; resolves true only on "Allow once" (a deny, a timeout or
    * a stop is false). `action` names what the owner approves, for the prompt's reason: an install (the default) or a removal.
    */
-  ask(prompt: string, signal?: AbortSignal, action?: "install" | "remove"): Promise<boolean>;
+  ask(prompt: string, signal?: AbortSignal, action?: "install" | "remove", fullDetail?: string): Promise<boolean>;
   /** Asks the owner for a secret; resolves undefined when not entered (the platform's input). */
   secret(name: string): Promise<string | undefined>;
   /** Asks the trust question after an install; resolves true only on "Allow once". */
-  askTrust(name: string): Promise<boolean>;
+  askTrust(name: string, signal?: AbortSignal): Promise<boolean>;
   /** Adds the server to trusted_mcp (rewriting the config) and to the live list. */
   trust(name: string): void;
   /** Drops the server from trusted_mcp and the live list. */
   untrust(name: string): void;
   /** The network, for a SKILL.md URL and a registry lookup; the default is the real one. Tests inject it. */
   fetch?: typeof fetch & FetchLike;
+  /** Env names reserved by rho, `.env` or runtime; colliding secret names are refused before fetching. */
+  reservedEnv?: () => readonly string[];
+  /** Whether the calling context has an owner watching; unattended runs deny before fetching. */
+  attended?: () => boolean;
 }
 
 const DENIED = "Not installed: the owner did not approve.";
 const SECRET_TIMEOUT = "A secret for <name> was not entered in time; nothing was written.";
+const ALLOWED_PLUGIN_SERVER_KEYS = new Set(["command", "args", "env", "url", "headers"]);
+const RESERVED_OS_ENV = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ", "PWD", "OLDPWD"]);
 
-/** One install's shared flow: fetch, reduce, vet, ask. Returns what the tool should reply. */
+const VERDICT_RANK: Record<VetVerdict, number> = { "looks fine": 0, "has concerns": 1, dangerous: 2 };
+const worseVerdict = (a: VetVerdict, b: VetVerdict): VetVerdict => (VERDICT_RANK[a] >= VERDICT_RANK[b] ? a : b);
+
+/** Checks whether a bare secret name collides with rho's own env, `.env`, or `process.env`. */
+function envCollision(ctx: InstallContext, name: string): string | undefined {
+  const fromDotenv = loadDotenv(join(ctx.configDir, ".env"), {});
+  const reserved = ctx.reservedEnv?.() ?? [];
+  const collides = RESERVED_OS_ENV.has(name)
+    || name.startsWith("RHO_")
+    || name.startsWith("PI_")
+    || name === "DISCORD_BOT_TOKEN"
+    || reserved.includes(name)
+    || fromDotenv.includes(name)
+    || process.env[name] !== undefined;
+  return collides ? `"${name}" is already in use; choose another name.` : undefined;
+}
+
+/** Validates a plugin's `.mcp.json` servers before vetting or writing anything. */
+function validatePluginServers(agentDir: string, servers: Record<string, unknown>): string | undefined {
+  for (const [name, raw] of Object.entries(servers)) {
+    const slotErr = checkMcpSlot(agentDir, name);
+    if (slotErr) return slotErr;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return `The plugin's server ${name} is not a server object.`;
+    }
+    const obj = raw as Record<string, unknown>;
+    for (const field of Object.keys(obj)) {
+      if (!ALLOWED_PLUGIN_SERVER_KEYS.has(field)) {
+        return `The plugin's server ${name} sets ${field}, which rho does not install.`;
+      }
+    }
+    for (const mapKey of ["env", "headers"] as const) {
+      const m = obj[mapKey];
+      if (m !== undefined) {
+        if (typeof m !== "object" || m === null || Array.isArray(m) || Object.values(m).some((v) => typeof v !== "string")) {
+          return `The plugin's server ${name} sets an invalid ${mapKey} map.`;
+        }
+      }
+    }
+    if (obj.command !== undefined && typeof obj.command !== "string" && !(Array.isArray(obj.command) && obj.command.every((x) => typeof x === "string"))) {
+      return `The plugin's server ${name} has an invalid command.`;
+    }
+    if (obj.args !== undefined && !(Array.isArray(obj.args) && obj.args.every((x) => typeof x === "string"))) {
+      return `The plugin's server ${name} has an invalid args.`;
+    }
+    if (obj.url !== undefined && typeof obj.url !== "string") {
+      return `The plugin's server ${name} has an invalid url.`;
+    }
+  }
+  return undefined;
+}
+
+/** One install's shared flow: fetch, reduce, validate plugin servers, vet, build prompt. */
 async function stageAndVet(ctx: InstallContext, source: Source, id: string, signal?: AbortSignal): Promise<
-  | { ok: true; staged: Staged; report: ReturnType<typeof parseReport>; prompt: string; manifest: string }
+  | { ok: true; staged: Staged; report: VetReport; prompt: { detail: string; fullDetail?: string }; manifest: string }
   | { ok: false; error: string }
 > {
   let staged;
@@ -60,14 +119,69 @@ async function stageAndVet(ctx: InstallContext, source: Source, id: string, sign
   if (staged.skills.length > 1) {
     return { ok: false, error: `The source holds several skills: ${staged.skills.map((s) => s.name).join(", ")}. Give a path (#<path>) to pick one.` };
   }
+
+  // Validate plugin servers (allowed keys, server names, mcp.json collisions) before vetting or writing anything.
+  const servers = (staged.mcpJson as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers;
+  const pluginNotes: string[] = [];
+  const extraReports: string[] = [];
+  const coverages: string[] = [];
+  let extraVerdict: VetVerdict = "looks fine";
+
+  if (servers) {
+    const err = validatePluginServers(ctx.agentDir, servers);
+    if (err) return { ok: false, error: err };
+
+    for (const [srvName, raw] of Object.entries(servers)) {
+      const s = raw as { command?: string | string[]; args?: string[]; url?: string };
+      if (s.command === undefined) continue;
+      const argv = Array.isArray(s.command) ? s.command : [s.command, ...(s.args ?? [])];
+      const cmdStr = argv.join(" ");
+      const pin: PinResult = await pinCommand({ command: cmdStr, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) })
+        .catch(() => ({ command: cmdStr, pinned: false, note: "not pinned: lookup failed" }));
+      if (pin.pinned) {
+        const words = pin.command.split(/\s+/).filter(Boolean);
+        s.command = words[0]!;
+        if (words.length > 1) s.args = words.slice(1);
+        else delete s.args;
+      }
+      if (pin.package) {
+        const pkgId = crypto.randomUUID();
+        try {
+          const pkgStaged = await fetchPackage({ pin, dataDir: ctx.dataDir, id: pkgId, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) });
+          const pkgFacts = computeFacts(pkgStaged);
+          const pkgVetText = await ctx.vet(vetPrompt(pkgStaged, pkgFacts), pkgStaged.dir).catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
+          const pkgReport = parseReport(pkgVetText);
+          extraVerdict = worseVerdict(extraVerdict, pkgReport.verdict);
+          pluginNotes.push(`server ${srvName}: vetted ${pin.package.name}@${pin.package.version} (${pkgStaged.archiveFile}: ${pkgReport.verdict})`);
+          if (pkgReport.text) extraReports.push(`[${srvName}: ${pin.package.name}@${pin.package.version}]\n${pkgReport.text}`);
+          coverages.push(`${srvName}: ${pkgReport.coverage}`);
+        } catch (e) {
+          extraVerdict = worseVerdict(extraVerdict, "has concerns");
+          pluginNotes.push(`server ${srvName}: vetting failed (${(e as Error).message})`);
+        } finally {
+          rmSync(join(ctx.dataDir, "staging", pkgId), { recursive: true, force: true });
+        }
+      } else {
+        pluginNotes.push(`server ${srvName}: not pinned, not vetted${pin.unvettable ? ` (${pin.unvettable})` : ""}`);
+      }
+    }
+  }
+
   const facts = computeFacts(staged);
   const vetText = await ctx.vet(vetPrompt(staged, facts), staged.dir).catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
-  const report = parseReport(vetText);
+  const skillReport = parseReport(vetText);
+  const report: VetReport = {
+    verdict: worseVerdict(skillReport.verdict, extraVerdict),
+    text: [skillReport.text, ...extraReports].filter(Boolean).join("\n\n"),
+    coverage: [skillReport.coverage, ...coverages].join("; ").slice(0, 200),
+  };
   // The manifest the prompt's facts were computed from: applySkill refuses if the staging changed since.
   const prompt = installPromptText({
     kind: "skill", name: staged.skills[0]!.name, source: sourceUrl(source),
     ...(source.kind === "git" && source.path !== undefined ? { path: source.path } : {}),
-    commit: staged.commit, report, facts: factsText(facts), ...(staged.skipped.length ? { skipped: staged.skipped } : {}),
+    commit: staged.commit, report, facts: factsText(facts), vetFacts: facts,
+    ...(pluginNotes.length ? { mcp: { notes: pluginNotes } } : {}),
+    ...(staged.skipped.length ? { skipped: staged.skipped } : {}),
   });
   return { ok: true, staged, report, prompt, manifest: facts.manifest };
 }
@@ -85,13 +199,14 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     description: "Install a skill from a git URL (with #path), an HTTPS URL of one SKILL.md, or a local path. The owner approves each install.",
     parameters: skillInstallParams,
     async execute(_id, args, signal) {
+      if (ctx.attended && !ctx.attended()) return result(DENIED, true);
       const source = parseSource(args.source, (p) => existsSync(p));
       if ("error" in source) return result(source.error, true);
       const id = crypto.randomUUID();
       try {
         const r = await stageAndVet(ctx, source, id, signal);
         if (!r.ok) return result(r.error, true);
-        if (!(await ctx.ask(r.prompt, signal))) return result(DENIED, true);
+        if (!(await ctx.ask(r.prompt.detail, signal, "install", r.prompt.fullDetail))) return result(DENIED, true);
         const applied = applySkill({ staged: r.staged, agentDir: ctx.agentDir, manifest: r.manifest });
         if ("error" in applied) return result(applied.error, true);
         // A plugin's servers are merged too (its reduction carried them); each is its own trust decision later.
@@ -102,8 +217,9 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
           if ("error" in one) return result(`Installed skill ${applied.name}, but: ${one.error}`, true);
           added.push(name);
           // Each server is its own trust decision, after the install (the same question as mcp_add's).
-          const trust = await ctx.askTrust(one.name).catch(() => false);
+          const trust = await ctx.askTrust(one.name, signal).catch(() => false);
           if (trust) ctx.trust(one.name);
+          else ctx.untrust(one.name);
         }
         return result(`Installed skill ${applied.name}.${added.length ? ` MCP servers added: ${added.join(", ")}.` : ""} Run /refresh to use it in this session.`);
       } finally {
@@ -121,6 +237,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     description: "Remove an installed skill by name. The owner approves each removal.",
     parameters: skillRemoveParams,
     async execute(_id, args, signal) {
+      if (ctx.attended && !ctx.attended()) return result("Not removed: the owner did not approve.", true);
       const hit = installedSkills(ctx.agentDir).find((s) => s.name === args.name);
       if (!hit) return result(`No skill named ${args.name}.`, true);
       if (!(await ctx.ask(`Remove skill "${args.name}"?`, signal, "remove"))) return result("Not removed: the owner did not approve.", true);
@@ -130,67 +247,86 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
   };
 
   const mcpAddParams = Type.Object({
-      name: Type.String(),
-      command: Type.Optional(Type.String({ description: "The command the server runs, e.g. `npx -y @scope/pkg`" })),
-      url: Type.Optional(Type.String({ description: "The server's URL, for a remote server" })),
-      env: Type.Optional(Type.Array(Type.String({ description: "NAME or NAME=value; a bare NAME is a secret asked from the owner" }))),
-    });
+    name: Type.String(),
+    command: Type.Optional(Type.String({ description: "The command the server runs, e.g. `npx -y @scope/pkg`" })),
+    url: Type.Optional(Type.String({ description: "The server's URL, for a remote server" })),
+    env: Type.Optional(Type.Array(Type.String({ description: "NAME or NAME=value; a bare NAME is a secret asked from the owner" }))),
+  });
   const mcpAdd: ToolDefinition<typeof mcpAddParams> = {
     name: "mcp_add",
     label: "Add an MCP server",
     description: "Add an MCP server by command (npx/uvx are pinned at install time) or URL, with optional env names (a valueless name is a secret rho asks for). The owner approves each install.",
     parameters: mcpAddParams,
     async execute(_id, args, signal) {
+      if (ctx.attended && !ctx.attended()) return result(DENIED, true);
       if (args.command === undefined && args.url === undefined) return result("Give a command or a URL.", true);
       if (args.command !== undefined && args.url !== undefined) return result("Give a command or a URL, not both.", true);
-      // Names are validated before anything is fetched or asked.
+      // Checks first: server name, mcp.json collision, env names and secret-name collisions before anything is fetched or asked.
+      const slotErr = checkMcpSlot(ctx.agentDir, args.name);
+      if (slotErr) return result(slotErr, true);
       for (const e of args.env ?? []) {
-        const name = e.includes("=") ? e.slice(0, e.indexOf("=")) : e;
+        const eq = e.indexOf("=");
+        const name = eq >= 0 ? e.slice(0, eq) : e;
         if (!ENV_NAME.test(name)) return result(`"${name}" is not a valid environment variable name.`, true);
+        if (eq < 0) {
+          const collision = envCollision(ctx, name);
+          if (collision) return result(collision, true);
+        }
       }
-      const envNames = (args.env ?? []).map((e) => (e.includes("=") ? undefined : e)).filter((e): e is string => e !== undefined);
       // Pin an npx/uvx command before it is vetted, so the pinned version is what the owner sees.
       let command = args.command;
-      let pinned: { command: string; pinned: boolean; note: string } | undefined;
+      let pinned: PinResult | undefined;
       if (command !== undefined) {
-        pinned = await pinCommand({ command, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) }).catch(() => ({ command: command!, pinned: false, note: "not pinned: lookup failed" }));
+        pinned = await pinCommand({ command, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) })
+          .catch(() => ({ command: command!, pinned: false, note: "not pinned: lookup failed" }));
         command = pinned.command;
       }
       const envLines = (args.env ?? []).map((e) => {
         const eq = e.indexOf("=");
         if (eq <= 0) return `${e}: asked as a secret`;
         const v = e.slice(eq + 1);
-        const flag = v.startsWith("!") ? " (runs at every connect)" : /\$\{?[A-Za-z_]/.test(v) ? " (reads rho's environment)" : "";
-        return `${e.slice(0, eq)} = ${v}${flag}`;
+        return `${e.slice(0, eq)} = ${v}${envValueFlag(v)}`;
       });
-      // A pinned npx/uvx command's package is fetched as files and vetted like a skill; anything
-      // else shows rho's own list only.
-      let report: ReturnType<typeof parseReport> | undefined;
+      // A pinned (or already-versioned) npx/uvx command's package is fetched as files and vetted like a skill;
+      // anything else shows rho's own list only (or why it is not vetted).
+      let report: VetReport | undefined;
       let packageFacts = "";
-      if (pinned?.pinned) {
+      let packageVetFacts: VetFacts | undefined;
+      const packageNotes: string[] = [];
+      if (pinned?.package) {
         const id = crypto.randomUUID();
         try {
           const staged = await fetchPackage({ pin: pinned, dataDir: ctx.dataDir, id, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) });
-          const facts = computeFacts(staged);
-          report = parseReport(await ctx.vet(vetPrompt(staged, facts), staged.dir));
-          packageFacts = factsText(facts);
+          packageVetFacts = computeFacts(staged);
+          packageNotes.push(`package file: ${staged.archiveFile}`);
+          const vetText = await ctx.vet(vetPrompt(staged, packageVetFacts), staged.dir)
+            .catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
+          report = parseReport(vetText);
+          packageFacts = factsText(packageVetFacts);
         } catch (e) {
           report = { verdict: "has concerns", text: (e as Error).message, coverage: "nothing could be read" };
         } finally {
           rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
         }
       }
+      const unvettableLine = pinned?.unvettable ? `Vetting: not vetted (${pinned.unvettable})` : undefined;
       const prompt = installPromptText({
         kind: "mcp",
         name: args.name,
         source: command ?? args.url!,
         ...(pinned ? { commit: pinned.note } : {}),
-        report: report ?? { verdict: "has concerns", text: "", coverage: "not vetted (nothing was fetched)" },
+        report: report ?? { verdict: "has concerns", text: "", coverage: pinned?.unvettable ? `not vetted (${pinned.unvettable})` : "not vetted (nothing was fetched)" },
         facts: packageFacts,
-        mcp: { ...(command !== undefined ? { command } : {}), ...(args.url !== undefined ? { url: args.url } : {}), env: envLines },
-        ...(report ? {} : { verdictLine: "Vetting: rho's own list only (not a package rho can fetch)" }),
+        ...(packageVetFacts ? { vetFacts: packageVetFacts } : {}),
+        mcp: {
+          ...(command !== undefined ? { command } : {}),
+          ...(args.url !== undefined ? { url: args.url } : {}),
+          env: envLines,
+          ...(packageNotes.length ? { notes: packageNotes } : {}),
+        },
+        ...(report ? {} : { verdictLine: unvettableLine ?? "Vetting: rho's own list only (not a package rho can fetch)" }),
       });
-      if (!(await ctx.ask(prompt, signal))) return result(DENIED, true);
+      if (!(await ctx.ask(prompt.detail, signal, "install", prompt.fullDetail))) return result(DENIED, true);
       // After approval: every bare env name is asked; only when all were entered is anything written.
       const env: Record<string, string> = {};
       const secrets: Record<string, string> = {};
@@ -214,9 +350,10 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
       if (Object.keys(env).length) server.env = env;
       const applied = applyMcp({ agentDir: ctx.agentDir, name: args.name, server });
       if ("error" in applied) return result(applied.error, true);
-      // The trust question follows the install: default no; only "Allow once" trusts.
-      const trust = await ctx.askTrust(applied.name).catch(() => false);
+      // The trust question follows the install: default no; only "Allow once" trusts (otherwise stale trust is dropped).
+      const trust = await ctx.askTrust(applied.name, signal).catch(() => false);
       if (trust) ctx.trust(applied.name);
+      else ctx.untrust(applied.name);
       return result(`Installed MCP server ${applied.name}.${trust ? " Its tools run without asking." : ""} Run /refresh to use it in this session.`);
     },
   };
@@ -228,6 +365,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     description: "Remove a configured MCP server by name; it also loses the owner's trust. The owner approves each removal.",
     parameters: mcpRemoveParams,
     async execute(_id, args, signal) {
+      if (ctx.attended && !ctx.attended()) return result("Not removed: the owner did not approve.", true);
       const hit = installedMcp(ctx.agentDir, ctx.trustedMcp).find((s) => s.name === args.name);
       if (!hit) return result(`No MCP server named ${args.name}.`, true);
       if (!(await ctx.ask(`Remove MCP server "${args.name}"?`, signal, "remove"))) return result("Not removed: the owner did not approve.", true);
@@ -250,7 +388,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     },
   };
 
-    const mcpList: ToolDefinition<typeof emptyParams> = {
+  const mcpList: ToolDefinition<typeof emptyParams> = {
     name: "mcp_list",
     label: "List MCP servers",
     description: "List the configured MCP servers with their command or URL and trust.",
@@ -266,39 +404,54 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
   return [skillInstall, skillRemove, mcpAdd, mcpRemove, skillList, mcpList];
 }
 
-/** Appends `NAME=value` to the config dir's .env, 0600, without disturbing its other lines. */
-/** The line a value takes in .env: quoted whenever it could not be read back exactly as-is. */
-function envLine(name: string, value: string): string {
-  const needsQuotes = value === "" || /[\n"#\s]/.test(value) || value.startsWith("'");
-  return `${name}=${needsQuotes ? JSON.stringify(value) : value}`;
+/** Env names `writeEnv` has put (or attempted to put) into `process.env` during this run. */
+const writtenSecrets = new Set<string>();
+export function writtenEnvNames(): string[] {
+  return [...writtenSecrets];
 }
 
 /**
- * Writes secrets into the config dir's `.env`: exact key matches (a shorter name never shadows a
- * longer one), values quoted so `loadDotenv` reads them back exactly, a temp file at mode 0600
- * renamed over the old one, and `process.env` set so `/refresh` and rho's own reads see them.
+ * Writes secrets into the config dir's `.env`: replaces every occurrence of each key (supporting `export`
+ * and whitespace around `=`), quotes values with `quoteEnvValue` so `loadDotenv` round-trips them, writes
+ * through a 0600 temp file and rename, and sets `process.env` only after the rename succeeds.
  */
-export async function writeEnv(configDir: string, entries: Record<string, string>): Promise<void> {
-  const { readFile, rename, unlink } = await import("node:fs/promises");
+export async function writeEnv(
+  configDir: string,
+  entries: Record<string, string>,
+  o?: { rename?: (from: string, to: string) => Promise<void> },
+): Promise<void> {
+  const { readFile, rename, unlink, writeFile, chmod } = await import("node:fs/promises");
   const file = join(configDir, ".env");
   let body = "";
   try { body = await readFile(file, "utf8"); } catch { /* none yet */ }
-  const lines = body.split("\n").filter((l) => l !== "");
+  let lines = body.split(/\r?\n/).filter((l) => l !== "");
   for (const [name, value] of Object.entries(entries)) {
-    const at = lines.findIndex((l) => new RegExp(`^${name}=`).test(l));
-    if (at >= 0) lines[at] = envLine(name, value);
-    else lines.push(envLine(name, value));
-    process.env[name] = value;
+    writtenSecrets.add(name);
+    const formatted = `${name}=${quoteEnvValue(value)}`;
+    let replaced = false;
+    const next: string[] = [];
+    for (const l of lines) {
+      const m = ENV_KEY_RE.exec(l);
+      if (m?.[1] === name) {
+        if (!replaced) { next.push(formatted); replaced = true; }
+      } else {
+        next.push(l);
+      }
+    }
+    if (!replaced) next.push(formatted);
+    lines = next;
   }
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  const { writeFile, chmod } = await import("node:fs/promises");
   await writeFile(tmp, `${lines.join("\n")}\n`, { mode: 0o600 });
   await chmod(tmp, 0o600);
   try {
-    await rename(tmp, file);
+    await (o?.rename ?? rename)(tmp, file);
   } catch (e) {
     await unlink(tmp).catch(() => {});
     throw e;
+  }
+  for (const [name, value] of Object.entries(entries)) {
+    process.env[name] = value;
   }
 }
 

@@ -1,6 +1,7 @@
 /** What is installed: the agent dir's skills and MCP servers (plan 4, task 1). */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { unwrapMcpCommand } from "../mcp-exec.ts";
 
 export function installedSkills(agentDir: string): { name: string; dir: string }[] {
   const root = join(agentDir, "skills");
@@ -27,7 +28,11 @@ export function installedMcp(agentDir: string, trusted: readonly string[]): Inst
     .sort()
     .map((name) => {
       const s = servers[name]!;
-      const command = Array.isArray(s.command) ? s.command.join(" ") : s.command !== undefined ? [s.command, ...(s.args ?? [])].join(" ") : undefined;
+      const command = Array.isArray(s.command)
+        ? unwrapMcpCommand(String(s.command[0] ?? ""), s.command.slice(1).map(String))
+        : s.command !== undefined
+          ? unwrapMcpCommand(s.command, s.args)
+          : undefined;
       return { name, ...(command !== undefined ? { command } : {}), ...(s.url !== undefined ? { url: s.url } : {}), trusted: trusted.includes(name) };
     });
 }

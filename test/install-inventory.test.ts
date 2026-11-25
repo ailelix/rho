@@ -17,14 +17,17 @@ describe("installedSkills", () => {
   });
 });
 
+import { wrapMcpCommand } from "../src/mcp-exec.ts";
+
 describe("installedMcp", () => {
-  test("lists the servers with their command or url and trust", () => {
+  test("lists the servers with their command or url and trust, unwrapping mcp-exec", () => {
     const dir = mkdtempSync(join(tmpdir(), "rho-inv-"));
     try {
       expect(installedMcp(dir, [])).toEqual([]);
+      const wrapped = wrapMcpCommand("npx", ["-y", "docs@1.0.0"], ["DOCS_TOKEN"]);
       writeFileSync(join(dir, "mcp.json"), JSON.stringify({
         mcpServers: {
-          docs: { command: "npx", args: ["-y", "docs@1.0.0"] },
+          docs: { command: wrapped.command, args: wrapped.args },
           argv: { command: ["uvx", "tool"] },
           browser: { url: "https://browser.example.com/mcp" },
         },

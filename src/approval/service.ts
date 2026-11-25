@@ -32,7 +32,9 @@ export interface ApprovalControl {
   /** Settles the key's shown prompt with `line`, posts the same view through `out`, and keeps the call waiting. False when nothing is shown. */
   move(key: string, out: Outgoing, line: string): Promise<boolean>;
   /** An owner-only yes/no prompt under `key`: queued, timed out and answered like any prompt; true only on "once". */
-  confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o?: { signal?: AbortSignal; runless?: boolean }): Promise<boolean>;
+  confirm(key: string, out: Outgoing, view: { tool: string; detail: string; fullDetail?: string; reasons: string[] }, o?: { signal?: AbortSignal; runless?: boolean }): Promise<boolean>;
+  /** Whether the place's current run is attended (true when no run is active). */
+  attended?(place: string): boolean;
 }
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
@@ -89,6 +91,7 @@ export class Approvals implements ApprovalControl {
   }
   pending(place: string): boolean { return this.shown.has(place); }
   pendingTool(place: string): string | undefined { return this.shown.get(place)?.view.tool; }
+  attended(place: string): boolean { const r = this.runs.get(place); return r === undefined ? true : r.info.attended; }
   clearSession(sessionFile: string): void { this.o.grants.clear(sessionFile); }
 
   async answer(place: string, choice: ApprovalChoice): Promise<AnswerResult> {
@@ -121,7 +124,7 @@ export class Approvals implements ApprovalControl {
     return true;
   }
 
-  async confirm(key: string, out: Outgoing, view: { tool: string; detail: string; reasons: string[] }, o: { signal?: AbortSignal; runless?: boolean } = {}): Promise<boolean> {
+  async confirm(key: string, out: Outgoing, view: { tool: string; detail: string; fullDetail?: string; reasons: string[] }, o: { signal?: AbortSignal; runless?: boolean } = {}): Promise<boolean> {
     // A command's prompt (runless) belongs to no run: no run's end or start touches it.
     const outcome = await this.prompt(key, o.runless ? undefined : this.runs.get(key), out, o, { ...view, alwaysRules: [], choices: ["once", "deny"] });
     return outcome.result.allow;

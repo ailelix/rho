@@ -72,7 +72,7 @@ describe("renderEnv", () => {
     const t = renderEnv(undefined, { S: "a b", H: "x#y", Q: 'say "hi"' });
     expect(t).toContain('S="a b"');
     expect(t).toContain('H="x#y"');
-    expect(t).toContain("Q='say \"hi\"'");
+    expect(t).toContain('Q="say \\"hi\\""');
   });
 });
 
@@ -161,18 +161,17 @@ describe("review fixes: renderConfig", () => {
 });
 
 describe("review fixes: renderEnv", () => {
-  test("M1: a secret with a double quote round-trips through the loader", () => {
+  test("M1: tricky secrets (quotes, backslashes, #, newlines, U+2028) round-trip through the loader", () => {
     const path = join(dir, ".env");
-    for (const secret of ['ab"cd', "a b'c", "plain", "x#y", 'say "hi" now']) {
+    for (const secret of [
+      'ab"cd', "a b'c", "plain", "x#y", 'say "hi" now',
+      'a"#b', 'x" #y', 'a\\"#b', '"C:\\new temp"', `a"b'c`, "a\nb", "u\u2028v\u2029w",
+    ]) {
       writeFileSync(path, renderEnv(undefined, { K: secret }));
       const env: Record<string, string | undefined> = {};
       loadDotenv(path, env);
       expect(env.K).toBe(secret);
     }
-  });
-  test("a secret with both quote kinds or a line break is refused", () => {
-    expect(() => renderEnv(undefined, { K: `a"b'c` })).toThrow(/both/);
-    expect(() => renderEnv(undefined, { K: "a\nb" })).toThrow(/line break/);
   });
   test("M2: blank lines between groups are kept", () => {
     expect(renderEnv("# group A\nA=1\n\n# group B\nB=2\n", { C: "3" })).toBe("# group A\nA=1\n\n# group B\nB=2\nC=3\n");
@@ -293,5 +292,9 @@ describe("withTrustedMcp (T10)", () => {
     const multi = '[approval]\nmode = "ask"\ntrusted_mcp = [\n  "docs",\n]\n';
     const out = withTrustedMcp(multi, ["browser"]);
     expect(out).toBe('[approval]\nmode = "ask"\ntrusted_mcp = ["browser"]\n');
+  });
+
+  test("refuses to emit invalid TOML", () => {
+    expect(() => withTrustedMcp('[approval]\nbroken = [', ["docs"])).toThrow(/could not update trusted_mcp/);
   });
 });

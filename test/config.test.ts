@@ -130,10 +130,12 @@ describe("config", () => {
   test(".env: a quoted value keeps its content and drops a trailing comment", () => {
     const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
     writeFileSync(join(home, "config.toml"), base);
-    writeFileSync(join(home, ".env"), `A="x" # c\nB='y z'   # c\nC=plain # c\nD="has # inside"\nE="unterminated # c\n`);
+    writeFileSync(join(home, ".env"), `A="x" # c\nB='y z'   # c\nC=plain # c\nD="has # inside"\nE="unterminated # c\nF="a\\"#b"\nG="x\\" #y"\nH="a\\\\\\"#b"\n`);
     const env: Record<string, string | undefined> = { HOME: "/u" };
     loadConfig(join(home, "config.toml"), env);
-    expect([env.A, env.B, env.C, env.D, env.E]).toEqual(["x", "y z", "plain", "has # inside", '"unterminated']);
+    expect([env.A, env.B, env.C, env.D, env.E, env.F, env.G, env.H]).toEqual([
+      "x", "y z", "plain", "has # inside", '"unterminated', 'a"#b', 'x" #y', 'a\\"#b',
+    ]);
   });
 
   test("loadConfig without the file is a ConfigError", () => {
