@@ -28,6 +28,7 @@ const serverFrames: ServerFrame[] = [
   { t: "finishProgress", ok: false },
   { t: "ack", kind: "steered" },
   { t: "approval", view },
+  { t: "approval", view: { ...view, fullDetail: "full list line 1\nfull list line 2" } },
   { t: "settle", id: "id1", outcome: "✅ Allowed once." },
   { t: "completions", id: "q1", items: [{ value: "/stop ab12", label: "ab12  Tidy" }] },
   { t: "status", view: { session: { short: "ab12", title: "Tidy" }, model: "p/a", contextTokens: 1200, contextWindow: 200000 } },
@@ -104,11 +105,12 @@ test("status frame round-trips; a bad status is refused", () => {
   expect(isFrameError(parseServerFrame('{"t":"title","title":"x"}'))).toBe(true);
 });
 
-test("a v3 approval view needs its session and attached", () => {
+test("a v3 approval view needs its session and attached, and rejects non-string fullDetail", () => {
   const { attached: _a, ...noAttached } = view;
   const { session: _s, ...noSession } = view;
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "approval", view: noAttached })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "approval", view: noSession })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "approval", view: { ...view, fullDetail: 42 } })))).toBe(true);
 });
 
 describe("server frames are validated", () => {

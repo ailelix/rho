@@ -53,6 +53,7 @@ function isImages(v: unknown): v is { mime: string; data: string }[] {
 function isView(v: unknown): v is ApprovalView {
   if (!isObject(v)) return false;
   if (!str(v.id) || !str(v.tool) || !str(v.detail)) return false;
+  if (v.fullDetail !== undefined && !str(v.fullDetail)) return false;
   if (!Array.isArray(v.reasons) || !v.reasons.every(str)) return false;
   if (!Array.isArray(v.alwaysRules) || !v.alwaysRules.every(str)) return false;
   if (!Array.isArray(v.choices) || !v.choices.every(isChoice)) return false;

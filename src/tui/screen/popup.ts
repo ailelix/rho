@@ -246,6 +246,23 @@ function edge(l: string, r: string, text: string, right: string, width: number, 
 }
 
 /** The bordered box, every line exactly `width` columns and at most POPUP_LINES of them. Empty when nothing is shown. */
+function infoLines(v: ApprovalView): string[] {
+  return [
+    ...(v.reasons.length ? [`why: ${v.reasons.join("; ")}`] : []),
+    ...(v.escalated ? [`The approval model escalated: ${v.escalated}`] : []),
+    ...(v.choices.includes("always") && v.alwaysRules.length ? [`Always allow saves: ${v.alwaysRules.join(", ")}`] : []),
+  ];
+}
+
+/** Whether `v.detail` is longer than the popup box can show at `width`. */
+export function popupDetailOverflows(v: ApprovalView, width: number): boolean {
+  if (width < MIN_WIDTH) return false;
+  const inner = width - 4;
+  const cap = Math.min(DETAIL_LINES, POPUP_LINES - 3 - infoLines(v).length);
+  if (cap <= 0) return true;
+  return wrapTextWithAnsi(visible(v.detail, true), inner).length > cap;
+}
+
 export function popupLines(
   m: PopupModel,
   width: number,
@@ -261,18 +278,20 @@ export function popupLines(
   const title = edge("╭", "╮", visible(`🔐 ${v.tool}${who}`), m.count > 1 ? `1/${m.count}` : "", width, style, style.title);
 
   // One line each, as Discord shows them: why it was asked, why the approval model escalated, what Always allow saves.
-  const info = [
-    ...(v.reasons.length ? [`why: ${v.reasons.join("; ")}`] : []),
-    ...(v.escalated ? [`The approval model escalated: ${v.escalated}`] : []),
-    ...(v.choices.includes("always") && v.alwaysRules.length ? [`Always allow saves: ${v.alwaysRules.join(", ")}`] : []),
-  ];
+  const info = infoLines(v);
   // The detail gives up lines to them, so the popup stays within its cap: title, buttons and footer are the 3.
   const cap = Math.min(DETAIL_LINES, POPUP_LINES - 3 - info.length);
   let detail = wrapTextWithAnsi(visible(v.detail, true), inner);
   if (detail.length > cap) {
-    detail = detail.slice(0, cap);
-    // Reserve a column so the ellipsis always fits, even on a full-width line.
-    detail[cap - 1] = `${plainCut(detail[cap - 1] ?? "", inner - 1).replace(/…$/, "")}…`;
+    const tag = v.fullDetail ? "(full list above)" : "(full text above)";
+    if (cap <= 1) {
+      detail = [style.dim(plainCut(tag, inner))];
+    } else {
+      detail = detail.slice(0, cap - 1);
+      // Reserve a column so the ellipsis always fits, even on a full-width line.
+      detail[cap - 2] = `${plainCut(detail[cap - 2] ?? "", inner - 1).replace(/…$/, "")}…`;
+      detail.push(style.dim(plainCut(tag, inner)));
+    }
   }
   const lines = detail.map((l) => row(l));
   for (const l of info) lines.push(row(style.dim(plainCut(visible(l), inner))));

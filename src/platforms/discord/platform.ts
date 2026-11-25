@@ -11,7 +11,7 @@ import { type CommandRegistry } from "../../gateway/commands.ts";
 import type { Gateway, Outgoing, Place, Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
-import { approvalButtons, approvalText, parseApprovalButton } from "./approval.ts";
+import { approvalButtons, approvalText, fullDetailMessages, parseApprovalButton } from "./approval.ts";
 import { ProgressMessage } from "./progress.ts";
 import { sendFileTool } from "./send-file.ts";
 import { planReply, type LongReply } from "./split.ts";
@@ -223,6 +223,9 @@ export class DiscordPlatform implements Platform {
       ack: async (kind) => { await message?.react(kind === "steered" ? "↪️" : "⏳"); },
       attach: async (path, caption) => { await send({ files: [{ attachment: path }], content: caption }); },
       approval: async (v) => {
+        if (v.fullDetail !== undefined) {
+          for (const content of fullDetailMessages(v.fullDetail)) await send({ content });
+        }
         const sent = await send({ content: approvalText(v), components: [approvalButtons(v)] });
         return {
           settle: async (outcome) => { await sent.edit({ content: approvalText(v, outcome), components: [], allowedMentions: NO_PING }); },

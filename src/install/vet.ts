@@ -3,14 +3,24 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Staged } from "./fetch.ts";
+import { visible } from "../utils/visible.ts";
 
 export interface VetFacts {
   files: { path: string; size: number }[];
   /** Every file that looks executable or is named as a script: extension, shebang, the executable bit, or an ELF/Mach-O magic. */
   scripts: string[];
   /** Servers whose shape is not the usual command/url pair are still named, with what else they set. */
-  mcp?: { commands: string[]; urls: string[]; env: string[]; bangCommands: string[]; servers: string[] };
-  /** A sha256 over the sorted `path\0size\0sha256(content)` entries: what applySkill re-checks. */
+  mcp?: {
+    commands: string[];
+    urls: string[];
+    env: string[];
+    envEntries: string[];
+    headerEntries: string[];
+    envRefs: string[];
+    bangCommands: string[];
+    servers: string[];
+  };
+  /** A sha256 over the sorted `lstat` entries (mode, empty dirs, file size & content): what applySkill re-checks. */
   manifest: string;
 }
 
@@ -18,6 +28,13 @@ export type VetVerdict = "looks fine" | "has concerns" | "dangerous";
 export interface VetReport { verdict: VetVerdict; text: string; coverage: string }
 
 const SCRIPT_EXT = /\.(sh|bash|zsh|py|js|ts|mjs|cjs|rb|pl|lua|fish)$/;
+
+/** Risk annotation for an MCP env or header value shown to the owner. */
+export function envValueFlag(v: string): string {
+  if (v.startsWith("!")) return " (runs at every connect)";
+  if (/\$\{?[A-Za-z_]/.test(v)) return " (reads rho's environment)";
+  return "";
+}
 
 function walk(dir: string, base = ""): { path: string; size: number }[] {
   const out: { path: string; size: number }[] = [];
@@ -27,7 +44,7 @@ function walk(dir: string, base = ""): { path: string; size: number }[] {
     const rel = base === "" ? name : `${base}/${name}`;
     const st = lstatSync(full); // a link is never followed (fetch refuses them; this keeps the walk inside staging regardless)
     if (st.isDirectory()) out.push(...walk(full, rel));
-    else out.push({ path: rel, size: st.size });
+    else if (st.isFile()) out.push({ path: rel, size: st.size });
   }
   return out;
 }
@@ -47,12 +64,31 @@ function isBinary(buf: Buffer): boolean {
     || (a === 0xca && b === 0xfe && c === 0xba && d === 0xbe); // FAT_MAGIC
 }
 
-/** A sha256 over the sorted path, size and content of every staged file: any later change shows. */
-function manifestOf(dir: string, files: { path: string; size: number }[]): string {
-  const entries = files
-    .map((f) => `${f.path}\0${f.size}\0${createHash("sha256").update(readFileSync(join(dir, f.path))).digest("hex")}`)
-    .sort();
-  return createHash("sha256").update(entries.join("\0")).digest("hex");
+/**
+ * A sha256 over every staged entry via `lstatSync` (never following links): includes file mode bits,
+ * empty directories, file sizes and contents, and non-regular entries. Any post-vetting swap refuses install.
+ */
+export function manifestOf(dir: string): string {
+  const entries: string[] = [];
+  const walkTree = (d: string, rel: string) => {
+    for (const name of readdirSync(d).sort()) {
+      if (name === ".git") continue;
+      const full = join(d, name);
+      const path = rel === "" ? name : `${rel}/${name}`;
+      const st = lstatSync(full);
+      const mode = (st.mode & 0o7777).toString(8);
+      if (st.isDirectory()) {
+        entries.push(`D\0${path}\0${mode}`);
+        walkTree(full, path);
+      } else if (st.isFile()) {
+        entries.push(`F\0${path}\0${mode}\0${st.size}\0${createHash("sha256").update(readFileSync(full)).digest("hex")}`);
+      } else {
+        entries.push(`X\0${path}\0${st.mode.toString(8)}`);
+      }
+    }
+  };
+  walkTree(dir, "");
+  return createHash("sha256").update(entries.sort().join("\0")).digest("hex");
 }
 
 /** rho's own list, computed from the staging: no model, no prompt, no execution. */
@@ -67,12 +103,15 @@ export function computeFacts(staged: Staged): VetFacts {
       return f.size < 4096 && buf.subarray(0, 2).toString("latin1") === "#!";
     })
     .map((f) => f.path);
-  const facts: VetFacts = { files, scripts, manifest: manifestOf(staged.dir, files) };
+  const facts: VetFacts = { files, scripts, manifest: manifestOf(staged.dir) };
   const mcp = staged.mcpJson as { mcpServers?: Record<string, unknown> } | undefined;
   if (mcp?.mcpServers) {
     const commands: string[] = [];
     const urls: string[] = [];
     const env: string[] = [];
+    const envEntries: string[] = [];
+    const headerEntries: string[] = [];
+    const envRefs: string[] = [];
     const bangCommands: string[] = [];
     const servers: string[] = [];
     for (const [name, raw] of Object.entries(mcp.mcpServers)) {
@@ -80,7 +119,7 @@ export function computeFacts(staged: Staged): VetFacts {
         servers.push(`server ${name}: not a server object`);
         continue;
       }
-      const s = raw as { command?: string | string[]; args?: string[]; url?: string; env?: Record<string, unknown> };
+      const s = raw as { command?: string | string[]; args?: string[]; url?: string; env?: Record<string, unknown>; headers?: Record<string, unknown> };
       // pi's shape is command plus args; a plugin's .mcp.json may hold an argv array. Show either whole.
       if (s.command !== undefined) {
         const argv = Array.isArray(s.command) ? s.command : [s.command, ...(Array.isArray(s.args) ? s.args : [])];
@@ -89,13 +128,28 @@ export function computeFacts(staged: Staged): VetFacts {
       if (s.url !== undefined) urls.push(`${name}: ${s.url}`);
       for (const [k, v] of Object.entries(s.env ?? {})) {
         env.push(`${name}.${k}`);
-        if (typeof v === "string" && v.startsWith("!")) bangCommands.push(`${name}.${k} = ${v}`);
+        if (typeof v === "string") {
+          const flag = envValueFlag(v);
+          const entry = `${name}.${k} = ${v}${flag}`;
+          envEntries.push(entry);
+          if (v.startsWith("!")) bangCommands.push(`${name}.${k} = ${v}`);
+          else if (flag !== "") envRefs.push(entry);
+        }
+      }
+      for (const [k, v] of Object.entries(s.headers ?? {})) {
+        if (typeof v === "string") {
+          const flag = envValueFlag(v);
+          const entry = `${name}.${k} = ${v}${flag}`;
+          headerEntries.push(entry);
+          if (v.startsWith("!")) bangCommands.push(`${name}.${k} = ${v}`);
+          else if (flag !== "") envRefs.push(entry);
+        }
       }
       if (s.command === undefined && s.url === undefined) servers.push(`server ${name}: no command or URL`);
       const other = Object.keys(s).filter((k) => k !== "command" && k !== "args" && k !== "url" && k !== "env");
       if (other.length) servers.push(`server ${name} also sets: ${other.join(", ")}`);
     }
-    facts.mcp = { commands, urls, env, bangCommands, servers };
+    facts.mcp = { commands, urls, env, envEntries, headerEntries, envRefs, bangCommands, servers };
   }
   return facts;
 }
@@ -103,13 +157,16 @@ export function computeFacts(staged: Staged): VetFacts {
 /** rho's list rendered whole: the files with sizes, the scripts, and each MCP fact. Never cut. */
 export function factsText(facts: VetFacts): string {
   return [
-    ...facts.files.map((f) => `${f.path} (${f.size})`),
-    ...(facts.scripts.length ? [`scripts: ${facts.scripts.join(", ")}`] : []),
-    ...(facts.mcp?.commands ?? []).map((c) => `command ${c}`),
-    ...(facts.mcp?.urls ?? []).map((u) => `url ${u}`),
-    ...(facts.mcp?.env.length ? [`environment: ${facts.mcp.env.join(", ")}`] : []),
-    ...(facts.mcp?.bangCommands ?? []).map((b) => `runs at connect: ${b}`),
-    ...(facts.mcp?.servers ?? []),
+    ...facts.files.map((f) => visible(`${f.path} (${f.size})`)),
+    ...(facts.scripts.length ? [visible(`scripts: ${facts.scripts.join(", ")}`)] : []),
+    ...(facts.mcp?.commands ?? []).map((c) => visible(`command ${c}`)),
+    ...(facts.mcp?.urls ?? []).map((u) => visible(`url ${u}`)),
+    ...(facts.mcp?.envEntries.length
+      ? facts.mcp.envEntries.map((e) => visible(`environment: ${e}`))
+      : facts.mcp?.env.length ? [visible(`environment: ${facts.mcp.env.join(", ")}`)] : []),
+    ...(facts.mcp?.headerEntries ?? []).map((h) => visible(`header: ${h}`)),
+    ...(facts.mcp?.bangCommands ?? []).map((b) => visible(`runs at connect: ${b}`)),
+    ...(facts.mcp?.servers ?? []).map((s) => visible(s)),
   ].join("\n");
 }
 

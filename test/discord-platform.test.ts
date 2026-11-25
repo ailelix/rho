@@ -322,3 +322,24 @@ test("a message session's Outgoing asks a secret in its own channel", async () =
   asks.get(id)!.resolve("sekrit");
   expect(await asked).toBe("sekrit");
 });
+
+test("D1: approval posts fullDetail messages before the prompt message", async () => {
+  const { internals } = platform();
+  const { channel, sent } = fakeChannel({ dm: true });
+  const out = (internals as unknown as { channelOutgoing(ch: unknown): Outgoing }).channelOutgoing(channel);
+  const full = Array.from({ length: 80 }, (_, i) => `lib/file-${i}.js (100)`).join("\n") + "\n" + "x".repeat(1200);
+  await out.approval({
+    id: "p1",
+    tool: "install",
+    detail: "compact prompt\n(full list above)",
+    fullDetail: full,
+    reasons: ["installs a skill or server"],
+    alwaysRules: [],
+    choices: ["once", "deny"],
+  });
+  expect(sent.length).toBeGreaterThanOrEqual(3);
+  for (const m of sent.slice(0, -1)) expect(m.length).toBeLessThanOrEqual(1900);
+  expect(sent.slice(0, -1).join("\n")).toContain("lib/file-0.js (100)");
+  expect(sent.slice(0, -1).join("\n")).toContain("lib/file-79.js (100)");
+  expect(sent.at(-1)!).toContain("compact prompt");
+});

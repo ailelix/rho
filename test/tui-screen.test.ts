@@ -704,3 +704,56 @@ test("a secret asked during a draft starts empty and gives the draft back afterw
     expect([end, s.sent]).toEqual([end, ["half a message"]]);
   }
 });
+
+test("while a secret is asked, a value starting with / never opens the dropdown and always answers the secret", async () => {
+  let completed = 0;
+  const term = new FakeTerminal();
+  let listener: ((f: ServerFrame) => void) | undefined;
+  const sent: string[] = [];
+  const secrets: [string, string | null][] = [];
+  const view: TuiView = {
+    send: (text) => { sent.push(text); },
+    answer: () => {},
+    answerSecret: (id, value) => { secrets.push([id, value]); },
+    quit: () => {},
+    get commands() { return commands; },
+    subscribe: (fn) => { listener = fn; },
+    complete: async () => { completed++; return [{ value: "ab12", label: "ab12  Tidy" }]; },
+  };
+  const screen = startScreen({ view, frames: [], terminal: term, now: () => new Date(0) });
+  screens.push(screen);
+  listener!({ t: "secret", id: "s1", name: "API_TOKEN" });
+  for (const ch of "/session load") term.input(ch);
+  await settle();
+  const drawn = screen.render(80).map(stripTerminalSequences).join("\n");
+  expect(drawn).not.toContain("Manage sessions");
+  expect(drawn).not.toContain("ab12  Tidy");
+  expect(completed).toBe(0);
+  term.input("\r");
+  expect(secrets).toEqual([["s1", "/session load"]]);
+  expect(sent).toEqual([]);
+});
+
+test("D1: fullDetail and over-long prompts dump to scrollback once and show (full list above) / (full text above)", () => {
+  const s = setup();
+  const full = Array.from({ length: 30 }, (_, i) => `lib/file-${i}.js (100)`).join("\n");
+  s.feed({
+    t: "approval",
+    view: {
+      id: "d1",
+      tool: "install",
+      detail: "compact\nl1\nl2\nl3\nl4\nl5\nl6\nl7\n(full list above)",
+      fullDetail: full,
+      reasons: ["installs a skill or server"],
+      alwaysRules: [],
+      choices: ["once", "deny"],
+    },
+  });
+  const drawn = s.lines().join("\n");
+  expect(drawn).toContain("lib/file-0.js (100)");
+  expect(drawn).toContain("lib/file-29.js (100)");
+  expect(drawn).toContain("(full list above)");
+  // Re-rendering does not duplicate the scrollback dump.
+  const firstCount = s.lines().filter((l) => l.includes("lib/file-0.js")).length;
+  expect(s.lines().filter((l) => l.includes("lib/file-0.js")).length).toBe(firstCount);
+});

@@ -176,14 +176,19 @@ test("a key release is ignored", () => {
   expect(classifyKey("\x1b[200~yes\x1b[201~")).toBe("other");
 });
 
-test("a long detail is capped so the editor stays on screen", () => {
+test("a long detail is capped so the editor stays on screen, ending with (full text above) or (full list above)", () => {
   const { m } = setup();
   const detail = Array.from({ length: 40 }, (_, i) => `echo line ${i}`).join("\n");
   m.add(view("1", ALL, "a3f2", detail));
   const lines = popupLines(m, 64, empty);
   expect(lines.length).toBeLessThanOrEqual(DETAIL_LINES + 4);
-  const last = lines.filter((l) => l.includes("echo line"))[DETAIL_LINES - 1] ?? "";
-  expect(last.replace(/[│ ]+$/, "")).toEndWith("…");
+  expect(lines.join("\n")).toContain("(full text above)");
+  const prev = lines.filter((l) => l.includes("echo line"))[DETAIL_LINES - 2] ?? "";
+  expect(prev.replace(/[│ ]+$/, "")).toEndWith("…");
+
+  const { m: m2 } = setup();
+  m2.add({ ...view("2", ALL, "a3f2", detail), fullDetail: "full" });
+  expect(popupLines(m2, 64, empty).join("\n")).toContain("(full list above)");
 });
 
 test("every popup line is exactly the width, with the session label", () => {
@@ -379,9 +384,10 @@ test("the extra lines are cut to fit and the popup stays within its line cap", (
     for (const l of lines) expect(visibleWidth(l)).toBe(w);
     const saves = lines.find((l) => l.includes("Always allow saves")) ?? "";
     expect(saves.replace(/[│ ]+$/, "")).toEndWith("…");
-    // The detail gave up lines for them, and still ends in an ellipsis.
-    const detailLines = lines.filter((l) => l.includes("echo line"));
+    // The detail gave up lines for them, ending with (full text above) and ellipsis on the prior line.
+    const detailLines = lines.filter((l) => l.includes("echo line") || l.includes("(full text above)"));
     expect(detailLines.length).toBe(POPUP_LINES - 3 - 3);
-    expect(detailLines.at(-1)!.replace(/[│ ]+$/, "")).toEndWith("…");
+    expect(detailLines.at(-1)!).toContain("(full text above)");
+    expect(detailLines.at(-2)!.replace(/[│ ]+$/, "")).toEndWith("…");
   }
 });

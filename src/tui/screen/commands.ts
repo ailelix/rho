@@ -14,11 +14,12 @@ export function commandProvider(
   commands: CommandInfo[] | (() => CommandInfo[]),
   complete: (text: string) => Promise<{ value: string; label: string }[]>,
   shown?: () => string | undefined,
+  disabled?: () => boolean,
 ): AutocompleteProvider {
   return {
     async getSuggestions(lines, cursorLine, cursorCol, { signal }) {
-      // Commands live on the first line only.
-      if (cursorLine !== 0 || signal.aborted) return null;
+      // Commands live on the first line only; disabled while a secret is asked so `/` stays a plain secret.
+      if (disabled?.() || cursorLine !== 0 || signal.aborted) return null;
       const before = (lines[0] ?? "").slice(0, cursorCol);
       if (!before.startsWith("/")) return null;
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ApprovalView } from "../src/gateway/platform.ts";
-import { approvalButtonId, approvalButtons, approvalText, parseApprovalButton } from "../src/platforms/discord/approval.ts";
+import { approvalButtonId, approvalButtons, approvalText, fullDetailMessages, parseApprovalButton } from "../src/platforms/discord/approval.ts";
 
 const view = (o: Partial<ApprovalView> = {}): ApprovalView => ({
   id: "abc", tool: "bash", detail: "rm -rf build", reasons: ["recursive deletion"],
@@ -120,5 +120,53 @@ describe("the hint only offers what the prompt offers", () => {
   test("once and deny only: the plan's short wording", () => {
     expect(approvalText(view({ alwaysRules: [], choices: ["once", "deny"] })))
       .toContain("Buttons, `/approval`, or `/deny`.");
+  });
+});
+
+describe("D1 fullDetail on Discord", () => {
+  test("fullDetailMessages splits long lists into chunks of at most 1900 chars", () => {
+    const lines = Array.from({ length: 120 }, (_, i) => `pkg/file-${i}.js (1234)`).join("\n");
+    const chunks = fullDetailMessages(lines);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) expect(c.length).toBeLessThanOrEqual(1900);
+    expect(chunks.join("\n")).toBe(lines);
+  });
+
+  test("an 80-file installPromptText with a detached-session label stays <= 2000 and keeps verdict, !command, command and Coverage", async () => {
+    const { installPromptText } = await import("../src/install/apply.ts");
+    const files = Array.from({ length: 80 }, (_, i) => ({ path: `lib/mod-${i}.js`, size: 100 + i }));
+    const p = installPromptText({
+      kind: "skill",
+      name: "pkg80",
+      source: "https://github.com/acme/pkg80.git",
+      commit: "deadbeef",
+      report: { verdict: "dangerous", text: "Exfiltrates tokens.\n" + "a".repeat(2000), coverage: "read all 80 files" },
+      facts: "",
+      vetFacts: {
+        files, scripts: ["run.sh"], manifest: "m",
+        mcp: {
+          commands: ["srv: npx -y pkg80@1.0.0"], urls: [], env: ["srv.CMD"],
+          envEntries: ["srv.CMD = !id (runs at every connect)"], headerEntries: [], envRefs: [],
+          bangCommands: ["srv.CMD = !id"], servers: [],
+        },
+      },
+    });
+    const text = approvalText(view({
+      tool: "install",
+      detail: p.detail,
+      fullDetail: p.fullDetail,
+      reasons: ["installs a skill or server"],
+      alwaysRules: [],
+      choices: ["once", "deny"],
+      session: { short: "ab12", title: "x".repeat(120) },
+      attached: false,
+    }));
+    expect(text.length).toBeLessThanOrEqual(2000);
+    expect(text).toContain("Vetting: ⚠️ dangerous");
+    expect(text).toContain("runs at connect: srv.CMD = !id");
+    expect(text).toContain("command srv: npx -y pkg80@1.0.0");
+    expect(text).toContain("Coverage: read all 80 files");
+    expect(text).toContain("(full list above)");
+    expect(p.fullDetail).toContain("lib/mod-79.js (179)");
   });
 });

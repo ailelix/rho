@@ -33,7 +33,7 @@ import { log } from "../../log.ts";
 import type { ServerFrame } from "../protocol.ts";
 import type { TuiView } from "../run.ts";
 import { commandProvider } from "./commands.ts";
-import { ARM_MS, classifyKey, type KeyContext, MIN_WIDTH, PopupModel, popupLines, type PopupStyle, SEND_ARM_MS } from "./popup.ts";
+import { ARM_MS, classifyKey, type KeyContext, MIN_WIDTH, PopupModel, popupDetailOverflows, popupLines, type PopupStyle, SEND_ARM_MS } from "./popup.ts";
 import { type StatusStyle, statusLine, visible } from "./status-line.ts";
 
 export interface ScreenOptions {
@@ -209,6 +209,15 @@ function message(role: keyof typeof LABEL, text: string): Component {
   return c;
 }
 
+/** Plain text message (no markdown reformatting), used for full prompt details in scrollback. */
+function plainMessage(role: keyof typeof LABEL, text: string): Component {
+  const c = new Container();
+  c.addChild(new Text(LABEL[role](role), 1, 0));
+  c.addChild(new Text(clean(text), 1, 0));
+  c.addChild(new Spacer(1));
+  return c;
+}
+
 export function startScreen(o: ScreenOptions): Screen {
   const terminal = o.terminal ?? new ProcessTerminal();
   const now = o.now ?? (() => new Date());
@@ -219,7 +228,7 @@ export function startScreen(o: ScreenOptions): Screen {
   const model = new PopupModel(() => now().getTime());
   let status: StatusView | undefined;
   const editor = new InputEditor(tui, (width) => statusLine(status, width, now(), STATUS));
-  editor.setAutocompleteProvider(commandProvider(() => o.view.commands, (text) => o.view.complete(text), () => model.shown?.session?.short));
+  editor.setAutocompleteProvider(commandProvider(() => o.view.commands, (text) => o.view.complete(text), () => model.shown?.session?.short, () => pendingSecret !== undefined));
   // A draft the Router would run as a command (it trims the text) counts as one, so Tab stays the editor's there.
   // While a secret is asked the editor's Enter is the secret's (an empty one skips it): the popup is reachable
   // only through Tab, and the masked value is never a command.
@@ -249,6 +258,7 @@ export function startScreen(o: ScreenOptions): Screen {
   // The prompt on screen (drawn: the terminal is at least MIN_WIDTH wide) and since when, for a typed answer.
   let seen: { id: string | undefined; since: number } = { id: undefined, since: 0 };
   const syncGate = (width = terminal.columns) => {
+    maybeDumpShown(width);
     const id = width >= MIN_WIDTH ? model.shown?.id : undefined;
     if (id !== seen.id) seen = { id, since: now().getTime() };
     const fit = fits(width);
@@ -275,6 +285,22 @@ export function startScreen(o: ScreenOptions): Screen {
   const add = (role: keyof typeof LABEL, text: string) => {
     messages.addChild(message(role, text));
     tui.requestRender();
+  };
+  const addPlain = (role: keyof typeof LABEL, text: string) => {
+    messages.addChild(plainMessage(role, text));
+    tui.requestRender();
+  };
+  const dumped = new Set<string>();
+  const maybeDumpShown = (width = terminal.columns) => {
+    const v = model.shown;
+    if (!v || dumped.has(v.id)) return;
+    if (v.fullDetail !== undefined) {
+      dumped.add(v.id);
+      addPlain("system", v.fullDetail);
+    } else if (width >= MIN_WIDTH && popupDetailOverflows(v, width)) {
+      dumped.add(v.id);
+      addPlain("system", v.detail);
+    }
   };
 
   // The progress line shows an ack over the latest progress text; with neither it is not drawn at all.
@@ -306,6 +332,8 @@ export function startScreen(o: ScreenOptions): Screen {
   // A draft being typed when a secret is asked waits here, with the prompt its typing began on.
   let stash: { text: string; draft: typeof draft } | undefined;
   const beginSecret = (ask: { id: string; name: string }) => {
+    // Close any open command dropdown before stashing/masking so `/` secrets never interact with it.
+    if (editor.capturesViewportInput) editor.handleInput("\x1b");
     if (pendingSecret === undefined) {
       const text = editor.getText();
       stash = text === "" ? undefined : { text, draft };
@@ -363,11 +391,14 @@ export function startScreen(o: ScreenOptions): Screen {
         return;
       case "approval":
         model.add(f.view);
+        maybeDumpShown();
         syncGate();
         tui.requestRender();
         return;
       case "settle":
+        dumped.delete(f.id);
         model.settle(f.id);
+        maybeDumpShown();
         syncGate();
         add("system", f.outcome);
         return;

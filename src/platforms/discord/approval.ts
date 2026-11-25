@@ -21,6 +21,27 @@ const TITLE_MAX = 100;
 /** "Always allowed" lists every saved rule, so the settle outcome needs its own cap. */
 const OUTCOME_MAX = 400;
 
+/** Splits a complete `fullDetail` string into plain Discord messages, each at most `maxLen` characters. */
+export function fullDetailMessages(text: string, maxLen = 1900): string[] {
+  const chunks: string[] = [];
+  let cur = "";
+  const pushLine = (line: string) => {
+    if (line.length <= maxLen) {
+      if (cur === "") cur = line;
+      else if (cur.length + 1 + line.length <= maxLen) cur += `\n${line}`;
+      else { chunks.push(cur); cur = line; }
+      return;
+    }
+    if (cur !== "") { chunks.push(cur); cur = ""; }
+    for (let i = 0; i < line.length; i += maxLen) {
+      chunks.push(line.slice(i, i + maxLen));
+    }
+  };
+  for (const line of text.split("\n")) pushLine(line);
+  if (cur !== "") chunks.push(cur);
+  return chunks;
+}
+
 export function approvalText(view: ApprovalView, outcome?: string): string {
   const always = view.choices.includes("always");
   const scopes = always

@@ -21,6 +21,8 @@ export interface ApprovalView {
   id: string;
   tool: string;
   detail: string;
+  /** The complete detail (whole rho's list and full report) when `detail` is a compact summary. */
+  fullDetail?: string;
   reasons: string[];
   /** What "Always allow" saves; [] when not offered. */
   alwaysRules: string[];
