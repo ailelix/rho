@@ -2,7 +2,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { join } from "node:path";
-import { existsSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { Command, CommandContext } from "../gateway/commands.ts";
 import { ENV_KEY_RE, loadDotenv, quoteEnvValue } from "../config/load.ts";
 import { parseSource, type Source } from "./source.ts";
@@ -345,7 +345,14 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         env[e] = `\${${e}}`;
         secrets[e] = value;
       }
-      if (Object.keys(secrets).length) await writeEnv(ctx.configDir, secrets);
+      if (Object.keys(secrets).length) {
+        // The names were checked before anything was asked; another install may have written one since.
+        try {
+          await writeEnv(ctx.configDir, secrets, { collision: (n) => envCollision(ctx, n) });
+        } catch (e) {
+          return result((e as Error).message, true);
+        }
+      }
       const server: Record<string, unknown> = {};
       if (command !== undefined) {
         // pi's stdio shape: command is the program, args the rest — never an array.
@@ -419,19 +426,27 @@ export function writtenEnvNames(): string[] {
 
 /**
  * Writes secrets into the config dir's `.env`: replaces every occurrence of each key (supporting `export`
- * and whitespace around `=`), quotes values with `quoteEnvValue` so `loadDotenv` round-trips them, writes
- * through a 0600 temp file and rename, and sets `process.env` only after the rename succeeds.
+ * and whitespace around `=`), quotes values with `quoteEnvValue` so `loadDotenv` round-trips them, keeps the
+ * owner's other lines (blank ones too) and the file's line ending, writes through a 0600 temp file and rename,
+ * and sets `process.env` only after the rename succeeds.
+ *
+ * `collision` re-runs the install's name check against the `.env` and `process.env` of this moment, just before
+ * the rename: a name another install wrote since the checks ran writes nothing and throws the collision message.
+ * The read, the check, the rename and `process.env` run without an await between them (unless a test injects
+ * `rename`), so two installs cannot interleave there.
  */
 export async function writeEnv(
   configDir: string,
   entries: Record<string, string>,
-  o?: { rename?: (from: string, to: string) => Promise<void> },
+  o?: { rename?: (from: string, to: string) => Promise<void>; collision?: (name: string) => string | undefined },
 ): Promise<void> {
-  const { readFile, rename, unlink, writeFile, chmod } = await import("node:fs/promises");
   const file = join(configDir, ".env");
   let body = "";
-  try { body = await readFile(file, "utf8"); } catch { /* none yet */ }
-  let lines = body.split(/\r?\n/).filter((l) => l !== "");
+  try { body = readFileSync(file, "utf8"); } catch { /* none yet */ }
+  const eol = body.includes("\r\n") ? "\r\n" : "\n";
+  let lines = body === "" ? [] : body.split(/\r?\n/);
+  // A final line break leaves one empty element: it is the file's last eol, not a blank line of the owner's.
+  if (lines.length > 0 && lines.at(-1) === "") lines.pop();
   for (const [name, value] of Object.entries(entries)) {
     writtenSecrets.add(name);
     const formatted = `${name}=${quoteEnvValue(value)}`;
@@ -449,12 +464,17 @@ export async function writeEnv(
     lines = next;
   }
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  await writeFile(tmp, `${lines.join("\n")}\n`, { mode: 0o600 });
-  await chmod(tmp, 0o600);
+  writeFileSync(tmp, `${lines.join(eol)}${eol}`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
   try {
-    await (o?.rename ?? rename)(tmp, file);
+    for (const name of Object.keys(entries)) {
+      const clash = o?.collision?.(name);
+      if (clash !== undefined) throw new Error(clash);
+    }
+    if (o?.rename) await o.rename(tmp, file);
+    else renameSync(tmp, file);
   } catch (e) {
-    await unlink(tmp).catch(() => {});
+    rmSync(tmp, { force: true });
     throw e;
   }
   for (const [name, value] of Object.entries(entries)) {

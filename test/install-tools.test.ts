@@ -955,3 +955,52 @@ test("re-fix wave (B-I2): a 1900-character mcp_add name is refused by the name r
     expect(h.asked).toEqual([]);
   } finally { rmSync(h.root, { recursive: true, force: true }); }
 });
+
+describe("re-fix wave: writeEnv (B-M3, B-M5)", () => {
+  test("two approved installs that both ask for GH_TOKEN: the second fails at the write, the first one's value is kept", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let asks = 0;
+    let secrets = 0;
+    const h = harness({
+      ask: async () => { asks++; await gate; return true; },
+      secret: async () => (++secrets === 1 ? "first-value" : "second-value"),
+    });
+    try {
+      const a = h.run("mcp_add", { name: "gh-one", command: "node one.js", env: ["GH_TOKEN"] });
+      const b = h.run("mcp_add", { name: "gh-two", command: "node two.js", env: ["GH_TOKEN"] });
+      while (asks < 2) await Bun.sleep(1);
+      release();
+      const [ra, rb] = await Promise.all([a, b]);
+      const results = [ra, rb].map((r) => ({ err: r.isError === true, text: h.text(r) }));
+      expect(results.filter((r) => !r.err).length).toBe(1);
+      expect(results.find((r) => r.err)!.text).toBe('"GH_TOKEN" is already in use; choose another name.');
+      const env = readFileSync(join(h.dirs.configDir, ".env"), "utf8");
+      expect(env).toBe("GH_TOKEN=first-value\n");
+      expect(process.env.GH_TOKEN).toBe("first-value");
+      // Only the server whose secret was written is in mcp.json.
+      const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
+      expect(Object.keys(mcp.mcpServers)).toHaveLength(1);
+    } finally {
+      delete process.env.GH_TOKEN;
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  });
+
+  test("the owner's blank lines and the file's line ending are kept", async () => {
+    const { writeEnv } = await import("../src/install/tools.ts");
+    const dir = mkdtempSync(join(tmpdir(), "rho-env-"));
+    try {
+      writeFileSync(join(dir, ".env"), "A=1\r\n\r\n# section\r\nB=2\r\n", { mode: 0o600 });
+      await writeEnv(dir, { RF_C: "3" });
+      expect(readFileSync(join(dir, ".env"), "utf8")).toBe("A=1\r\n\r\n# section\r\nB=2\r\nRF_C=3\r\n");
+      writeFileSync(join(dir, ".env"), "A=1\n\n\n# s\nB=2", { mode: 0o600 });
+      await writeEnv(dir, { RF_D: "4" });
+      expect(readFileSync(join(dir, ".env"), "utf8")).toBe("A=1\n\n\n# s\nB=2\nRF_D=4\n");
+    } finally {
+      delete process.env.RF_C;
+      delete process.env.RF_D;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
