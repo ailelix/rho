@@ -335,6 +335,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const store = new SessionStore(db);
   const plans = new PlanStore(db);
   const home = io.env.HOME ?? homedir();
+  // The variables that name rho's roots, as the owner set them in rho's own process (an unset one stays unknown).
+  const ownerVars: Record<string, string> = {};
+  for (const n of ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "RHO_CONFIG"]) if (io.env[n]) ownerVars[n] = io.env[n]!;
   const approvals = new Approvals({
     config: cfg.approval,
     ruleFile,
@@ -344,6 +347,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     home,
     protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
     rhoPid: process.pid,
+    ownerVars,
     installPaths: { agentDir, skillsDir: join(agentDir, "skills"), mcpJson: join(agentDir, "mcp.json"), homeAgents: join(home, ".agents"), stagingDir: join(dataDir, "staging") },
   });
   log.info(`approval mode ${cfg.approval.mode}`, "serve");

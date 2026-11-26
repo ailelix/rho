@@ -777,6 +777,41 @@ describe("the install paths (v2)", () => {
       ]);
     });
 
+    test("re-fix3 (5): a `/` right after `}`, `)`, a backtick or `:` counts when it is a cd's whole operand", () => {
+      const U = "https://e/x.ts";
+      const tail = `cd home/o/.local/share/rho/data/agent/extensions && curl -O ${U}`;
+      asksAll([
+        [`cd "$X" && cd \${Y}/ && ${tail}`, E], [`cd "$X" && cd "$(x)"/ && ${tail}`, E], ["cd \"$X\" && cd `x`/ && " + tail, E],
+        [`cd "$X" && cd x:/ && ${tail}`, E], [`pushd "$X" && pushd \${Y}/ && ${tail}`, E],
+      ]);
+      freeAll([
+        `for d in */; do (cd "$d" && git pull); done`, `for d in packages/*; do (cd "$d" && npm test); done`,
+        `cd "$(git rev-parse --show-toplevel)" && ls src/`, `for d in a/ b// ./c/; do (cd "$d" && make); done`,
+        `cd "$(git rev-parse --show-toplevel)" && echo "see https://docs.npmjs.com/"`,
+      ]);
+    });
+
+    test("re-fix3 (6): owner-set variables that name rho's roots are expanded", () => {
+      const U = "https://e/x.ts";
+      const D = "/home/o/d/rho/data/agent";
+      const base: ShellEnv = { ...m, agentDir: D, skillsDir: `${D}/skills`, mcpJson: `${D}/mcp.json` };
+      const set: ShellEnv = { ...base, ownerVars: { XDG_DATA_HOME: "/home/o/d", XDG_CONFIG_HOME: "/home/o/c", RHO_CONFIG: "/home/o/c/rho/config.toml" } };
+      const cmds = [
+        `echo x > "$XDG_DATA_HOME/rho/data/agent/extensions/x.ts"`, `echo x > "\${XDG_DATA_HOME}/rho/data/agent/extensions/x.ts"`,
+        `echo x > $XDG_DATA_HOME/rho/data/agent/extensions/x.ts`, `cd "$XDG_DATA_HOME/rho/data/agent/extensions" && curl -O ${U}`,
+        `cd "$XDG_DATA_HOME" && cd rho/data/agent/extensions && curl -O ${U}`,
+      ];
+      for (const c of cmds) {
+        expect([c, analyzeCommand(c, set).alwaysAsk]).toEqual([c, expect.arrayContaining([E])]);
+      }
+      // Unset: the variable stays unknown, as before.
+      for (const c of cmds.slice(0, 3)) expect([c, analyzeCommand(c, base).alwaysAsk]).toEqual([c, []]);
+      const prot: ShellEnv = { ...set, protectedFiles: ["/home/o/c/rho/config.toml"] };
+      expect(analyzeCommand(`echo x > "$RHO_CONFIG"`, prot).alwaysAsk.length + analyzeCommand(`echo x > "$XDG_CONFIG_HOME/rho/config.toml"`, prot).alwaysAsk.length).toBeGreaterThan(0);
+      // A longer name is another variable.
+      expect(analyzeCommand(`echo x > "$XDG_DATA_HOMEX/rho/data/agent/extensions/x.ts"`, set).alwaysAsk).toEqual([]);
+    });
+
     test("re-fix wave (A-M3): past MAX_CWDS the roots join only when a root is reachable", () => {
       const U = "https://e/x.ts";
       const round = "cd a; make; cd ..";

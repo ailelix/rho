@@ -41,6 +41,8 @@ export interface ApprovalsOptions {
   workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
   /** The always-ask paths: the agent dir, its skills/ and mcp.json, `~/.agents`, and rho's install staging. */
   installPaths: { agentDir: string; skillsDir: string; mcpJson: string; homeAgents: string; stagingDir: string };
+  /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
+  ownerVars?: Readonly<Record<string, string>>;
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
 }
 
@@ -142,6 +144,7 @@ export class Approvals implements ApprovalControl {
         agentDir: this.o.installPaths.agentDir, homeAgents: this.o.installPaths.homeAgents,
         agentExempt: Object.values(memoryPaths(this.o.installPaths.agentDir)),
         credentialFiles: piCredentialFiles(this.o.installPaths.agentDir), stagingDir: this.o.installPaths.stagingDir,
+        ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],
           ask: [...this.configRules.ask, ...ruleFileRules.ask],

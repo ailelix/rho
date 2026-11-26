@@ -24,6 +24,8 @@ export interface ShellEnv {
   credentialFiles?: readonly string[];
   /** rho's install staging (`<data_dir>/staging`): a write under it asks; reads stay free. */
   stagingDir?: string;
+  /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set: the variables that name rho's roots. */
+  ownerVars?: Readonly<Record<string, string>>;
 }
 
 export interface CommandPart {
@@ -225,7 +227,11 @@ export function normalizeCommand(part: string): string {
 // --- Normalisation: the text as the shell would see it, for the hard limits -------------------------------
 
 /** What `canonical` expands: the home directory, and rho's agent dir for the agent-dir variables rho sets. */
-type Expand = Pick<ShellEnv, "home" | "agentDir">;
+type Expand = Pick<ShellEnv, "home" | "agentDir" | "ownerVars">;
+
+/** The owner-set variables rho expands: those that name its data, config and config-file roots. */
+const OWNER_VAR = /^\$\{(XDG_DATA_HOME|XDG_CONFIG_HOME|RHO_CONFIG)\}|^\$(XDG_DATA_HOME|XDG_CONFIG_HOME|RHO_CONFIG)(?![A-Za-z0-9_])/;
+const OWNER_VARS = new RegExp(OWNER_VAR.source.replace(/\^/g, ""), "g");
 
 /** `$PI_CODING_AGENT_DIR`, `${RHO_CODING_AGENT_DIR}` and the like at the start of `rest`. */
 const AGENT_DIR_VAR = /^\$\{(?:PI|RHO)_CODING_AGENT_DIR\}|^\$(?:PI|RHO)_CODING_AGENT_DIR(?![A-Za-z0-9_])/;
@@ -274,6 +280,13 @@ function canonical(text: string, x: Expand): string {
       if (a) {
         out += x.agentDir;
         i += a[0].length - 1;
+        continue;
+      }
+      const o = x.ownerVars === undefined ? null : OWNER_VAR.exec(rest);
+      const ov = o === null ? undefined : x.ownerVars![(o[1] ?? o[2])!];
+      if (o !== null && ov !== undefined) {
+        out += ov;
+        i += o[0].length - 1;
         continue;
       }
       const f = q === null ? /^\$\{IFS\}|^\$IFS(?![A-Za-z0-9_])/.exec(rest) : null;
@@ -1083,6 +1096,11 @@ function installReasons(path: string, writes: boolean, searches: boolean, prot: 
   return reasons;
 }
 
+/** `word` with the owner-set variables that are set replaced by their values. */
+function expandOwnerVars(word: string, vars: ShellEnv["ownerVars"]): string {
+  return vars === undefined ? word : word.replace(OWNER_VARS, (m, a: string | undefined, b: string | undefined) => vars[(a ?? b)!] ?? m);
+}
+
 /** Every path a word could name: itself, each `/`- or `~/`-started substring (option values stuck to a flag), an attached short-option value. */
 function wordPaths(word: string, cwd: string | null, home: string, agentDir?: string): string[] {
   const h = home === "" ? word : word.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
@@ -1114,9 +1132,9 @@ const URL_WORD = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
  * `packages/*` never reads as `/`: `/` counts only when the word itself is `/` (or `/` followed by globs). A URL
  * never counts by its path.
  */
-function mentionPaths(word: string, cwd: string | null, home: string, agentDir?: string): string[] {
+function mentionPaths(word: string, cwd: string | null, home: string, agentDir?: string, ownerVars?: ShellEnv["ownerVars"]): string[] {
   const h = home === "" ? word : word.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
-  const w = agentDir === undefined ? h : h.replace(AGENT_DIR_VARS, agentDir);
+  const w = expandOwnerVars(agentDir === undefined ? h : h.replace(AGENT_DIR_VARS, agentDir), ownerVars);
   if (URL_WORD.test(w)) return [];
   const cands = new Set<string>([w]);
   const eq = w.indexOf("=");
@@ -1489,8 +1507,11 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
     // Before canonicalisation: the raw text with its quotes and escapes dropped, substitutions kept whole.
     ...[command, ...raw.map((p) => p.text), ...nestedTexts].flatMap((t) => wordsOf(t.replace(/["'\\]/g, ""))),
   ];
+  // A cd operand ending in `/` straight after `}`, `)`, a backtick or `:` (`cd ${Y}/`, `cd "$(x)"/`, `cd x:/`) is a
+  // `/`: whatever the expansion holds, the shell lands at the root or below it.
+  for (const w of cdWords) if (/[})`:]\/+$/.test(w)) mentioned.push("/");
   const nearRoot = (words: string[], c: string | null) =>
-    [...words, ...mentioned].some((w) => mentionPaths(w, c, env.home, env.agentDir).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
+    [...words, ...mentioned].some((w) => mentionPaths(w, c, env.home, env.agentDir, env.ownerVars).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`); a heredoc's
   // body feeds the command its `<<` belongs to (`bash <<EOF`), or what that command is piped into.

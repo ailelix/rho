@@ -28,6 +28,8 @@ export interface PolicyContext {
   credentialFiles?: readonly string[];
   /** rho's install staging (`<data_dir>/staging`): any write under it asks once-only; reads stay free. */
   stagingDir?: string;
+  /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG`, when set in rho's process. */
+  ownerVars?: Readonly<Record<string, string>>;
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
@@ -119,7 +121,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt, credentialFiles: ctx.credentialFiles, stagingDir: ctx.stagingDir });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt, credentialFiles: ctx.credentialFiles, stagingDir: ctx.stagingDir, ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}) });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
