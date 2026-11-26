@@ -55,6 +55,10 @@ describe("cron tools", () => {
     expect(evaluate(add(), ctx())).toEqual({ kind: "approve", reasons: ["creates or changes a cron entry"], onceOnly: false, alwaysRules: ["cron_add"] });
     expect(evaluate(call("cron_control", { id: "a", action: "delete" }), ctx())).toMatchObject({ kind: "approve", reasons: ["creates or changes a cron entry"] });
     expect(evaluate(call("cron_list"), ctx())).toEqual({ kind: "run" });
+    for (const t of ["skill_list", "mcp_list"]) {
+      expect(tierOf(call(t))).toBe("read");
+      expect(evaluate(call(t), ctx())).toEqual({ kind: "run" });
+    }
   });
   test("a cron_add with pre-grants is once-only and lists them, even with an allow rule or a session grant", () => {
     const v = evaluate(add(["Bash(rm -r*)", "Write(/home/o/x/**)"]), ctx({ allow: ["cron_add"], grants: ["cron_add"] }));
@@ -547,7 +551,7 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
   };
   const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
   const AGENT_DIR = "writes rho's agent directory";
-  const HOME_AGENTS = "writes ~/.agents, which pi loads skills from";
+  const HOME_AGENTS = "writes ~/.agents, which other agents load skills from";
   test("the write tools ask once-only with the right reason, whatever the rules say", () => {
     for (const [path, why] of [
       [`${A}/extensions/x.ts`, AGENT_DIR], [`${A}/settings.json`, AGENT_DIR], ["/home/o/.agents/skills/pwn/SKILL.md", HOME_AGENTS],

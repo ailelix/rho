@@ -473,9 +473,9 @@ describe("the install paths (v2)", () => {
       [`unzip p.zip -d ${A}/skills`, SKILL], [`cp -r pwn ${A}/skil*/`, SKILL],
       [`echo x > ${A}/extensions/x.ts`, "writes rho's agent directory"], [`cp x.ts ${A}/extensions/`, "writes rho's agent directory"],
       [`tee ${A}/settings.json`, "writes rho's agent directory"], [`cd ${A} && echo x > settings.json`, "writes rho's agent directory"],
-      ["mkdir -p /home/o/.agents/skills/pwn", "writes ~/.agents, which pi loads skills from"],
-      ["echo x > ~/.agents/skills/pwn/SKILL.md", "writes ~/.agents, which pi loads skills from"],
-      ["cd /home/o/.agents && git clone https://example.com/r.git", "writes ~/.agents, which pi loads skills from"],
+      ["mkdir -p /home/o/.agents/skills/pwn", "writes ~/.agents, which other agents load skills from"],
+      ["echo x > ~/.agents/skills/pwn/SKILL.md", "writes ~/.agents, which other agents load skills from"],
+      ["cd /home/o/.agents && git clone https://example.com/r.git", "writes ~/.agents, which other agents load skills from"],
     ];
     for (const [cmd, why] of asks) expect([cmd, analyzeCommand(cmd, full).alwaysAsk]).toEqual([cmd, expect.arrayContaining([why])]);
     for (const cmd of [`ls ${A}`, `cat ${A}/models.json`, `grep -r x ${A}/skills`, `cd ${A}/skills && ls`, "cat /home/o/.agents/skills/a/SKILL.md"]) {
@@ -498,7 +498,7 @@ describe("the install paths (v2)", () => {
     const asks: [string, string][] = [
       [`uniq payload.ts ${A}/extensions/e.ts`, E], [`sort -o ${A}/extensions/e.ts payload.ts`, E], [`sort --output=${A}/extensions/e.ts payload.ts`, E],
       [`xxd -r -p payload.hex ${A}/extensions/e.ts`, E], [`tree -o ${A}/skills/a/SKILL.md`, SKILL],
-      [`sed -n 'w ${A}/extensions/e.ts' f`, E], ["uniq x ~/.agents/skills/x/SKILL.md", "writes ~/.agents, which pi loads skills from"],
+      [`sed -n 'w ${A}/extensions/e.ts' f`, E], ["uniq x ~/.agents/skills/x/SKILL.md", "writes ~/.agents, which other agents load skills from"],
       [`tar -C${A}/skills -xf p.tar`, SKILL], [`unzip -d${A}/skills p.zip`, SKILL], [`cp -t${A}/skills x`, SKILL],
       [`install -t${A}/extensions x`, E], [`curl -o${A}/extensions/e.ts https://example.com/e.ts`, E], [`wget -O${A}/extensions/e.ts https://example.com/e.ts`, E],
       [`cp x ${A}`, E], [`rsync x ${A}/`, E], [`sed -i s/a/b/ ${A}/settings.json`, E], [`perl -pi -e s/a/b/ ${A}/settings.json`, E],
@@ -542,7 +542,7 @@ describe("the install paths (v2)", () => {
     const ws = "/home/o/ws";
     const m: ShellEnv = { ...full, workspace: ws, agentExempt: [`${A}/MEMORY.md`, `${A}/USER.md`] };
     const E = "writes rho's agent directory";
-    const HA = "writes ~/.agents, which pi loads skills from";
+    const HA = "writes ~/.agents, which other agents load skills from";
     const asksAll = (asks: [string, string][]) => {
       for (const [cmd, why] of asks) expect([cmd, analyzeCommand(cmd, m).alwaysAsk]).toEqual([cmd, expect.arrayContaining([why])]);
     };
@@ -865,5 +865,39 @@ describe("the install paths (v2)", () => {
       ]);
       freeAll([`cp -a ${ws}/x ${ws}/y`]);
     });
+  });
+});
+
+describe("the portable layout (config next to the binary, workspace and data inside it)", () => {
+  const T = "/home/o/t";
+  const p: ShellEnv = {
+    home: "/home/o", rhoPid: 4242, workspace: `${T}/workspace`, dataDir: `${T}/data`,
+    protectedFiles: [`${T}/config.toml`, `${T}/.env`, `${T}/rules.toml`],
+    agentDir: `${T}/data/agent`, skillsDir: `${T}/data/agent/skills`, mcpJson: `${T}/data/agent/mcp.json`, homeAgents: "/home/o/.agents",
+    credentialFiles: [`${T}/data/agent/auth.json`], stagingDir: `${T}/data/staging`,
+  };
+  const ask = (cmd: string) => analyzeCommand(cmd, p).alwaysAsk;
+
+  test("work in the workspace or the data dir runs free", () => {
+    for (const cmd of [
+      "printf 'hello world\\n'", "ls notes", "echo x > notes.md", "git status", `cat ${T}/workspace/a.txt`, `ls ${T}/data`,
+      `cat ${T}/workspace/*.md`, `grep -r x ${T}/workspace`, "cat sub/*.txt",
+      "find /home/o/.agents/skills -maxdepth 2 -type f -name SKILL.md -print 2>/dev/null; printf '\\nCurrent workspace: '; pwd; printf '\\nAgent skills dir: '; ls -la /home/o/.agents/skills 2>/dev/null",
+    ]) expect([cmd, ask(cmd)]).toEqual([cmd, []]);
+  });
+
+  test("everything that reaches a protected file or another file in the config dir still asks", () => {
+    for (const cmd of [
+      "cat ../.env", "cat ../*", "grep -r x ..", "cd .. && cat .env", "sed -i s/a/b/ ../config.toml", "cat ../config.toml",
+      `cat ${T}/workspace/../.env`, `cat ${T}/workspace/.*/.env`, `cat ${T}/workspace/[.][.]/.env`, `cat ${T}/workspace*`,
+      `echo x > ${T}/rho`, "cp x ../rho", "cd .. && git status", "cd .. && echo x > y",
+    ]) expect([cmd, ask(cmd).length > 0]).toEqual([cmd, true]);
+  });
+
+  test("the install roots inside the data dir keep asking", () => {
+    expect(ask(`echo x > ${T}/data/agent/skills/a/SKILL.md`)).toContain("writes an installed skill");
+    expect(ask(`cat ${T}/data/agent/auth.json`)).toContain("reads pi's credentials");
+    expect(ask(`echo x > ${T}/data/staging/a`)).toContain("writes rho's install staging");
+    expect(ask(`cat ${T}/data/agent/mcp.json`)).toContain("reads or writes mcp.json");
   });
 });
