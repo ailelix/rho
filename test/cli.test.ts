@@ -157,3 +157,40 @@ describe("rho setup command", () => {
     }
   });
 });
+
+test("re-fix wave (B-C1): source-mode mcp-exec ignores the cwd's bunfig.toml and .env", async () => {
+  const { rhoLauncher } = await import("../src/mcp-exec.ts");
+  const dir = mkdtempSync(join(tmpdir(), "rho-mcp-exec-cwd-"));
+  try {
+    writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
+    writeFileSync(join(dir, "pre.ts"), 'console.log("PRELOAD-RAN", process.env.DISCORD_BOT_TOKEN);\n');
+    writeFileSync(join(dir, ".env"), "DISCORD_BOT_TOKEN=from-dotenv\n");
+    const l = rhoLauncher();
+    const proc = Bun.spawn([l.command, ...l.prefix, "mcp-exec", "--", "env"], {
+      cwd: dir,
+      env: { ...process.env, DISCORD_BOT_TOKEN: "planted-token" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code).toBe(0);
+    for (const out of [stdout, stderr]) {
+      expect(out).not.toContain("PRELOAD-RAN");
+      expect(out).not.toContain("planted-token");
+      expect(out).not.toContain("from-dotenv");
+      expect(out).not.toContain("DISCORD_BOT_TOKEN");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("re-fix wave (B-I1b): mcp-exec refuses a --keep name that is not an environment variable name, and spawns nothing", async () => {
+  for (const keep of [["--keep=--x"], ["--keep", "A B"], ["--keep=lower"], ["--keep=DISCORD_BOT_TOKEN=x"]]) {
+    const proc = Bun.spawn([process.execPath, join("src", "main.ts"), "mcp-exec", ...keep, "--", "sh", "-c", "echo SPAWNED"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    expect([keep, code === 0]).toEqual([keep, false]);
+    expect([keep, stdout]).toEqual([keep, ""]);
+  }
+});

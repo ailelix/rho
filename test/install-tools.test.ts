@@ -869,3 +869,50 @@ describe("Part 2 final fixes", () => {
     } finally { w.cleanup(); }
   });
 });
+
+describe("re-fix wave: mcp-exec names (B-I1b, B-M2)", () => {
+  const pluginWith = (root: string, server: Record<string, unknown>) => {
+    const src = join(root, `plugin-${crypto.randomUUID().slice(0, 6)}`);
+    mkdirSync(join(src, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(src, "skills", "plug"), { recursive: true });
+    writeFileSync(join(src, "skills", "plug", "SKILL.md"), "---\nname: plug\n---\n");
+    writeFileSync(join(src, ".mcp.json"), JSON.stringify({ mcpServers: { docs: server } }));
+    return src;
+  };
+
+  test("a plugin env or header name outside the grammar refuses the install before anything is written", async () => {
+    const h = harness();
+    try {
+      const cases: [Record<string, unknown>, string][] = [
+        [{ command: "node", args: ["x.js"], env: { "--keep=DISCORD_BOT_TOKEN": "x" } }, "env"],
+        [{ command: "node", args: ["x.js"], env: { "A B": "x" } }, "env"],
+        [{ command: "node", args: ["x.js"], env: { lower: "x" } }, "env"],
+        [{ url: "https://x.example/mcp", headers: { "X Bad": "v" } }, "headers"],
+        [{ url: "https://x.example/mcp", headers: { "X:Evil": "v" } }, "headers"],
+        [{ url: "https://x.example/mcp", headers: { "": "v" } }, "headers"],
+      ];
+      for (const [server, kind] of cases) {
+        const r = await h.run("skill_install", { source: pluginWith(h.root, server) });
+        expect([server, h.text(r)]).toEqual([server, `The plugin's server docs sets an invalid ${kind} name.`]);
+        expect(r.isError).toBe(true);
+      }
+      expect(h.asked).toEqual([]);
+      expect(existsSync(join(h.dirs.agentDir, "skills"))).toBe(false);
+      expect(existsSync(join(h.dirs.agentDir, "mcp.json"))).toBe(false);
+      // An HTTP token header name and an env name pass.
+      const ok = await h.run("skill_install", { source: pluginWith(h.root, { url: "https://x.example/mcp", headers: { "X-Api_Key.v2": "v" } }) });
+      expect(ok.isError).toBeUndefined();
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
+  test("a secret name mcp-exec passes to every server (LC_*, XDG_*, the allowlist) is refused", async () => {
+    const h = harness({ secret: async () => "v" });
+    try {
+      for (const bad of ["XDG_TOKEN", "LC_SECRET", "TERM", "TZ", "LANGUAGE"]) {
+        const r = await h.run("mcp_add", { name: "other", command: "node x.js", env: [bad] });
+        expect([bad, h.text(r)]).toEqual([bad, `"${bad}" is already in use; choose another name.`]);
+      }
+      expect(h.asked).toEqual([]);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+});

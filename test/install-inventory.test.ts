@@ -43,3 +43,24 @@ describe("installedMcp", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe("re-fix wave: mcp-exec wraps and unwraps only rho's own launcher (B-I1)", () => {
+  test("a look-alike mcp-exec entry is wrapped, listed as written, and rho's own entry round-trips", async () => {
+    const { rhoLauncher, unwrapMcpCommand } = await import("../src/mcp-exec.ts");
+    const launcher = rhoLauncher();
+    // `sh mcp-exec -- real-server` is not rho's launcher: it is wrapped like any other command.
+    const sh = wrapMcpCommand("sh", ["mcp-exec", "--", "real-server"], []);
+    expect(sh.command).toBe(launcher.command);
+    expect(sh.args).toEqual([...launcher.prefix, "mcp-exec", "--", "sh", "mcp-exec", "--", "real-server"]);
+    // Written unwrapped by someone else, it is listed as written.
+    expect(unwrapMcpCommand("sh", ["mcp-exec", "--", "real-server"])).toBe("sh mcp-exec -- real-server");
+    // `bun /x/evil/main.ts mcp-exec -- …` is another script, not rho: wrapped.
+    const evil = wrapMcpCommand(launcher.command, ["/x/evil/main.ts", "mcp-exec", "--", "srv"], []);
+    expect(evil.args).toEqual([...launcher.prefix, "mcp-exec", "--", launcher.command, "/x/evil/main.ts", "mcp-exec", "--", "srv"]);
+    expect(unwrapMcpCommand(launcher.command, ["/x/evil/main.ts", "mcp-exec", "--", "srv"])).toBe(`${launcher.command} /x/evil/main.ts mcp-exec -- srv`);
+    // rho's own wrapped entry is left as it is, and unwraps to the real command.
+    const own = wrapMcpCommand("npx", ["-y", "docs@1.0.0"], ["DOCS_TOKEN"]);
+    expect(wrapMcpCommand(own.command, own.args, ["DOCS_TOKEN"])).toEqual(own);
+    expect(unwrapMcpCommand(own.command, own.args)).toBe("npx -y docs@1.0.0");
+  });
+});

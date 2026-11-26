@@ -14,6 +14,7 @@ import { computeFacts, envValueFlag, factsText, parseReport, vetPrompt, type Vet
 import { applyMcp, applySkill, checkMcpSlot, installPromptText, removeMcp } from "./apply.ts";
 import type { Staged } from "./fetch.ts";
 import { installedMcp, installedSkills } from "./inventory.ts";
+import { ENV_NAME, passesToEveryServer } from "../mcp-exec.ts";
 
 const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError ? { isError } : {}) });
 
@@ -49,7 +50,9 @@ export interface InstallContext {
 const DENIED = "Not installed: the owner did not approve.";
 const SECRET_TIMEOUT = "A secret for <name> was not entered in time; nothing was written.";
 const ALLOWED_PLUGIN_SERVER_KEYS = new Set(["command", "args", "env", "url", "headers"]);
-const RESERVED_OS_ENV = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ", "PWD", "OLDPWD"]);
+const RESERVED_OS_ENV = new Set(["PWD", "OLDPWD"]);
+/** An HTTP header name: RFC 9110 token characters. */
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 const VERDICT_RANK: Record<VetVerdict, number> = { "looks fine": 0, "has concerns": 1, dangerous: 2 };
 const worseVerdict = (a: VetVerdict, b: VetVerdict): VetVerdict => (VERDICT_RANK[a] >= VERDICT_RANK[b] ? a : b);
@@ -58,7 +61,9 @@ const worseVerdict = (a: VetVerdict, b: VetVerdict): VetVerdict => (VERDICT_RANK
 function envCollision(ctx: InstallContext, name: string): string | undefined {
   const fromDotenv = loadDotenv(join(ctx.configDir, ".env"), {});
   const reserved = ctx.reservedEnv?.() ?? [];
-  const collides = RESERVED_OS_ENV.has(name)
+  // A name mcp-exec passes to every server would hand this secret to all of them.
+  const collides = passesToEveryServer(name)
+    || RESERVED_OS_ENV.has(name)
     || name.startsWith("RHO_")
     || name.startsWith("PI_")
     || name === "DISCORD_BOT_TOKEN"
@@ -88,6 +93,9 @@ function validatePluginServers(agentDir: string, servers: Record<string, unknown
         if (typeof m !== "object" || m === null || Array.isArray(m) || Object.values(m).some((v) => typeof v !== "string")) {
           return `The plugin's server ${name} sets an invalid ${mapKey} map.`;
         }
+        // An env name becomes a `--keep` word of mcp-exec's launch line; a header name goes on the wire.
+        const nameOk = mapKey === "env" ? (k: string) => ENV_NAME.test(k) : (k: string) => HEADER_NAME.test(k);
+        if (Object.keys(m).some((k) => !nameOk(k))) return `The plugin's server ${name} sets an invalid ${mapKey} name.`;
       }
     }
     if (obj.command !== undefined && typeof obj.command !== "string" && !(Array.isArray(obj.command) && obj.command.every((x) => typeof x === "string"))) {
@@ -454,9 +462,6 @@ export async function writeEnv(
     process.env[name] = value;
   }
 }
-
-/** An env name rho accepts: what a shell could export. */
-const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 
 /** `/skill` and `/mcp`: the same paths as the tools, driven by text. */
 export function installCommands(o: { runTool: (c: CommandContext, name: string, args: Record<string, unknown>) => Promise<string> }): Command[] {
