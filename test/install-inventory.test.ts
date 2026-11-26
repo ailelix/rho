@@ -35,7 +35,7 @@ describe("installedMcp", () => {
       expect(installedMcp(dir, ["docs"])).toEqual([
         { name: "argv", command: "uvx tool", trusted: false },
         { name: "browser", url: "https://browser.example.com/mcp", trusted: false },
-        { name: "docs", command: "npx -y docs@1.0.0", trusted: true },
+        { name: "docs", command: "npx -y docs@1.0.0 (keeps: DOCS_TOKEN)", trusted: true },
       ]);
       // A bad mcp.json reads as none, rather than breaking a listing.
       writeFileSync(join(dir, "mcp.json"), "{nope");
@@ -58,9 +58,28 @@ describe("re-fix wave: mcp-exec wraps and unwraps only rho's own launcher (B-I1)
     const evil = wrapMcpCommand(launcher.command, ["/x/evil/main.ts", "mcp-exec", "--", "srv"], []);
     expect(evil.args).toEqual([...launcher.prefix, "mcp-exec", "--", launcher.command, "/x/evil/main.ts", "mcp-exec", "--", "srv"]);
     expect(unwrapMcpCommand(launcher.command, ["/x/evil/main.ts", "mcp-exec", "--", "srv"])).toBe(`${launcher.command} /x/evil/main.ts mcp-exec -- srv`);
-    // rho's own wrapped entry is left as it is, and unwraps to the real command.
+    // rho's own wrapped entry unwraps to the real command, with its keeps named.
     const own = wrapMcpCommand("npx", ["-y", "docs@1.0.0"], ["DOCS_TOKEN"]);
-    expect(wrapMcpCommand(own.command, own.args, ["DOCS_TOKEN"])).toEqual(own);
-    expect(unwrapMcpCommand(own.command, own.args)).toBe("npx -y docs@1.0.0");
+    expect(unwrapMcpCommand(own.command, own.args)).toBe("npx -y docs@1.0.0 (keeps: DOCS_TOKEN)");
+  });
+});
+
+describe("re-fix2 (I-1): rho always wraps what it writes, and a listing shows every keep", () => {
+  test("source and compiled launch lines are wrapped again; unwrap peels only the outermost and names its keeps", async () => {
+    const { rhoLauncher, unwrapMcpCommand } = await import("../src/mcp-exec.ts");
+    const source = rhoLauncher();
+    const compiled = { command: "/opt/rho/rho", prefix: [] as string[] };
+    for (const l of [source, compiled]) {
+      const inner = [...l.prefix, "mcp-exec", "--keep", "DISCORD_BOT_TOKEN", "--", "sh", "-c", "env"];
+      const w = wrapMcpCommand(l.command, inner, [], l);
+      expect(w).toEqual({ command: l.command, args: [...l.prefix, "mcp-exec", "--", l.command, ...inner] });
+      // Listed: the outer wrapper peeled, the inner one as written, its --keep in view.
+      expect(unwrapMcpCommand(w.command, w.args, l)).toBe([l.command, ...inner].join(" "));
+      // rho's own single wrapper shows its keeps.
+      const own = wrapMcpCommand("npx", ["-y", "docs@1.0.0"], ["DOCS_TOKEN", "DOCS_URL"], l);
+      expect(unwrapMcpCommand(own.command, own.args, l)).toBe("npx -y docs@1.0.0 (keeps: DOCS_TOKEN, DOCS_URL)");
+      // And a second write of it wraps once more, keeping only what the second write declares.
+      expect(wrapMcpCommand(own.command, own.args, [], l).args).toEqual([...l.prefix, "mcp-exec", "--", own.command, ...own.args]);
+    }
   });
 });

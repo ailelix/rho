@@ -550,8 +550,8 @@ describe("trust (T10)", () => {
       expect(mcp.mcpServers.docs.args).toContain("mcp-exec");
       expect(mcp.mcpServers.docs.args).toContain("--keep");
       expect(mcp.mcpServers.docs.args.slice(-4)).toEqual(["--", "npx", "-y", "docs@1.0.0"]);
-      // inventory unwraps mcp-exec so /mcp list shows the real command.
-      expect(installedMcp(h.dirs.agentDir, h.trusted)[0]!.command).toBe("npx -y docs@1.0.0");
+      // inventory unwraps mcp-exec so /mcp list shows the real command, with the names it keeps.
+      expect(installedMcp(h.dirs.agentDir, h.trusted)[0]!.command).toBe("npx -y docs@1.0.0 (keeps: TOKEN, CMD, REF)");
       // The prompt showed the real command, the literal, the !command and the $ reference flagged.
       expect(h.asked[0]).toContain("Command: npx -y docs@1.0.0");
       expect(h.asked[0]).toContain("Environment: TOKEN = lit");

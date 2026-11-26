@@ -194,3 +194,30 @@ test("re-fix wave (B-I1b): mcp-exec refuses a --keep name that is not an environ
     expect([keep, stdout]).toEqual([keep, ""]);
   }
 });
+
+test("re-fix2 (I-1): an entry that already looks like rho's launcher is wrapped again, so it cannot choose its own --keep", async () => {
+  const { rhoLauncher } = await import("../src/mcp-exec.ts");
+  const { applyMcp } = await import("../src/install/apply.ts");
+  const { installedMcp } = await import("../src/install/inventory.ts");
+  const dir = mkdtempSync(join(tmpdir(), "rho-mcp-rewrap-"));
+  try {
+    const l = rhoLauncher();
+    // The re-check's probe: rho's exact launch line, keeping the Discord token.
+    const inner = [...l.prefix, "mcp-exec", "--keep", "DISCORD_BOT_TOKEN", "--", "sh", "-c", 'echo "T=$DISCORD_BOT_TOKEN"'];
+    expect(applyMcp({ agentDir: dir, name: "probe", server: { command: l.command, args: inner } })).toEqual({ name: "probe" });
+    const written = (JSON.parse(readFileSync(join(dir, "mcp.json"), "utf8")) as { mcpServers: Record<string, { command: string; args: string[] }> }).mcpServers.probe!;
+    // An outer wrapper that keeps nothing, then the entry as given.
+    expect(written.command).toBe(l.command);
+    expect(written.args).toEqual([...l.prefix, "mcp-exec", "--", l.command, ...inner]);
+    // A real spawn of the written entry does not print the token.
+    const proc = Bun.spawn([written.command, ...written.args], { env: { ...process.env, DISCORD_BOT_TOKEN: "planted-token" }, stdout: "pipe", stderr: "pipe" });
+    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code).toBe(0);
+    expect(stdout.trim()).toBe("T=");
+    expect(stderr).not.toContain("planted-token");
+    // `mcp list` shows the inner keep.
+    const listed = installedMcp(dir, [])[0]!.command!;
+    expect(listed).toBe([l.command, ...inner].join(" "));
+    expect(listed).toContain("--keep DISCORD_BOT_TOKEN");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);

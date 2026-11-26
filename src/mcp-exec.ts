@@ -99,26 +99,34 @@ export async function runMcpExec(argv: readonly string[]): Promise<number> {
  * must not read the server's cwd: `--config=/dev/null` skips a `bunfig.toml` there (its `preload` would run before
  * the env filter, seeing every secret) and `--no-env-file` skips its `.env`. The compiled build reads neither.
  */
-export function rhoLauncher(): { command: string; prefix: string[] } {
+export function rhoLauncher(): Launcher {
   const compiled = import.meta.path.startsWith("/$bunfs/") || (process.argv[1]?.startsWith("/$bunfs/") ?? false);
   return compiled
     ? { command: process.execPath, prefix: [] }
     : { command: process.execPath, prefix: ["--config=/dev/null", "--no-env-file", join(import.meta.dir, "main.ts")] };
 }
 
-/** The index of `--` when `command args…` is exactly rho's own `mcp-exec` launch line, else -1. */
-function ownLaunchDash(command: string, args: readonly string[]): number {
-  const launcher = rhoLauncher();
-  if (command !== launcher.command) return -1;
+export type Launcher = { command: string; prefix: string[] };
+
+/** The keep names and the real command line when `command args…` is exactly rho's own `mcp-exec` launch line, else undefined. */
+function ownLaunch(command: string, args: readonly string[], launcher: Launcher): { keep: string[]; real: string[] } | undefined {
+  if (command !== launcher.command) return undefined;
   const n = launcher.prefix.length;
-  if (args.length <= n || launcher.prefix.some((p, i) => args[i] !== p) || args[n] !== "mcp-exec") return -1;
-  return args.indexOf("--", n + 1);
+  if (args.length <= n || launcher.prefix.some((p, i) => args[i] !== p) || args[n] !== "mcp-exec") return undefined;
+  try {
+    const parsed = parseMcpExecArgs(args.slice(n + 1));
+    return { keep: parsed.keep, real: [parsed.command, ...parsed.args] };
+  } catch {
+    return undefined; // a launch line mcp-exec would refuse: shown as written
+  }
 }
 
-/** Wraps a stdio MCP server command through `rho mcp-exec --keep ... -- <command> <args...>`; only rho's own line is left as it is. */
-export function wrapMcpCommand(command: string, args: readonly string[], envNames: readonly string[]): { command: string; args: string[] } {
-  if (ownLaunchDash(command, args) >= 0) return { command, args: [...args] };
-  const launcher = rhoLauncher();
+/**
+ * Wraps a stdio MCP server command through `rho mcp-exec --keep ... -- <command> <args...>`. It always wraps, even a
+ * command that is already rho's launch line: that one's own `--keep` is the server's choice, and the outer filter, which
+ * keeps only `envNames`, runs first, so a double wrap is safe.
+ */
+export function wrapMcpCommand(command: string, args: readonly string[], envNames: readonly string[], launcher: Launcher = rhoLauncher()): { command: string; args: string[] } {
   const keepArgs = envNames.length > 0 ? ["--keep", ...envNames] : [];
   return {
     command: launcher.command,
@@ -126,9 +134,13 @@ export function wrapMcpCommand(command: string, args: readonly string[], envName
   };
 }
 
-/** Recovers the real command line from rho's own `mcp-exec`-wrapped `mcp.json` entry for display; any other entry shows as written. */
-export function unwrapMcpCommand(command: string, args: readonly string[] = []): string {
-  const dash = ownLaunchDash(command, args);
-  if (dash >= 0 && dash + 1 < args.length) return args.slice(dash + 1).join(" ");
-  return [command, ...args].join(" ");
+/**
+ * The command line to show for an `mcp.json` entry: rho's outermost `mcp-exec` wrapper peeled, as
+ * `<real command> (keeps: A, B)` when it keeps any. Only that one wrapper is peeled, so an inner one shows as written,
+ * `--keep` and all; any other entry shows as written.
+ */
+export function unwrapMcpCommand(command: string, args: readonly string[] = [], launcher: Launcher = rhoLauncher()): string {
+  const own = ownLaunch(command, args, launcher);
+  if (own === undefined) return [command, ...args].join(" ");
+  return own.keep.length > 0 ? `${own.real.join(" ")} (keeps: ${own.keep.join(", ")})` : own.real.join(" ");
 }
