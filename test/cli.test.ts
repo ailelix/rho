@@ -122,6 +122,10 @@ test("clackPrompts tells Esc apart from Ctrl+C across prompt kinds", async () =>
   send("\x1b");
   expect(await p.confirm({ message: "c" })).toBeUndefined();
   expect(p.cancelReason!()).toBe("skip");
+
+  send("\r");
+  expect(await p.confirm({ message: "c2", initial: true })).toBe(true);
+  expect(p.cancelReason!()).toBe("quit");
 });
 
 describe("rho setup command", () => {
@@ -219,6 +223,17 @@ describe("rho setup command", () => {
 
       expect(await setupCommand({ yes: true, section: "platform", env, isTty: false, prompts: noPrompts([]), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
       expect(built).toBe(0);
+
+      // With no config and no default role, `--yes` on a non-search section refuses just like full `--yes`.
+      const emptyDir = tmp();
+      try {
+        const emptyEnv = { HOME: emptyDir, XDG_DATA_HOME: join(emptyDir, "xdg"), RHO_CONFIG: join(emptyDir, "config.toml") };
+        const yesErrs: string[] = [];
+        expect(await setupCommand({ yes: true, section: "platform", env: emptyEnv, isTty: false, prompts: noPrompts([]), stderr: (l) => yesErrs.push(l), execPath: join(emptyDir, "rho"), makeRuntime })).toBe(1);
+        expect(yesErrs.join(" ")).toContain("nothing to write yet");
+      } finally {
+        rmSync(emptyDir, { recursive: true, force: true });
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

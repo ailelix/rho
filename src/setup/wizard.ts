@@ -173,11 +173,11 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
   let applied = 0;
 
   try {
+    if (!interactive && !curDefault && o.section !== "search") {
+      throw new ConfigError("nothing to write yet: there is no default model. Run `rho setup` without --yes to pick one");
+    }
     for (const sec of sections) {
       if (sec === "provider") {
-        if (!interactive && !curDefault) {
-          throw new ConfigError("nothing to write yet: there is no default model. Run `rho setup` without --yes to pick one");
-        }
         if (interactive && io.runtime) {
           if (!o.section) io.prompts.info("1/4 Provider, model and roles (Esc to skip)");
           else io.prompts.info("Provider, model and roles (Esc to skip)");

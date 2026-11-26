@@ -34,7 +34,7 @@ export function clackPrompts(io: ClackIo = {}): Prompts {
     input.on("keypress", onKey);
     try {
       const v = await run();
-      if (cancelled(v)) reason = last.kind === "escape" ? "skip" : "quit";
+      reason = cancelled(v) ? (last.kind === "escape" ? "skip" : "quit") : "quit";
       return v;
     } finally {
       input.off("keypress", onKey);

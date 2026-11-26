@@ -881,7 +881,7 @@ describe("the portable layout (config next to the binary, workspace and data ins
   test("work in the workspace or the data dir runs free", () => {
     for (const cmd of [
       "printf 'hello world\\n'", "ls notes", "echo x > notes.md", "git status", `cat ${T}/workspace/a.txt`, `ls ${T}/data`,
-      `cat ${T}/workspace/*.md`, `grep -r x ${T}/workspace`, "cat sub/*.txt",
+      `cat ${T}/workspace/*.md`, `grep -r x ${T}/workspace`, "cat sub/*.txt", "cat sub/{a,b}.txt",
       "find /home/o/.agents/skills -maxdepth 2 -type f -name SKILL.md -print 2>/dev/null; printf '\\nCurrent workspace: '; pwd; printf '\\nAgent skills dir: '; ls -la /home/o/.agents/skills 2>/dev/null",
     ]) expect([cmd, ask(cmd)]).toEqual([cmd, []]);
   });
@@ -890,8 +890,16 @@ describe("the portable layout (config next to the binary, workspace and data ins
     for (const cmd of [
       "cat ../.env", "cat ../*", "grep -r x ..", "cd .. && cat .env", "sed -i s/a/b/ ../config.toml", "cat ../config.toml",
       `cat ${T}/workspace/../.env`, `cat ${T}/workspace/.*/.env`, `cat ${T}/workspace/[.][.]/.env`, `cat ${T}/workspace*`,
+      "cat sub/{a,../../.env}", "cat sub/{a,../../config.toml}", "echo x > sub/{a,../../rules.toml}",
+      "cat sub{,/.}/../../config.toml", "cat sub{,/../..}/config.toml", "cat a/**/../../.env",
       `echo x > ${T}/rho`, "cp x ../rho", "cd .. && git status", "cd .. && echo x > y",
     ]) expect([cmd, ask(cmd).length > 0]).toEqual([cmd, true]);
+  });
+
+  test("inTree never exempts ~/.ssh when workspace is $HOME", () => {
+    const homeWs: ShellEnv = { home: "/home/o", workspace: "/home/o", protectedFiles: ["/opt/rho/config.toml"], rhoPid: 4242 };
+    expect(analyzeCommand("echo x > ~/.ssh/authorized_keys", homeWs).alwaysAsk).toContain("writes ~/.ssh");
+    expect(analyzeCommand("ls ~/.ssh", homeWs).alwaysAsk).toEqual([]);
   });
 
   test("the install roots inside the data dir keep asking", () => {

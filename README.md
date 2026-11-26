@@ -28,7 +28,7 @@ The wizard walks four sections in order:
 
 Pressing `Esc` at any question skips the section it is in, drops that section's answers so far, and leaves its part of the config untouched. `Ctrl+C` quits without writing anything (the one exception: a provider login that already succeeded keeps the credential pi saved). A first setup that skips section 1 ends normally; rho's own `roles.default is required` then says what is missing when it starts.
 
-The time zone (`[general] timezone`, default: the system's), the approval mode (`[approval] mode`, default: `ask`), the approval role's extra guidance (`[approval] policy`) and the progress mode are set in `config.toml` directly rather than in setup.
+The time zone (`[general] timezone`, default: the system's), the approval mode (`[approval] mode`, default: `ask`) and the approval role's extra guidance (`[approval] policy`) are set in `config.toml` directly rather than in setup.
 
 It only writes files, and it writes them whole: `config.toml`, `.env` and, when servers changed, `agent/mcp.json`, each through a temporary and a rename, with `.env` at mode 0600. A symlinked file is written through, so the link stays. Re-running is safe and is the normal way to change something: every question's default is the current value, and pressing Enter through all of them leaves the files as they were. A `config.toml` that is missing `[roles]` or `[discord]` is not refused: the wizard asks for those values and repairs them.
 

@@ -1205,30 +1205,31 @@ type Hit =
 
 /**
  * Whether a path lies inside one of rho's working trees and cannot leave it: no `..` segment, and for a glob a literal
- * prefix inside the tree and no later segment that could match `.` or `..` (one starting with `.`, `[`, `{` or `\`).
+ * prefix inside the tree and no later segment that could match `.` or `..` (one containing `.`, `[`, `{` or `\`).
  */
 function inTree(path: string, glob: boolean, prefix: string, trees: readonly string[]): boolean {
   if (path.split("/").includes("..")) return false;
   if (!glob) return trees.some((t) => path === t || path.startsWith(`${t}/`));
   const rest = path.slice(prefix.lastIndexOf("/") + 1).split("/");
-  if (rest.some((seg) => /^[.[{\\]/.test(seg))) return false;
+  if (rest.some((seg) => /^[.[{\\]/.test(seg) || seg.includes("{"))) return false;
   return trees.some((t) => prefix.startsWith(`${t}/`));
 }
 
-function classify(path: string, prot: Protected): Hit[] {
+function classify(path: string, prot: Protected, unsafeGlob = false): Hit[] {
   const glob = GLOB.test(path);
   const re = glob ? globRe(path) : null;
   const test = (target: string) => (re ? re.test(target) : path === target);
   const prefix = glob ? path.slice(0, path.search(/[*?[{]/)) : path;
   const hits: Hit[] = [];
   for (const f of prot.files) if (test(f)) hits.push({ kind: "file", name: posix.basename(f) });
-  if (inTree(path, glob, prefix, prot.trees)) return hits;
-  for (const d of prot.dirs) {
-    if (test(d)) hits.push({ kind: "dir" });
-    else if (prefix.startsWith(`${d}/`) && !hits.some((h) => h.kind === "file")) {
-      hits.push({ kind: "under", rel: path.slice(d.length + 1) });
-    } else if (!glob && path !== "/" && d.startsWith(`${path}/`)) hits.push({ kind: "ancestor" });
-    else if (!glob && path === "/") hits.push({ kind: "ancestor" });
+  if (unsafeGlob || !inTree(path, glob, prefix, prot.trees)) {
+    for (const d of prot.dirs) {
+      if (test(d)) hits.push({ kind: "dir" });
+      else if (prefix.startsWith(`${d}/`) && !hits.some((h) => h.kind === "file")) {
+        hits.push({ kind: "under", rel: path.slice(d.length + 1) });
+      } else if (!glob && path !== "/" && d.startsWith(`${path}/`)) hits.push({ kind: "ancestor" });
+      else if (!glob && path === "/") hits.push({ kind: "ancestor" });
+    }
   }
   if (prot.ssh !== null && (test(prot.ssh) || prefix.startsWith(`${prot.ssh}/`))) hits.push({ kind: "ssh" });
   return hits;
@@ -1359,16 +1360,22 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
     else if (/[/=~]/.test(word)) push(word, true);
     for (const cand of cands) {
       const clean = cand.replace(/^&/, "");
-      const path = resolveWord(clean, cwd);
-      if (path === null) {
-        // Relative to a directory nobody knows (after a `cd` to something dynamic): a protected file's own name.
-        if (cwd === null && !clean.startsWith("-") && !clean.startsWith("/")) {
-          const hit = [...baseNames].find((n) => (GLOB.test(clean) ? globRe(clean).test(n) : clean === n));
-          if (hit) flag({ kind: "file", name: hit }, writes, false);
+      const expanded = clean.includes("{") ? expandBraces(clean) : [clean];
+      const alts = expanded ?? [clean];
+      for (const alt of alts) {
+        const path = resolveWord(alt, cwd);
+        if (path === null) {
+          // Relative to a directory nobody knows (after a `cd` to something dynamic): a protected file's own name.
+          if (cwd === null && !alt.startsWith("-") && !alt.startsWith("/")) {
+            const hit = [...baseNames].find((n) => (GLOB.test(alt) ? globRe(alt).test(n) : alt === n));
+            if (hit) flag({ kind: "file", name: hit }, writes, false);
+          }
+          continue;
         }
-        continue;
+        // Brace overflow or a glob paired with `..` (where posix.resolve collapses `*/..` or `**/..` before classify): never exempt via inTree.
+        const unsafeGlob = expanded === null || (alt.split("/").includes("..") && GLOB.test(alt));
+        for (const hit of classify(path, prot, unsafeGlob)) flag(hit, writes, searches);
       }
-      for (const hit of classify(path, prot)) flag(hit, writes, searches);
     }
   });
   // An `ln`'s relative target is resolved against the link's own directory too, where the kernel resolves it.
@@ -1469,7 +1476,10 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
   const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
   // A tree that holds a config directory is no exemption for it.
-  const trees = [env.workspace, env.dataDir].filter((t): t is string => t !== undefined && t !== "").map((t) => posix.resolve(t)).filter((t) => !dirs.some((d) => d === t || d.startsWith(`${t}/`)));
+  const trees = [env.workspace, env.dataDir]
+    .filter((t): t is string => t !== undefined && t !== "")
+    .map((t) => posix.resolve(t))
+    .filter((t) => !dirs.some((d) => t === "/" || d === t || d.startsWith(`${t}/`)));
   const prot: Protected = { files: env.protectedFiles, dirs, trees, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], credentials: env.credentialFiles ?? [], stagingDir: env.stagingDir ?? null, home: env.home };
   // The cwd tracker fails closed: it keeps every directory the command may be in. A `cd` never replaces the set,
   // since one that runs can still fail (`cd /nonexistent`, `cd ''`, `cd ~nobody`) and leave the shell where it was:
