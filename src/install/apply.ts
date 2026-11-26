@@ -46,7 +46,8 @@ export function applySkill(o: { staged: Staged; agentDir: string; name?: string;
   return { name };
 }
 
-export const MCP_NAME = /^[A-Za-z0-9_-]+$/;
+/** A server name: a key in `mcp.json`, a word in prompts and listings. At most 64 characters, so a prompt stays bounded. */
+export const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** pi does not expand `$$`; a literal value's dollars are doubled so the server sees them as written. */
 export function escapeEnvValue(v: string): string {
@@ -67,7 +68,7 @@ function escapeStringRecord(raw: unknown): Record<string, unknown> | unknown {
 
 /** Checks that an MCP server name is valid and not already configured in `mcp.json`. */
 export function checkMcpSlot(agentDir: string, name: string): string | undefined {
-  if (!MCP_NAME.test(name)) return `The MCP server name "${name}" may use only letters, digits, "_" and "-".`;
+  if (!MCP_NAME.test(name)) return `The MCP server name "${name}" may use only letters, digits, "_" and "-", at most 64 of them.`;
   const file = join(agentDir, "mcp.json");
   if (!existsSync(file)) return undefined;
   let doc: Record<string, unknown>;
@@ -141,23 +142,77 @@ export interface InstallPrompt {
   fullDetail?: string;
 }
 
+/** The compact detail grows past this only by rho's own bounded list; the report and the optional lines stop here. */
 const COMPACT_LIMIT = 1650;
 const FULL_LIMIT = 256 * 1024;
 const FILE_SUMMARY_N = 20;
+
+/**
+ * The budgets that bound the compact detail by construction. Worst case: head (64 + 200 + 60 + 35) + "rho's list:"
+ * + verdict 120 + the five essential categories (250 + 250 + 280 + 200 + 150) + coverage 120 + the tag, with their
+ * line breaks, stays under 1800 characters for any input (asserted over worst cases in the tests).
+ */
+const NAME_MAX = 64;
+const SOURCE_MAX = 200;
+const COMMIT_MAX = 60;
+const VERDICT_MAX = 120;
+const COVERAGE_MAX = 120;
+const LINE_MAX = 100;
+const COMMAND_LINE_MAX = 200;
+const OPTIONAL_LINE_MAX = 160;
+const BUDGET = { bang: 250, ref: 250, command: 280, env: 200, scripts: 150 } as const;
 
 function formatBytes(n: number): string {
   return n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
 }
 
+/** `s` cut to `n` UTF-16 units without splitting a surrogate pair. */
+function head(s: string, n: number): string {
+  const t = s.slice(0, Math.max(0, n));
+  return /[\uD800-\uDBFF]$/.test(t) ? t.slice(0, -1) : t;
+}
+/** At most `max` characters, ending in `…` when cut. */
+const cut = (s: string, max: number): string => (s.length <= max ? s : `${head(s, max - 1)}…`);
+/** At most `max` characters, cut in the middle so a flag at the end (`(runs at every connect)`) stays. */
+function cutMiddle(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let tail = s.slice(-25);
+  if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
+  return `${head(s, max - 1 - tail.length)}…${tail}`;
+}
+
+/**
+ * One category of essential lines within `budget` characters (each line counted with its line break): all of it when
+ * it fits, else the first entries that fit, then `+ N more <label> (full list above)`. `keepFirst` always keeps the first.
+ */
+function fitCategory(whole: string[], budget: number, label: string, o: { keepFirst?: boolean; firstMax?: number } = {}): { lines: string[]; cut: boolean } {
+  const total = whole.reduce((n, l) => n + l.length + 1, 0);
+  if (total <= budget) return { lines: whole, cut: false };
+  // Over budget: every entry is cut to LINE_MAX (the first to `firstMax`), and the first that fit are shown.
+  const keepFirst = o.keepFirst ?? false;
+  const lines = whole.map((l, i) => cutMiddle(l, i === 0 && o.firstMax !== undefined ? o.firstMax : LINE_MAX));
+  const more = (n: number) => `+ ${n} more ${label} (full list above)`;
+  const out: string[] = [];
+  let used = 0;
+  for (const l of lines) {
+    const rest = lines.length - out.length - 1;
+    if (!(keepFirst && out.length === 0) && used + l.length + 1 + more(rest).length + 1 > budget) break;
+    out.push(l);
+    used += l.length + 1;
+  }
+  return { lines: [...out, more(lines.length - out.length)], cut: true };
+}
+
 /**
  * The install prompt's layout (D1):
- * 1. header line (`🔍 Install …`)
- * 2. `rho's list:` in risk order (`Vetting:` verdict, `!command`s, `$`/`${…}` refs, command/URL,
- *    other env/headers/notes/servers, `scripts:`, `skipped:`, file summary of at most 20 files)
- * 3. model report (cut to fit within 1650 characters so Discord detached labels and TUI stay unclipped)
- * 4. `Coverage:`
+ * 1. header line (`🔍 Install …`), its name, source/path and commit cut to fixed lengths;
+ * 2. `rho's list:` in risk order: `Vetting:` verdict, the `!command`s, the `$`/`${…}` references, the command/URL,
+ *    the env entries and `scripts:`, each category within its own budget (an overflow becomes `+ N more …`), then
+ *    while room is left the other entries, `skipped:` and a file summary of at most 20 files;
+ * 3. the model's report, cut to fit within 1650 characters;
+ * 4. `Coverage:`;
  * 5. `(full list above)` when `fullDetail` is set.
- * Every untrusted string passes through `visible()`.
+ * The compact detail is at most 1800 characters for any input. Every untrusted string passes through `visible()`.
  */
 export function installPromptText(o: {
   kind: "skill" | "mcp";
@@ -177,13 +232,23 @@ export function installPromptText(o: {
   /** A plugin's parts rho dropped, named in rho's list. */
   skipped?: string[];
 }): InstallPrompt {
-  const at = o.commit !== undefined ? ` @ ${visible(o.commit)}` : " @ unversioned";
-  const head = `🔍 Install ${o.kind === "skill" ? "skill" : "MCP server"} "${visible(o.name)}" from ${visible(o.source)}${o.path !== undefined ? `#${visible(o.path)}` : ""}${at}`;
-  const verdict = visible(o.verdictLine ?? (o.report.verdict === "dangerous" ? "Vetting: ⚠️ dangerous" : `Vetting: ${o.report.verdict}`));
-  const coverage = visible(`Coverage: ${o.report.coverage}`);
+  let needsFull = false;
+  const kindWord = o.kind === "skill" ? "skill" : "MCP server";
+  const fullFrom = `${visible(o.source)}${o.path !== undefined ? `#${visible(o.path)}` : ""}`;
+  const fullAt = o.commit !== undefined ? ` @ ${visible(o.commit)}` : " @ unversioned";
+  const fullHead = `🔍 Install ${kindWord} "${visible(o.name)}" from ${fullFrom}${fullAt}`;
+  const shortAt = o.commit !== undefined ? ` @ ${cut(visible(o.commit), COMMIT_MAX)}` : " @ unversioned";
+  const headLine = `🔍 Install ${kindWord} "${cut(visible(o.name), NAME_MAX)}" from ${cut(fullFrom, SOURCE_MAX)}${shortAt}`;
+  if (headLine !== fullHead) needsFull = true;
+
+  const fullVerdict = visible(o.verdictLine ?? (o.report.verdict === "dangerous" ? "Vetting: ⚠️ dangerous" : `Vetting: ${o.report.verdict}`));
+  const verdict = cut(fullVerdict, VERDICT_MAX);
+  const fullCoverage = visible(`Coverage: ${o.report.coverage}`);
+  const coverage = cut(fullCoverage, COVERAGE_MAX);
+  if (verdict !== fullVerdict || coverage !== fullCoverage) needsFull = true;
   const reportRaw = visible(o.report.text.replace(/\r\n?/g, "\n"), true).trim();
 
-  // Risk-ordered lines: !commands first, then $ refs, then command/URL, then rest, scripts, skipped.
+  // Risk-ordered lines: !commands first, then $ refs, then command/URL, then env entries, scripts, the rest.
   const isBang = (s: string) => s.includes("(runs at every connect)");
   const isRef = (s: string) => !isBang(s) && s.includes("(reads rho's environment)");
   const mcpEnv = o.mcp?.env ?? [];
@@ -200,144 +265,127 @@ export function installPromptText(o: {
     ...mcpHeaders.filter(isRef).map((h) => visible(`Header: ${h}`)),
     ...(vfMcp?.envRefs ?? []).map((r) => visible(`reads rho's environment: ${r}`)),
   ];
-  const cmdUrlLines = [
+  const mainLines = [
     ...(o.mcp?.command !== undefined ? [visible(`Command: ${o.mcp.command}`)] : []),
     ...(o.mcp?.url !== undefined ? [visible(`URL: ${o.mcp.url}`)] : []),
+  ];
+  const factCmdLines = [
     ...(vfMcp?.commands ?? []).map((c) => visible(`command ${c}`)),
     ...(vfMcp?.urls ?? []).map((u) => visible(`url ${u}`)),
   ];
-  const otherLines = [
+  const envLines = [
     ...mcpEnv.filter((e) => !isBang(e) && !isRef(e)).map((e) => visible(`Environment: ${e}`)),
-    ...mcpHeaders.filter((h) => !isBang(h) && !isRef(h)).map((h) => visible(`Header: ${h}`)),
     ...(vfMcp?.envEntries ?? []).filter((e) => !isBang(e) && !isRef(e)).map((e) => visible(`environment: ${e}`)),
+  ];
+  const otherLines = [
+    ...mcpHeaders.filter((h) => !isBang(h) && !isRef(h)).map((h) => visible(`Header: ${h}`)),
     ...(vfMcp?.headerEntries ?? []).filter((h) => !isBang(h) && !isRef(h)).map((h) => visible(`header: ${h}`)),
     ...(o.mcp?.notes ?? []).map((n) => visible(n)),
     ...(vfMcp?.servers ?? []).map((s) => visible(s)),
   ];
-  const scriptLines = o.vetFacts?.scripts.length ? [visible(`scripts: ${o.vetFacts.scripts.join(", ")}`)] : [];
+  const scripts = o.vetFacts?.scripts ?? [];
+  const scriptLines = scripts.length ? [visible(`scripts: ${scripts.join(", ")}`)] : [];
   const skippedLines = o.skipped?.length ? [visible(`skipped: ${o.skipped.join(", ")}`)] : [];
 
-  const coreRiskLines = [...bangLines, ...refLines, ...cmdUrlLines, ...otherLines, ...scriptLines, ...skippedLines];
+  // The essential categories, each within its budget: what no input can push out of the prompt.
+  const lineCut = (ls: string[], max: number) => ls.map((l) => cutMiddle(l, max));
+  const scriptsCompact = (): { lines: string[]; cut: boolean } => {
+    const full = scriptLines[0];
+    if (full === undefined || full.length + 1 <= BUDGET.scripts) return { lines: scriptLines, cut: false };
+    const names = scripts.map((n) => cut(visible(n), 40));
+    let shown = 0;
+    const line = (k: number) => `scripts: ${names.slice(0, k).join(", ")}${k > 0 ? " " : ""}+ ${scripts.length - k} more scripts (full list above)`;
+    while (shown < names.length && line(shown + 1).length + 1 <= BUDGET.scripts) shown++;
+    return { lines: [line(shown)], cut: true };
+  };
+  const cats = [
+    fitCategory(bangLines, BUDGET.bang, "!commands"),
+    fitCategory(refLines, BUDGET.ref, "$ references"),
+    fitCategory([...mainLines, ...factCmdLines], BUDGET.command, "commands", mainLines.length > 0 ? { keepFirst: true, firstMax: COMMAND_LINE_MAX } : {}),
+    fitCategory(envLines, BUDGET.env, "env entries"),
+    scriptsCompact(),
+  ];
+  const essential = cats.flatMap((c) => c.lines);
+  if (cats.some((c) => c.cut)) needsFull = true;
+  const wasCut = (full: string[], shown: string[]) => full.some((l, i) => shown[i] !== l);
 
   // File summary (when vetFacts is given) or raw facts lines (when caller only passed `facts`).
-  let needsFull = false;
-  let compactFileLines: string[] = [];
+  let fileLines: string[] = [];
+  let briefFiles: string[] = [];
   let fullFileLines: string[] = [];
-
   if (o.vetFacts) {
     const files = o.vetFacts.files;
     fullFileLines = files.map((f) => visible(`${f.path} (${f.size})`));
     if (files.length > 0) {
       const total = formatBytes(files.reduce((n, f) => n + f.size, 0));
       const shown = files.slice(0, FILE_SUMMARY_N).map((f) => visible(`${f.path} (${f.size})`)).join(", ");
-      if (files.length > FILE_SUMMARY_N) {
-        needsFull = true;
-        compactFileLines = [`files: ${files.length}, ${total}; first ${FILE_SUMMARY_N}: ${shown}`];
-      } else {
-        compactFileLines = [`files: ${files.length}, ${total}: ${shown}`];
-      }
+      if (files.length > FILE_SUMMARY_N) needsFull = true;
+      fileLines = [files.length > FILE_SUMMARY_N ? `files: ${files.length}, ${total}; first ${FILE_SUMMARY_N}: ${shown}` : `files: ${files.length}, ${total}: ${shown}`];
+      briefFiles = [`files: ${files.length}, ${total}`];
     }
   } else if (o.facts !== "") {
-    const rawLines = o.facts.split("\n").map((l) => visible(l)).filter(Boolean);
-    fullFileLines = rawLines;
-    compactFileLines = rawLines;
-    if (rawLines.length > FILE_SUMMARY_N) {
+    fullFileLines = o.facts.split("\n").map((l) => visible(l)).filter(Boolean);
+    fileLines = fullFileLines.slice(0, FILE_SUMMARY_N);
+    if (fullFileLines.length > FILE_SUMMARY_N) {
       needsFull = true;
-      compactFileLines = [...rawLines.slice(0, FILE_SUMMARY_N), `… (${rawLines.length - FILE_SUMMARY_N} more)`];
+      fileLines.push(`… (${fullFileLines.length - FILE_SUMMARY_N} more)`);
     }
   }
 
-  // Ensure the compact list + coverage fits within COMPACT_LIMIT before fitting the report.
-  const buildBase = (mid: string[], withTag: boolean) => [
-    head,
-    "rho's list:",
-    verdict,
-    ...mid,
-    coverage,
-    ...(withTag ? ["(full list above)"] : []),
-  ];
+  const TAG = "(full list above)";
+  const size = (mid: string[], report: string[] = []) => [headLine, "rho's list:", verdict, ...mid, ...report, coverage, TAG].join("\n").length;
 
-  let compactMid = [...coreRiskLines, ...compactFileLines];
-  if (buildBase(compactMid, needsFull).join("\n").length > COMPACT_LIMIT) {
-    needsFull = true;
-    // Drop the verbose file list first, keeping a compact count/size summary if vetFacts exists.
-    const briefFiles = o.vetFacts && o.vetFacts.files.length > 0
-      ? [`files: ${o.vetFacts.files.length}, ${formatBytes(o.vetFacts.files.reduce((n, f) => n + f.size, 0))}`]
-      : [];
-    compactMid = [...coreRiskLines, ...briefFiles];
-    if (buildBase(compactMid, true).join("\n").length > COMPACT_LIMIT) {
-      // If even core lines exceed budget (e.g. giant script list), trim from the low-risk tail (keeping !commands, $ refs, command/URL).
-      const essential = [...bangLines, ...refLines, ...cmdUrlLines];
-      const optional = [...otherLines, ...scriptLines, ...skippedLines, ...briefFiles];
-      compactMid = [...essential];
-      for (const line of optional) {
-        if (buildBase([...compactMid, line], true).join("\n").length <= COMPACT_LIMIT) compactMid.push(line);
-      }
-      // Last-resort slice on individual lines if essential lines alone are huge.
-      if (buildBase(compactMid, true).join("\n").length > COMPACT_LIMIT) {
-        const overhead = buildBase([], true).join("\n").length + 1;
-        const roomEach = Math.max(40, Math.floor((COMPACT_LIMIT - overhead) / Math.max(1, compactMid.length)));
-        compactMid = compactMid.map((l) => (l.length > roomEach ? `${l.slice(0, roomEach - 1)}…` : l));
-      }
+  // The optional lines join while the compact detail stays within COMPACT_LIMIT; the whole file list first, else its count.
+  const mid = [...essential];
+  const optional = [...lineCut(otherLines, OPTIONAL_LINE_MAX), ...lineCut(skippedLines, OPTIONAL_LINE_MAX)];
+  if (wasCut([...otherLines, ...skippedLines], optional)) needsFull = true;
+  for (const line of optional) {
+    if (size([...mid, line]) <= COMPACT_LIMIT) mid.push(line);
+    else needsFull = true;
+  }
+  if (fileLines.length > 0) {
+    if (size([...mid, ...fileLines]) <= COMPACT_LIMIT) mid.push(...fileLines);
+    else {
+      needsFull = true;
+      if (briefFiles.length > 0 && size([...mid, ...briefFiles]) <= COMPACT_LIMIT) mid.push(...briefFiles);
     }
   }
 
   // Fit as much of the vetting report as the remaining budget allows.
-  let compactReport = "";
+  const indent = (text: string) => text.split("\n").map((l) => (l === "" ? "" : `  ${l}`));
+  let compactReport: string[] = [];
   if (reportRaw !== "") {
-    const fullWithReport = [
-      head,
-      "rho's list:",
-      verdict,
-      ...compactMid,
-      ...reportRaw.split("\n").map((l) => (l === "" ? "" : `  ${l}`)),
-      coverage,
-      ...(needsFull ? ["(full list above)"] : []),
-    ].join("\n");
-    if (fullWithReport.length <= COMPACT_LIMIT) {
-      compactReport = reportRaw;
-    } else {
+    const whole = indent(reportRaw);
+    if (size(mid, whole) <= COMPACT_LIMIT) compactReport = whole;
+    else {
       needsFull = true;
-      const overhead = buildBase(compactMid, true).join("\n").length + 1;
-      const room = COMPACT_LIMIT - overhead;
-      if (room > 3) {
-        let text = reportRaw;
-        for (;;) {
-          const lines = text.split("\n").length;
-          if (text.length + 2 * lines <= room) { compactReport = text; break; }
-          const excess = text.length + 2 * lines - room;
-          if (text.length <= excess) break;
-          text = text.slice(0, text.length - excess);
-        }
+      let room = COMPACT_LIMIT - size(mid) - 1;
+      for (const l of whole) {
+        if (room <= 1) break;
+        const piece = l.length + 1 <= room ? l : head(l, room - 1);
+        compactReport.push(piece);
+        room -= piece.length + 1;
+        if (piece !== l) break;
       }
+      while (compactReport.length > 0 && compactReport.at(-1)!.trim() === "") compactReport.pop();
     }
   }
 
-  const detailLines = [
-    head,
-    "rho's list:",
-    verdict,
-    ...compactMid,
-    ...(compactReport !== "" ? compactReport.split("\n").map((l) => (l === "" ? "" : `  ${l}`)) : []),
-    coverage,
-    ...(needsFull ? ["(full list above)"] : []),
-  ];
-  const detail = detailLines.join("\n");
-
+  const detail = [headLine, "rho's list:", verdict, ...mid, ...compactReport, coverage, ...(needsFull ? [TAG] : [])].join("\n");
   if (!needsFull) return { detail };
 
   const fullLines = [
-    head,
+    fullHead,
     "rho's list:",
-    verdict,
-    ...coreRiskLines,
+    fullVerdict,
+    ...bangLines, ...refLines, ...mainLines, ...factCmdLines, ...envLines, ...scriptLines, ...otherLines, ...skippedLines,
     ...fullFileLines,
-    ...(reportRaw !== "" ? reportRaw.split("\n").map((l) => (l === "" ? "" : `  ${l}`)) : []),
-    coverage,
+    ...(reportRaw !== "" ? indent(reportRaw) : []),
+    fullCoverage,
   ];
   let fullDetail = fullLines.join("\n");
   if (fullDetail.length > FULL_LIMIT) {
-    fullDetail = `${fullDetail.slice(0, FULL_LIMIT - 16)}\n…(truncated)`;
+    fullDetail = `${head(fullDetail, FULL_LIMIT - 16)}\n…(truncated)`;
   }
   return { detail, fullDetail };
 }

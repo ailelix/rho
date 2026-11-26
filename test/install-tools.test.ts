@@ -666,7 +666,7 @@ describe("Part 2 final fixes", () => {
       }));
       const r2 = await h.run("skill_install", { source: src });
       expect(r2.isError).toBe(true);
-      expect(h.text(r2)).toBe('The MCP server name "bad name!" may use only letters, digits, "_" and "-".');
+      expect(h.text(r2)).toBe('The MCP server name "bad name!" may use only letters, digits, "_" and "-", at most 64 of them.');
       expect(existsSync(join(h.dirs.agentDir, "skills"))).toBe(false);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
@@ -944,4 +944,14 @@ describe("re-fix wave (B-I3): a plugin's server args are pinned as written", () 
       expect(mcp.mcpServers.docs.args.slice(-7)).toEqual(["--", "npx", "-y", "docs@2.0.0", "--root", "a dir", "--package=evil"]);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
+});
+
+test("re-fix wave (B-I2): a 1900-character mcp_add name is refused by the name rule before anything is asked", async () => {
+  const h = harness();
+  try {
+    const r = await h.run("mcp_add", { name: "a".repeat(1900), command: "node x.js" });
+    expect(r.isError).toBe(true);
+    expect(h.text(r)).toContain("at most 64 of them");
+    expect(h.asked).toEqual([]);
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
 });

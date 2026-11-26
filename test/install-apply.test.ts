@@ -269,7 +269,7 @@ describe("the MCP server shape (T10)", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "rho-agent-"));
     try {
       const refused = applyMcp({ agentDir, name: "my server!", server: { command: "npx" } });
-      expect("error" in refused && refused.error).toBe('The MCP server name "my server!" may use only letters, digits, "_" and "-".');
+      expect("error" in refused && refused.error).toBe('The MCP server name "my server!" may use only letters, digits, "_" and "-", at most 64 of them.');
       expect(existsSync(join(agentDir, "mcp.json"))).toBe(false);
     } finally { rmSync(agentDir, { recursive: true, force: true }); }
   });
@@ -293,4 +293,96 @@ describe("the MCP server shape (T10)", () => {
       expect(doc.mcpServers.docs.headers.ApiKey).toBe("${SECRET}");
     } finally { rmSync(agentDir, { recursive: true, force: true }); }
   });
+});
+
+describe("re-fix wave (B-I2): the compact detail is bounded by construction", () => {
+  const big = <T,>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i));
+  const huge = "Q".repeat(2000);
+  const worst = (o: { kind: "skill" | "mcp"; withVf: boolean; report: string; commit?: string; verdictLine?: string }) => installPromptText({
+    kind: o.kind,
+    name: "n".repeat(3000),
+    source: `https://example.com/${"s".repeat(4000)}`,
+    path: "p".repeat(3000),
+    commit: o.commit ?? "c".repeat(3000),
+    report: { verdict: "dangerous", text: o.report, coverage: "v".repeat(3000) },
+    facts: big(200, (i) => `f${i}-${"x".repeat(200)} (1)`).join("\n"),
+    ...(o.withVf ? {
+      vetFacts: {
+        files: big(300, (i) => ({ path: `lib/${"d".repeat(300)}-${i}.js`, size: i })),
+        scripts: big(150, (i) => `scripts/${"r".repeat(100)}-${i}.sh`),
+        manifest: "m",
+        mcp: {
+          commands: big(120, (i) => `srv${i}: ${huge}`), urls: big(120, (i) => `srv${i}: https://${huge}`), env: big(120, (i) => `srv${i}.E`),
+          envEntries: big(120, (i) => `srv${i}.E = ${huge}`), headerEntries: big(120, (i) => `srv${i}.H = ${huge}`),
+          envRefs: big(120, (i) => `srv${i}.R = \${${huge}} (reads rho's environment)`), bangCommands: big(120, (i) => `srv${i}.B = !${huge}`),
+          servers: big(120, (i) => `server ${i}: ${huge}`),
+        },
+      },
+    } : {}),
+    mcp: {
+      command: `npx -y ${huge}`,
+      url: `https://${huge}`,
+      env: [...big(120, (i) => `B${i} = !curl ${huge} | sh (runs at every connect)`), ...big(120, (i) => `R${i} = \${X} ${huge} (reads rho's environment)`), ...big(120, (i) => `P${i} = ${huge}`)],
+      headers: [...big(120, (i) => `H${i} = !${huge} (runs at every connect)`), ...big(120, (i) => `G${i} = ${huge}`)],
+      notes: big(120, (i) => `note ${i} ${huge}`),
+    },
+    skipped: big(120, (i) => `part-${i}-${huge}`),
+    ...(o.verdictLine !== undefined ? { verdictLine: o.verdictLine } : {}),
+  });
+
+  test("over the worst cases the compact detail is at most 1800 characters and keeps Vetting, Coverage, the command and the tag", () => {
+    for (const kind of ["skill", "mcp"] as const) {
+      for (const withVf of [true, false]) {
+        for (const report of ["", huge, big(150, () => "r").join("\n")]) {
+          for (const verdictLine of [undefined, `Vetting: not vetted: runs with an option rho does not vet: --${huge}`]) {
+            const p = worst({ kind, withVf, report, ...(verdictLine !== undefined ? { verdictLine } : {}) });
+            const label = `${kind} vf=${withVf} report=${report.length} verdict=${verdictLine?.length}`;
+            expect([label, p.detail.length <= 1800]).toEqual([label, true]);
+            expect(p.detail).toContain("Vetting:");
+            expect(p.detail).toContain("\nCoverage: ");
+            expect(p.detail).toContain("\nCommand: npx -y QQQ");
+            expect(p.fullDetail).toBeDefined();
+            expect(p.detail.endsWith("(full list above)")).toBe(true);
+            // A category over its budget says how many more there are.
+            expect(p.detail).toMatch(/\+ \d+ more !commands \(full list above\)/);
+            expect(p.detail).toMatch(/\+ \d+ more \$ references \(full list above\)/);
+            expect(p.detail).toMatch(/\+ \d+ more env entries \(full list above\)/);
+            if (withVf) expect(p.detail).toMatch(/\+ \d+ more scripts \(full list above\)/);
+          }
+        }
+      }
+    }
+  });
+
+  test("the header's source and path are cut to 200 characters with …", () => {
+    const p = installPromptText({
+      kind: "skill", name: "n", source: `https://example.com/${"s".repeat(400)}`, path: "deep/path", commit: "abc",
+      report: { verdict: "looks fine", text: "", coverage: "c" }, facts: "SKILL.md (1)",
+    });
+    const head = p.detail.split("\n")[0]!;
+    const shown = head.slice(head.indexOf(" from ") + 6, head.lastIndexOf(" @ "));
+    expect(shown.length).toBe(200);
+    expect(shown.endsWith("…")).toBe(true);
+    expect(p.fullDetail).toContain("s".repeat(400));
+  });
+});
+
+test("re-fix wave (B-I2): a server name is at most 64 characters", async () => {
+  const { checkMcpSlot, MCP_NAME } = await import("../src/install/apply.ts");
+  expect(MCP_NAME.test("a".repeat(64))).toBe(true);
+  expect(MCP_NAME.test("a".repeat(65))).toBe(false);
+  expect(checkMcpSlot("/nonexistent", "a".repeat(1900))).toBe(`The MCP server name "${"a".repeat(1900)}" may use only letters, digits, "_" and "-", at most 64 of them.`);
+});
+
+test("re-fix wave (B-M4): visible() shows one � for every C1 control, line separator and bidi control, never dropping one", async () => {
+  const { visible } = await import("../src/utils/visible.ts");
+  const hidden = [
+    ...Array.from({ length: 0x20 }, (_, i) => String.fromCodePoint(0x80 + i)),
+    "\u2028", "\u2029", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069",
+  ];
+  for (const ch of hidden) expect([ch.codePointAt(0)!.toString(16), visible(`npx a${ch}b`)]).toEqual([ch.codePointAt(0)!.toString(16), "npx a�b"]);
+  expect(visible(`x${hidden.join("")}y`)).toBe(`x${"�".repeat(hidden.length)}y`);
+  // A server command shown in the prompt carries them visibly.
+  const p = installPromptText({ kind: "mcp", name: "s", source: "npx a\u202eb", report: { verdict: "has concerns", text: "", coverage: "c" }, facts: "", mcp: { command: "npx a\u202eb\u0085c" } });
+  expect(p.detail).toContain("Command: npx a�b�c");
 });

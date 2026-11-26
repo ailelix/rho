@@ -12,8 +12,9 @@ export function visible(s: string, keepNewline = false): string {
     else if (ch === "\t") out += "    ";
     else if (c < 0x20) out += String.fromCodePoint(0x2400 + c);
     else if (c === 0x7f) out += "␡";
-    else if (c >= 0x80 && c <= 0x9f) out += "";
-    else if (c === 0x2028 || c === 0x2029 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) continue;
+    // The C1 controls, the line and paragraph separators and the bidi controls draw nothing (or reorder what
+    // follows): each shows as one replacement character, so none is dropped silently.
+    else if ((c >= 0x80 && c <= 0x9f) || c === 0x2028 || c === 0x2029 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) out += "\uFFFD";
     else out += ch;
   }
   return out;
