@@ -55,7 +55,7 @@ describe("cron tools", () => {
     expect(evaluate(add(), ctx())).toEqual({ kind: "approve", reasons: ["creates or changes a cron entry"], onceOnly: false, alwaysRules: ["cron_add"] });
     expect(evaluate(call("cron_control", { id: "a", action: "delete" }), ctx())).toMatchObject({ kind: "approve", reasons: ["creates or changes a cron entry"] });
     expect(evaluate(call("cron_list"), ctx())).toEqual({ kind: "run" });
-    for (const t of ["skill_list", "mcp_list"]) {
+    for (const t of ["skill_list", "mcp_list", "web_search", "web_fetch"]) {
       expect(tierOf(call(t))).toBe("read");
       expect(evaluate(call(t), ctx())).toEqual({ kind: "run" });
     }

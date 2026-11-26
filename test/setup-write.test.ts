@@ -158,6 +158,23 @@ describe("review fixes: renderConfig", () => {
     expect(renderConfig(undefined, {})).toMatch(/drops comments/);
     expect(renderConfig(undefined, {})).not.toMatch(/Hand-edit freely/);
   });
+  test("renderConfig writes [search] and clears stale api_key_env and base_url on provider switch", () => {
+    const brave = renderConfig(undefined, { search: { provider: "brave", apiKeyEnv: "BRAVE_API_KEY" } });
+    expect(brave).toContain("[search]");
+    expect(brave).toContain('provider = "brave"');
+    expect(brave).toContain('api_key_env = "BRAVE_API_KEY"');
+
+    const searxng = renderConfig(brave, { search: { provider: "searxng", baseUrl: "http://127.0.0.1:8080" } });
+    expect(searxng).toContain('provider = "searxng"');
+    expect(searxng).toContain('base_url = "http://127.0.0.1:8080"');
+    expect(searxng).not.toContain("api_key_env");
+
+    const off = renderConfig(searxng, { search: { provider: "off" } });
+    expect(off).toContain('provider = "off"');
+    expect(off).not.toContain("base_url");
+    expect(off).not.toContain("api_key_env");
+    expect(renderConfig(off, { search: { provider: "off" } })).toBe(off);
+  });
 });
 
 describe("review fixes: renderEnv", () => {

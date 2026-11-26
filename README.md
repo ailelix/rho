@@ -23,7 +23,7 @@ The wizard walks four sections in order:
 
 1. **Provider, model and roles:** the provider (a browser sign-in or an API key through pi's own login; optionally a custom endpoint, written as `[providers.<id>]`), then the `default` and `smol` models (type to filter the list; a model that reasons asks its thinking level), and optionally the other roles. A failed login offers to try again, to use an API key, or to skip (rho serve then needs the key in `.env`);
 2. **Platform:** your Discord user ID, the channels, the token's variable name, and the bot token (asked only when no token is set in the environment or in `.env`; Enter leaves it for later: `rho tui` runs without it, and `rho serve` refuses to start until it is set);
-3. **Web search:** not available yet (added in the next plan);
+3. **Web search:** the `web_search` provider (`brave`, `searxng`, `tavily`, `exa`, `duckduckgo`, or `off`; defaults to the current provider or `duckduckgo`), plus its API key variable and secret in `.env` (for `brave`, `tavily`, `exa`) or `base_url` (for `searxng`);
 4. **Custom MCP:** see the configured servers, add one as `name: command args`, remove one, or mark one trusted.
 
 Pressing `Esc` at any question skips the section it is in, drops that section's answers so far, and leaves its part of the config untouched. `Ctrl+C` quits without writing anything (the one exception: a provider login that already succeeded keeps the credential pi saved). A first setup that skips section 1 ends normally; rho's own `roles.default is required` then says what is missing when it starts.
@@ -57,6 +57,15 @@ The `[general]` section holds:
 
 - `[providers.<id>]` with an id pi knows (for example `openrouter`) changes that provider, such as its `base_url`. `[models."<provider>/<model>"]` then only overrides catalog metadata (`context_window`, `vision`).
 - `[providers.<id>]` with a new id adds a provider; it needs `api` and `base_url`. pi knows no models for it, so list every model you want to use under `[models."<provider>/<model>"]`; a model that is not listed there cannot be used in a role.
+
+## Web search
+
+- **`web_search(query, max_results?)`** searches using the single provider in `[search] provider`: `brave`, `searxng`, `tavily`, `exa`, `duckduckgo`, or `off` (if `[search]` is absent, `web_search` is off and not registered). One provider is used at a time with no fallback chain; errors go straight to the model.
+  - `duckduckgo` needs no key.
+  - `brave`, `tavily` and `exa` read their API key from `.env` (defaulting `api_key_env` to `BRAVE_API_KEY`, `TAVILY_API_KEY` or `EXA_API_KEY`); that variable is hidden from the agent's shell.
+  - `searxng` takes `base_url = "http://..."` (with JSON search output enabled on the instance).
+- **`web_fetch(url, max_chars?)`** fetches any `http://` or `https://` page (including loopback and private addresses) and returns readable text (Markdown for HTML), bounded in download size (2 MiB), time (20 s) and output length (default 20,000, max 50,000 characters). It is registered even when search is `off`.
+- Both tools are read-only, never ask for approval, and are available in main sessions, subagents and cron tasks.
 
 ## Discord bot
 

@@ -154,4 +154,31 @@ describe("config", () => {
     const c = parse(`${base}[approval]\nmode = "auto"\npolicy = "be careful"\ntrusted_mcp = ["gmail"]\ndeny = ["Bash(rm*)"]\n`);
     expect(c.approval).toMatchObject({ mode: "auto", policy: "be careful", trustedMcp: ["gmail"], deny: ["Bash(rm*)"] });
   });
+
+  test("[search] defaults to off, resolves key env vars, and validates provider and searxng base_url", () => {
+    expect(parse(base).search).toEqual({ provider: "off" });
+    expect(parse(`${base}[search]\nprovider = "duckduckgo"\n`).search).toEqual({ provider: "duckduckgo" });
+    expect(parse(`${base}[search]\nprovider = "brave"\n`, { HOME: "/u", BRAVE_API_KEY: "b-key" }).search).toEqual({
+      provider: "brave",
+      apiKeyEnv: "BRAVE_API_KEY",
+      apiKey: "b-key",
+    });
+    expect(parse(`${base}[search]\nprovider = "tavily"\napi_key_env = "MY_TAVILY"\n`, { HOME: "/u", MY_TAVILY: "t-key" }).search).toEqual({
+      provider: "tavily",
+      apiKeyEnv: "MY_TAVILY",
+      apiKey: "t-key",
+    });
+    expect(parse(`${base}[search]\nprovider = "exa"\n`, { HOME: "/u" }).search).toEqual({
+      provider: "exa",
+      apiKeyEnv: "EXA_API_KEY",
+    });
+    expect(parse(`${base}[search]\nprovider = "searxng"\nbase_url = "http://localhost:8080"\n`).search).toEqual({
+      provider: "searxng",
+      baseUrl: "http://localhost:8080",
+    });
+    expect(() => parse(`${base}[search]\nprovider = "google"\n`)).toThrow(/search\.provider/);
+    expect(() => parse(`${base}[search]\nprovider = "brave"\napi_key_env = "BAD KEY"\n`)).toThrow(/search\.api_key_env/);
+    expect(() => parse(`${base}[search]\nprovider = "searxng"\n`)).toThrow(/search\.base_url is required/);
+    expect(() => parse(`${base}[search]\nprovider = "searxng"\nbase_url = "ftp://bad"\n`)).toThrow(/search\.base_url must be a valid http/);
+  });
 });

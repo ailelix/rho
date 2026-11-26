@@ -88,6 +88,17 @@ export function validateEnvName(v: string): string | undefined {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(v) ? undefined : "a variable name is letters, digits and underscores, not starting with a digit";
 }
 
+/** An http:// or https:// URL for endpoints and SearXNG base_url. */
+export function validateHttpUrl(v: string): string | undefined {
+  try {
+    const u = new URL(v.trim());
+    if (u.protocol === "http:" || u.protocol === "https:") return undefined;
+  } catch {
+    // fall through
+  }
+  return "a URL starting with http:// or https://";
+}
+
 /** Channel IDs are digit strings, separated by commas or spaces; empty is none. */
 export function validateChannels(v: string): string | undefined {
   return parseChannels(v).every((c) => /^\d+$/.test(c)) ? undefined : "channel IDs are digits only";

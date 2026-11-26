@@ -9,13 +9,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
-import { ConfigError, loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
+import { ConfigError, loadDotenv, parseConfig, SEARCH_KEY_ENV, SEARCH_PROVIDERS, type RhoConfig, type SearchProvider } from "../config/load.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import { KNOWN_ROLES, resolveRoles } from "../models/roles.ts";
 import { loginProvider, type Prompts } from "./login.ts";
 import {
   defaultRoles, modelChoices, modelLevels, parseChannels, parseMcpServer, parseOwnerId, providerChoices,
-  validateChannels, validateEnvName,
+  validateChannels, validateEnvName, validateHttpUrl,
 } from "./steps.ts";
 import {
   defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
@@ -43,7 +43,7 @@ export interface Collected {
   mcp?: { file: string; text: string };
   /** The bot token variable when neither the environment, `.env` nor an answer provides it. */
   tokenMissing?: string;
-  /** True when nothing was applied (every active section was skipped with Esc, or `search` placeholder alone); setup writes nothing and exits 0. */
+  /** True when nothing was applied (every active section was skipped with Esc); setup writes nothing and exits 0. */
   unchanged?: boolean;
 }
 
@@ -59,13 +59,14 @@ const asString = (v: unknown): string | undefined => (typeof v === "string" ? v 
 const asStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** An error in a value the wizard itself asks about: the owner repairs it by answering, so it does not refuse the run. */
-const REPAIRABLE = /roles\.default is required|discord\.(token_env|owner_id|channels)|approval\.trusted_mcp/;
+const REPAIRABLE = /roles\.default is required|discord\.(token_env|owner_id|channels)|approval\.trusted_mcp|search\.(provider|api_key_env|base_url)/;
 
 /** The document without the values the wizard asks about, with a stand-in default role: what is left must load. */
 function withoutAsked(doc: Table): Table {
   const d: Table = { ...doc };
   delete d.roles;
   delete d.discord;
+  delete d.search;
   const approval = { ...asTable(d.approval) };
   delete approval.trusted_mcp;
   if (d.approval !== undefined) d.approval = approval;
@@ -77,7 +78,7 @@ function withoutAsked(doc: Table): Table {
  * The current config. `doc` is the raw TOML, which every default is read from. `cfg` is the config minus what the
  * wizard asks about (paths, providers, models, timezone, approval mode/policy, the rest): it has to load, so a file
  * that is broken somewhere the wizard does not ask about is refused before any question. A value the wizard asks about
- * (roles, Discord) may be missing or wrong: the owner repairs it by answering.
+ * (roles, Discord, search) may be missing or wrong: the owner repairs it by answering.
  */
 export function currentConfig(text: string | undefined, env: Record<string, string | undefined>, configFile: string): { doc: Table; cfg: RhoConfig } {
   let doc: Table = {};
@@ -166,6 +167,7 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
   const curSmol = roleModel(docRoles.smol);
   const changedRoles: Record<string, string> = {};
   const discord = asTable(doc.discord);
+  const docSearch = asTable(doc.search);
   const approvalDoc = asTable(doc.approval);
   let servers: Table = { ...asTable(mcpDoc.mcpServers) };
   let mcpChanged = false;
@@ -173,7 +175,7 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
   let applied = 0;
 
   try {
-    if (!interactive && !curDefault && o.section !== "search") {
+    if (!interactive && !curDefault) {
       throw new ConfigError("nothing to write yet: there is no default model. Run `rho setup` without --yes to pick one");
     }
     for (const sec of sections) {
@@ -237,11 +239,18 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
           io.prompts.info("Skipped platform.");
         }
       } else if (sec === "search") {
-        // Seam for plan 2 (web search).
-        if (interactive || o.section === "search") {
-          io.prompts.info(o.section ? "Web search setup is not available yet." : "3/4 Web search: not available yet");
+        if (interactive) {
+          io.prompts.info(o.section ? "Web search (Esc to skip)" : "3/4 Web search (Esc to skip)");
         }
-        if (!interactive && !o.section) applied++;
+        try {
+          const res = await searchStep(docSearch);
+          answers.search = res.search;
+          Object.assign(secrets, res.secrets);
+          applied++;
+        } catch (e) {
+          if (!(e instanceof SkipSection)) throw e;
+          io.prompts.info("Skipped web search.");
+        }
       } else if (sec === "mcp") {
         if (interactive) {
           io.prompts.info(o.section ? "Custom MCP servers (Esc to skip)" : "4/4 Custom MCP servers (Esc to skip)");
@@ -268,7 +277,7 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
       }
     }
 
-    if ((interactive && applied === 0) || o.section === "search") {
+    if (interactive && applied === 0) {
       return {
         config: existing ?? "",
         env: readConfigText(envFile) ?? "",
@@ -483,6 +492,75 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
     return level === "default" ? pick : `${pick}:${level}`;
   }
 
+  /** Section 3: pick a web search provider, and ask for its API key or SearXNG base URL when needed. */
+  async function searchStep(searchDoc: Table): Promise<{
+    search: NonNullable<SetupAnswers["search"]>;
+    secrets: Record<string, string>;
+  }> {
+    const secSecrets: Record<string, string> = {};
+    const rawProvider = asString(searchDoc.provider);
+    const curProvider: SearchProvider =
+      rawProvider && (SEARCH_PROVIDERS as readonly string[]).includes(rawProvider)
+        ? (rawProvider as SearchProvider)
+        : "duckduckgo";
+    const provider = (interactive
+      ? need(await io.prompts.select({
+        message: "Web search provider",
+        options: [
+          { value: "brave", label: "Brave Search", hint: "API key in .env" },
+          { value: "searxng", label: "SearXNG", hint: "self-hosted base URL" },
+          { value: "tavily", label: "Tavily", hint: "API key in .env" },
+          { value: "exa", label: "Exa", hint: "API key in .env" },
+          { value: "duckduckgo", label: "DuckDuckGo", hint: "no API key required" },
+          { value: "off", label: "Off", hint: "disable web_search" },
+        ],
+        initial: curProvider,
+      }))
+      : curProvider) as SearchProvider;
+
+    const defaultKeyEnv = SEARCH_KEY_ENV[provider];
+    if (defaultKeyEnv) {
+      const storedKeyEnv = asString(searchDoc.api_key_env);
+      const curKeyEnv =
+        rawProvider === provider && storedKeyEnv && !validateEnvName(storedKeyEnv) ? storedKeyEnv : defaultKeyEnv;
+      const label = provider[0]!.toUpperCase() + provider.slice(1);
+      const keyEnv = await q(
+        async () => io.prompts.text({
+          message: `Environment variable holding the ${label} API key`,
+          initial: curKeyEnv,
+          validate: validateEnvName,
+        }),
+        curKeyEnv,
+      );
+      if (keyEnv && interactive && !env[keyEnv]) {
+        const key = need(await io.prompts.secret({
+          message: `Paste the API key for ${keyEnv} (Enter to set it later)`,
+        }));
+        if (key) secSecrets[keyEnv] = key;
+      }
+      return { search: { provider, ...(keyEnv ? { apiKeyEnv: keyEnv } : {}) }, secrets: secSecrets };
+    }
+
+    if (provider === "searxng") {
+      const curUrl = asString(searchDoc.base_url) ?? "";
+      if (!interactive && !curUrl) {
+        throw new ConfigError('search.base_url is required when search.provider is "searxng"');
+      }
+      const baseUrl = await q(
+        async () => io.prompts.text({
+          message: "SearXNG base URL",
+          ...(curUrl ? { initial: curUrl } : {}),
+          placeholder: "http://localhost:8080",
+          validate: validateHttpUrl,
+        }),
+        curUrl,
+      );
+      return { search: { provider, ...(baseUrl ? { baseUrl: baseUrl.trim() } : {}) }, secrets: secSecrets };
+    }
+
+    return { search: { provider }, secrets: secSecrets };
+  }
+
   /** Section 4: show the servers, then add, remove or mark trusted until done. Returns whether mcp.json changes. */
   async function mcpStep(secServers: Table, trusted: Set<string>): Promise<boolean> {
     let changed = false;
@@ -557,7 +635,7 @@ export async function setup(io: SetupIo, o: { interactive?: boolean; section?: S
     return 1;
   }
   if (collected.unchanged) {
-    if (o.section !== "search") io.prompts.info("Nothing was written.");
+    io.prompts.info("Nothing was written.");
     return 0;
   }
   let written: string[];

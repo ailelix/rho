@@ -211,26 +211,29 @@ describe("rho setup command", () => {
         "Environment variable holding the bot token",
       ]);
 
-      const infos: string[] = [];
-      const p = { ...noPrompts([]), info: (l: string) => infos.push(l) };
-      expect(await setupCommand({ yes: false, section: "search", env, isTty: true, prompts: p, stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
+      const sLog: string[] = [];
+      expect(await setupCommand({ yes: false, section: "search", env, isTty: true, prompts: noPrompts(sLog), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
       expect(built).toBe(0);
-      expect(infos.join("\n")).toContain("not available yet");
+      expect(sLog).toEqual(["Web search provider"]);
 
+      const p = noPrompts([]);
       const errs: string[] = [];
       expect(await setupCommand({ yes: false, section: "bogus", env, isTty: true, prompts: p, stderr: (l) => errs.push(l), execPath: join(dir, "rho"), makeRuntime })).toBe(1);
       expect(errs.join("\n")).toMatch(/provider.*platform.*search.*mcp/);
 
       expect(await setupCommand({ yes: true, section: "platform", env, isTty: false, prompts: noPrompts([]), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
+      expect(await setupCommand({ yes: true, section: "search", env, isTty: false, prompts: noPrompts([]), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
       expect(built).toBe(0);
 
-      // With no config and no default role, `--yes` on a non-search section refuses just like full `--yes`.
+      // With no config and no default role, `--yes` on a single section refuses just like full `--yes`.
       const emptyDir = tmp();
       try {
         const emptyEnv = { HOME: emptyDir, XDG_DATA_HOME: join(emptyDir, "xdg"), RHO_CONFIG: join(emptyDir, "config.toml") };
-        const yesErrs: string[] = [];
-        expect(await setupCommand({ yes: true, section: "platform", env: emptyEnv, isTty: false, prompts: noPrompts([]), stderr: (l) => yesErrs.push(l), execPath: join(emptyDir, "rho"), makeRuntime })).toBe(1);
-        expect(yesErrs.join(" ")).toContain("nothing to write yet");
+        for (const section of ["platform", "search"] as const) {
+          const yesErrs: string[] = [];
+          expect(await setupCommand({ yes: true, section, env: emptyEnv, isTty: false, prompts: noPrompts([]), stderr: (l) => yesErrs.push(l), execPath: join(emptyDir, "rho"), makeRuntime })).toBe(1);
+          expect(yesErrs.join(" ")).toContain("nothing to write yet");
+        }
       } finally {
         rmSync(emptyDir, { recursive: true, force: true });
       }
