@@ -4,11 +4,11 @@ import {
   DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager,
   type ModelRuntime, type SessionShutdownEvent, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, planExtension, subagentExtension, type ApprovalHook } from "./extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, planExtension, skillsDirExtension, subagentExtension, type ApprovalHook } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
 import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
@@ -176,11 +176,34 @@ export function vettingApproval(names: readonly string[]): ApprovalHook {
   };
 }
 
+const real = (p: string): string => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+/** Keeps only skills whose file lives inside `<agentDir>/skills` (by resolved path) and drops diagnostics for anything outside it. */
+export function ownSkills<T extends { skills: { filePath: string }[]; diagnostics: { path?: string }[] }>(base: T, agentDir: string): T {
+  const root = real(join(agentDir, "skills"));
+  const inside = (p: string) => {
+    const r = real(p);
+    return r === root || r.startsWith(`${root}${sep}`);
+  };
+  return {
+    ...base,
+    skills: base.skills.filter((s) => inside(s.filePath)),
+    diagnostics: base.diagnostics.filter((d) => d.path === undefined || inside(d.path)),
+  };
+}
+
 export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   const model = resolveModel(o.runtime, o.model, o.envFile);
 
   // The workspace is where the agent writes: nothing in it (<workspace>/.pi extensions, skills, prompts,
-  // settings) may become code or instructions at the next session. Only the agent dir's resources load.
+  // settings) may become code or instructions at the next session. Of pi's skill locations only `<agentDir>/skills`
+  // is kept via `skillsOverride`; pi's user-global `~/.agents/skills` (shared with other agents) is dropped.
   const settingsManager = SettingsManager.create(o.workspace, o.agentDir, { projectTrusted: false });
   const vetting = o.vetting ? vetTools(o.vetting.stagingDir) : undefined;
   const vetNames = vetting?.map((t) => t.name) ?? [];
@@ -190,13 +213,16 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     settingsManager,
     noContextFiles: true,
     // A vetting session loads nothing from the agent dir: no extensions or packages, skills or prompt templates.
-    ...(o.vetting ? { noExtensions: true, noSkills: true, noPromptTemplates: true } : {}),
+    ...(o.vetting
+      ? { noExtensions: true, noSkills: true, noPromptTemplates: true }
+      : { skillsOverride: (base) => ownSkills(base, o.agentDir) }),
     systemPromptOverride: () => RHO_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
     extensionFactories: o.vetting
       ? [clockExtension(o.timezone), approvalExtension(vettingApproval(vetNames))]
       : [
       clockExtension(o.timezone),
+      skillsDirExtension(o.agentDir),
       // A subagent gets the memory section but no nudge: it is not the owner's conversation.
       ...(o.memory
         ? [memoryExtension(o.memory.snap, !o.subagent && o.memory.nudge

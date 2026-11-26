@@ -646,3 +646,32 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe("the portable layout through evaluate (L4)", () => {
+  const T = "/home/o/t";
+  const p: PolicyContext = {
+    workspace: `${T}/workspace`,
+    dataDir: `${T}/data`,
+    home: "/home/o",
+    protectedFiles: [`${T}/config.toml`, `${T}/.env`, `${T}/rules.toml`],
+    rhoPid: 4242,
+    trustedMcp: [],
+    agentDir: `${T}/data/agent`,
+    skillsDir: `${T}/data/agent/skills`,
+    mcpJson: `${T}/data/agent/mcp.json`,
+    homeAgents: "/home/o/.agents",
+    credentialFiles: [`${T}/data/agent/auth.json`],
+    stagingDir: `${T}/data/staging`,
+    rules: { allow: [], ask: [], deny: [] },
+    grants: [],
+  };
+  test("workspace commands and read tools run free while config reads still ask", () => {
+    for (const cmd of ["printf 'hello world\\n'", "ls notes", "echo x > notes.md", "git status"]) {
+      expect(evaluate(bash(cmd), p)).toEqual({ kind: "run" });
+    }
+    expect(evaluate(call("ls", { path: `${T}/workspace` }), p)).toEqual({ kind: "run" });
+    expect(evaluate(call("write", { path: `${T}/workspace/notes.md` }), p)).toEqual({ kind: "run" });
+    expect(evaluate(bash("cat ../.env"), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["reads rho's config (.env)"] });
+    expect(evaluate(call("read", { path: `${T}/.env` }), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["reads rho's config (.env)"] });
+  });
+});
