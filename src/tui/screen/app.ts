@@ -116,6 +116,8 @@ const NO_EDGE = "\x1b_rho:no-edge\x07";
 
 /** The parts of pi-tui's Editor (1.5.2, private there) that can give back text after it is gone from the editor. */
 interface Recall { undoStack: { clear(): void }; killRing: { ring: string[] } }
+/** pi-tui's Editor's own layout (1.5.2, private there): the visual lines its render draws, and which of them are shown. */
+interface Layout { layoutText(width: number): { text: string }[]; scrollOffset: number; renderedVisibleLineCount: number }
 
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const graphemeCount = (s: string) => [...GRAPHEMES.segment(s)].length;
@@ -124,11 +126,15 @@ const graphemeCount = (s: string) => [...GRAPHEMES.segment(s)].length;
 class InputEditor extends Editor {
   /** While a secret is being typed, the value draws as bullets, never as itself. */
   masked = false;
+  /** Whether pi-tui's layout can be read; if not, the mask covers every line after its padding. */
+  private readonly layoutReachable: boolean;
   constructor(tui: TUI, private readonly edge: (width: number) => string) {
     super(tui, EDITOR, { paddingX: 1 });
     // forget() reaches into pi-tui; fail at startup, not at a secret's end, if that ever changes.
     const r = this as unknown as Partial<Recall>;
     if (typeof r.undoStack?.clear !== "function" || !Array.isArray(r.killRing?.ring)) throw new Error("pi-tui's Editor no longer has the undo stack and kill ring rho clears");
+    const l = this as unknown as Partial<Layout>;
+    this.layoutReachable = typeof l.layoutText === "function" && typeof l.scrollOffset === "number" && typeof l.renderedVisibleLineCount === "number";
   }
   /** Drops everything the editor could bring back: the undo history and the kill ring (Ctrl+Y yanks a killed word). */
   forget(): void {
@@ -145,19 +151,26 @@ class InputEditor extends Editor {
   override render(width: number): string[] {
     const lines = super.render(width).filter((l) => l !== NO_EDGE);
     if (!this.masked) return lines;
-    // The first line is the status line (the editor's top border); the rest is the text. Mask exactly
-    // the graphemes the value occupies — spaces included — one bullet per column, keeping pi-tui's own SGR
-    // colours and cursor markers whole, so nothing of the value shows and no line gets wider.
+    // The first line is the status line (the editor's top border); the rest is the text. pi-tui's own SGR colours
+    // and cursor markers stay whole, and each masked grapheme becomes one bullet per column, so no line widens.
     const padding = Math.min(1, Math.floor((width - 1) / 2));
-    // The value's graphemes, in order, are the first ones after each line's left padding: mask that many. The
-    // editor's own lines are what it draws (a paste is drawn as its marker); a line break is not drawn.
-    let left = this.getLines().reduce((n, l) => n + graphemeCount(l), 0);
+    // An empty field has nothing to hide.
+    if (this.getText() === "") return lines;
+    // Masked by the editor's own layout: on each visual line, exactly the graphemes pi-tui placed there (a paste is
+    // drawn as its marker; a wrap drops the spaces it breaks at). The width is the one render laid out with.
+    const shown = this.layoutReachable ? this.shownLayout(width, padding) : undefined;
     return lines.map((l, i) => {
       if (i === 0) return l;
-      const r = maskVisible(l, left, padding);
-      left -= r.masked;
-      return r.line;
+      const on = shown?.[i - 1];
+      return maskVisible(l, on === undefined ? Infinity : graphemeCount(on), padding);
     });
+  }
+  /** The text of each visual line render drew, top to bottom, as pi-tui 1.5.2 lays it out. */
+  private shownLayout(width: number, padding: number): string[] {
+    const l = this as unknown as Layout;
+    const contentWidth = Math.max(1, width - padding * 2);
+    const layoutWidth = Math.max(1, contentWidth - (padding ? 0 : 1));
+    return l.layoutText(layoutWidth).slice(l.scrollOffset, l.scrollOffset + l.renderedVisibleLineCount).map((v) => v.text);
   }
 }
 
@@ -165,11 +178,11 @@ class InputEditor extends Editor {
 const KEEP_SEQUENCE = /^(?:\x1b\[[0-9;]*m|\x1b_pi:[^\x07]*\x07)/;
 
 /**
- * The value's graphemes after the left padding become bullets, one per column each takes (pi-tui's
+ * The first `budget` graphemes after the left padding become bullets, one per column each takes (pi-tui's
  * visibleWidth), so a wide, combined or joined character keeps its width; pi-tui's sequences and the padding
- * pass through.
+ * pass through. An infinite budget masks the whole line after its padding, the right padding included.
  */
-function maskVisible(line: string, budget: number, padding: number): { line: string; masked: number } {
+function maskVisible(line: string, budget: number, padding: number): string {
   let out = "";
   let masked = 0;
   let skip = padding;
@@ -187,7 +200,7 @@ function maskVisible(line: string, budget: number, padding: number): { line: str
     }
     i = end;
   }
-  return { line: out, masked };
+  return out;
 }
 
 /** The spinner and its text; the message above already ends in a blank line, so Loader's own is dropped. */
@@ -335,7 +348,9 @@ export function startScreen(o: ScreenOptions): Screen {
     // Close any open command dropdown before stashing/masking so `/` secrets never interact with it.
     if (editor.capturesViewportInput) editor.handleInput("\x1b");
     if (pendingSecret === undefined) {
-      const text = editor.getText();
+      // The expanded text: a paste drawn as its `[paste #1 …]` marker comes back as its content, since setText("")
+      // below clears pi-tui's paste map.
+      const text = editor.getExpandedText();
       stash = text === "" ? undefined : { text, draft };
     }
     // The masked field starts empty: neither the draft nor a value half-typed for an earlier ask is part of it.

@@ -10,9 +10,10 @@ export const ARM_MS = 500;
 /**
  * The arm after the editor is submitted or emptied: longer than any keyboard's repeat delay (GNOME 500 ms,
  * KDE/Sway/Hyprland 600, X11 660), so the first repeat of the Enter that sent a draft still lands inside it.
+ * Every Enter inside an arm (this one or ARM_MS) restarts it with the same length, so a held Enter keeps waiting
+ * however long it is held.
  */
 export const SEND_ARM_MS = 1200;
-/** Every Enter inside an arm restarts it with the same length, so a held Enter keeps waiting however long it is held. */
 /** The narrowest terminal the popup is drawn in; below it nothing of the prompt is on screen. */
 export const MIN_WIDTH = 12;
 /** The most detail lines shown; a longer command is cut so the status line and editor stay on screen. */

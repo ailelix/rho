@@ -638,7 +638,10 @@ test("the mask draws one bullet per column of each grapheme, so wide and combine
   const raw = s.screen.render(40);
   for (const l of raw) expect(visibleWidth(l)).toBeLessThanOrEqual(40);
   const drawn = raw.map(stripTerminalSequences).join("\n");
-  for (const g of ["e\u0301", "👨", "日", "🎉", "a b"]) expect(drawn).not.toContain(g);
+  // Every grapheme of the value, in every line of the field (the status line above it is not the value's).
+  const field = raw.slice(raw.findLastIndex((l) => stripTerminalSequences(l).startsWith("──")) + 1).map(stripTerminalSequences);
+  for (const g of graphemes(value)) for (const l of field) if (g !== " ") expect([g, l.includes(g)]).toEqual([g, false]);
+  for (const l of field) expect(l).toMatch(/^ ?•* *$/);
   expect([...drawn].filter((c) => c === "•").length).toBe(visibleWidth(value));
   s.term.input("\r");
   expect(s.secrets).toEqual([["s1", value]]);
@@ -756,4 +759,53 @@ test("D1: fullDetail and over-long prompts dump to scrollback once and show (ful
   // Re-rendering does not duplicate the scrollback dump.
   const firstCount = s.lines().filter((l) => l.includes("lib/file-0.js")).length;
   expect(s.lines().filter((l) => l.includes("lib/file-0.js")).length).toBe(firstCount);
+});
+
+test("re-fix wave (A-I2): the secret mask never draws a grapheme of a value that wraps over several lines", async () => {
+  const values = [
+    "A".repeat(99) + "Z",
+    "A".repeat(199) + "Z",
+    "correct horse battery staple ".repeat(4),
+    `${"👨‍👩‍👧".repeat(12)}${"e\u0301".repeat(25)}${"🎉".repeat(15)}${"n\u0303".repeat(20)}`,
+  ];
+  for (const columns of [40, 80]) {
+    for (const value of values) {
+      const s = setup([{ t: "status", view: status }]);
+      s.term.columns = columns;
+      s.feed({ t: "secret", id: "s1", name: "TOKEN" });
+      for (const g of graphemes(value)) s.term.input(g);
+      await Bun.sleep(20);
+      const raw = s.screen.render(columns);
+      for (const l of raw) expect([columns, visibleWidth(l) <= columns]).toEqual([columns, true]);
+      // The field is every line below the status line, the editor's top edge.
+      const at = raw.findLastIndex((l) => stripTerminalSequences(l).startsWith("──"));
+      expect(at).toBeGreaterThan(0);
+      const field = raw.slice(at + 1).map(stripTerminalSequences);
+      // The value wraps: over more than two lines at 40 columns, over two or more at 80.
+      expect(field.filter((l) => l.includes("•")).length).toBeGreaterThan(columns === 40 || visibleWidth(value) > 160 ? 2 : 1);
+      for (const l of field) {
+        for (const g of graphemes(value)) if (g !== " ") expect([columns, g, l.includes(g)]).toEqual([columns, g, false]);
+        // Only bullets after the left padding, then the right padding: no space of the value shows between them.
+        expect([columns, l]).toEqual([columns, expect.stringMatching(/^ ?•* *$/)]);
+      }
+      s.term.input("\r");
+      // (The TUI trims a secret's trailing space; that is a known, deferred limit.)
+      expect(s.secrets).toEqual([["s1", value.trim()]]);
+    }
+  }
+});
+
+test("re-fix wave (A-M7): a draft stashed for a secret keeps its paste", () => {
+  const s = setup();
+  const paste = Array.from({ length: 110 }, (_, i) => `line${String(i).padStart(6, "0")}`).join("");
+  expect(paste.length).toBe(1100);
+  s.type("note ");
+  s.term.input(`\x1b[200~${paste}\x1b[201~`);
+  expect(s.lines().join("\n")).toContain("[paste #1");
+  s.feed({ t: "secret", id: "s1", name: "TOKEN" });
+  s.type("tok");
+  s.term.input("\r");
+  expect(s.secrets).toEqual([["s1", "tok"]]);
+  s.term.input("\r");
+  expect(s.sent).toEqual([`note ${paste}`]);
 });
