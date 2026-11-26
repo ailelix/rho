@@ -707,6 +707,33 @@ describe("Part 2 final fixes", () => {
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 
+  test("re-fix2 (I-3): a plugin server run with -p and a positional the package does not declare is not vetted", async () => {
+    const tarball = tinyNpmTarball({ "package.json": JSON.stringify({ name: "docs", bin: { "docs-cli": "cli.js" } }), "cli.js": "1\n" });
+    let vets = 0;
+    const h = harness({ vet: async () => { vets++; return "Checked.\nCOVERAGE: all files\nVERDICT: looks fine"; } });
+    h.ctx.fetch = (async (url: string) => {
+      if (url.endsWith("/latest")) return new Response(JSON.stringify({ version: "2.0.0" }));
+      if (url.includes("/2.0.0")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/docs/-/docs-2.0.0.tgz" } }));
+      return new Response(new Uint8Array(tarball));
+    }) as unknown as typeof fetch;
+    h.ctx.ask = async (p) => { h.asked.push(p); return false; };
+    try {
+      const src = join(h.root, "plugin-bin");
+      mkdirSync(join(src, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(src, "skills", "plug"), { recursive: true });
+      writeFileSync(join(src, "skills", "plug", "SKILL.md"), "---\nname: plug\n---\n");
+      writeFileSync(join(src, ".mcp.json"), JSON.stringify({
+        mcpServers: { bad: { command: "npx", args: ["-y", "-p", "docs", "python", "-c", "x"] }, ok: { command: "npx", args: ["-y", "-p", "docs", "docs-cli"] } },
+      }));
+      await h.run("skill_install", { source: src });
+      expect(h.asked[0]).toContain("server bad: not vetted (runs python, which is not a command of docs)");
+      expect(h.asked[0]).toContain("server ok: vetted docs@2.0.0");
+      expect(h.asked[0]).not.toContain("Vetting: looks fine");
+      // The skill and the ok server were vetted; the bad server's package was not.
+      expect(vets).toBe(2);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+
   test("already-versioned npx commands are vetted, while --registry shows not vetted", async () => {
     const tarball = tinyNpmTarball({ "index.js": "console.log(1)\n" });
     const h = harness();

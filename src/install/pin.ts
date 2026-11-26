@@ -30,6 +30,11 @@ export interface PinResult {
   unvettable?: string;
   /** The (pinned) argv, when the caller gave an argv array: every token as written but the package token. */
   argv?: string[];
+  /**
+   * With `-p`/`--package` (npx) or `--from` (uvx): the first positional, the command that runs ("" when none is
+   * given). It must be a command the fetched package declares (package.ts `notACommandOf`), else nothing is vetted.
+   */
+  runs?: string;
 }
 
 /** A registry package is a bare name: no path, URL, VCS reference or whitespace. */
@@ -56,7 +61,7 @@ const PACKAGE_OPTIONS: Record<"npm" | "pypi", { short?: string; long: string }> 
  * everything after it belong to the bin, never to rho's package choice). The token to pin is the package option's
  * value when there is one, else the first positional. Any option rho does not know makes the command unvettable.
  */
-function packageToken(tokens: string[], registry: "npm" | "pypi"): { index: number; value: string } | { unvettable: string } | undefined {
+function packageToken(tokens: string[], registry: "npm" | "pypi"): { index: number; value: string; runs?: string } | { unvettable: string } | undefined {
   const pkgOpt = PACKAGE_OPTIONS[registry];
   let pkg: { index: number; value: string } | undefined;
   let i = 1;
@@ -77,7 +82,7 @@ function packageToken(tokens: string[], registry: "npm" | "pypi"): { index: numb
     }
     pkg = { index: found.index, value: found.value };
   }
-  if (pkg !== undefined) return pkg;
+  if (pkg !== undefined) return { ...pkg, runs: tokens[i] ?? "" };
   const t = tokens[i];
   // A positional path, not a package.
   return t === undefined || !isRegistryName(t) ? undefined : { index: i, value: t };
@@ -127,8 +132,9 @@ export async function pinCommand(o: { command?: string; argv?: readonly string[]
   const tokens = o.argv !== undefined ? [...o.argv] : (o.command ?? "").trim().split(/\s+/).filter((t) => t !== "");
   const asArgv = o.argv !== undefined;
   const command = o.command ?? tokens.join(" ");
+  let runs: string | undefined;
   const done = (r: Omit<PinResult, "command"> & { command?: string }, argv: string[] = tokens): PinResult =>
-    ({ command, ...r, ...(asArgv ? { argv } : {}) });
+    ({ command, ...r, ...(asArgv ? { argv } : {}), ...(runs !== undefined ? { runs } : {}) });
   if (tokens.length === 0) return done({ pinned: false, note: "not pinned: no command" });
 
   const runner = tokens[0];
@@ -140,6 +146,7 @@ export async function pinCommand(o: { command?: string; argv?: readonly string[]
     return done({ pinned: false, note: `not pinned: ${found.unvettable}`, unvettable: found.unvettable });
   }
   if (found === undefined) return done({ pinned: false, note: "not pinned: no registry package in the command" });
+  runs = found.runs;
   // `pkg@latest` asks for whatever is current: resolve it, the same as a bare name.
   const pkg = found.value.replace(/@latest$/, "");
   const shown = found.value;

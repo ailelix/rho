@@ -4,7 +4,7 @@
  * absolute path or a `..` entry refuses the whole archive. Nothing here runs.
  */
 import { gunzipSync, inflateRawSync } from "node:zlib";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Staged } from "./fetch.ts";
 import { fetchHttps, withLimit, type Clock } from "./limits.ts";
@@ -262,4 +262,64 @@ export async function fetchPackage(o: {
     throw e;
   }
   return { dir, skills: [], skipped: [], commit: `${pkg.name}@${pkg.version}`, archiveFile };
+}
+
+/** A command name a package may declare: no path, scope or shell syntax. */
+const COMMAND_NAME = /^[A-Za-z0-9._-]+$/;
+
+/** The commands a staged npm package declares: the keys of `package.json` `bin`, or its unscoped name when `bin` is a string. */
+function npmCommands(dir: string, name: string): string[] {
+  // npm's tarballs hold the package under `package/`; an older one may use another single top directory.
+  const tops = readdirSync(dir).filter((n) => statSync(join(dir, n)).isDirectory());
+  const root = existsSync(join(dir, "package", "package.json")) ? join(dir, "package")
+    : tops.length === 1 && existsSync(join(dir, tops[0]!, "package.json")) ? join(dir, tops[0]!)
+      : dir;
+  let doc: { bin?: unknown };
+  try {
+    doc = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin?: unknown };
+  } catch {
+    return [];
+  }
+  if (typeof doc.bin === "string") return [name.replace(/^@[^/]+\//, "")];
+  if (doc.bin !== null && typeof doc.bin === "object" && !Array.isArray(doc.bin)) {
+    return Object.entries(doc.bin as Record<string, unknown>).filter(([, v]) => typeof v === "string").map(([k]) => k);
+  }
+  return [];
+}
+
+/** The `console_scripts` names in a staged wheel's `*.dist-info/entry_points.txt`. */
+function pypiCommands(dir: string): string[] {
+  const out: string[] = [];
+  for (const info of readdirSync(dir).filter((n) => n.endsWith(".dist-info"))) {
+    let text: string;
+    try {
+      text = readFileSync(join(dir, info, "entry_points.txt"), "utf8");
+    } catch {
+      continue;
+    }
+    let section = "";
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+      const head = /^\[(.*)\]$/.exec(line);
+      if (head) { section = head[1]!.trim(); continue; }
+      const eq = line.indexOf("=");
+      if (section === "console_scripts" && eq > 0) out.push(line.slice(0, eq).trim());
+    }
+  }
+  return out;
+}
+
+/**
+ * With `-p`/`--package` or `--from`, the positional is what runs, so it must be a command the fetched package
+ * declares (npm: a `bin` key, or the unscoped name for a string `bin`; PyPI: a `console_scripts` name). Read from
+ * the staged files after the fetch; the reason when it is not, else undefined. Without those options the positional
+ * is the package itself.
+ */
+export function notACommandOf(pin: PinResult, dir: string): string | undefined {
+  const pkg = pin.package;
+  if (pin.runs === undefined || pkg === undefined) return undefined;
+  const runs = pin.runs;
+  const declared = COMMAND_NAME.test(runs) ? (pkg.registry === "npm" ? npmCommands(dir, pkg.name) : pypiCommands(dir)) : [];
+  return declared.includes(runs) ? undefined : `runs ${runs === "" ? "no command" : runs}, which is not a command of ${pkg.name}`;
 }

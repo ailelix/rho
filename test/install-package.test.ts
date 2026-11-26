@@ -443,3 +443,79 @@ describe("mcp_add vets the pinned package (T11)", () => {
     expect(text).toContain("Installed MCP server docs.");
   });
 });
+
+describe("re-fix2 (I-3): with -p / --from, what runs must be a command of the vetted package", () => {
+  const goodTgz = npmTarball({ "package.json": JSON.stringify({ name: "good", version: "1.0.0", bin: { "good-cli": "cli.js" } }), "cli.js": "console.log(1)\n" });
+  const strTgz = npmTarball({ "package.json": JSON.stringify({ name: "@acme/str", version: "1.0.0", bin: "cli.js" }), "cli.js": "console.log(1)\n" });
+  const noBinTgz = npmTarball({ "package.json": JSON.stringify({ name: "nobin", version: "1.0.0" }), "index.js": "module.exports = 1\n" });
+  const goodWhl = wheel({
+    "good/__init__.py": "def main(): pass\n",
+    "good-1.0.dist-info/METADATA": "Name: good\nVersion: 1.0\n",
+    "good-1.0.dist-info/entry_points.txt": "[console_scripts]\ngood-cli = good:main\n\n[gui_scripts]\ngood-gui = good:main\n",
+  });
+  const run = async (command: string) => {
+    const root = mkdtempSync(join(tmpdir(), "rho-bin-"));
+    const dirs = { agentDir: join(root, "agent"), dataDir: join(root, "data"), configDir: join(root, "cfg") };
+    for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
+    const asked: string[] = [];
+    let vetted = 0;
+    const ctx: InstallContext = {
+      ...dirs, trustedMcp: [],
+      fetch: (async (url: string) => {
+        if (url === "https://registry.npmjs.org/good/1.0.0") return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/good/-/good-1.0.0.tgz" } }));
+        if (url === "https://registry.npmjs.org/@acme/str/1.0.0") return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/@acme/str/-/str-1.0.0.tgz" } }));
+        if (url === "https://registry.npmjs.org/nobin/1.0.0") return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/nobin/-/nobin-1.0.0.tgz" } }));
+        if (url === "https://pypi.org/pypi/good/1.0/json") return new Response(JSON.stringify({ urls: [{ filename: "good-1.0-py3-none-any.whl", url: "https://files.pythonhosted.org/good-1.0-py3-none-any.whl" }] }));
+        if (url.endsWith("good-1.0.0.tgz")) return new Response(new Uint8Array(goodTgz));
+        if (url.endsWith("str-1.0.0.tgz")) return new Response(new Uint8Array(strTgz));
+        if (url.endsWith("nobin-1.0.0.tgz")) return new Response(new Uint8Array(noBinTgz));
+        if (url.endsWith(".whl")) return new Response(new Uint8Array(goodWhl));
+        return new Response("{}", { status: 404 });
+      }) as unknown as typeof fetch,
+      vet: async () => { vetted++; return "COVERAGE: every file\nVERDICT: looks fine"; },
+      ask: async (p) => { asked.push(p); return false; },
+      secret: async () => undefined, askTrust: async () => false, trust: () => {}, untrust: () => {},
+    };
+    try {
+      const mcpAdd = installTools(ctx).find((t) => t.name === "mcp_add")!;
+      await mcpAdd.execute("id", { name: "srv", command }, undefined, undefined, undefined as never);
+      return { prompt: asked[0] ?? "", vetted };
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  };
+
+  test("a positional that is not a declared command is unvettable", async () => {
+    const cases: [string, string, string][] = [
+      ["npx -p good@1.0.0 evilbin", "evilbin", "good"],
+      ["uvx --from good==1.0 evilbin", "evilbin", "good"],
+      ["uvx --from good==1.0 python -c 'import os'", "python", "good"],
+      ["npx -p good@1.0.0 node -e 'require(1)'", "node", "good"],
+      ["npx -y --package=good@1.0.0 good-gui", "good-gui", "good"],
+      ["uvx --from good==1.0 good-gui", "good-gui", "good"],
+      ["npx -p nobin@1.0.0 nobin", "nobin", "nobin"],
+      ["npx -p @acme/str@1.0.0 cli", "cli", "@acme/str"],
+    ];
+    for (const [command, bin, pkg] of cases) {
+      const r = await run(command);
+      expect([command, r.prompt]).toEqual([command, expect.stringContaining(`Vetting: not vetted: runs ${bin}, which is not a command of ${pkg}`)]);
+      expect([command, r.prompt.includes("looks fine")]).toEqual([command, false]);
+      expect([command, r.vetted]).toEqual([command, 0]);
+    }
+  });
+
+  test("a positional outside ^[A-Za-z0-9._-]+$ is unvettable", async () => {
+    for (const [command, bin] of [["npx -p good@1.0.0 ../good-cli", "../good-cli"], ["npx -p good@1.0.0 @x/good-cli", "@x/good-cli"]] as const) {
+      const r = await run(command);
+      expect([command, r.prompt]).toEqual([command, expect.stringContaining(`Vetting: not vetted: runs ${bin}, which is not a command of good`)]);
+    }
+  });
+
+  test("a declared bin or console script is vetted", async () => {
+    for (const command of ["npx -p good@1.0.0 good-cli", "uvx --from good==1.0 good-cli", "npx -y -p @acme/str@1.0.0 str"]) {
+      const r = await run(command);
+      expect([command, r.prompt]).toEqual([command, expect.stringContaining("Vetting: looks fine")]);
+      expect([command, r.vetted]).toEqual([command, 1]);
+    }
+    // Without -p / --from the positional is the package, as before.
+    expect((await run("npx -y good@1.0.0")).prompt).toContain("Vetting: looks fine");
+  });
+});

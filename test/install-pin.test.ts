@@ -171,6 +171,8 @@ test("npx -p <pkg> <bin> pins the package", async () => {
     pinned: true,
     note: "pinned to lodash@4.17.21 (npm latest)",
     package: { registry: "npm", name: "lodash", version: "4.17.21" },
+    // What runs, checked against the fetched package's bins before anything is vetted.
+    runs: "some-bin",
   });
   expect(b.urls).toEqual(["https://registry.npmjs.org/lodash/latest"]);
   const c = recorded({ "https://registry.npmjs.org/lodash/latest": { body: { version: "4.17.21" } } });
@@ -186,6 +188,7 @@ test("uvx --from <pkg> <bin> pins the package", async () => {
     pinned: true,
     note: "pinned to mcp-server-fetch==0.5.0 (PyPI latest)",
     package: { registry: "pypi", name: "mcp-server-fetch", version: "0.5.0" },
+    runs: "mcp-fetch",
   });
   // A --from that is not a registry package (a URL or a path) is left alone and marked unvettable.
   const none = recorded({});
