@@ -142,14 +142,13 @@ async function stageAndVet(ctx: InstallContext, source: Source, id: string, sign
     for (const [srvName, raw] of Object.entries(servers)) {
       const s = raw as { command?: string | string[]; args?: string[]; url?: string };
       if (s.command === undefined) continue;
+      // The args array is pinned and vetted as written: never joined and re-split on whitespace.
       const argv = Array.isArray(s.command) ? s.command : [s.command, ...(s.args ?? [])];
-      const cmdStr = argv.join(" ");
-      const pin: PinResult = await pinCommand({ command: cmdStr, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) })
-        .catch(() => ({ command: cmdStr, pinned: false, note: "not pinned: lookup failed" }));
-      if (pin.pinned) {
-        const words = pin.command.split(/\s+/).filter(Boolean);
-        s.command = words[0]!;
-        if (words.length > 1) s.args = words.slice(1);
+      const pin: PinResult = await pinCommand({ argv, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) })
+        .catch(() => ({ command: argv.join(" "), pinned: false, note: "not pinned: lookup failed" }));
+      if (pin.pinned && pin.argv !== undefined) {
+        s.command = pin.argv[0]!;
+        if (pin.argv.length > 1) s.args = pin.argv.slice(1);
         else delete s.args;
       }
       if (pin.package) {
@@ -317,7 +316,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
           rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
         }
       }
-      const unvettableLine = pinned?.unvettable ? `Vetting: not vetted (${pinned.unvettable})` : undefined;
+      const unvettableLine = pinned?.unvettable ? `Vetting: not vetted: ${pinned.unvettable}` : undefined;
       const prompt = installPromptText({
         kind: "mcp",
         name: args.name,

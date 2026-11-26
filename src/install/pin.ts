@@ -28,67 +28,59 @@ export interface PinResult {
   package?: PinnedPackage;
   /** Why a registry-runner command runs code outside the vetted package and is not vetted. */
   unvettable?: string;
+  /** The (pinned) argv, when the caller gave an argv array: every token as written but the package token. */
+  argv?: string[];
 }
 
-/** Flags that take their value as the next token; the value is not the package unless it is the runner's package flag. */
-const VALUE_FLAGS = new Set(["-p", "--package", "--registry", "--from", "--index-url", "-i", "--python", "--with", "--with-editable", "--tool"]);
-/** The flags that name the package to run from: `npx -p <pkg> <bin>`, `uvx --from <pkg> <bin>`. */
-const PACKAGE_FLAGS = new Set(["-p", "--package", "--from"]);
-
-/** A registry package is a bare name: no path, URL or VCS reference. */
-const isRegistryName = (t: string) => t !== "" && !/^[./]|:/.test(t);
+/** A registry package is a bare name: no path, URL, VCS reference or whitespace. */
+const isRegistryName = (t: string) => t !== "" && !/^[./]|:|\s/.test(t);
 
 /** An exact npm version (e.g. `1.2.3`, `2025.1.2-rc.1`), never a range or dist-tag. */
 const EXACT_NPM_VERSION = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 /** An exact PyPI version (no wildcards or multi-clause ranges). */
 const EXACT_PYPI_VERSION = /^\d+[0-9A-Za-z._-]*$/;
 
-/** Forms that pull code from outside the vetted registry package cannot be vetted safely. */
-function unvettableReason(tokens: string[], registry: "npm" | "pypi"): string | undefined {
-  let packageFlags = 0;
-  for (let i = 1; i < tokens.length; i++) {
-    const t = tokens[i]!;
-    if (registry === "npm" && (t === "--registry" || t.startsWith("--registry="))) return "uses --registry (not npmjs.org)";
-    if (registry === "pypi" && (t === "--index-url" || t.startsWith("--index-url=") || t === "-i" || t === "--extra-index-url" || t.startsWith("--extra-index-url="))) {
-      return "uses a custom Python index";
-    }
-    if (registry === "pypi" && (t === "--with" || t.startsWith("--with=") || t === "--with-editable" || t.startsWith("--with-editable="))) {
-      return "loads extra packages (--with)";
-    }
-    if (t === "-p" || t === "--package" || t.startsWith("--package=")) {
-      packageFlags++;
-      if (packageFlags > 1) return "runs multiple packages";
-      const val = t.startsWith("--package=") ? t.slice(10) : tokens[i + 1];
-      if (val === undefined || !isRegistryName(val)) return "--package cannot be resolved to one package version";
-    }
-    if (t === "--from" || t.startsWith("--from=")) {
-      const val = t.startsWith("--from=") ? t.slice(7) : tokens[i + 1];
-      if (val === undefined || !isRegistryName(val)) return "--from points outside PyPI";
-    }
-  }
-  return undefined;
-}
+/** The options rho understands before the first positional; any other one makes the command unvettable. */
+const BOOLEAN_OPTIONS: Record<"npm" | "pypi", ReadonlySet<string>> = {
+  npm: new Set(["-y", "--yes", "-q", "--quiet"]),
+  pypi: new Set(["-q", "--quiet"]),
+};
+/** The option naming the package to run from: `npx -p <pkg> <bin>`, `uvx --from <pkg> <bin>`. */
+const PACKAGE_OPTIONS: Record<"npm" | "pypi", { short?: string; long: string }> = {
+  npm: { short: "-p", long: "--package" },
+  pypi: { long: "--from" },
+};
 
 /**
- * The token to pin: the value of the package flag when there is one (the bin after it is only a name
- * in that package), else the first non-flag argument. A flag's other values and a path are not packages.
+ * Reads the runner's own options, which all come before the first positional argument (that argument and
+ * everything after it belong to the bin, never to rho's package choice). The token to pin is the package option's
+ * value when there is one, else the first positional. Any option rho does not know makes the command unvettable.
  */
-function packageToken(tokens: string[]): { index: number; value: string } | undefined {
-  let first: number | undefined;
+function packageToken(tokens: string[], registry: "npm" | "pypi"): { index: number; value: string } | { unvettable: string } | undefined {
+  const pkgOpt = PACKAGE_OPTIONS[registry];
+  let pkg: { index: number; value: string } | undefined;
   let i = 1;
-  while (i < tokens.length) {
+  for (; i < tokens.length; i++) {
     const t = tokens[i]!;
-    if (PACKAGE_FLAGS.has(t)) return tokens[i + 1] !== undefined && isRegistryName(tokens[i + 1]!) ? { index: i + 1, value: tokens[i + 1]! } : undefined;
-    if (t.startsWith("--package=")) return isRegistryName(t.slice(10)) ? { index: i, value: t.slice(10) } : undefined;
-    if (t.startsWith("--from=")) return isRegistryName(t.slice(7)) ? { index: i, value: t.slice(7) } : undefined;
-    if (VALUE_FLAGS.has(t)) { i += 2; continue; }          // the flag's value is skipped
-    if (t.startsWith("-")) { i += 1; continue; }            // a boolean flag
-    first ??= i;
-    i += 1;
+    if (!t.startsWith("-")) break; // the first positional
+    if (BOOLEAN_OPTIONS[registry].has(t)) continue;
+    let found: { index: number; value: string | undefined } | undefined;
+    if (t === pkgOpt.long || (pkgOpt.short !== undefined && t === pkgOpt.short)) { found = { index: i + 1, value: tokens[i + 1] }; i++; }
+    else if (t.startsWith(`${pkgOpt.long}=`)) found = { index: i, value: t.slice(pkgOpt.long.length + 1) };
+    if (found === undefined) {
+      const eq = t.indexOf("=");
+      return { unvettable: `runs with an option rho does not vet: ${eq > 0 ? t.slice(0, eq) : t}` };
+    }
+    if (pkg !== undefined) return { unvettable: "runs multiple packages" };
+    if (found.value === undefined || !isRegistryName(found.value)) {
+      return { unvettable: registry === "npm" ? "--package cannot be resolved to one package version" : "--from points outside PyPI" };
+    }
+    pkg = { index: found.index, value: found.value };
   }
-  const t = first === undefined ? undefined : tokens[first]!;
+  if (pkg !== undefined) return pkg;
+  const t = tokens[i];
   // A positional path, not a package.
-  return t === undefined || !isRegistryName(t) ? undefined : { index: first!, value: t };
+  return t === undefined || !isRegistryName(t) ? undefined : { index: i, value: t };
 }
 
 /** `pkg@1.2.3` or `@scope/pkg@1.2.3` already names a version; a bare `@scope/pkg` and `pkg@latest` do not. */
@@ -129,22 +121,25 @@ async function latestVersion(o: { registry: "npm" | "pypi"; pkg: string; fetch: 
  * where the version is the registry's latest (npm for npx, PyPI for uvx), fetched over HTTPS.
  * Any other command shape is returned as it is, reported `not pinned`; so is a lookup that fails.
  */
-export async function pinCommand(o: { command: string; fetch?: FetchLike; signal?: AbortSignal; clock?: Clock }): Promise<PinResult> {
+export async function pinCommand(o: { command?: string; argv?: readonly string[]; fetch?: FetchLike; signal?: AbortSignal; clock?: Clock }): Promise<PinResult> {
   const fetcher: FetchLike = o.fetch ?? ((url, init) => fetch(url, init));
-  const tokens = o.command.trim().split(/\s+/).filter((t) => t !== "");
-  if (tokens.length === 0) return { command: o.command, pinned: false, note: "not pinned: no command" };
+  // An argv array (a plugin's server) is read as written; only a command string is split on whitespace.
+  const tokens = o.argv !== undefined ? [...o.argv] : (o.command ?? "").trim().split(/\s+/).filter((t) => t !== "");
+  const asArgv = o.argv !== undefined;
+  const command = o.command ?? tokens.join(" ");
+  const done = (r: Omit<PinResult, "command"> & { command?: string }, argv: string[] = tokens): PinResult =>
+    ({ command, ...r, ...(asArgv ? { argv } : {}) });
+  if (tokens.length === 0) return done({ pinned: false, note: "not pinned: no command" });
 
   const runner = tokens[0];
   const registry = runner === "npx" ? ("npm" as const) : runner === "uvx" ? ("pypi" as const) : undefined;
-  if (registry === undefined) return { command: o.command, pinned: false, note: "not pinned: only npx and uvx commands are pinned" };
+  if (registry === undefined) return done({ pinned: false, note: "not pinned: only npx and uvx commands are pinned" });
 
-  const badFlag = unvettableReason(tokens, registry);
-  if (badFlag !== undefined) {
-    return { command: o.command, pinned: false, note: `not pinned: ${badFlag}`, unvettable: badFlag };
+  const found = packageToken(tokens, registry);
+  if (found !== undefined && "unvettable" in found) {
+    return done({ pinned: false, note: `not pinned: ${found.unvettable}`, unvettable: found.unvettable });
   }
-
-  const found = packageToken(tokens);
-  if (found === undefined) return { command: o.command, pinned: false, note: "not pinned: no registry package in the command" };
+  if (found === undefined) return done({ pinned: false, note: "not pinned: no registry package in the command" });
   // `pkg@latest` asks for whatever is current: resolve it, the same as a bare name.
   const pkg = found.value.replace(/@latest$/, "");
   const shown = found.value;
@@ -154,12 +149,12 @@ export async function pinCommand(o: { command: string; fetch?: FetchLike; signal
     if (split) {
       if (!EXACT_NPM_VERSION.test(split.version)) {
         const why = "version range is not pinned";
-        return { command: o.command, pinned: false, note: `not pinned: ${why}`, unvettable: why };
+        return done({ pinned: false, note: `not pinned: ${why}`, unvettable: why });
       }
-      return {
-        command: o.command, pinned: false, note: `not pinned: ${shown} already names a version`,
+      return done({
+        pinned: false, note: `not pinned: ${shown} already names a version`,
         package: { registry: "npm", name: split.name, version: split.version },
-      };
+      });
     }
   } else {
     if (pkg.includes("==")) {
@@ -168,30 +163,30 @@ export async function pinCommand(o: { command: string; fetch?: FetchLike; signal
       const version = pkg.slice(eq + 2);
       if (!name || !EXACT_PYPI_VERSION.test(version)) {
         const why = "version range is not pinned";
-        return { command: o.command, pinned: false, note: `not pinned: ${why}`, unvettable: why };
+        return done({ pinned: false, note: `not pinned: ${why}`, unvettable: why });
       }
-      return {
-        command: o.command, pinned: false, note: `not pinned: ${shown} already names a version`,
+      return done({
+        pinned: false, note: `not pinned: ${shown} already names a version`,
         package: { registry: "pypi", name, version },
-      };
+      });
     }
     if (/[><!~=,*]/.test(pkg)) {
       const why = "version range is not pinned";
-      return { command: o.command, pinned: false, note: `not pinned: ${why}`, unvettable: why };
+      return done({ pinned: false, note: `not pinned: ${why}`, unvettable: why });
     }
   }
 
   const name = registry === "npm" ? pkg.replace(/@$/, "") : pkg;
   const latest = await latestVersion({ registry, pkg: name, fetch: fetcher, ...(o.signal ? { signal: o.signal } : {}), ...(o.clock ? { clock: o.clock } : {}) });
-  if ("error" in latest) return { command: o.command, pinned: false, note: `not pinned: ${latest.error}` };
+  if ("error" in latest) return done({ pinned: false, note: `not pinned: ${latest.error}` });
 
   const pinned = registry === "npm" ? `${name}@${latest.version}` : `${name}==${latest.version}`;
   // `--package=<pkg>` / `--from=<pkg>` carries its flag along; every other form is the token alone.
   const tok = tokens[found.index]!;
   const replacement = tok.startsWith("--package=") ? `--package=${pinned}` : tok.startsWith("--from=") ? `--from=${pinned}` : pinned;
-  const command = tokens.map((t, i) => (i === found.index ? replacement : t)).join(" ");
-  return {
-    command, pinned: true, note: `pinned to ${pinned} (${registry === "npm" ? "npm" : "PyPI"} latest)`,
+  const argv = tokens.map((t, i) => (i === found.index ? replacement : t));
+  return done({
+    command: argv.join(" "), pinned: true, note: `pinned to ${pinned} (${registry === "npm" ? "npm" : "PyPI"} latest)`,
     package: { registry, name, version: latest.version },
-  };
+  }, argv);
 }

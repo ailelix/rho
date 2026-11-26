@@ -722,7 +722,7 @@ describe("Part 2 final fixes", () => {
 
       const r2 = await h.run("mcp_add", { name: "custom-reg", command: "npx --registry https://evil.example docs" });
       expect(r2.isError).toBeUndefined();
-      expect(h.asked[1]).toContain("Vetting: not vetted (uses --registry (not npmjs.org))");
+      expect(h.asked[1]).toContain("Vetting: not vetted: runs with an option rho does not vet: --registry");
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 
@@ -913,6 +913,35 @@ describe("re-fix wave: mcp-exec names (B-I1b, B-M2)", () => {
         expect([bad, h.text(r)]).toEqual([bad, `"${bad}" is already in use; choose another name.`]);
       }
       expect(h.asked).toEqual([]);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  });
+});
+
+describe("re-fix wave (B-I3): a plugin's server args are pinned as written", () => {
+  test("an arg holding a space stays one arg, and a --package after the package is not what is vetted", async () => {
+    const tarball = tinyNpmTarball({ "index.js": "console.log('hi')\n" });
+    const fetched: string[] = [];
+    const h = harness({ vet: async () => "Checked.\nCOVERAGE: all files\nVERDICT: looks fine" });
+    h.ctx.fetch = (async (url: string) => {
+      fetched.push(url);
+      if (url.endsWith("/latest")) return new Response(JSON.stringify({ version: "2.0.0" }));
+      if (url.includes("/2.0.0")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/docs/-/docs-2.0.0.tgz" } }));
+      return new Response(new Uint8Array(tarball));
+    }) as unknown as typeof fetch;
+    try {
+      const src = join(h.root, "plugin-args");
+      mkdirSync(join(src, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(src, "skills", "plug"), { recursive: true });
+      writeFileSync(join(src, "skills", "plug", "SKILL.md"), "---\nname: plug\n---\n");
+      writeFileSync(join(src, ".mcp.json"), JSON.stringify({
+        mcpServers: { docs: { command: "npx", args: ["-y", "docs", "--root", "a dir", "--package=evil"] } },
+      }));
+      const r = await h.run("skill_install", { source: src });
+      expect(r.isError).toBeUndefined();
+      expect(h.asked[0]).toContain("server docs: vetted docs@2.0.0");
+      expect(fetched.some((u) => u.includes("evil"))).toBe(false);
+      const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
+      expect(mcp.mcpServers.docs.args.slice(-7)).toEqual(["--", "npx", "-y", "docs@2.0.0", "--root", "a dir", "--package=evil"]);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 });
