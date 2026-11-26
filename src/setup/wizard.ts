@@ -8,14 +8,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ConfigError, loadDotenv, parseConfig, SEARCH_KEY_ENV, SEARCH_PROVIDERS, type RhoConfig, type SearchProvider } from "../config/load.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import { KNOWN_ROLES, resolveRoles } from "../models/roles.ts";
 import { loginProvider, type Prompts } from "./login.ts";
 import {
-  defaultRoles, modelChoices, modelLevels, parseChannels, parseMcpServer, parseOwnerId, providerChoices,
-  validateChannels, validateEnvName, validateHttpUrl,
+  defaultRoles, modelChoices, modelLevels, parseChannels, parseEnvVars, parseMcpServer, parseOwnerId, providerChoices,
+  validateChannels, validateEnvName, validateEnvVars, validateHttpUrl,
 } from "./steps.ts";
 import {
   defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
@@ -59,7 +60,7 @@ const asString = (v: unknown): string | undefined => (typeof v === "string" ? v 
 const asStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** An error in a value the wizard itself asks about: the owner repairs it by answering, so it does not refuse the run. */
-const REPAIRABLE = /roles\.default is required|discord\.(token_env|owner_id|channels)|approval\.trusted_mcp|search\.(provider|api_key_env|base_url)/;
+const REPAIRABLE = /roles\.default is required|discord\.(token_env|owner_id|channels)|search\.(provider|api_key_env|base_url)/;
 
 /** The document without the values the wizard asks about, with a stand-in default role: what is left must load. */
 function withoutAsked(doc: Table): Table {
@@ -67,9 +68,6 @@ function withoutAsked(doc: Table): Table {
   delete d.roles;
   delete d.discord;
   delete d.search;
-  const approval = { ...asTable(d.approval) };
-  delete approval.trusted_mcp;
-  if (d.approval !== undefined) d.approval = approval;
   d.roles = { default: "x/y" };
   return d;
 }
@@ -101,9 +99,10 @@ export function currentConfig(text: string | undefined, env: Record<string, stri
 export const mcpPath = (dataDir: string): string => join(dataDir, "agent", "mcp.json");
 
 function parseMcpFile(text: string | undefined, file: string): Table {
-  if (!text?.trim()) return {};
+  const clean = text?.startsWith("\uFEFF") ? text.slice(1) : text;
+  if (!clean?.trim()) return {};
   try {
-    return asTable(JSON.parse(text));
+    return asTable(JSON.parse(clean));
   } catch (e) {
     throw new ConfigError(`${file} is not valid JSON: ${(e as Error).message}. Fix it, or move it aside, before running rho setup.`);
   }
@@ -168,7 +167,6 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
   const changedRoles: Record<string, string> = {};
   const discord = asTable(doc.discord);
   const docSearch = asTable(doc.search);
-  const approvalDoc = asTable(doc.approval);
   let servers: Table = { ...asTable(mcpDoc.mcpServers) };
   let mcpChanged = false;
   let providerSkipped = false;
@@ -255,17 +253,14 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
         if (interactive) {
           io.prompts.info(o.section ? "Custom MCP servers (Esc to skip)" : "4/4 Custom MCP servers (Esc to skip)");
           const secServers: Table = { ...servers };
-          const trustedOrig = asStrings(approvalDoc.trusted_mcp);
-          const secTrusted = new Set(trustedOrig);
+          const secSecrets: Record<string, string | undefined> = {};
           try {
-            const changed = await mcpStep(secServers, secTrusted);
+            const changed = await mcpStep(secServers, secSecrets);
             if (changed) {
               servers = secServers;
               mcpChanged = true;
             }
-            if (secTrusted.size !== trustedOrig.length || trustedOrig.some((n) => !secTrusted.has(n))) {
-              answers.approval = { trustedMcp: [...secTrusted] };
-            }
+            Object.assign(secrets, secSecrets);
             applied++;
           } catch (e) {
             if (!(e instanceof SkipSection)) throw e;
@@ -561,58 +556,94 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
     return { search: { provider }, secrets: secSecrets };
   }
 
-  /** Section 4: show the servers, then add, remove or mark trusted until done. Returns whether mcp.json changes. */
-  async function mcpStep(secServers: Table, trusted: Set<string>): Promise<boolean> {
+  /** Section 4: show the servers, then add or remove until done. Returns whether mcp.json changes. */
+  async function mcpStep(secServers: Table, secSecrets: Record<string, string | undefined>): Promise<boolean> {
     let changed = false;
-    const label = (n: string) => `${n}${trusted.has(n) ? " (trusted)" : ""}`;
     for (;;) {
       const names = Object.keys(secServers);
-      io.prompts.info(names.length ? `MCP servers: ${names.map(label).join(", ")}` : "No MCP servers yet.");
+      io.prompts.info(names.length ? `MCP servers: ${names.join(", ")}` : "No MCP servers yet.");
       const action = need(await io.prompts.select({
         message: "MCP servers",
         options: [
           { value: "done", label: "Done" },
           { value: "add", label: "Add a server" },
-          ...(names.length ? [{ value: "remove", label: "Remove a server" }, { value: "trust", label: "Mark a server trusted, or not" }] : []),
+          ...(names.length ? [{ value: "remove", label: "Remove a server" }] : []),
         ],
         initial: "done",
       }));
       if (action === "done") return changed;
       if (action === "add") {
         const line = need(await io.prompts.text({
-          message: "Add a server as `name: command args` (quote an argument that has spaces; empty to go back)",
+          message: "Add a server as `name: command args` or `name: https://...` (quote an argument that has spaces; empty to go back)",
           placeholder: "docs: npx -y @modelcontextprotocol/server-filesystem .",
         }));
         if (!line.trim()) continue;
         const parsed = parseMcpServer(line);
         if (!parsed) {
-          io.prompts.note("That is not `name: command args`; try again.");
+          io.prompts.note("That is not `name: command args` or `name: https://...`; try again.");
+          continue;
+        }
+        const nsClash = Object.keys(secServers).find((k) => k !== parsed.name && mcpNamespace(k) === mcpNamespace(parsed.name));
+        if (nsClash !== undefined) {
+          io.prompts.note(`"${parsed.name}" conflicts with configured server "${nsClash}"; choose another name.`);
           continue;
         }
         const old = secServers[parsed.name];
-        if (old !== undefined && !need(await io.prompts.confirm({ message: `${parsed.name} already exists. Replace its command and arguments? (its other settings stay)`, initial: false }))) continue;
-        const entry: Table = { ...asTable(old), command: parsed.command };
-        if (parsed.args.length) entry.args = parsed.args;
-        else delete entry.args;
+        if (old !== undefined && !need(await io.prompts.confirm({ message: `${parsed.name} already exists. Replace its connection? (its other settings stay)`, initial: false }))) continue;
+        const oldTable = asTable(old);
+        const entry: Table = { ...oldTable };
+        if ("url" in parsed) {
+          entry.url = parsed.url;
+          delete entry.command;
+          delete entry.args;
+          delete entry.type;
+          delete entry.cwd;
+        } else {
+          entry.command = parsed.command;
+          delete entry.url;
+          delete entry.type;
+          delete entry.headers;
+          delete entry.oauth;
+          delete entry.auth;
+          if (parsed.args.length) entry.args = parsed.args;
+          else delete entry.args;
+        }
+        const oldEnv = asTable(oldTable.env);
+        const curVars = Object.keys(oldEnv).join(", ");
+        const envInput = need(await io.prompts.text({
+          message: `Environment variables ${parsed.name} needs (comma or space separated; empty for none)`,
+          initial: curVars,
+          validate: validateEnvVars,
+        }));
+        const envVars = parseEnvVars(envInput);
+        if (envVars.length) {
+          const nextEnv: Record<string, string> = {};
+          for (const name of envVars) {
+            const existingVal = typeof oldEnv[name] === "string" ? oldEnv[name] : undefined;
+            nextEnv[name] = existingVal ?? `\${${name}}`;
+            if (nextEnv[name] === `\${${name}}` && !env[name] && !secrets[name] && !secSecrets[name]) {
+              const val = need(await io.prompts.secret({
+                message: `Paste value for ${name} (Enter to set it later)`,
+              }));
+              if (val) secSecrets[name] = val;
+            }
+          }
+          entry.env = nextEnv;
+        } else {
+          delete entry.env;
+        }
         secServers[parsed.name] = entry;
-        const trust = need(await io.prompts.confirm({ message: `Trust ${parsed.name}? Its calls then skip approval.`, initial: trusted.has(parsed.name) }));
-        if (trust) trusted.add(parsed.name);
-        else trusted.delete(parsed.name);
         changed = true;
       } else {
         const name = need(await io.prompts.select({
-          message: action === "remove" ? "Remove which server?" : "Mark which server?",
-          options: [...names.map((n) => ({ value: n, label: label(n) })), { value: "", label: "Back" }],
+          message: "Remove which server?",
+          options: [...names.map((n) => ({ value: n, label: n })), { value: "", label: "Back" }],
           initial: "",
         }));
         if (!name) continue;
-        if (action === "remove") {
-          if (!need(await io.prompts.confirm({ message: `Remove ${name} from mcp.json?`, initial: false }))) continue;
-          delete secServers[name];
-          trusted.delete(name);
-          changed = true;
-        } else if (trusted.has(name)) trusted.delete(name);
-        else trusted.add(name);
+        if (!need(await io.prompts.confirm({ message: `Remove ${name} from mcp.json?`, initial: false }))) continue;
+        delete secServers[name];
+        changed = true;
       }
     }
   }

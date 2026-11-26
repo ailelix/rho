@@ -8,7 +8,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ConfigError, parseConfig, quoteEnvValue, type RhoConfig, type SearchProvider } from "../config/load.ts";
 import { resolveRoles } from "../models/roles.ts";
 
-export interface McpAnswer { name: string; command: string; args?: string[]; trusted?: boolean }
+export interface McpAnswer { name: string; command?: string; args?: string[]; url?: string; env?: Record<string, string> }
 
 /** Everything the wizard can set. An absent field is not written, so settings the wizard never asked about survive. */
 export interface SetupAnswers {
@@ -21,7 +21,7 @@ export interface SetupAnswers {
   search?: { provider: SearchProvider; apiKeyEnv?: string; baseUrl?: string };
   timezone?: string;
   /** `policy: ""` clears the policy; undefined leaves it alone. */
-  approval?: { mode?: "ask" | "auto"; policy?: string; trustedMcp?: string[] };
+  approval?: { mode?: "ask" | "auto"; policy?: string };
   mcp?: McpAnswer[];
 }
 
@@ -41,69 +41,6 @@ function readExisting(existing: string | undefined): Table {
 }
 
 /** The config text for a document: the answers applied over whatever the file already had. */
-/**
- * Rewrites only the `[approval]` table's `trusted_mcp` line: the names given replace whatever is there.
- * Every other byte of the config stays the same, so a hand-edited file keeps its comments and order.
- */
-/**
- * Rewrites `trusted_mcp` in the `[approval]` table only: a same-named key in another table is never
- * touched, a trailing comment and CRLF survive, and a one-line or multi-line array is replaced whole.
- */
-export function withTrustedMcp(configText: string, names: string[]): string {
-  const value = `[${names.map((n) => JSON.stringify(n)).join(", ")}]`;
-  const eol = configText.includes("\r\n") ? "\r\n" : "\n";
-  const lines = configText.split(/\r?\n/);
-  // A table header may be indented and carry a comment; both are valid TOML.
-  const header = lines.findIndex((l) => /^[ \t]*\[approval\][ \t]*(?:#.*)?$/.test(l));
-  // The table's body ends at the next section header (or the end).
-  let end = lines.length;
-  if (header >= 0) {
-    for (let i = header + 1; i < lines.length; i++) {
-      if (/^[ \t]*\[/.test(lines[i]!)) { end = i; break; }
-    }
-  }
-  let at = -1;
-  if (header >= 0) {
-    for (let i = header + 1; i < end; i++) {
-      if (/^[ \t]*trusted_mcp[ \t]*=/.test(lines[i]!)) { at = i; break; }
-    }
-  }
-  let result: string;
-  if (at >= 0) {
-    const first = lines[at]!;
-    const indent = first.slice(0, first.length - first.trimStart().length);
-    // The value may span lines: replace through the line that closes the array, keeping what follows it.
-    let close = at;
-    let tail = "";
-    const eq = first.indexOf("=");
-    const rest = first.slice(eq + 1);
-    if (rest.includes("]")) {
-      tail = rest.slice(rest.indexOf("]") + 1);
-    } else {
-      for (let i = at + 1; i < end; i++) {
-        if (lines[i]!.includes("]")) {
-          close = i;
-          tail = lines[i]!.slice(lines[i]!.indexOf("]") + 1);
-          break;
-        }
-      }
-    }
-    lines.splice(at, close - at + 1, `${indent}trusted_mcp = ${value}${tail}`);
-    result = lines.join(eol);
-  } else if (header >= 0) {
-    lines.splice(header + 1, 0, `trusted_mcp = ${value}`);
-    result = lines.join(eol);
-  } else {
-    result = `${configText.replace(/\s+$/, "")}${eol}${eol}[approval]${eol}trusted_mcp = ${value}${eol}`;
-  }
-  try {
-    parseToml(result);
-  } catch (e) {
-    throw new ConfigError(`could not update trusted_mcp in config.toml: ${(e as Error).message}`);
-  }
-  return result;
-}
-
 export function renderConfig(existing: string | undefined, a: SetupAnswers): string {
   const doc = readExisting(existing);
   const table = (key: string): Table => {
@@ -163,7 +100,6 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
     if (a.approval.mode !== undefined) approval.mode = a.approval.mode;
     if (a.approval.policy === "") delete approval.policy;
     else if (a.approval.policy !== undefined) approval.policy = a.approval.policy;
-    if (a.approval.trustedMcp !== undefined) approval.trusted_mcp = a.approval.trustedMcp;
     doc.approval = approval;
   }
   return HEADER + stringifyToml(doc) + "\n";

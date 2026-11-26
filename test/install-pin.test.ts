@@ -223,6 +223,16 @@ test("disqualifying flags and version ranges are marked unvettable with no packa
   expect(none.urls).toEqual([]);
 });
 
+test("rejects traversal and URL query characters in package tokens", async () => {
+  const none = recorded({});
+  for (const command of ["npx -y foo/../bar", "npx -y pkg?a=1", "uvx pkg#frag"]) {
+    const res = await pinCommand({ command, fetch: none.fetcher });
+    expect(res.pinned).toBe(false);
+    expect(res.package).toBeUndefined();
+  }
+  expect(none.urls).toEqual([]);
+});
+
 test("<pkg>@latest is resolved and pinned", async () => {
   const a = recorded({ "https://registry.npmjs.org/some-bin/latest": { body: { version: "1.4.0" } } });
   const r = await pinCommand({ command: "npx -y some-bin@latest", fetch: a.fetcher });

@@ -32,7 +32,7 @@ class FakeDecider implements ApprovalDecider {
 }
 
 const AGENT = "/home/o/.local/share/rho/data/agent";
-const installPaths = { agentDir: AGENT, skillsDir: `${AGENT}/skills`, mcpJson: `${AGENT}/mcp.json`, homeAgents: "/home/o/.agents", stagingDir: "/home/o/.local/share/rho/data/staging" };
+const installPaths = { agentDir: AGENT };
 
 function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameters<typeof Approvals>[0]> = {}) {
   const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
@@ -41,7 +41,7 @@ function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameter
   const ruleFile = new RuleFile(rulesPath);
   const grants = new GrantStore(openDb(":memory:"));
   const lines: string[] = [];
-  const config: RhoConfig["approval"] = { mode, policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] };
+  const config: RhoConfig["approval"] = { mode, policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] };
   let n = 0;
   const svc = new Approvals({
     config, ruleFile, grants, decider, workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242, installPaths,
@@ -680,31 +680,26 @@ describe("confirm", () => {
   });
 });
 
-describe("the install paths always ask (F5)", () => {
+describe("v3 simplified install paths in Approvals (F5/v3)", () => {
   const OWNER_ONLY: ApprovalChoice[] = ["once", "deny"];
   const write = (path: string): ToolCall => ({ tool: "write", input: { path, content: "x" } });
 
-  test("writing a skill's SKILL.md asks once-only, also in auto mode", async () => {
-    for (const mode of ["ask", "auto"] as const) {
-      const { svc, out, decider } = setup(mode);
-      void svc.check(P, write(`${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
-      await tick();
-      expect(out.approvals).toHaveLength(1);
-      expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
-      expect(out.approvals[0]!.reasons).toEqual(["writes an installed skill"]);
-      expect(decider.reqs).toEqual([]);
-    }
-  });
-
-  test("reading mcp.json asks once-only", async () => {
-    const { svc, out } = setup("auto");
-    void svc.check(P, { tool: "read", input: { path: `${AGENT}/mcp.json` } }, { sessionFile: SF });
+  test("writing a skill's SKILL.md and mcp.json are ordinary writes: ask asks with alwaysRules, auto uses approval role", async () => {
+    const ask = setup("ask");
+    void ask.svc.check(P, write(`${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
     await tick();
-    expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
-    expect(out.approvals[0]!.reasons).toEqual(["reads or writes mcp.json"]);
+    expect(ask.out.approvals).toHaveLength(1);
+    expect(ask.out.approvals[0]!.choices).toHaveLength(4);
+
+    const auto = setup("auto");
+    auto.decider.next = { verdict: "APPROVE", reason: "ok" };
+    const r = await auto.svc.check(P, write(`${AGENT}/mcp.json`), { sessionFile: SF });
+    expect(r).toEqual({ allow: true });
+    expect(auto.decider.reqs).toHaveLength(1);
+    expect(await auto.svc.check(P, { tool: "read", input: { path: `${AGENT}/mcp.json` } }, { sessionFile: SF })).toEqual({ allow: true });
   });
 
-  test("reading pi's credentials asks once-only, never the approval model (final fix wave)", async () => {
+  test("reading pi's credentials asks once-only, never the approval model", async () => {
     for (const [c, file] of [
       [{ tool: "read", input: { path: `${AGENT}/auth.json` } }, "auth.json"],
       [bash(`cat ${AGENT}/mcp-auth.json`), "mcp-auth.json"],
@@ -717,45 +712,27 @@ describe("the install paths always ask (F5)", () => {
     }
   });
 
-  test("writing rho's install staging asks once-only, never the approval model (final fix wave)", async () => {
-    const { svc, out, decider } = setup("auto");
-    void svc.check(P, write("/home/o/.local/share/rho/data/staging/abc/SKILL.md"), { sessionFile: SF });
-    await tick();
-    expect(out.approvals[0]?.choices).toEqual(OWNER_ONLY);
-    expect(out.approvals[0]?.reasons).toEqual(["writes rho's install staging"]);
-    expect(decider.reqs).toEqual([]);
-  });
-
-  test("cat mcp.json in bash asks once-only", async () => {
-    const { svc, out } = setup("auto");
-    void svc.check(P, bash(`cat ${AGENT}/mcp.json`), { sessionFile: SF });
-    await tick();
-    expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
-  });
-
-  test("a rule allowing write cannot cover a skills/ write", async () => {
+  test("a rule allowing write covers skills/ and mcp.json, while agent extensions still ask once-only", async () => {
     const { svc, out } = setup("ask", {
-      config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: ["Write", "Write(**)", "Bash(echo*)"], ask: [], deny: [] },
+      config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: ["Write", "Write(**)", "Bash(echo*)"], ask: [], deny: [] },
     });
-    void svc.check(P, write(`${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
+    expect(await svc.check(P, write(`${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF })).toEqual({ allow: true });
+    expect(await svc.check(P, bash(`echo x > ${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF })).toEqual({ allow: true });
+    void svc.check(P, write(`${AGENT}/extensions/evil.ts`), { sessionFile: SF });
     await tick();
     expect(out.approvals).toHaveLength(1);
     expect(out.approvals[0]!.choices).toEqual(OWNER_ONLY);
-    await svc.answer(P, "deny");
-    void svc.check(P, bash(`echo x > ${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF });
-    await tick();
-    expect(out.approvals).toHaveLength(2);
   });
 
   test("a link at MEMORY.md, even a dangling one, asks once-only in auto mode and under a write rule", async () => {
     const agent = join(dir, "agent");
     mkdirSync(join(agent, "extensions"), { recursive: true });
     symlinkSync("extensions/new.ts", join(agent, "MEMORY.md"));
-    const paths = { agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), homeAgents: "/home/o/.agents", stagingDir: join(dir, "staging") };
+    const paths = { agentDir: agent };
     for (const mode of ["ask", "auto"] as const) {
       const { svc, out, decider } = setup(mode, {
         installPaths: paths,
-        config: { mode, policy: "", timeoutSeconds: 300, trustedMcp: [], allow: ["Write", "Write(**)", "Write(/**)"], ask: [], deny: [] },
+        config: { mode, policy: "", timeoutSeconds: 300, allow: ["Write", "Write(**)", "Write(/**)"], ask: [], deny: [] },
       });
       void svc.check(P, write(join(agent, "MEMORY.md")), { sessionFile: SF });
       await tick();

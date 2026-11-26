@@ -1,6 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Database } from "bun:sqlite";
 import type { Agent, RunEvents } from "../src/engine/agent.ts";
+import type { McpStatusSnapshot } from "../src/mcp/transport.ts";
 import type { ApprovalView, Outgoing, StatusView } from "../src/gateway/platform.ts";
 import type { ModelRef } from "../src/models/ref.ts";
 import { openDb, PlanStore, SessionStore } from "../src/store/db.ts";
@@ -141,6 +142,8 @@ export class FakeAgent implements Agent {
   }
   reloaded = 0;
   reloadError: Error | undefined;
+  mcpStatus: McpStatusSnapshot | undefined;
+  waitForMcp: ((timeoutMs?: number) => Promise<McpStatusSnapshot>) | undefined;
   async reload(): Promise<void> { if (this.reloadError) throw this.reloadError; this.reloaded++; }
   /** Like pi's, closing takes a while (it settles the run and lets extensions shut down); disposed is set at the end. */
   async dispose(): Promise<void> {

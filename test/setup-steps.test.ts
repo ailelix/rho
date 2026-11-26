@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
-  defaultRoles, modelChoices, modelLevels, parseChannels, parseMcpServer, parseOwnerId, providerChoices, splitArgs, systemTimezone,
-  validateChannels, validateEnvName, validateTimezone,
+  defaultRoles, modelChoices, modelLevels, parseChannels, parseEnvVars, parseMcpServer, parseOwnerId, providerChoices, splitArgs, systemTimezone,
+  validateChannels, validateEnvName, validateEnvVars, validateTimezone,
 } from "../src/setup/steps.ts";
 
 function fakeRuntime(providers: { id: string; name: string; oauth?: boolean; configured: boolean; models: { id: string; reasoning?: boolean; map?: Record<string, string | null> }[] }[]): ModelRuntime {
@@ -84,15 +84,21 @@ describe("parseChannels", () => {
 });
 
 describe("parseMcpServer", () => {
-  test("name: command args", () => {
+  test("name: command args and name: http(s)://...", () => {
     expect(parseMcpServer("notion: npx -y notion-mcp")).toEqual({ name: "notion", command: "npx", args: ["-y", "notion-mcp"] });
     expect(parseMcpServer("  docs :  server --port 1 ")).toEqual({ name: "docs", command: "server", args: ["--port", "1"] });
+    expect(parseMcpServer("remote: https://mcp.example.com/sse")).toEqual({ name: "remote", url: "https://mcp.example.com/sse" });
+    expect(parseMcpServer("local: http://127.0.0.1:8080/mcp")).toEqual({ name: "local", url: "http://127.0.0.1:8080/mcp" });
   });
   test("the split is at the first colon, so a name cannot contain one", () => {
     expect(parseMcpServer("a:b: npx x")).toEqual({ name: "a", command: "b:", args: ["npx", "x"] });
   });
-  test("refuses a line with no name, no colon, or no command", () => {
+  test("refuses a line with no name, no colon, no command, or a bad URL", () => {
     expect(parseMcpServer("npx notion-mcp")).toBeUndefined();
+    expect(parseMcpServer("https://mcp.example.com/mcp")).toBeUndefined();
+    expect(parseMcpServer("remote: ftp://mcp.example.com/mcp")).toBeUndefined();
+    expect(parseMcpServer("remote: https://mcp.example.com/mcp extra")).toBeUndefined();
+    expect(parseMcpServer("bad.name: npx x")).toBeUndefined();
     expect(parseMcpServer("notion:")).toBeUndefined();
     expect(parseMcpServer(": npx x")).toBeUndefined();
     expect(parseMcpServer("")).toBeUndefined();
@@ -131,5 +137,12 @@ describe("validators", () => {
     expect(validateChannels("111, 222")).toBeUndefined();
     expect(validateChannels("")).toBeUndefined();
     expect(validateChannels("general")).toBeDefined();
+  });
+  test("env var lists accept valid comma/space-separated names and reject bad ones", () => {
+    expect(parseEnvVars("A, B  C A")).toEqual(["A", "B", "C"]);
+    expect(parseEnvVars("  , ")).toEqual([]);
+    expect(validateEnvVars("GITHUB_TOKEN, API_KEY")).toBeUndefined();
+    expect(validateEnvVars("")).toBeUndefined();
+    expect(validateEnvVars("OK, 1BAD")).toBeDefined();
   });
 });

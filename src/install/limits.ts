@@ -1,69 +1,80 @@
-/** Time limits for the install path's network calls: one injectable clock, one abort-aware wrapper. */
+/** Fetch timeout, abort, and HTTP/HTTPS redirect bounds shared across staging and package fetching. */
 
-/** A timer the tests can drive: `after` runs `fn` once in `ms`, and returns a function that cancels it. */
 export interface Clock { after(ms: number, fn: () => void): () => void }
 
 export const realClock: Clock = {
-  after(ms, fn) {
-    const t = setTimeout(fn, ms);
-    return () => clearTimeout(t);
-  },
+  after: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
 };
 
 export const STOPPED = "The install was stopped.";
-export const HTTPS_ONLY = "Only https:// sources are fetched.";
+
 const MAX_REDIRECTS = 5;
 
-export interface HttpsResponseLike {
+export interface FetchResponseLike {
   status: number;
-  url?: string;
   headers?: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
 }
 
 /**
- * Fetches an HTTPS URL, checking `https://` before every hop (up to 5 manual redirects) and on the
- * final response URL so an `http://` redirect is never followed.
+ * Fetches an HTTP or HTTPS URL following up to 5 redirects cleanly across protocols (`http:` / `https:`),
+ * rejecting non-HTTP schemes, bad redirect locations, and redirect loops.
  */
-export async function fetchHttps<R extends HttpsResponseLike>(
+export async function fetchUrlWithFinal<R extends FetchResponseLike>(
   url: string,
-  o: { fetch?: (url: string, init?: { signal?: AbortSignal; redirect?: "manual" }) => Promise<R>; signal?: AbortSignal } = {},
-): Promise<R> {
-  const fetcher = o.fetch ?? (fetch as unknown as (url: string, init?: { signal?: AbortSignal; redirect?: "manual" }) => Promise<R>);
+  o: { fetch?: (u: string, init: { signal?: AbortSignal; redirect: "manual" }) => Promise<R>; signal?: AbortSignal } = {},
+): Promise<{ res: R; url: string }> {
+  const fn = o.fetch ?? (fetch as unknown as (u: string, init: { signal?: AbortSignal; redirect: "manual" }) => Promise<R>);
   let current = url;
-  for (let hops = 0; ; hops++) {
-    if (!/^https:\/\//i.test(current)) throw new Error(HTTPS_ONLY);
-    const res = await fetcher(current, { ...(o.signal ? { signal: o.signal } : {}), redirect: "manual" });
-    if (res.url && !/^https:\/\//i.test(res.url)) throw new Error(HTTPS_ONLY);
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers?.get?.("location");
-      if (loc) {
-        if (hops >= MAX_REDIRECTS) throw new Error("too many redirects");
-        current = new URL(loc, current).toString();
-        continue;
-      }
+  const seen = new Set<string>();
+  for (let hop = 0; ; hop++) {
+    let parsed: URL;
+    try { parsed = new URL(current); } catch { throw new Error(`Invalid URL: ${current}`); }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new Error(`Unsupported URL scheme (${parsed.protocol}); expected http:// or https://`);
     }
-    return res;
+    const res = await fn(current, { ...(o.signal ? { signal: o.signal } : {}), redirect: "manual" });
+    if (res.status < 300 || res.status >= 400) return { res, url: current };
+    const loc = res.headers?.get("location");
+    if (!loc) return { res, url: current };
+    if (hop >= MAX_REDIRECTS) throw new Error("Too many redirects while fetching the source.");
+    try { await res.body?.cancel?.(); } catch { /* body already closed or mocked */ }
+    seen.add(current);
+    try { current = new URL(loc, current).href; } catch { throw new Error(`Invalid redirect location: ${loc}`); }
+    if (seen.has(current)) throw new Error("The source redirected in a loop.");
   }
 }
 
-/**
- * Runs `work` with a signal that aborts when the caller's signal does or after `ms`. A timeout rejects
- * with `tooSlow`, a stop with STOPPED, even if `work` ignores its signal.
- */
+export async function fetchUrl<R extends FetchResponseLike>(
+  url: string,
+  o: { fetch?: (u: string, init: { signal?: AbortSignal; redirect: "manual" }) => Promise<R>; signal?: AbortSignal } = {},
+): Promise<R> {
+  return (await fetchUrlWithFinal(url, o)).res;
+}
+
+/** Runs `work` with an AbortSignal aborted after `ms` or when caller `signal` aborts; rejects immediately on abort even if `work` ignores the signal. */
 export async function withLimit<T>(o: { ms: number; tooSlow: string; signal?: AbortSignal; clock?: Clock }, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  if (o.signal?.aborted) throw new Error(STOPPED); // never start work that is already stopped
-  const ctrl = new AbortController();
-  let timedOut = false;
-  const stopped = new Promise<never>((_, reject) => {
-    ctrl.signal.addEventListener("abort", () => reject(new Error(timedOut ? o.tooSlow : STOPPED)), { once: true });
-  });
-  const onAbort = () => ctrl.abort();
-  o.signal?.addEventListener("abort", onAbort, { once: true });
-  const cancel = (o.clock ?? realClock).after(o.ms, () => { timedOut = true; ctrl.abort(); });
+  if (o.signal?.aborted) throw new Error(STOPPED);
+  const ac = new AbortController();
+  let reason = STOPPED;
+  let rejectAbort!: (e: Error) => void;
+  const aborted = new Promise<never>((_res, rej) => { rejectAbort = rej; });
+  const abortWith = (msg: string) => {
+    if (ac.signal.aborted) return;
+    reason = msg;
+    ac.abort();
+    rejectAbort(new Error(msg));
+  };
+  const cancel = (o.clock ?? realClock).after(o.ms, () => abortWith(o.tooSlow));
+  const onStop = () => abortWith(STOPPED);
+  o.signal?.addEventListener("abort", onStop, { once: true });
   try {
-    return await Promise.race([work(ctrl.signal), stopped]);
+    return await Promise.race([work(ac.signal), aborted]);
+  } catch (e) {
+    if (ac.signal.aborted) throw new Error(reason);
+    throw e;
   } finally {
     cancel();
-    o.signal?.removeEventListener("abort", onAbort);
+    o.signal?.removeEventListener("abort", onStop);
   }
 }

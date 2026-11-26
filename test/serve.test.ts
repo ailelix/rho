@@ -405,20 +405,20 @@ test("searchToolsFor always provides web_fetch and includes web_search only when
   expect(searchToolsFor({ provider: "duckduckgo" }).map((t) => t.name)).toEqual(["web_search", "web_fetch"]);
 });
 
-test("buildRouter wires web_search and web_fetch into main sessions, cron tasks, and subagents, never vetting", async () => {
+test("buildRouter wires web_search and web_fetch into main sessions, cron tasks, and subagents, never install-confined subagents without searchTools", async () => {
   const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
   const makeRouter = async (searchProvider: "off" | "duckduckgo") => {
     const dir = mkdtempSync(join(tmpdir(), "rho-serve-tools-"));
-    const opened: { isSub: boolean; vetting: boolean; tools: string[] }[] = [];
+    const opened: { isSub: boolean; install: boolean; tools: string[] }[] = [];
     const model = { provider: "p", model: "m" };
     const store = memSessions();
     const approvals = new Approvals({
-      config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] },
+      config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
       ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
       grants: new GrantStore(openDb(":memory:")),
       decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
       workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
-      installPaths: { agentDir: join(dir, "a"), skillsDir: join(dir, "a/skills"), mcpJson: join(dir, "a/mcp.json"), homeAgents: "/home/o/.agents", stagingDir: join(dir, "staging") },
+      installPaths: { agentDir: join(dir, "a") },
       after: () => () => {},
       log: quiet,
     });
@@ -427,7 +427,7 @@ test("buildRouter wires web_search and web_fetch into main sessions, cron tasks,
       runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" },
       sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
       memory: { enabled: false },
-      approval: { trustedMcp: [] },
+      approval: {},
     } as unknown as ReturnType<typeof loadConfig>;
     let router!: ReturnType<typeof buildRouter>;
     router = buildRouter({
@@ -439,7 +439,7 @@ test("buildRouter wires web_search and web_fetch into main sessions, cron tasks,
       memPaths: {} as never, memLimits: { memoryBytes: 0, userBytes: 0 }, snapshotFor: () => { throw new Error("off"); },
       dataDir: dir, workspace: join(dir, "ws"), home: "/home/o", installToolsFor: () => [], outgoingFor: () => undefined,
       openAgent: async (o) => {
-        opened.push({ isSub: Boolean(o.subagent), vetting: Boolean(o.vetting), tools: (o.customTools ?? []).map((t) => t.name) });
+        opened.push({ isSub: Boolean(o.subagent), install: Boolean(o.install), tools: (o.customTools ?? []).map((t) => t.name) });
         const a = new FakeAgent();
         a.script(async (agent) => agent.emit({ role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" }));
         return a as Agent;
@@ -451,22 +451,22 @@ test("buildRouter wires web_search and web_fetch into main sessions, cron tasks,
     await router.unattended(place, "cron task", [], { primary: model, fallback: [] });
     const parent = router.sessionState(store.attached("discord:c1")!.id);
     await router.runSubagent(parent, "sub task", "default");
-    await router.runSubagent(parent, "vet", "default", { vetting: { stagingDir: join(dir, "staging") } });
+    await router.runSubagent(parent, "inst", "default", { install: { stagingDir: join(dir, "staging") } });
     rmSync(dir, { recursive: true, force: true });
     return opened;
   };
 
   const withSearch = await makeRouter("duckduckgo");
   expect(withSearch.filter((s) => !s.isSub)).toHaveLength(2); // main + unattended cron
-  for (const s of withSearch.filter((x) => !x.vetting)) {
+  for (const s of withSearch.filter((x) => !x.install)) {
     expect(s.tools).toContain("web_search");
     expect(s.tools).toContain("web_fetch");
   }
-  const vet = withSearch.find((x) => x.vetting)!;
-  expect(vet.tools).toEqual([]);
+  const inst = withSearch.find((x) => x.install)!;
+  expect(inst.tools).toEqual([]);
 
   const withoutSearch = await makeRouter("off");
-  for (const s of withoutSearch.filter((x) => !x.vetting)) {
+  for (const s of withoutSearch.filter((x) => !x.install)) {
     expect(s.tools).not.toContain("web_search");
     expect(s.tools).toContain("web_fetch");
   }

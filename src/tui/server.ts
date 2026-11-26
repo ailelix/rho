@@ -72,13 +72,20 @@ export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: num
     return { settle: async (outcome) => send({ t: "settle", id: view.id, outcome }) };
   },
   status: (view) => send({ t: "status", view }),
-  secret: (name) => {
+  secret: (name, signal) => {
+    if (signal?.aborted) return Promise.resolve(undefined);
     const id = crypto.randomUUID();
     const done = Promise.withResolvers<string | undefined>();
     pendingSecrets.set(id, done.resolve);
+    const onAbort = () => done.resolve(undefined);
+    signal?.addEventListener("abort", onAbort, { once: true });
     send({ t: "secret", id, name, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => done.resolve(undefined), timeoutMs);
-    return done.promise.finally(() => { if (timer !== undefined) clearTimeout(timer); pendingSecrets.delete(id); });
+    return done.promise.finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      pendingSecrets.delete(id);
+    });
   },
 });
 
@@ -329,6 +336,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     },
     outgoing,
     async close() {
+      failSecrets();
       if (peer) drop(peer);
       listener.stop(true);
       try { unlinkSync(o.path); } catch { /* already gone */ }

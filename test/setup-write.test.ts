@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadDotenv, parseConfig } from "../src/config/load.ts";
-import { withTrustedMcp,
+import {
   defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
 } from "../src/setup/write.ts";
 
@@ -16,7 +16,7 @@ const answers: SetupAnswers = {
   roles: { default: "openrouter/nvidia/nemotron:free", smol: "@default" },
   discord: { tokenEnv: "DISCORD_BOT_TOKEN", ownerId: "123456789012345678", channels: ["111", "222"] },
   timezone: "Asia/Shanghai",
-  approval: { mode: "auto", policy: "be careful", trustedMcp: ["docs"] },
+  approval: { mode: "auto", policy: "be careful" },
 };
 
 describe("renderConfig", () => {
@@ -25,7 +25,7 @@ describe("renderConfig", () => {
     expect(t).toContain("[discord]");
     expect(t).toContain('owner_id = "123456789012345678"');
     expect(t).toContain('mode = "auto"');
-    expect(t).toContain('trusted_mcp = [ "docs" ]');
+    expect(t).toContain('policy = "be careful"');
     expect(t).toContain('timezone = "Asia/Shanghai"');
   });
   test("sections the answers do not name survive", () => {
@@ -241,77 +241,5 @@ describe("review fixes: writeSetup", () => {
     expect(readFileSync(join(dir, ".env"), "utf8")).toBe("OLD=1\n");
     expect(readFileSync(mcp.file, "utf8")).toBe("{}\n");
     expect(existsSync(`${mcp.file}.tmp`)).toBe(false);
-  });
-});
-
-describe("withTrustedMcp (T10)", () => {
-  const config = [
-    "[general]",
-    'timezone = "UTC"',
-    "",
-    "[approval]",
-    'mode = "ask"',
-    "trusted_mcp = []",
-    "",
-    "[roles]",
-    'default = "p/a"',
-    "",
-  ].join("\n");
-
-  test("changes only the [approval] trusted_mcp line; every other byte stays", () => {
-    const out = withTrustedMcp(config, ["docs", "browser"]);
-    expect(out.replace(/trusted_mcp = \[[^\]]*\]/, "trusted_mcp = []")).toBe(config);
-    expect(out).toContain('trusted_mcp = ["docs", "browser"]');
-  });
-
-  test("adds the line when missing, inside [approval]; an empty list stays a line", () => {
-    const noLine = "[approval]\nmode = \"ask\"\n";
-    const out = withTrustedMcp(noLine, ["docs"]);
-    expect(out).toContain('trusted_mcp = ["docs"]');
-    expect(out).toContain('mode = "ask"');
-    // No [approval] at all: the table is created.
-    const noTable = "[general]\n";
-    const created = withTrustedMcp(noTable, []);
-    expect(created).toContain("[approval]");
-    expect(created).toContain("trusted_mcp = []");
-  });
-
-  test("removing names works the same way", () => {
-    const out = withTrustedMcp('[approval]\nmode = "ask"\ntrusted_mcp = ["docs", "browser"]\n', []);
-    expect(out).toBe('[approval]\nmode = "ask"\ntrusted_mcp = []\n');
-  });
-
-  test("an indented header with a comment is still the approval table", () => {
-    const out = withTrustedMcp('  [approval] # approval settings\nmode = "ask"\ntrusted_mcp = []\n', ["docs"]);
-    expect(out).toBe('  [approval] # approval settings\nmode = "ask"\ntrusted_mcp = ["docs"]\n');
-  });
-
-  test("a same-named key in another table is never touched", () => {
-    const other = '[providers.x]\ntrusted_mcp = ["not-approval"]\n\n[approval]\ntrusted_mcp = []\n';
-    const out = withTrustedMcp(other, ["docs"]);
-    expect(out).toContain('trusted_mcp = ["not-approval"]');
-    expect(out).toContain('trusted_mcp = ["docs"]');
-    expect(out.match(/trusted_mcp/g)!.length).toBe(2);
-  });
-
-  test("a trailing comment survives", () => {
-    const out = withTrustedMcp('[approval]\ntrusted_mcp = [] # the owner\n', ["docs"]);
-    expect(out).toBe('[approval]\ntrusted_mcp = ["docs"] # the owner\n');
-  });
-
-  test("CRLF text stays CRLF, with one trusted_mcp line", () => {
-    const crlf = '[approval]\r\nmode = "ask"\r\ntrusted_mcp = []\r\n';
-    const out = withTrustedMcp(crlf, ["docs"]);
-    expect(out).toBe('[approval]\r\nmode = "ask"\r\ntrusted_mcp = ["docs"]\r\n');
-  });
-
-  test("a multi-line array is replaced whole", () => {
-    const multi = '[approval]\nmode = "ask"\ntrusted_mcp = [\n  "docs",\n]\n';
-    const out = withTrustedMcp(multi, ["browser"]);
-    expect(out).toBe('[approval]\nmode = "ask"\ntrusted_mcp = ["browser"]\n');
-  });
-
-  test("refuses to emit invalid TOML", () => {
-    expect(() => withTrustedMcp('[approval]\nbroken = [', ["docs"])).toThrow(/could not update trusted_mcp/);
   });
 });

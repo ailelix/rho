@@ -12,7 +12,10 @@ import { approvalExtension, clockExtension, compactRoleExtension, memoryExtensio
 import type { Snapshots } from "../memory/snapshot.ts";
 import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
-import { vetTools } from "../install/vet-tools.ts";
+import { readerTools } from "../install/reader-tools.ts";
+import { log } from "../log.ts";
+import { loadRhoMcpConfig } from "../mcp/config.ts";
+import { McpStatusTracker, type McpStatusSnapshot } from "../mcp/transport.ts";
 import { agentBashTool, type HiddenEnv } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 
@@ -49,6 +52,10 @@ export interface Agent {
   compact(): Promise<void>;
   /** Reloads skills and reconnects MCP servers (pi's AgentSession.reload). */
   reload(): Promise<void>;
+  /** Current MCP server connection states for this session, when MCP is enabled. */
+  readonly mcpStatus?: McpStatusSnapshot;
+  /** Resolves once configured MCP servers finish their initial or reloaded connect attempt (or timeout). */
+  waitForMcp?(timeoutMs?: number): Promise<McpStatusSnapshot>;
   /** Settles the run, lets extensions shut down (MCP connections and stdio servers), then frees the session. */
   dispose(): Promise<void>;
 }
@@ -119,10 +126,14 @@ export interface OpenAgentOptions {
   /** True for a subagent's session: the prompt says its final message is its report, and no nudge is shown. */
   subagent?: boolean;
   /**
-   * A vetting session: its tools are exactly read, ls, grep and find, bound to stagingDir, and it has no pi
-   * built-ins, no MCP, no extensions beyond approval and clock, no memory, plan or recall, and no custom tools.
+   * An install subagent session: its tools are staging-confined `read`, `ls`, `grep`, `find`,
+   * plus `stageTool` and `searchTools` (`web_search`, `web_fetch`), with no bash, write, edit, MCP, or memory.
    */
-  vetting?: { stagingDir: string };
+  install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
+  /** Disables MCP extension and servers (used for the startup probe). */
+  noMcp?: boolean;
+  /** Environment base for resolving MCP server env/headers (defaults to `process.env`). */
+  mcpEnv?: Record<string, string | undefined>;
 }
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
@@ -168,11 +179,11 @@ function toolResultText(result: unknown): string {
   }
 }
 
-/** A vetting session's own approval, whatever the caller gave: exactly the vetting tools run, every other name is denied. */
-export function vettingApproval(names: readonly string[]): ApprovalHook {
+/** Every install subagent tool runs; every other tool name is denied cleanly. */
+export function installApproval(names: readonly string[]): ApprovalHook {
   return {
     check: async (call) =>
-      names.includes(call.tool) ? { allow: true } : { allow: false, why: `${call.tool} is not a vetting tool`, endRun: false },
+      names.includes(call.tool) ? { allow: true } : { allow: false, why: `${call.tool} is not an install tool`, endRun: false },
   };
 }
 
@@ -205,21 +216,29 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   // settings) may become code or instructions at the next session. Of pi's skill locations only `<agentDir>/skills`
   // is kept via `skillsOverride`; pi's user-global `~/.agents/skills` (shared with other agents) is dropped.
   const settingsManager = SettingsManager.create(o.workspace, o.agentDir, { projectTrusted: false });
-  const vetting = o.vetting ? vetTools(o.vetting.stagingDir) : undefined;
-  const vetNames = vetting?.map((t) => t.name) ?? [];
+  const installReaders = o.install ? readerTools(o.install.stagingDir) : undefined;
+  const installCustomTools = installReaders
+    ? [
+      ...installReaders,
+      ...(o.install!.stageTool ? [o.install!.stageTool] : []),
+      ...(o.install!.searchTools ?? []),
+    ]
+    : undefined;
+  const installNames = installCustomTools?.map((t) => t.name) ?? [];
+  const mcpTracker = !o.install && !o.noMcp ? new McpStatusTracker({ envFile: o.envFile, env: o.mcpEnv }) : undefined;
   const resourceLoader = new DefaultResourceLoader({
     cwd: o.workspace,
     agentDir: o.agentDir,
     settingsManager,
     noContextFiles: true,
-    // A vetting session loads nothing from the agent dir: no extensions or packages, skills or prompt templates.
-    ...(o.vetting
+    // An install session loads nothing from the agent dir: no extensions or packages, skills or prompt templates.
+    ...(o.install
       ? { noExtensions: true, noSkills: true, noPromptTemplates: true }
       : { skillsOverride: (base) => ownSkills(base, o.agentDir) }),
     systemPromptOverride: () => RHO_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
-    extensionFactories: o.vetting
-      ? [clockExtension(o.timezone), approvalExtension(vettingApproval(vetNames))]
+    extensionFactories: o.install
+      ? [clockExtension(o.timezone), approvalExtension(installApproval(installNames))]
       : [
       clockExtension(o.timezone),
       skillsDirExtension(o.agentDir),
@@ -242,9 +261,20 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       ...(o.plan ? [planExtension(o.plan)] : []),
       ...(o.subagent ? [subagentExtension()] : []),
       compactRoleExtension(o.runtime, o.compactModel),
-      createCodemodeExtension(),
-      createToolSearchExtension(),
-      createMcpExtension(),
+      ...(mcpTracker
+        ? [
+          createCodemodeExtension(),
+          createToolSearchExtension(),
+          createMcpExtension({
+            loadConfig: () => {
+              const loaded = loadRhoMcpConfig(o.agentDir);
+              mcpTracker.beginSession(loaded);
+              return loaded;
+            },
+            createTransport: (entry, cwd, authProvider) => mcpTracker.wrapTransport(entry, cwd, authProvider),
+          }),
+        ]
+        : []),
       // Last, so MCP's own tool_call handler registers late tools first.
       approvalExtension(o.approval),
     ],
@@ -266,9 +296,9 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     sessionManager,
     settingsManager,
     // A custom tool named bash replaces pi's own: this one runs commands without the secrets in its environment.
-    // A vetting session's four tools replace pi's read, ls, grep and find by name, and `tools` allows only those.
-    ...(vetting
-      ? { customTools: vetting, tools: vetNames }
+    // An install subagent's readers replace pi's read, ls, grep and find, plus stage and search tools, with no bash/write/edit.
+    ...(installCustomTools
+      ? { customTools: installCustomTools, tools: installNames }
       : {
         customTools: [
           agentBashTool(o.workspace, o.hiddenEnv, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }),
@@ -281,7 +311,10 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   const levelFor = (ref: ModelRef) =>
     ref.level ?? settingsManager.getModelThinkingLevel(ref.provider, ref.model) ?? settingsManager.getDefaultThinkingLevel() ?? PI_DEFAULT_THINKING_LEVEL;
   session.setThinkingLevel(levelFor(o.model));
-  await session.bindExtensions({});
+  // Passing an onError handler also gives pi a binding so session.reload() runs session_start again.
+  await session.bindExtensions({
+    onError: (err) => log.warn(`extension ${err.extensionPath} error in ${err.event}: ${err.error}`),
+  });
   // The first prompt() takes the memory snapshot; a later one after an idle gap takes it again.
   let firstRun = false;
   let lastRunAt = Date.now();
@@ -335,7 +368,20 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       await session.compact();
       o.memory?.snap.refresh("compact");
     },
-    reload: () => session.reload(),
-    dispose: () => closeSession(session),
+    reload: async () => {
+      try {
+        mcpTracker?.beginReload();
+        await session.reload();
+      } finally {
+        mcpTracker?.endReload();
+      }
+    },
+    ...(mcpTracker
+      ? {
+        get mcpStatus() { return mcpTracker.snapshot(); },
+        waitForMcp: (timeoutMs?: number) => mcpTracker.waitForSettled(timeoutMs),
+      }
+      : {}),
+    dispose: async () => { mcpTracker?.dispose(); await closeSession(session); },
   };
 }

@@ -1,7 +1,9 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync, rmSync } from "node:fs";
 import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
 import type { Agent, RunMessage } from "../engine/agent.ts";
+import { formatMcpReport, type McpStatusSnapshot } from "../mcp/transport.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
@@ -19,8 +21,11 @@ import { progressLine, type PlanInLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink, type SinkMode } from "./sink.ts";
 
-/** How a subagent is opened beyond its role: a vetting run gets only the tools bound to its staging directory. */
-export interface SubagentOptions { vetting?: { stagingDir: string }; signal?: AbortSignal }
+/** How a subagent is opened beyond its role: an install run gets only confined readers, stage, and search tools. */
+export interface SubagentOptions {
+  install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
+  signal?: AbortSignal;
+}
 
 export interface OpenRequest {
   sessionId: string;
@@ -569,6 +574,10 @@ export class Router implements Gateway, RouterApi {
         const file = rec?.file && existsSync(rec.file) ? rec.file : undefined;
         const model = rec?.modelOverride ? parseModelRef(rec.modelOverride) : o.role.primary;
         s.agent = await this.o.open(this.request(s, () => this.placeOf(s.id), file, model));
+        if (s.persist && s.agent.waitForMcp) {
+          const report = formatMcpReport(await s.agent.waitForMcp(10_000));
+          if (report) await sink.reply(report).catch(sendFailed("mcp status report"));
+        }
       }
       const agent = s.agent;
       const { text, images } = await this.prepare(s, agent, o.text, o.images);
@@ -928,10 +937,19 @@ export class Router implements Gateway, RouterApi {
     try {
       if (!s.agent) return "Nothing to refresh yet.";
       await s.agent.reload();
+      if (s.agent.waitForMcp) {
+        const report = formatMcpReport(await s.agent.waitForMcp(10_000));
+        if (report) return `Reloaded skills and MCP servers.\n\n${report}`;
+      }
       return "Reloaded skills and MCP servers.";
     } catch (e) {
       return `Could not refresh: ${errMsg(e)}`;
     }
+  }
+
+  /** Live MCP server statuses for the place's currently open session, if any. */
+  mcpStatusFor(place: Place): McpStatusSnapshot | undefined {
+    return this.attachedState(place)?.agent?.mcpStatus;
   }
 
   private async reloadIfWanted(s: SessionState): Promise<void> {
@@ -939,6 +957,10 @@ export class Router implements Gateway, RouterApi {
     s.reloadWanted = false;
     try {
       await s.agent?.reload();
+      if (s.persist && s.agent?.waitForMcp) {
+        const report = formatMcpReport(await s.agent.waitForMcp(10_000));
+        if (report) await s.sink.reply(`Reloaded skills and MCP servers.\n\n${report}`);
+      }
     } catch (e) {
       this.log.warn(`refresh failed: ${errMsg(e)}`, this.ctx(s));
     }

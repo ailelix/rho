@@ -116,12 +116,12 @@ function realApprovals(): Approvals {
   const dir = mkdtempSync(join(tmpdir(), "rho-router-approvals-"));
   let n = 0;
   return new Approvals({
-    config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] },
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
     ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
     workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
-    installPaths: { agentDir: "/home/o/agent", skillsDir: "/home/o/agent/skills", mcpJson: "/home/o/agent/mcp.json", homeAgents: "/home/o/.agents", stagingDir: "/home/o/staging" },
+    installPaths: { agentDir: "/home/o/agent" },
     after: () => () => {},
     log: quiet,
     newId: () => `p${++n}`,
@@ -2331,5 +2331,38 @@ describe("/refresh", () => {
     await h.router.message(place, recorder(), "again");
     await h.router.whenIdle(place);
     expect(h.router.sessionState(h.sid()).agent?.modelRef).toBeDefined();
+  });
+
+  test("reports MCP server connect states at session open and after /refresh (including queued /refresh)", async () => {
+    const h = setup();
+    const a = h.next();
+    a.mcpStatus = {
+      configErrors: [],
+      servers: [
+        { name: "fs", state: "connected", tools: 4 },
+        { name: "broken", state: "failed", error: "spawn nope ENOENT\ndetails" },
+      ],
+    };
+    a.waitForMcp = async () => a.mcpStatus!;
+    a.replyWith("hello");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual([
+      "MCP servers:\n  fs: connected (4 tools)\n  broken: failed (spawn nope ENOENT)",
+      "hello",
+    ]);
+
+    a.mcpStatus = { configErrors: [], servers: [{ name: "fs", state: "connected", tools: 5 }] };
+    expect(await h.router.refresh(place)).toBe("Reloaded skills and MCP servers.\n\nMCP servers:\n  fs: connected (5 tools)");
+
+    const hold = a.hold();
+    await h.router.message(place, out, "busy");
+    await waitFor(() => a.isStreaming);
+    a.mcpStatus = { configErrors: [], servers: [{ name: "fs", state: "connected", tools: 6 }] };
+    expect(await h.router.refresh(place)).toBe("Will refresh when this run ends.");
+    hold.release("done");
+    await h.router.whenIdle(place);
+    expect(out.replies.at(-1)).toBe("Reloaded skills and MCP servers.\n\nMCP servers:\n  fs: connected (6 tools)");
   });
 });

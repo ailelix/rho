@@ -115,23 +115,23 @@ describe("Router.runSubagent", () => {
     expect(subRequests[0]!.approvalKey).not.toBe(stateOf(state).id);
   });
 
-  test("runSubagent passes the vetting option to its opener (the tool set itself is checked in agent.test.ts)", async () => {
+  test("runSubagent passes the install option to its opener (the tool set itself is checked in agent.test.ts)", async () => {
     const { router, store } = setup();
     const { state } = await parentIn(router, store);
     const got: unknown[] = [];
     (internals(router).o as { openSubagent: unknown }).openSubagent =
       async (_r: OpenRequest, _p: unknown, o: unknown) => { got.push(o); return new FakeAgent(); };
-    await router.runSubagent(stateOf(state), "vet", "default", { vetting: { stagingDir: "/stage" } });
-    expect(got).toEqual([{ vetting: { stagingDir: "/stage" } }]);
+    await router.runSubagent(stateOf(state), "install", "default", { install: { stagingDir: "/stage" } });
+    expect(got).toEqual([{ install: { stagingDir: "/stage" } }]);
     await router.runSubagent(stateOf(state), "plain", "default");
     expect(got[1]).toBeUndefined();
   });
 
-  test("vetting leaves no session state behind", async () => {
+  test("install leaves no session state behind", async () => {
     const { router, store } = setup();
     const before = internals(router).sessions.size;
     const ids = store.ids().length;
-    await router.runSubagentAt(place, recorder(), "vet", "default", { vetting: { stagingDir: "/stage" } });
+    await router.runSubagentAt(place, recorder(), "install", "default", { install: { stagingDir: "/stage" } });
     expect(internals(router).sessions.size).toBe(before);
     expect(store.ids().length).toBe(ids);
   });
@@ -169,12 +169,12 @@ describe("Router.runSubagent", () => {
 function withApprovals(o: { calls?: number; preGrants?: string[] } = {}) {
   const store = new SessionStore(openDb(":memory:"));
   const approvals = new Approvals({
-    config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] },
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
     ruleFile: new RuleFile(join(import.meta.dir, ".never-written", "rules.toml"), quiet),
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
     workspace: "/ws", home: "/home/o", protectedFiles: [], rhoPid: 4242,
-    installPaths: { agentDir: "/home/o/agent", skillsDir: "/home/o/agent/skills", mcpJson: "/home/o/agent/mcp.json", homeAgents: "/home/o/.agents", stagingDir: "/home/o/staging" },
+    installPaths: { agentDir: "/home/o/agent" },
     after: () => () => {},
     log: quiet,
   });

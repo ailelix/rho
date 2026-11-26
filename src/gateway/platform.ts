@@ -63,7 +63,7 @@ export interface Outgoing {
    * Asks the owner for a secret an MCP server needs (a masked field in the TUI, a modal on Discord).
    * Resolves undefined when it is not entered or the platform cannot ask; the value never enters a model's context.
    */
-  secret?(name: string): Promise<string | undefined>;
+  secret?(name: string, signal?: AbortSignal): Promise<string | undefined>;
   approval(view: ApprovalView): Promise<ApprovalHandle>;
 }
 

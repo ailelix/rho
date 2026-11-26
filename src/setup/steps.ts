@@ -64,13 +64,37 @@ export function splitArgs(text: string): string[] {
   return out;
 }
 
-/** `name: command args` → a server entry; undefined when there is no name, no colon or no command. Args may be quoted. */
-export function parseMcpServer(text: string): { name: string; command: string; args: string[] } | undefined {
-  const m = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(\S.*)$/.exec(text);
+export type ParsedMcpServer =
+  | { name: string; command: string; args: string[] }
+  | { name: string; url: string };
+
+/** `name: command args` or `name: http(s)://…` → a server entry; undefined when there is no valid name, no colon, no command, or a bad URL. */
+export function parseMcpServer(text: string): ParsedMcpServer | undefined {
+  const m = /^\s*([A-Za-z0-9_-]{1,64})\s*:(?!\/\/)\s*(\S.*)$/.exec(text);
   if (!m) return undefined;
-  const [command, ...args] = splitArgs(m[2]!.trim());
+  const name = m[1]!;
+  const rhs = m[2]!.trim();
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(rhs)) {
+    if (/\s/.test(rhs) || validateHttpUrl(rhs)) return undefined;
+    return { name, url: rhs };
+  }
+  const [command, ...args] = splitArgs(rhs);
   if (!command) return undefined;
-  return { name: m[1]!, command, args };
+  return { name, command, args };
+}
+
+/** Env variable names from `A, B C`: split on commas and whitespace, deduped, order kept. */
+export function parseEnvVars(text: string): string[] {
+  return [...new Set(text.split(/[\s,]+/).filter((s) => s !== ""))];
+}
+
+/** Env var names are letters, digits and underscores, not starting with a digit; empty is none. */
+export function validateEnvVars(v: string): string | undefined {
+  for (const name of parseEnvVars(v)) {
+    const err = validateEnvName(name);
+    if (err) return `"${name}": ${err}`;
+  }
+  return undefined;
 }
 
 /** A problem message for a time zone the runtime does not know, else undefined. */

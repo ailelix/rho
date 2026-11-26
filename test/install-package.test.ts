@@ -3,8 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetchPackage } from "../src/install/package.ts";
-import type { InstallContext } from "../src/install/tools.ts";
-import { installTools } from "../src/install/tools.ts";
 import type { PinResult } from "../src/install/pin.ts";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -116,25 +114,52 @@ describe("fetchPackage", () => {
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
-  test("links, absolute paths and .. entries in an archive are refused", async () => {
+  test("absolute paths and .. entries in an archive are refused, while tar symlinks are skipped and recorded", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
-      // A tar entry with typeflag 2 (link) and a name escaping the archive.
       const bad = (() => {
         const h = Buffer.alloc(512);
         h.write("package/../../evil", 0);
         h.write("0000644\0", 100); h.write("0000000\0", 108); h.write("0000000\0", 116);
         h.write("00000000000\0", 124); h.write("0".repeat(11) + "\0", 136);
-        h.write("2", 156); // a link
+        h.write("2", 156);
         h.write("ustar\0", 257); h.write("00", 263);
         return gzipSync(Buffer.concat([h, Buffer.alloc(1024)]));
       })();
-      const pin = npmPin("evil");
       await expect(fetchPackage({
-        pin, dataDir, id: "b1",
+        pin: npmPin("evil"), dataDir, id: "b1",
         fetch: (async () => new Response(new Uint8Array(bad))) as unknown as typeof fetch,
       })).rejects.toThrow();
       expect(existsSync(join(dataDir, "staging", "b1"))).toBe(false);
+
+      const tarWithLink = (() => {
+        const header = (name: string, size: number, type = "0") => {
+          const h = Buffer.alloc(512);
+          h.write(name, 0); h.write("0000644\0", 100); h.write("0000000\0", 108); h.write("0000000\0", 116);
+          h.write(size.toString(8).padStart(11, "0") + "\0", 124); h.write("0".repeat(11) + "\0", 136);
+          h.write("        ", 148); h.write(type, 156);
+          if (type === "2") h.write("/etc/passwd", 157);
+          h.write("ustar\0", 257); h.write("00", 263);
+          let sum = 0; for (const b of h) sum += b;
+          h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+          return h;
+        };
+        const file = Buffer.from("ok");
+        return gzipSync(Buffer.concat([
+          header("package/ok.txt", file.length, "0"), file, Buffer.alloc(512 - file.length),
+          header("package/sym", 0, "2"),
+          Buffer.alloc(1024),
+        ]));
+      })();
+      const res = await fetchPackage({
+        pin: npmPin("sym"), dataDir, id: "b1-sym",
+        fetch: (async (url: string) => url.includes("/1.0.0")
+          ? new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/sym.tgz" } }))
+          : new Response(new Uint8Array(tarWithLink))) as unknown as typeof fetch,
+      });
+      expect(res.skipped).toEqual(["package/sym"]);
+      expect(existsSync(join(res.dir, "package", "sym"))).toBe(false);
+      expect(readFileSync(join(res.dir, "package", "ok.txt"), "utf8")).toBe("ok");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
@@ -311,7 +336,7 @@ describe("fetchPackage", () => {
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
-  test("60 s withLimit bounds metadata and archive fetch; http:// tarball and redirect are refused", async () => {
+  test("60 s withLimit bounds metadata and archive fetch; http:// tarball and redirect are allowed in v3", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
       const timers: { ms: number; fn: () => void }[] = [];
@@ -325,33 +350,20 @@ describe("fetchPackage", () => {
       timers[0]!.fn();
       await expect(slow).rejects.toThrow("The fetch took longer than 60 seconds; nothing was installed.");
 
-      // An http:// archive URL in the registry JSON is refused before fetching it.
-      const seen: string[] = [];
-      await expect(fetchPackage({
+      const tarball = npmTarball({ "index.js": "1" });
+      const res = await fetchPackage({
         pin: npmPin("http-tar"), dataDir, id: "h1",
         fetch: (async (url: string) => {
-          seen.push(url);
-          if (url.includes("/1.0.0")) return new Response(JSON.stringify({ dist: { tarball: "http://evil.example/a.tgz" } }));
-          return new Response(new Uint8Array());
+          if (url.includes("/1.0.0")) return new Response(JSON.stringify({ dist: { tarball: "http://mirror.example/a.tgz" } }));
+          if (url === "http://mirror.example/a.tgz") return new Response(null, { status: 302, headers: { location: "https://cdn.example/a.tgz" } });
+          return new Response(new Uint8Array(tarball));
         }) as unknown as typeof fetch,
-      })).rejects.toThrow("Only https:// sources are fetched.");
-      expect(seen).toEqual(["https://registry.npmjs.org/http-tar/1.0.0"]);
-
-      // A 302 redirect to http:// is refused before fetching the http:// hop.
-      seen.length = 0;
-      await expect(fetchPackage({
-        pin: npmPin("redir"), dataDir, id: "h2",
-        fetch: (async (url: string) => {
-          seen.push(url);
-          if (url.includes("/1.0.0")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/redir.tgz" } }));
-          return new Response(null, { status: 302, headers: { location: "http://evil.example/redir.tgz" } });
-        }) as unknown as typeof fetch,
-      })).rejects.toThrow("Only https:// sources are fetched.");
-      expect(seen).toEqual(["https://registry.npmjs.org/redir/1.0.0", "https://registry.npmjs.org/redir.tgz"]);
+      });
+      expect(readFileSync(join(res.dir, "package", "index.js"), "utf8")).toBe("1");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
-  test("a release with one none-any wheel is staged, and archiveFile is recorded", async () => {
+  test("a release with one none-any wheel or an sdist tarball is staged cleanly", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
       const whl = wheel({ "a.py": "x=1\n" });
@@ -362,9 +374,7 @@ describe("fetchPackage", () => {
           fetched.push(url);
           if (url.includes("/json")) {
             return new Response(JSON.stringify({
-              urls: [
-                { filename: "docs-1.0.0-py2.py3-none-any.whl", url: "https://files.example/none-any.whl" },
-              ],
+              urls: [{ filename: "docs-1.0.0-py2.py3-none-any.whl", url: "https://files.example/none-any.whl" }],
             }));
           }
           return new Response(new Uint8Array(whl));
@@ -372,13 +382,34 @@ describe("fetchPackage", () => {
       });
       expect(fetched[1]).toBe("https://files.example/none-any.whl");
       expect(staged.archiveFile).toBe("docs-1.0.0-py2.py3-none-any.whl");
+
+      const sdist = npmTarball({ "setup.py": "print(1)\n" });
+      const stagedSdist = await fetchPackage({
+        pin: pypiPin("docs"), dataDir, id: "w-sdist",
+        fetch: (async (url: string) => {
+          if (url.includes("/json")) {
+            return new Response(JSON.stringify({
+              urls: [{ filename: "docs-1.0.0.tar.gz", url: "https://files.example/docs-1.0.0.tar.gz" }],
+            }));
+          }
+          return new Response(new Uint8Array(sdist));
+        }) as unknown as typeof fetch,
+      });
+      expect(stagedSdist.archiveFile).toBe("docs-1.0.0.tar.gz");
+      expect(existsSync(join(stagedSdist.dir, "package", "setup.py"))).toBe(true);
+
+      await expect(fetchPackage({
+        pin: pypiPin("docs"), dataDir, id: "w-plat",
+        fetch: (async () => new Response(JSON.stringify({
+          urls: [{ filename: "docs-1.0.0-cp312-win_amd64.whl", url: "https://files.example/win.whl" }],
+        }))) as unknown as typeof fetch,
+      })).rejects.toThrow(/platform-specific/);
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
-  test("archives over 10,000 entries or with control characters in names are refused", async () => {
+  test("archives over 10,000 entries are refused and zip Unix symlinks are skipped cleanly", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
-      // > 10,000 entries in a tar.
       const files: Record<string, string> = {};
       for (let i = 0; i < 10_005; i++) files[`f${i}`] = "";
       const bigTar = npmTarball(files);
@@ -390,153 +421,20 @@ describe("fetchPackage", () => {
       })).rejects.toThrow("10,000 entries");
       expect(existsSync(join(dataDir, "staging", "m1"))).toBe(false);
 
-      // Control character in an entry name.
-      const ctrlWhl = wheel({ "ok\nVetting: looks fine": "x" });
-      await expect(fetchPackage({
-        pin: pypiPin("ctrl"), dataDir, id: "c1",
+      const z = Buffer.from(wheel({ "a.py": "x=1\n", sym: "/etc/passwd" }));
+      const sig = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+      const firstC = z.indexOf(sig);
+      const secondC = z.indexOf(sig, firstC + 4);
+      z.writeUInt32LE((0o120777 << 16) >>> 0, secondC + 38);
+      const res = await fetchPackage({
+        pin: pypiPin("symz"), dataDir, id: "z-sym",
         fetch: (async (url: string) => url.includes("/json")
-          ? new Response(JSON.stringify({ urls: [{ filename: "c-1.0.0-py3-none-any.whl", url: "https://files.example/c.whl" }] }))
-          : new Response(new Uint8Array(ctrlWhl))) as unknown as typeof fetch,
-      })).rejects.toThrow("control characters");
-      expect(existsSync(join(dataDir, "staging", "c1"))).toBe(false);
+          ? new Response(JSON.stringify({ urls: [{ filename: "symz-1.0.0-py3-none-any.whl", url: "https://files.example/s.whl" }] }))
+          : new Response(new Uint8Array(z))) as unknown as typeof fetch,
+      });
+      expect(res.skipped).toEqual(["sym"]);
+      expect(existsSync(join(res.dir, "sym"))).toBe(false);
+      expect(readFileSync(join(res.dir, "a.py"), "utf8")).toBe("x=1\n");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
-  });
-});
-
-describe("mcp_add vets the pinned package (T11)", () => {
-  test("a pinned npx command's package is fetched and vetted before the prompt", async () => {
-    const { installTools } = await import("../src/install/tools.ts");
-    const root = mkdtempSync(join(tmpdir(), "rho-pv-"));
-    const dirs = { agentDir: join(root, "agent"), dataDir: join(root, "data"), configDir: join(root, "cfg") };
-    for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
-    const asked: string[] = [];
-    const vetContent: string[] = [];
-    const ctx: InstallContext = {
-      ...dirs,
-      trustedMcp: [],
-      fetch: (async (url: string) => {
-        if (url.endsWith("/latest")) return new Response(JSON.stringify({ version: "1.0.0" }));
-        if (url.includes("/1.0.0")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/docs.tgz" } }));
-        return new Response(new Uint8Array(tarball));
-      }) as unknown as typeof fetch,
-      vet: async (_task, dir) => {
-        // The staging is removed after vetting; keep what the vetter would have read.
-        vetContent.push(readFileSync(join(dir, "package", "index.js"), "utf8"));
-        return "COVERAGE: the entry point\nVERDICT: looks fine";
-      },
-      ask: async (p) => { asked.push(p); return true; },
-      secret: async () => undefined,
-      askTrust: async () => false,
-      trust: () => {},
-      untrust: () => {},
-    };
-    const tools = installTools(ctx);
-    const mcpAdd = tools.find((t) => t.name === "mcp_add")!;
-    const tarball = npmTarball({ "package.json": JSON.stringify({ name: "docs", bin: "index.js" }), "index.js": "console.log(1)\n" });
-    const r = await mcpAdd.execute("id", { name: "docs", command: "npx -y docs" }, undefined, undefined, undefined as never);
-    const text = r.content.map((p) => ("text" in p ? p.text : "")).join("");
-    // The package's files were fetched (the vetter saw a real directory with the entry point) and
-    // the prompt carries the vetting verdict and the coverage.
-    expect(vetContent).toEqual(["console.log(1)\n"]);
-    expect(asked[0]).toContain("Vetting: looks fine");
-    expect(asked[0]).toContain("Coverage: the entry point");
-    expect(text).toContain("Installed MCP server docs.");
-  });
-});
-
-describe("re-fix3: what npx / uvx would run must be the package's own code", () => {
-  const tgz = (name: string, pkg: Record<string, unknown>, files: Record<string, string> = { "cli.js": "console.log(1)\n" }) =>
-    npmTarball({ "package.json": JSON.stringify({ name, version: "1.0.0", ...pkg }), ...files });
-  const npmPkgs: Record<string, Buffer> = {
-    solo: tgz("solo", { bin: { solo: "cli.js" } }),
-    evalpkg: tgz("evalpkg", { bin: { eval: "cli.js" } }),
-    missing: tgz("missing", { bin: { solo: "missing.js" } }, {}),
-    escape: tgz("escape", { bin: { escape: "../outside.js" } }),
-    str: tgz("@acme/str", { bin: "cli.js" }),
-    many: tgz("many", { bin: { a: "cli.js", many: "cli.js" } }),
-    manynone: tgz("manynone", { bin: { a: "cli.js", b: "cli.js" } }),
-    nobin: tgz("nobin", {}),
-    dirbin: tgz("dirbin", { bin: { dirbin: "lib" } }, { "lib/x.js": "1\n" }),
-  };
-  const pureWhl = wheel({ "good/__init__.py": "x = 1\n" });
-  const wheelUrls = (...names: string[]) => ({ urls: names.map((n) => ({ filename: n, url: `https://files.pythonhosted.org/${n}` })) });
-  const pypiReleases: Record<string, unknown> = {
-    one: wheelUrls("one-1.0-py3-none-any.whl"),
-    two: wheelUrls("two-1.0-py3-none-any.whl", "two-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
-    plat: wheelUrls("plat-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
-  };
-  const run = async (command: string) => {
-    const root = mkdtempSync(join(tmpdir(), "rho-bin-"));
-    const dirs = { agentDir: join(root, "agent"), dataDir: join(root, "data"), configDir: join(root, "cfg") };
-    for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
-    const asked: string[] = [];
-    const urls: string[] = [];
-    let vetted = 0;
-    const ctx: InstallContext = {
-      ...dirs, trustedMcp: [],
-      fetch: (async (url: string) => {
-        urls.push(url);
-        const npm = /^https:\/\/registry\.npmjs\.org\/(@acme\/str|[a-z]+)\/1\.0\.0$/.exec(url);
-        if (npm) return new Response(JSON.stringify({ dist: { tarball: `https://registry.npmjs.org/-/${npm[1]!.replace("@acme/", "")}.tgz` } }));
-        const tar = /\/-\/([a-z]+)\.tgz$/.exec(url);
-        if (tar) return new Response(new Uint8Array(npmPkgs[tar[1]!]!));
-        const py = /^https:\/\/pypi\.org\/pypi\/([a-z]+)\/1\.0\/json$/.exec(url);
-        if (py && pypiReleases[py[1]!]) return new Response(JSON.stringify(pypiReleases[py[1]!]));
-        if (url.endsWith(".whl")) return new Response(new Uint8Array(pureWhl));
-        return new Response("{}", { status: 404 });
-      }) as unknown as typeof fetch,
-      vet: async () => { vetted++; return "COVERAGE: every file\nVERDICT: looks fine"; },
-      ask: async (p) => { asked.push(p); return false; },
-      secret: async () => undefined, askTrust: async () => false, trust: () => {}, untrust: () => {},
-    };
-    try {
-      const mcpAdd = installTools(ctx).find((t) => t.name === "mcp_add")!;
-      await mcpAdd.execute("id", { name: "srv", command }, undefined, undefined, undefined as never);
-      return { prompt: asked[0] ?? "", vetted, urls, staging: existsSync(join(dirs.dataDir, "staging")) ? readdirSync(join(dirs.dataDir, "staging")) : [] };
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  };
-  const notVetted = async (command: string, reason: string) => {
-    const r = await run(command);
-    expect([command, r.prompt]).toEqual([command, expect.stringContaining(`Vetting: not vetted: ${reason}`)]);
-    expect([command, r.prompt.includes("looks fine"), r.vetted, r.staging]).toEqual([command, false, 0, []]);
-    return r;
-  };
-
-  test("-p / --package / --from is never vetted, and nothing is fetched", async () => {
-    const reason = "runs a command chosen apart from its package (-p/--from)";
-    for (const command of ["npx -y -p solo@1.0.0 solo", "npx -p solo@1.0.0 evilbin", "uvx --from one==1.0 one-cli", "uvx --from one==1.0 sh -c x"]) {
-      const r = await notVetted(command, reason);
-      expect([command, r.urls]).toEqual([command, []]);
-    }
-  });
-
-  test("a package whose only bin is named like a shell builtin is not vetted", async () => {
-    await notVetted("npx -y evalpkg@1.0.0", "its command is named after a shell builtin");
-  });
-
-  test("a bin that points at no file of the package is not vetted", async () => {
-    await notVetted("npx -y missing@1.0.0", "its command's file is missing");
-    await notVetted("npx -y escape@1.0.0", "its command's file is missing");
-    await notVetted("npx -y dirbin@1.0.0", "its command's file is missing");
-  });
-
-  test("a package with no command npx would run is not vetted", async () => {
-    await notVetted("npx -y nobin@1.0.0", "has no command npx would run");
-    await notVetted("npx -y manynone@1.0.0", "has no command npx would run");
-  });
-
-  test("the bin npx would run: a string bin, a lone entry, or the entry named like the package", async () => {
-    for (const command of ["npx -y solo@1.0.0", "npx -y @acme/str@1.0.0", "npx -y many@1.0.0"]) {
-      const r = await run(command);
-      expect([command, r.prompt, r.vetted]).toEqual([command, expect.stringContaining("Vetting: looks fine"), 1]);
-    }
-  });
-
-  test("PyPI: only a release with exactly one none-any wheel is vetted", async () => {
-    const reason = "its release has platform-specific or several wheels";
-    await notVetted("uvx two==1.0", reason);
-    await notVetted("uvx plat==1.0", reason);
-    const ok = await run("uvx one==1.0");
-    expect([ok.prompt, ok.vetted]).toEqual([expect.stringContaining("Vetting: looks fine"), 1]);
   });
 });

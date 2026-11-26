@@ -141,7 +141,7 @@ export class DiscordPlatform implements Platform {
         const h = await via((o) => o.approval(v));
         return h ?? { settle: async () => {} };
       },
-      secret: (name) => this.askSecret(place, name),
+      secret: (name, signal) => this.askSecret(place, name, signal),
     };
   }
 
@@ -149,14 +149,16 @@ export class DiscordPlatform implements Platform {
   private readonly secretAsks = new Map<string, { resolve(v: string | undefined): void; channel: SendableChannels }>();
 
   /** Posts a button that opens a modal for the value; the value resolves the ask and never travels further. */
-  private async askSecret(place: string, name: string): Promise<string | undefined> {
+  private async askSecret(place: string, name: string, signal?: AbortSignal): Promise<string | undefined> {
+    if (signal?.aborted) return undefined;
     const channel = await this.channelFor(place);
-    if (!channel) return undefined;
-    return this.askSecretIn(channel, name);
+    if (!channel || signal?.aborted) return undefined;
+    return this.askSecretIn(channel, name, signal);
   }
 
   /** The same ask in a channel already in hand (a message's channel): every attached session asks too. */
-  private async askSecretIn(channel: SendableChannels, name: string): Promise<string | undefined> {
+  private async askSecretIn(channel: SendableChannels, name: string, signal?: AbortSignal): Promise<string | undefined> {
+    if (signal?.aborted) return undefined;
     const id = crypto.randomUUID();
     const done = Promise.withResolvers<string | undefined>();
     const ask = { resolve: done.resolve, channel, message: undefined as unknown as { edit(o: unknown): Promise<unknown> } | undefined };
@@ -171,6 +173,8 @@ export class DiscordPlatform implements Platform {
       done.resolve(undefined);
       return done.promise;
     }
+    const onAbort = () => done.resolve(undefined);
+    signal?.addEventListener("abort", onAbort, { once: true });
     // The same timeout as any approval prompt: after it the ask settles unanswered and the button dies.
     const timer = setTimeout(() => {
       done.resolve(undefined);
@@ -178,12 +182,15 @@ export class DiscordPlatform implements Platform {
     }, this.secretTimeoutMs ?? 300_000);
     return done.promise.finally(() => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       this.secretAsks.delete(id);
       void ask.message?.edit({ components: [{ type: 1, components: [{ type: 2, style: 1, label: "Enter secret", custom_id: `secret:${id}`, disabled: true }] }] }).catch(() => {});
     });
   }
 
   async stop(): Promise<void> {
+    for (const ask of this.secretAsks.values()) ask.resolve(undefined);
+    this.secretAsks.clear();
     await this.client?.destroy();
     this.client = null;
   }
@@ -231,7 +238,7 @@ export class DiscordPlatform implements Platform {
           settle: async (outcome) => { await sent.edit({ content: approvalText(v, outcome), components: [], allowedMentions: NO_PING }); },
         };
       },
-      secret: (name) => this.askSecretIn(channel, name),
+      secret: (name, signal) => this.askSecretIn(channel, name, signal),
     };
   }
 
