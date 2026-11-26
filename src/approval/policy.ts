@@ -51,7 +51,7 @@ export function piCredentialFiles(agentDir: string): string[] {
   return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json")];
 }
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
 
 /** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
 const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control"]);

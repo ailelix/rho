@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
-import { ConfigError, parseConfig, quoteEnvValue, type RhoConfig } from "../config/load.ts";
+import { ConfigError, parseConfig, quoteEnvValue, type RhoConfig, type SearchProvider } from "../config/load.ts";
 import { resolveRoles } from "../models/roles.ts";
 
 export interface McpAnswer { name: string; command: string; args?: string[]; trusted?: boolean }
@@ -18,6 +18,7 @@ export interface SetupAnswers {
   /** Only the roles the owner set: a role that is a table keeps its other keys (its fallback list). */
   roles?: Record<string, string>;
   discord?: { tokenEnv: string; ownerId: string; channels: string[] };
+  search?: { provider: SearchProvider; apiKeyEnv?: string; baseUrl?: string };
   timezone?: string;
   /** `policy: ""` clears the policy; undefined leaves it alone. */
   approval?: { mode?: "ask" | "auto"; policy?: string; trustedMcp?: string[] };
@@ -142,6 +143,15 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
     discord.owner_id = a.discord.ownerId;
     discord.channels = a.discord.channels;
     doc.discord = discord;
+  }
+  if (a.search) {
+    const search = table("search");
+    search.provider = a.search.provider;
+    if (a.search.apiKeyEnv) search.api_key_env = a.search.apiKeyEnv;
+    else delete search.api_key_env;
+    if (a.search.baseUrl) search.base_url = a.search.baseUrl;
+    else delete search.base_url;
+    doc.search = search;
   }
   if (a.timezone) {
     const general = table("general");

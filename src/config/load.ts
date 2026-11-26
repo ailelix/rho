@@ -6,6 +6,16 @@ import { ConfigError } from "./error.ts";
 
 export { ConfigError };
 
+export const SEARCH_PROVIDERS = ["brave", "searxng", "tavily", "exa", "duckduckgo", "off"] as const;
+export type SearchProvider = (typeof SEARCH_PROVIDERS)[number];
+export const SEARCH_KEY_ENV: Partial<Record<SearchProvider, string>> = {
+  brave: "BRAVE_API_KEY",
+  tavily: "TAVILY_API_KEY",
+  exa: "EXA_API_KEY",
+};
+export interface SearchConfig { provider: SearchProvider; apiKeyEnv?: string; apiKey?: string; baseUrl?: string }
+export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 export type RoleSpec = { model: string; fallback: string[] };
 export interface ProviderConfig { baseUrl?: string; apiKeyEnv?: string; api?: string; headers?: Record<string, string> }
 export interface ModelOverride { contextWindow?: number; vision?: boolean }
@@ -15,6 +25,7 @@ export interface RhoConfig {
   timezone: string;
   /** `token` is absent when its variable is unset: only `rho serve`, which starts Discord, refuses then. */
   discord?: { tokenEnv: string; token?: string; ownerId: string; channels: string[] };
+  search: SearchConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; cleanupProgress: boolean; busyInput: "steer" | "queue" };
   sessions: { idleDisposeMinutes: number; compactAtTokens: number };
   roles: Record<string, RoleSpec>;
@@ -104,6 +115,43 @@ function parseDiscord(raw: unknown, env: Env): RhoConfig["discord"] {
   if (!ownerId || !/^\d+$/.test(ownerId)) throw new ConfigError("discord.owner_id must be a string of digits");
   const token = env[tokenEnv];
   return { tokenEnv, ...(token ? { token } : {}), ownerId, channels: strList(d.channels, "discord.channels") };
+}
+
+function parseSearch(raw: unknown, env: Env): SearchConfig {
+  if (raw === undefined) return { provider: "off" };
+  const s = table(raw, "search");
+  const rawProvider = s.provider ?? "off";
+  if (typeof rawProvider !== "string" || !(SEARCH_PROVIDERS as readonly string[]).includes(rawProvider)) {
+    throw new ConfigError(`search.provider must be one of ${SEARCH_PROVIDERS.join(", ")}`);
+  }
+  const provider = rawProvider as SearchProvider;
+  const rawKeyEnv = str(s.api_key_env, "search.api_key_env");
+  if (rawKeyEnv !== undefined && !ENV_NAME_RE.test(rawKeyEnv)) {
+    throw new ConfigError("search.api_key_env must be a valid environment variable name");
+  }
+  const apiKeyEnv = rawKeyEnv ?? SEARCH_KEY_ENV[provider];
+  const apiKey = apiKeyEnv ? env[apiKeyEnv] : undefined;
+  const baseUrl = str(s.base_url, "search.base_url");
+  if (baseUrl !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(baseUrl);
+    } catch {
+      throw new ConfigError("search.base_url must be a valid http:// or https:// URL");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new ConfigError("search.base_url must be a valid http:// or https:// URL");
+    }
+  }
+  if (provider === "searxng" && !baseUrl) {
+    throw new ConfigError('search.base_url is required when search.provider is "searxng"');
+  }
+  return {
+    provider,
+    ...(apiKeyEnv ? { apiKeyEnv } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+  };
 }
 
 function parseRoles(raw: unknown): Record<string, RoleSpec> {
@@ -251,6 +299,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     paths,
     timezone: parseTimezone(general.timezone),
     discord: parseDiscord(doc.discord, env),
+    search: parseSearch(doc.search, env),
     runs: {
       maxTurns: count(runs.max_turns, "runs.max_turns", 200),
       maxMinutes: count(runs.max_minutes, "runs.max_minutes", 20),

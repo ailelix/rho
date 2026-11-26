@@ -14,10 +14,11 @@ describe("hiddenEnvNames", () => {
         dotenvNames: ["FROM_DOTENV"],
         providers: { x: { apiKeyEnv: "X_KEY" }, y: {} },
         discord: { tokenEnv: "DISC_TOK", token: "t", ownerId: "1", channels: [] },
+        search: { provider: "brave", apiKeyEnv: "BRAVE_API_KEY", apiKey: "k" },
       },
       runtime(["ANTHROPIC_API_KEY", "not a name"]),
     );
-    expect(names.sort()).toEqual(["ANTHROPIC_API_KEY", "DISC_TOK", "FROM_DOTENV", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "RHO_CODING_AGENT_DIR", "X_KEY"]);
+    expect(names.sort()).toEqual(["ANTHROPIC_API_KEY", "BRAVE_API_KEY", "DISC_TOK", "FROM_DOTENV", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "RHO_CODING_AGENT_DIR", "X_KEY"]);
   });
 
   test("a hidden list read at spawn hides a name added after the tool was built", async () => {

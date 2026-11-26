@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { RoleDecider } from "./approval/decider.ts";
 import { RuleFile } from "./approval/rules.ts";
 import { Approvals } from "./approval/service.ts";
-import { ConfigError, findConfigFile, loadConfig } from "./config/load.ts";
+import { ConfigError, findConfigFile, loadConfig, type RhoConfig } from "./config/load.ts";
 import { modelProblem, NoModelError, openAgent, setPiAgentDir, type OpenAgentOptions } from "./engine/agent.ts";
+import { webFetchTool } from "./search/fetch.ts";
+import { webSearchTool } from "./search/search.ts";
 import { hiddenEnvNames } from "./engine/shell.ts";
 import { loadDotenv } from "./config/load.ts";
 import { makeImageDescriber } from "./engine/vision.ts";
@@ -132,6 +134,13 @@ export interface RouterDeps {
   outgoingFor(placeId: string): Outgoing | undefined;
 }
 
+/** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
+export function searchToolsFor(search?: RhoConfig["search"]): ToolDefinition[] {
+  return !search || search.provider === "off"
+    ? [webFetchTool()]
+    : [webSearchTool(search), webFetchTool()];
+}
+
 /** The Router with serve's wiring. */
 export function buildRouter(d: RouterDeps): Router {
   const {
@@ -140,6 +149,7 @@ export function buildRouter(d: RouterDeps): Router {
     dataDir, workspace, home, outgoingFor,
   } = d;
   const openCommon = commonAt;
+  const searchTools = searchToolsFor(cfg.search);
   const router: Router = new Router({
     ...(reflector
       ? {
@@ -197,6 +207,7 @@ export function buildRouter(d: RouterDeps): Router {
             ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
             : []),
           updatePlanTool(planSlot(plans, r.sessionId, r.persist)),
+          ...searchTools,
           ...d.installToolsFor(r),
           subagentTool({
             run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
@@ -254,6 +265,7 @@ export function buildRouter(d: RouterDeps): Router {
             ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
             : []),
           updatePlanTool(planSlot(plans, r.sessionId, false)),
+          ...searchTools,
         ],
         approval: {
           check: async (call, o) => {

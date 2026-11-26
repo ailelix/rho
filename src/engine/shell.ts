@@ -17,13 +17,17 @@ export const RHO_PROCESS_ENV = ["RHO_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR", "
 
 /**
  * The variable names the agent's shell must not see: everything `.env` defines, every provider's
- * `api_key_env`, the variable pi uses for each provider authenticated through the environment, the
- * Discord token's variable, and the variables rho sets for pi (RHO_PROCESS_ENV).
+ * `api_key_env`, the search provider's `api_key_env`, the variable pi uses for each provider
+ * authenticated through the environment, the Discord token's variable, and the variables rho sets for pi (RHO_PROCESS_ENV).
  */
-export function hiddenEnvNames(cfg: Pick<RhoConfig, "dotenvNames" | "providers" | "discord">, runtime: ModelRuntime): string[] {
+export function hiddenEnvNames(
+  cfg: Pick<RhoConfig, "dotenvNames" | "providers" | "discord"> & { search?: RhoConfig["search"] },
+  runtime: ModelRuntime,
+): string[] {
   const names = new Set<string>([...cfg.dotenvNames, ...RHO_PROCESS_ENV]);
   for (const p of Object.values(cfg.providers)) if (p.apiKeyEnv) names.add(p.apiKeyEnv);
   if (cfg.discord) names.add(cfg.discord.tokenEnv);
+  if (cfg.search?.apiKeyEnv) names.add(cfg.search.apiKeyEnv);
   for (const n of providerKeyEnvNames(runtime)) names.add(n);
   return [...names];
 }

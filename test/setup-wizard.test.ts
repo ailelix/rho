@@ -119,10 +119,22 @@ describe("collect, without a terminal (--yes)", () => {
   test("a second --yes run is byte-identical", async () => {
     writeConfig(BASE());
     const first = await collect(io(prompts().p), { interactive: false });
+    expect(parsed(first!.config).search).toEqual({ provider: "duckduckgo" });
     writeFileSync(configFile, first!.config);
     const second = await collect(io(prompts().p), { interactive: false });
     expect(second!.config).toBe(first!.config);
     expect(second!.env).toBe(first!.env);
+  });
+
+  test("--yes preserves existing [search] settings and refuses invalid searxng without base_url", async () => {
+    writeConfig(BASE(undefined, '[search]\nprovider = "off"\n'));
+    const offRun = await collect(io(prompts().p), { interactive: false });
+    expect(parsed(offRun!.config).search).toEqual({ provider: "off" });
+
+    writeConfig(BASE(undefined, '[search]\nprovider = "searxng"\n'));
+    const code = await setup(io(prompts().p), { interactive: false, section: "search" });
+    expect(code).toBe(1);
+    expect(errors.join(" ")).toContain("search.base_url");
   });
 
   test("a section the wizard does not ask about survives", async () => {
@@ -163,7 +175,7 @@ describe("the interactive interview, without a runtime", () => {
 
   test("cancelling with Ctrl+C at each prompt writes nothing", async () => {
     const { rt } = fakeRuntime(PROVIDERS());
-    for (const cancel of [/Which provider/, /default\?/, /Discord user ID/, /Channels/, /Environment variable holding/, /^MCP servers$/]) {
+    for (const cancel of [/Which provider/, /default\?/, /Discord user ID/, /Channels/, /Environment variable holding/, /Web search provider/, /^MCP servers$/]) {
       writeConfig(BASE(ACME));
       const before = readFileSync(configFile, "utf8");
       const c = await collect(io(prompts([[cancel, undefined]]).p, { runtime: rt }));
@@ -540,7 +552,7 @@ describe("a config directory is created when missing", () => {
 });
 
 describe("v3 setup sections and Esc vs Ctrl+C", () => {
-  test("sections run in order (provider, platform, search placeholder, mcp) and never ask removed questions", async () => {
+  test("sections run in order (provider, platform, search, mcp) and never ask removed questions", async () => {
     expect(SETUP_SECTIONS).toEqual(["provider", "platform", "search", "mcp"]);
     writeConfig(BASE(ACME));
     const { rt } = fakeRuntime(PROVIDERS());
@@ -549,12 +561,72 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     const msgs = s.messages();
     const providerIdx = msgs.findIndex((m) => /Which provider/.test(m));
     const platformIdx = msgs.findIndex((m) => /Your Discord user ID/.test(m));
+    const searchIdx = msgs.findIndex((m) => /Web search provider/.test(m));
     const mcpIdx = msgs.findIndex((m) => /^MCP servers$/.test(m));
     expect(providerIdx).toBeGreaterThanOrEqual(0);
     expect(platformIdx).toBeGreaterThan(providerIdx);
-    expect(mcpIdx).toBeGreaterThan(platformIdx);
-    expect(s.infos.some((l) => /Web search: not available yet/.test(l))).toBe(true);
+    expect(searchIdx).toBeGreaterThan(platformIdx);
+    expect(mcpIdx).toBeGreaterThan(searchIdx);
     expect(msgs.join("\n")).not.toMatch(/Time zone|Who decides|Extra guidance/);
+    expect(parsed(readFileSync(configFile, "utf8")).search).toEqual({ provider: "duckduckgo" });
+  });
+
+  test("search section defaults to current value else duckduckgo, stores API keys in .env, handles searxng, and drops edits on Esc", async () => {
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+
+    const askDuck = prompts();
+    await collect(io(askDuck.p, { runtime: rt }), { section: "search" });
+    const sel = askDuck.asked.find((a) => /Web search provider/.test(a.message))!;
+    expect(sel.options!.map((o) => o.value)).toEqual(["brave", "searxng", "tavily", "exa", "duckduckgo", "off"]);
+    expect(sel.initial).toBe("duckduckgo");
+
+    const sBrave = prompts([
+      [/Web search provider/, "brave"],
+      [/Environment variable holding the Brave API key/, "MY_BRAVE_KEY"],
+      [/Paste the API key for MY_BRAVE_KEY/, "bs-secret"],
+    ]);
+    expect(await setup(io(sBrave.p), { section: "search" })).toBe(0);
+    expect(readFileSync(join(dir, ".env"), "utf8")).toContain("MY_BRAVE_KEY=bs-secret");
+    expect(readFileSync(configFile, "utf8")).not.toContain("bs-secret");
+    expect(parsed(readFileSync(configFile, "utf8")).search).toEqual({ provider: "brave", apiKeyEnv: "MY_BRAVE_KEY" });
+
+    // When the search secret is already in .env, re-running skips prompting for the secret again.
+    const sAlreadySet = prompts([[/Web search provider/, "brave"]]);
+    await collect(io(sAlreadySet.p), { section: "search" });
+    expect(sAlreadySet.messages().some((m) => /Paste the API key/.test(m))).toBe(false);
+    expect(sAlreadySet.asked.find((a) => /Brave API key/.test(a.message))!.initial).toBe("MY_BRAVE_KEY");
+
+    // Switching from brave to tavily defaults key env to TAVILY_API_KEY, not MY_BRAVE_KEY; pressing Esc on secret drops edits.
+    const sEsc = prompts([
+      [/Web search provider/, "tavily"],
+      [/Environment variable holding the Tavily API key/, "CUSTOM_TAVILY"],
+      [/Paste the API key for CUSTOM_TAVILY/, ESC],
+    ]);
+    expect(await setup(io(sEsc.p), { section: "search" })).toBe(0);
+    expect(sEsc.asked.find((a) => /Tavily API key/.test(a.message))!.initial).toBe("TAVILY_API_KEY");
+    expect(readFileSync(join(dir, ".env"), "utf8")).not.toContain("CUSTOM_TAVILY");
+    expect(parsed(readFileSync(configFile, "utf8")).search).toEqual({ provider: "brave", apiKeyEnv: "MY_BRAVE_KEY" });
+
+    // Switching to searxng clears stale api_key_env and stores base_url.
+    const sSearx = prompts([
+      [/Web search provider/, "searxng"],
+      [/SearXNG base URL/, "http://127.0.0.1:8080"],
+    ]);
+    expect(await setup(io(sSearx.p), { section: "search" })).toBe(0);
+    expect(parsed(readFileSync(configFile, "utf8")).search).toEqual({ provider: "searxng", baseUrl: "http://127.0.0.1:8080" });
+    expect(sSearx.asked.find((a) => /SearXNG base URL/.test(a.message))!.validate!("ftp://bad")).toBeDefined();
+
+    // Switching to off removes stale base_url.
+    const sOff = prompts([[/Web search provider/, "off"]]);
+    expect(await setup(io(sOff.p), { section: "search" })).toBe(0);
+    expect(parsed(readFileSync(configFile, "utf8")).search).toEqual({ provider: "off" });
+
+    // Invalid [search] in config.toml is repaired when running setup rather than refused upfront.
+    writeConfig(BASE(ACME, '[search]\nprovider = "searxng"\n'));
+    const repair = prompts([[/Web search provider/, "duckduckgo"]]);
+    expect(await setup(io(repair.p), { section: "search" })).toBe(0);
+    expect(parsed(readFileSync(configFile, "utf8")).search).toEqual({ provider: "duckduckgo" });
   });
 
   test("Esc in the middle of provider drops provider answers (keeping [providers]/[models]/[roles] identical) while writing other sections", async () => {
@@ -641,6 +713,7 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     const s = prompts([
       [/Which provider/, ESC],
       [/Your Discord user ID/, ESC],
+      [/Web search provider/, ESC],
       [/^MCP servers$/, ESC],
     ]);
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);

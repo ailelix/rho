@@ -8,6 +8,11 @@ token_env = "DISCORD_BOT_TOKEN"
 owner_id  = "123456789012345678"
 channels  = []                 # guild channels answered without an @mention
 
+# [search]
+# provider    = "duckduckgo"   # brave | searxng | tavily | exa | duckduckgo | off (absent = off)
+# api_key_env = "BRAVE_API_KEY"          # for brave, tavily, exa
+# base_url    = "http://localhost:8080"  # required for searxng
+
 [runs]
 max_turns        = 200         # 0 = unlimited
 max_minutes      = 20          # 0 = unlimited
