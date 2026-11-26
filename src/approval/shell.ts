@@ -1388,19 +1388,56 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   let cwds: (string | null)[] = [env.workspace !== undefined ? posix.resolve(env.workspace) : null];
   const history = new Set(cwds);
   const fallback = [prot.skillsDir, prot.agentDir, prot.homeAgents, prot.stagingDir, ...dirs, prot.ssh].filter((d): d is string => d !== null);
+  // Every text of the command: each part as written and as the shell sees it, and every substitution body in it.
+  const nestedTexts = raw.flatMap((p) => nestedParts(p.text));
+  const nestedCanons = nestedTexts.map((t) => canonical(t, env.home));
+  const allCanons = [...canons, ...nestedCanons];
+  // The cd and pushd operands anywhere in the command (behind control flow too), as the shell would see them.
+  const cdWords = [...allCanons, ...allCanons.flatMap((c) => flowCommands(c))].flatMap((c) => {
+    const w = shellWords(normalizeCommand(c));
+    const verb = posix.basename(w[0] ?? "");
+    return verb === "cd" || verb === "pushd" ? w.slice(1).filter((x) => !x.startsWith("-")) : [];
+  });
+  // Past MAX_CWDS the directories past the cut are dropped. The roots join only when one is reachable: the set holds a
+  // directory under a root, or a cd word could lead toward one (an absolute path under or above a root, or a relative
+  // one naming a segment of a root's path; `cd a; make; cd ..` names none).
+  const rootSegments = new Set(fallback.flatMap((r) => r.split("/").filter((x) => x !== "")));
+  const towardRoot = (w: string) => {
+    if (/[$`(]/.test(w)) return false; // an unknown target: nearRoot decides it
+    const word = normalizeOperand(w);
+    if (word.startsWith("/")) return fallback.some((r) => { const x = reach(posix.normalize(word), r); return x.under || x.ancestor; });
+    return word.split("/").some((seg) => seg !== "" && seg !== "." && seg !== ".." && (rootSegments.has(seg) || GLOB.test(seg)));
+  };
+  const rootReachable = (dirs: (string | null)[]) =>
+    dirs.some((d) => d !== null && fallback.some((r) => reach(d, r).under)) || cdWords.some(towardRoot);
   const settle = (next: (string | null)[]) => {
     const unique = [...new Set(next)];
-    cwds = unique.length <= MAX_CWDS ? unique : [...new Set([...fallback, ...unique.slice(0, MAX_CWDS)])];
+    if (unique.length <= MAX_CWDS) cwds = unique;
+    else cwds = rootReachable(unique) ? [...new Set([...fallback, ...unique.slice(0, MAX_CWDS)])] : unique.slice(0, MAX_CWDS);
     for (const c of cwds) history.add(c);
   };
-  // A target nobody can know lands near a root when its substitution, or any assignment in the command, names a
-  // root or an ancestor of one: `cd "$(echo <root>)"`, `D=<root>; cd "$D"`. Then the roots join the set.
-  const assigned = [...canons, ...raw.flatMap((p) => nestedParts(p.text)).map((t) => canonical(t, env.home))]
-    .flatMap((c) => wordsOf(c))
-    .filter((w) => ASSIGNMENT.test(w))
-    .map((w) => w.slice(w.indexOf("=") + 1));
+  // A target nobody can know lands near a root when any text anywhere in the command names a root or an ancestor of
+  // one: every part as written and canonical, every substitution body, every assignment value (`printf -v NAME` and
+  // `read NAME <<<` assign too): `cd "$(echo <root>)"`, `D=<root>; cd "$D"`, `D="$(echo <root>)"; cd "$D"`.
+  // Then the roots join the set.
+  const assigned = allCanons.flatMap((c) => {
+    const w = wordsOf(c);
+    const values = w.filter((x) => ASSIGNMENT.test(x)).map((x) => x.slice(x.indexOf("=") + 1));
+    if (w[0] === "printf" && w[1] === "-v") values.push(...w.slice(3));
+    if (w[0] === "read") {
+      const at = w.findIndex((x) => isHereString(x));
+      if (at >= 0) values.push(...w.slice(at + 1));
+    }
+    return values;
+  });
+  const mentioned = [
+    ...assigned,
+    ...allCanons.flatMap((c) => wordsOf(c)),
+    // Before canonicalisation: the raw text with its quotes and escapes dropped, substitutions kept whole.
+    ...[command, ...raw.map((p) => p.text), ...nestedTexts].flatMap((t) => wordsOf(t.replace(/["'\\]/g, ""))),
+  ];
   const nearRoot = (words: string[], c: string | null) =>
-    [...words, ...assigned].some((w) => wordPaths(w, c, env.home).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
+    [...words, ...mentioned].some((w) => wordPaths(w, c, env.home).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`); a heredoc's
   // body feeds the command its `<<` belongs to (`bash <<EOF`), or what that command is piped into.

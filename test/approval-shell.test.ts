@@ -719,6 +719,45 @@ describe("the install paths (v2)", () => {
       ]);
     });
 
+    test("re-fix wave (A-I1): an unknown cd target is checked against every text of the command", () => {
+      const U = "https://e/x.ts";
+      asksAll([
+        [`D="$(echo ${A}/extensions)"; cd "$D" && curl -O ${U}`, E],
+        ["D=`echo " + A + "/extensions`; cd \"$D\" && curl -O " + U, E],
+        [`D="$(dirname ${A}/skills/x)"; cd "$D" && git clone https://example.com/r.git`, SKILL],
+        [`printf -v D %s ${A}/extensions; cd "$D"; curl -O ${U}`, E],
+        [`read D <<< ${A}/extensions; cd "$D"; curl -O ${U}`, E],
+        [`D=$(printf '%s/extensions' ~/.local/share/rho/data/agent); cd $D && curl -O ${U}`, E],
+      ]);
+      freeAll([
+        "cd proj && bun install", "cd ~/proj && git pull && bun test", "npm ci", "make", "git commit -F - <<EOF\nfix: a thing\nEOF",
+        "cat > notes.md <<EOF\n- a note\nEOF", "git clone https://example.com/x.git y && cd y && bun install",
+        `cd "$(git rev-parse --show-toplevel)" && bun test`, `D=${ws}/x; cd "$D" && npm i`, `D="$(mktemp -d)"; cd "$D" && npm i`,
+        `printf -v D %s ${ws}/x; cd "$D"; npm i`,
+      ]);
+    });
+
+    test("re-fix wave (A-M3): past MAX_CWDS the roots join only when a root is reachable", () => {
+      const U = "https://e/x.ts";
+      const round = "cd a; make; cd ..";
+      // Eight rounds, and enough rounds to pass MAX_CWDS here; with `;` and with newlines; from the default workspace too.
+      const deep: ShellEnv = { ...m, workspace: "/home/o/.local/share/rho/workspace" };
+      for (const n of [8, 16, 24]) {
+        for (const cmd of [`${Array(n).fill(round).join("; ")}; git status`, `${Array(n).fill(round.replace(/; /g, "\n")).join("\n")}\ngit status`]) {
+          for (const e of [m, deep]) expect([n, e.workspace, analyzeCommand(cmd, e).alwaysAsk]).toEqual([n, e.workspace, []]);
+        }
+      }
+      const many = Array.from({ length: 70 }, (_, i) => `cd /x${i}`).join("; ");
+      asksAll([
+        // The tracked set holds a root, even one past the cut.
+        [`cd ${A}/extensions; ${Array(8).fill(round).join("; ")}; curl -O ${U}`, E],
+        [`${many}; cd ${A}/extensions; curl -O ${U}`, E],
+        // A cd word leads toward a root from a directory past the cut.
+        [`${many}; cd ~; cd .local/share/rho/data/agent/extensions; curl -O ${U}`, E],
+        [`${Array(8).fill(round).join("; ")}; cd .local/share/rho/data/agent/extensions; curl -O ${U}`, E],
+      ]);
+    });
+
     test("final fix wave: pi's credentials ask to be read, and rho's install staging asks to be written", () => {
       const S = "/home/o/.local/share/rho/data/staging";
       const c: ShellEnv = { ...m, credentialFiles: [`${A}/auth.json`, `${A}/mcp-auth.json`], stagingDir: S };
