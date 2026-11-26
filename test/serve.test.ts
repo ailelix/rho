@@ -66,6 +66,13 @@ test("a role cycle exits 1 naming both roles", async () => {
   expect(r.err.join("\n")).toMatch(/^rho: .*default.*smol/s);
 });
 
+test("serve refuses to start Discord without its token, naming the variable, before taking the lock", async () => {
+  const r = await run(`[discord]\ntoken_env = "RHO_UNSET_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
+  expect(r.code).toBe(1);
+  expect(r.err).toEqual(["rho: RHO_UNSET_TOKEN is not set (discord.token_env)"]);
+  expect(existsSync(join(home, ".local/share/rho/data/rho.lock"))).toBe(false);
+});
+
 test("a missing [discord] section exits 1 with 'rho: no platform configured'", async () => {
   const r = await run(`[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
   expect(r.code).toBe(1);

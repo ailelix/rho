@@ -80,10 +80,8 @@ export function currentConfig(text: string | undefined, env: Record<string, stri
     } catch (e) {
       throw new ConfigError(`${configFile} is not valid TOML: ${(e as Error).message}. Fix it, or move it aside, before running rho setup.`);
     }
-    const tokenEnv = asString(asTable(doc.discord).token_env) ?? "DISCORD_BOT_TOKEN";
     try {
-      // A bot token that is not set yet is the wizard's whole reason to run: it asks for one.
-      resolveRoles(parseConfig(text, { ...env, [tokenEnv]: env[tokenEnv] ?? "not-set-yet" }, configFile).roles);
+      resolveRoles(parseConfig(text, env, configFile).roles);
     } catch (e) {
       if (!(e instanceof ConfigError) || !REPAIRABLE.test(e.message)) throw e;
     }

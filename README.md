@@ -21,7 +21,7 @@ rho setup --yes      # take every default and write without asking
 The wizard walks the six steps in order:
 
 1. the provider (a browser sign-in or an API key through pi's own login; optionally a custom endpoint, written as `[providers.<id>]`), then the `default` and `smol` models (type to filter the list; a model that reasons asks its thinking level), and optionally the other roles. A failed login offers to try again, to use an API key, or to skip (rho serve then needs the key in `.env`);
-2. your Discord user ID, the channels, and the bot token (asked only when no token is set in the environment or in `.env`; Enter leaves it for later);
+2. your Discord user ID, the channels, and the bot token (asked only when no token is set in the environment or in `.env`; Enter leaves it for later: `rho tui` runs without it, and `rho serve` refuses to start until it is set);
 3. the time zone;
 4. who decides when the agent wants to do something risky (approval `ask` or `auto`), and for `auto` the extra guidance (empty clears it);
 5. MCP servers: see them, add one as `name: command args`, remove one, or mark one trusted;

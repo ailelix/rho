@@ -55,7 +55,7 @@ export class DiscordPlatform implements Platform {
   private gateway: Gateway | null = null;
 
   constructor(
-    private readonly cfg: NonNullable<RhoConfig["discord"]>,
+    private readonly cfg: NonNullable<RhoConfig["discord"]> & { token: string },
     private readonly runs: RhoConfig["runs"],
     private readonly commands: CommandRegistry,
     private readonly inbox: string,

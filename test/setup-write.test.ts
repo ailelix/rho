@@ -84,8 +84,8 @@ describe("validateConfig", () => {
   test("a bot token that is not set yet does not stop the wizard's own output", () => {
     const noToken = { HOME: "/home/o", OPENROUTER_API_KEY: "k" };
     expect(() => validateConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml"))).not.toThrow();
-    // serve still refuses: the stand-in is only the wizard's.
-    expect(() => parseConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml"))).toThrow(/is not set/);
+    // The loader leaves the token out; serve's own refusal is tested in serve.test.ts.
+    expect(parseConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml")).discord?.token).toBeUndefined();
   });
   test("rejects a role cycle and an unknown role", () => {
     expect(() => validateConfig("[roles]\ndefault = \"@smol\"\nsmol = \"@default\"\n", env, join(dir, "c.toml")))

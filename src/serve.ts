@@ -79,6 +79,9 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
   // serve is the gateway for Discord; the private `rho tui` engine supplies its own platform instead.
   if (!cfg.discord && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
+  // Discord starts only when no platform is supplied (the private `rho tui` engine supplies its own), so only then
+  // is its token needed.
+  if (cfg.discord && !cfg.discord.token && !io.createPlatform) throw new ConfigError(`${cfg.discord.tokenEnv} is not set (discord.token_env)`);
   // One engine per data dir: the lock is taken before anything else touches it and released on every way out.
   mkdirSync(cfg.paths.dataDir, { recursive: true });
   const release = acquireDataDirLock(cfg.paths.dataDir, io.noPlatforms ? "tui" : "serve");
@@ -393,8 +396,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const platformArgs = { discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace };
   const discord: Platform | undefined = io.createPlatform
     ? io.createPlatform(platformArgs)
-    : cfg.discord
-      ? new DiscordPlatform(cfg.discord, cfg.runs, commands, inbox, isNewPlace, cronStore, cfg.approval.timeoutSeconds * 1000)
+    : cfg.discord?.token
+      ? new DiscordPlatform({ ...cfg.discord, token: cfg.discord.token }, cfg.runs, commands, inbox, isNewPlace, cronStore, cfg.approval.timeoutSeconds * 1000)
       : undefined;
   // The TUI is optional: a terminal that cannot be reached must not stop the gateway from serving Discord.
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({

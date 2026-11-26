@@ -36,9 +36,11 @@ describe("config", () => {
     expect(c.providers.p).toEqual({ api: "openai-completions", apiKeyEnv: "K", headers: { X: "1" } });
   });
 
-  test("discord section needs owner_id digits and the token env", () => {
+  test("discord section needs owner_id digits; a missing token is left for serve to refuse", () => {
     const d = (id: string) => `${base}[discord]\nowner_id = "${id}"\nchannels = ["c1"]\n`;
-    expect(() => parse(d("123"))).toThrow(/DISCORD_BOT_TOKEN is not set \(discord\.token_env\)/);
+    // Only `rho serve` needs the token (it starts Discord); `rho tui` and the wizard read the same file without it.
+    expect(parse(d("123")).discord).toEqual({ tokenEnv: "DISCORD_BOT_TOKEN", ownerId: "123", channels: ["c1"] });
+    expect(() => parse(d("abc"))).toThrow(/discord\.owner_id/);
     expect(() => parse(d("abc"), { DISCORD_BOT_TOKEN: "t" })).toThrow(/discord\.owner_id/);
     const c = parse(d("123"), { DISCORD_BOT_TOKEN: "t" });
     expect(c.discord).toEqual({ tokenEnv: "DISCORD_BOT_TOKEN", token: "t", ownerId: "123", channels: ["c1"] });

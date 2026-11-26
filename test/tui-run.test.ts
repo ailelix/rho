@@ -114,6 +114,29 @@ describe("rho tui", () => {
       },
     });
   });
+  test("a [discord] section without its token does not stop the private engine", async () => {
+    const { env, path } = config();
+    writeFileSync(path, `[discord]\ntoken_env = "RHO_UNSET_TOKEN"\nowner_id = "1"\n`, { flag: "a" });
+    let started = 0;
+    await runTui({
+      env,
+      stderr() {},
+      startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
+        const platform = io.createPlatform!({
+          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+          inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
+        });
+        await platform.start({
+          message: async () => {}, answerApproval: async () => true, complete: () => [],
+          commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
+        } as unknown as Gateway);
+        started++;
+        return async () => {};
+      },
+      render: async () => {},
+    });
+    expect(started).toBe(1);
+  });
   test("an unreadable config fails before anything starts", async () => {
     await expect(runTui({
       env: { HOME: "/nonexistent", RHO_CONFIG: "/nonexistent/config.toml" },

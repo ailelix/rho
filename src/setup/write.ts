@@ -190,15 +190,11 @@ export function renderEnv(existing: string | undefined, secrets: Record<string, 
 
 /**
  * Parses the rendered config with the real loader and resolves its roles, so `rho serve` never meets a config
- * the wizard itself could not have loaded. A bot token the owner has not set yet is stood in for: the wizard's
- * job is to reach a writable config, and serve still refuses to start without the real token.
+ * the wizard itself could not have loaded. A bot token the owner has not set yet does not stop it: the loader leaves
+ * the token out, and serve still refuses to start without the real one.
  */
 export function validateConfig(text: string, env: Record<string, string | undefined>, configFile: string): RhoConfig {
-  const doc = parseToml(text) as Record<string, unknown>;
-  const discord = typeof doc.discord === "object" && doc.discord !== null ? (doc.discord as Record<string, unknown>) : undefined;
-  const tokenEnv = typeof discord?.token_env === "string" ? discord.token_env : "DISCORD_BOT_TOKEN";
-  const withToken = { ...env, [tokenEnv]: env[tokenEnv] ?? "not-set-yet" };
-  const cfg = parseConfig(text, withToken, configFile);
+  const cfg = parseConfig(text, env, configFile);
   resolveRoles(cfg.roles);   // role cycles and unknown roles are checked here, not by the parser
   return cfg;
 }

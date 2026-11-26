@@ -13,7 +13,8 @@ export interface RhoPaths { configFile: string; configDir: string; dataDir: stri
 export interface RhoConfig {
   paths: RhoPaths;
   timezone: string;
-  discord?: { tokenEnv: string; token: string; ownerId: string; channels: string[] };
+  /** `token` is absent when its variable is unset: only `rho serve`, which starts Discord, refuses then. */
+  discord?: { tokenEnv: string; token?: string; ownerId: string; channels: string[] };
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; cleanupProgress: boolean; busyInput: "steer" | "queue" };
   sessions: { idleDisposeMinutes: number; compactAtTokens: number };
   roles: Record<string, RoleSpec>;
@@ -102,8 +103,7 @@ function parseDiscord(raw: unknown, env: Env): RhoConfig["discord"] {
   const ownerId = str(d.owner_id, "discord.owner_id");
   if (!ownerId || !/^\d+$/.test(ownerId)) throw new ConfigError("discord.owner_id must be a string of digits");
   const token = env[tokenEnv];
-  if (!token) throw new ConfigError(`${tokenEnv} is not set (discord.token_env)`);
-  return { tokenEnv, token, ownerId, channels: strList(d.channels, "discord.channels") };
+  return { tokenEnv, ...(token ? { token } : {}), ownerId, channels: strList(d.channels, "discord.channels") };
 }
 
 function parseRoles(raw: unknown): Record<string, RoleSpec> {
