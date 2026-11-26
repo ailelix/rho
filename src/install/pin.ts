@@ -1,6 +1,6 @@
 /** Pinning an MCP server command at install time (plan 4, task 3). */
 
-import { fetchHttps, withLimit, type Clock } from "./limits.ts";
+import { fetchUrl, withLimit, type Clock } from "./limits.ts";
 
 /** What pinCommand needs of fetch: just enough for a registry lookup. Injectable for tests. */
 export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: "manual" }) => Promise<{
@@ -33,8 +33,12 @@ export interface PinResult {
   argv?: string[];
 }
 
-/** A registry package is a bare name: no path, URL, VCS reference or whitespace. */
-const isRegistryName = (t: string) => t !== "" && !/^[./]|:|\s/.test(t);
+/** A registry package is a bare npm/PyPI token: no path traversal, URL, VCS reference, query/hash, or whitespace. */
+function isRegistryName(t: string): boolean {
+  if (!t || /^[./]|[:\s?#&\\]|[\x00-\x1f\x7f]|\.\./.test(t)) return false;
+  if (t.includes("/")) return /^@[A-Za-z0-9._~-]+\/[A-Za-z0-9._~-]+(?:@[A-Za-z0-9._~+-]+)?$/.test(t);
+  return true;
+}
 
 /** An exact npm version (e.g. `1.2.3`, `2025.1.2-rc.1`), never a range or dist-tag. */
 const EXACT_NPM_VERSION = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -103,7 +107,7 @@ async function latestVersion(o: { registry: "npm" | "pypi"; pkg: string; fetch: 
   try {
     const lookup = { ms: LOOKUP_SECONDS * 1000, tooSlow: `the lookup took longer than ${LOOKUP_SECONDS} seconds`, ...(o.signal ? { signal: o.signal } : {}), ...(o.clock ? { clock: o.clock } : {}) };
     const got = await withLimit(lookup, async (signal) => {
-      const res = await fetchHttps(registryUrl(o.registry, o.pkg), { fetch: o.fetch, signal });
+      const res = await fetchUrl(registryUrl(o.registry, o.pkg), { ...(o.fetch ? { fetch: o.fetch } : {}), signal });
       return res.ok ? { res, body: (await res.json()) as { version?: unknown; info?: { version?: unknown } } } : { res };
     });
     const { res } = got;

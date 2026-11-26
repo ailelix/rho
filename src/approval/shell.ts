@@ -14,18 +14,12 @@ export interface ShellEnv {
   workspace?: string;
   /** rho's data dir: with the workspace, a working tree that is never "rho's config", even inside the config dir (the portable layout). */
   dataDir?: string;
-  /** v2's always-ask installs: writes under the agent dir's skills/, and mcp.json reads and writes. */
-  skillsDir?: string;
-  mcpJson?: string;
-  /** The agent dir (writes anywhere under it ask) and `~/.agents` (other agents load skills from it). */
+  /** The agent dir (writes under it outside skills/, mcp.json, and valid memory files ask). */
   agentDir?: string;
-  homeAgents?: string;
   /** Paths under the agent dir exempt from its always-ask (the memory files). */
   agentExempt?: readonly string[];
   /** pi's credential stores (`<agentDir>/auth.json`, its MCP OAuth tokens in `<agentDir>/mcp-auth.json`): a read asks. */
   credentialFiles?: readonly string[];
-  /** rho's install staging (`<data_dir>/staging`): a write under it asks; reads stay free. */
-  stagingDir?: string;
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set: the variables that name rho's roots. */
   ownerVars?: Readonly<Record<string, string>>;
 }
@@ -705,16 +699,14 @@ interface Protected {
   /** rho's own working trees (the workspace, the data dir): inside one, a path is not "rho's config" even under a config dir. */
   trees: readonly string[];
   ssh: string | null;
-  /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
+  agentDir: string | null;
+  /** Subpaths under agentDir whose writes are ordinary writes: skills/ and mcp.json. */
   skillsDir: string | null;
   mcpJson: string | null;
-  agentDir: string | null;
-  homeAgents: string | null;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
   agentExempt: readonly string[];
-  /** pi's credential stores, and rho's install staging. */
+  /** pi's credential stores. */
   credentials: readonly string[];
-  stagingDir: string | null;
   home: string;
 }
 
@@ -1075,28 +1067,22 @@ function reach(path: string, target: string): { under: boolean; ancestor: boolea
 }
 
 /**
- * The reasons a path (a glob too) touches an always-ask install root; `writes` is whether the command changes
- * it. A memory file keeps its exemption only for a content write onto it (`exemptOk`): never a link, move or copy.
+ * The reasons a path (a glob too) reaches credentials or rho's agent directory; `writes` is whether the command
+ * changes it. Memory files and `mcp.json` keep their exemption only for content writes (`exemptOk`): never a link,
+ * move or copy. Writes under `<agentDir>/skills/` are ordinary writes.
  */
-function installReasons(path: string, writes: boolean, searches: boolean, prot: Protected, exemptOk = false): string[] {
+function installReasons(path: string, writes: boolean, _searches: boolean, prot: Protected, exemptOk = false): string[] {
   const glob = GLOB.test(path);
-  const exempt = exemptOk && !glob && prot.agentExempt.includes(path);
+  const exemptMem = exemptOk && !glob && prot.agentExempt.includes(path);
+  const exemptMcp = exemptOk && !glob && prot.mcpJson !== null && path === prot.mcpJson;
   const under = (root: string | null) => root !== null && reach(path, root).under;
   const reasons: string[] = [];
-  let mcp = false;
-  if (prot.mcpJson !== null) {
-    const r = reach(path, prot.mcpJson);
-    mcp = r.under;
-    if (mcp || (searches && r.ancestor)) reasons.push("reads or writes mcp.json");
+  if (prot.credentials.some((f) => { const r = reach(path, f); return r.under || (_searches && r.ancestor); })) {
+    reasons.push("reads pi's credentials");
   }
-  // Every touch of pi's credentials, and a search or archive of a directory that holds them, as for mcp.json.
-  if (prot.credentials.some((f) => { const r = reach(path, f); return r.under || (searches && r.ancestor); })) reasons.push("reads pi's credentials");
-  if (writes && !(mcp && !glob)) {
-    if (under(prot.skillsDir)) reasons.push("writes an installed skill");
-    else if (!exempt && under(prot.agentDir)) reasons.push("writes rho's agent directory");
+  if (writes && !exemptMem && !exemptMcp && under(prot.agentDir) && !under(prot.skillsDir)) {
+    reasons.push("writes rho's agent directory");
   }
-  if (writes && under(prot.homeAgents)) reasons.push("writes ~/.agents, which other agents load skills from");
-  if (writes && under(prot.stagingDir)) reasons.push("writes rho's install staging");
   return reasons;
 }
 
@@ -1398,13 +1384,10 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
       reasons.add(writes ? "writes ~/.ssh" : "reads ~/.ssh");
     }
   }
-  // A command with no named destination, run from inside an install root, writes there.
+  // A command with no named destination, run from inside an always-ask part of the agent dir, writes there.
   if (cwd !== null && writesIntoCwd(words, vi, verb, verbWord)) {
     const within = (root: string | null) => root !== null && (cwd === root || cwd.startsWith(`${root}/`));
-    if (within(prot.skillsDir)) reasons.add("writes an installed skill");
-    else if (within(prot.agentDir)) reasons.add("writes rho's agent directory");
-    if (within(prot.homeAgents)) reasons.add("writes ~/.agents, which other agents load skills from");
-    if (within(prot.stagingDir)) reasons.add("writes rho's install staging");
+    if (within(prot.agentDir) && !within(prot.skillsDir)) reasons.add("writes rho's agent directory");
   }
   // A write reason already says more than a read reason for the same file.
   if ([...reasons].some((r) => r.startsWith("writes rho's config"))) {
@@ -1480,14 +1463,21 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
     .filter((t): t is string => t !== undefined && t !== "")
     .map((t) => posix.resolve(t))
     .filter((t) => !dirs.some((d) => t === "/" || d === t || d.startsWith(`${t}/`)));
-  const prot: Protected = { files: env.protectedFiles, dirs, trees, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], credentials: env.credentialFiles ?? [], stagingDir: env.stagingDir ?? null, home: env.home };
+  const agentDir = env.agentDir ?? null;
+  const prot: Protected = {
+    files: env.protectedFiles, dirs, trees, ssh: env.home === "" ? null : `${env.home}/.ssh`,
+    agentDir,
+    skillsDir: agentDir ? posix.join(agentDir, "skills") : null,
+    mcpJson: agentDir ? posix.join(agentDir, "mcp.json") : null,
+    agentExempt: env.agentExempt ?? [], credentials: env.credentialFiles ?? [], home: env.home,
+  };
   // The cwd tracker fails closed: it keeps every directory the command may be in. A `cd` never replaces the set,
   // since one that runs can still fail (`cd /nonexistent`, `cd ''`, `cd ~nobody`) and leave the shell where it was:
   // every `cd`, `pushd`, `popd` and `cd -` adds to it, and one in a heredoc's body changes nothing. Every check runs
   // against every directory in the set.
   let cwds: (string | null)[] = [env.workspace !== undefined ? posix.resolve(env.workspace) : null];
   const history = new Set(cwds);
-  const fallback = [prot.skillsDir, prot.agentDir, prot.homeAgents, prot.stagingDir, ...dirs, prot.ssh].filter((d): d is string => d !== null);
+  const fallback = [prot.agentDir, ...dirs, prot.ssh].filter((d): d is string => d !== null);
   // Every text of the command: each part as written and as the shell sees it, and every substitution body in it.
   const nestedTexts = raw.flatMap((p) => nestedParts(p.text));
   const nestedCanons = nestedTexts.map((t) => canonical(t, env));

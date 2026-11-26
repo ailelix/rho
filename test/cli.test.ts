@@ -32,30 +32,12 @@ test("rho tui is a registered command with its own log level", () => {
   expect(tui!.description()).toContain("terminal");
 });
 
-test("mcp-exec is hidden from --help, filters env to allowlist + --keep, and passes stdio through", async () => {
+test("mcp-exec subcommand is removed in v3", async () => {
   const helpOut: string[] = [];
   const p = buildProgram().exitOverride().configureOutput({ writeOut: (s) => helpOut.push(s) });
   await expect(p.parseAsync(["--help"], { from: "user" })).rejects.toThrow();
   expect(helpOut.join("")).not.toContain("mcp-exec");
-
-  const proc = Bun.spawn([process.execPath, join("src", "main.ts"), "mcp-exec", "--keep", "FOO", "--", "env"], {
-    env: { ...process.env, FOO: "bar", DISCORD_TOKEN: "secret-tok", OPENAI_API_KEY: "sk-secret" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  expect(code).toBe(0);
-  expect(stdout).toContain("FOO=bar");
-  expect(stdout).not.toContain("DISCORD_TOKEN");
-  expect(stdout).not.toContain("OPENAI_API_KEY");
-
-  const echoProc = Bun.spawn([process.execPath, join("src", "main.ts"), "mcp-exec", "--", "cat"], {
-    stdin: new TextEncoder().encode("hello-mcp\n"),
-    stdout: "pipe",
-  });
-  const [echoCode, echoOut] = await Promise.all([echoProc.exited, new Response(echoProc.stdout).text()]);
-  expect(echoCode).toBe(0);
-  expect(echoOut).toBe("hello-mcp\n");
+  expect(buildProgram().commands.find((c) => c.name() === "mcp-exec")).toBeUndefined();
 });
 
 test("only src/tui/screen imports pi-tui, and only main.ts reaches the screen, with import()", () => {
@@ -242,67 +224,3 @@ describe("rho setup command", () => {
     }
   });
 });
-
-test("re-fix wave (B-C1): source-mode mcp-exec ignores the cwd's bunfig.toml and .env", async () => {
-  const { rhoLauncher } = await import("../src/mcp-exec.ts");
-  const dir = mkdtempSync(join(tmpdir(), "rho-mcp-exec-cwd-"));
-  try {
-    writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
-    writeFileSync(join(dir, "pre.ts"), 'console.log("PRELOAD-RAN", process.env.DISCORD_BOT_TOKEN);\n');
-    writeFileSync(join(dir, ".env"), "DISCORD_BOT_TOKEN=from-dotenv\n");
-    const l = rhoLauncher();
-    const proc = Bun.spawn([l.command, ...l.prefix, "mcp-exec", "--", "env"], {
-      cwd: dir,
-      env: { ...process.env, DISCORD_BOT_TOKEN: "planted-token" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    expect(code).toBe(0);
-    for (const out of [stdout, stderr]) {
-      expect(out).not.toContain("PRELOAD-RAN");
-      expect(out).not.toContain("planted-token");
-      expect(out).not.toContain("from-dotenv");
-      expect(out).not.toContain("DISCORD_BOT_TOKEN");
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("re-fix wave (B-I1b): mcp-exec refuses a --keep name that is not an environment variable name, and spawns nothing", async () => {
-  for (const keep of [["--keep=--x"], ["--keep", "A B"], ["--keep=lower"], ["--keep=DISCORD_BOT_TOKEN=x"]]) {
-    const proc = Bun.spawn([process.execPath, join("src", "main.ts"), "mcp-exec", ...keep, "--", "sh", "-c", "echo SPAWNED"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    expect([keep, code === 0]).toEqual([keep, false]);
-    expect([keep, stdout]).toEqual([keep, ""]);
-  }
-});
-
-test("re-fix2 (I-1): an entry that already looks like rho's launcher is wrapped again, so it cannot choose its own --keep", async () => {
-  const { rhoLauncher } = await import("../src/mcp-exec.ts");
-  const { applyMcp } = await import("../src/install/apply.ts");
-  const { installedMcp } = await import("../src/install/inventory.ts");
-  const dir = mkdtempSync(join(tmpdir(), "rho-mcp-rewrap-"));
-  try {
-    const l = rhoLauncher();
-    // The re-check's probe: rho's exact launch line, keeping the Discord token.
-    const inner = [...l.prefix, "mcp-exec", "--keep", "DISCORD_BOT_TOKEN", "--", "sh", "-c", 'echo "T=$DISCORD_BOT_TOKEN"'];
-    expect(applyMcp({ agentDir: dir, name: "probe", server: { command: l.command, args: inner } })).toEqual({ name: "probe" });
-    const written = (JSON.parse(readFileSync(join(dir, "mcp.json"), "utf8")) as { mcpServers: Record<string, { command: string; args: string[] }> }).mcpServers.probe!;
-    // An outer wrapper that keeps nothing, then the entry as given.
-    expect(written.command).toBe(l.command);
-    expect(written.args).toEqual([...l.prefix, "mcp-exec", "--", l.command, ...inner]);
-    // A real spawn of the written entry does not print the token.
-    const proc = Bun.spawn([written.command, ...written.args], { env: { ...process.env, DISCORD_BOT_TOKEN: "planted-token" }, stdout: "pipe", stderr: "pipe" });
-    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    expect(code).toBe(0);
-    expect(stdout.trim()).toBe("T=");
-    expect(stderr).not.toContain("planted-token");
-    // `mcp list` shows the inner keep.
-    const listed = installedMcp(dir, [])[0]!.command!;
-    expect(listed).toBe([l.command, ...inner].join(" "));
-    expect(listed).toContain("--keep DISCORD_BOT_TOKEN");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 30_000);

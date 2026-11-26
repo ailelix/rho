@@ -98,9 +98,10 @@ export function matchesPartStrict(rule: Rule, part: string): boolean {
   return re.test(stripWrappers(part)) || re.test(normalizeCommand(part));
 }
 
-/** Non-Bash calls. */
+/** Non-Bash calls. Namespaced MCP calls always match as `mcp__<server>__<tool>`, never the bare name. */
 export function matchesCall(rule: Rule, call: ToolCall, env: PathEnv): boolean {
-  if (!matchesTool(rule, call.tool)) return false;
+  const tool = call.namespace?.startsWith("mcp__") && !call.tool.startsWith("mcp__") ? `${call.namespace}__${call.tool}` : call.tool;
+  if (!matchesTool(rule, tool)) return false;
   if (rule.arg === undefined) return true;
   if (!PATH_RULE_TOOLS.has(rule.tool)) return false;
   const path = callPath(call, env);

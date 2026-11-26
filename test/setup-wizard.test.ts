@@ -301,7 +301,7 @@ describe("step 1, with a runtime", () => {
     const { rt } = fakeRuntime(PROVIDERS());
     const s = prompts([
       [/Which provider/, "acme"], [/default\?/, "acme/m1"], [/small jobs/, "acme/m2"], [/Discord user ID/, OWNER],
-      [/^MCP servers$/, ["add", "done"]], [/Add a server/, "docs: npx -y docs-mcp"], [/Trust docs/, true],
+      [/^MCP servers$/, ["add", "done"]], [/Add a server/, "docs: npx -y docs-mcp"],
     ]);
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
     const text = readFileSync(configFile, "utf8");
@@ -309,7 +309,6 @@ describe("step 1, with a runtime", () => {
     expect(cfg.roles.default?.model).toBe("acme/m1");
     expect(cfg.roles.smol?.model).toBe("acme/m2");
     expect(cfg.roles.vision?.model).toBe("@default");
-    expect(cfg.approval.trustedMcp).toEqual(["docs"]);
     expect(existsSync(join(dir, "data", "agent", "mcp.json"))).toBe(false);
     expect(JSON.parse(readFileSync(mcpFile(), "utf8")).mcpServers.docs).toEqual({ command: "npx", args: ["-y", "docs-mcp"] });
     expect(cfg.paths.dataDir).toBe(join(dir, "xdg", "rho", "data"));
@@ -454,24 +453,40 @@ describe("MCP servers", () => {
     writeFileSync(mcpFile(), JSON.stringify({ other: 1, mcpServers: { docs: { command: "npx", args: ["a"], env: { K: "v" } }, old: { command: "old" } } }));
     writeConfig(BASE(undefined, `${extra}`));
   };
-  test("I12: removing a server drops it from mcp.json and from trusted_mcp; other keys survive", async () => {
+  test("I12: removing a server drops it from mcp.json; other keys survive", async () => {
     mkdirSync(join(dir, "xdg", "rho", "data", "agent"), { recursive: true });
     writeFileSync(mcpFile(), JSON.stringify({ other: 1, mcpServers: { docs: { command: "npx" }, old: { command: "old" } } }));
-    writeConfig(BASE('[roles]\ndefault = "a/b"\n[approval]\nmode = "ask"\ntrusted_mcp = ["docs", "old"]\n'));
+    writeConfig(BASE('[roles]\ndefault = "a/b"\n[approval]\nmode = "ask"\n'));
     const s = prompts([[/^MCP servers$/, ["remove", "done"]], [/Remove which/, "docs"], [/Remove docs/, true]]);
     expect(await setup(io(s.p))).toBe(0);
     const mcp = JSON.parse(readFileSync(mcpFile(), "utf8"));
     expect(Object.keys(mcp.mcpServers)).toEqual(["old"]);
     expect(mcp.other).toBe(1);
-    expect(parsed(readFileSync(configFile, "utf8")).approval.trustedMcp).toEqual(["old"]);
+    expect(s.infos.some((l) => l.includes("docs, old"))).toBe(true);
   });
 
-  test("I12: an existing server can be marked trusted, and the list shows its state", async () => {
-    withServers();
-    const s = prompts([[/^MCP servers$/, ["trust", "done"]], [/Mark which/, "old"]]);
-    await setup(io(s.p));
-    expect(parsed(readFileSync(configFile, "utf8")).approval.trustedMcp).toEqual(["old"]);
-    expect(s.infos.some((l) => l.includes("docs, old"))).toBe(true);
+  test("adds HTTPS and stdio servers with env vars (masked secret or existing), and asks no trust or exposure", async () => {
+    writeConfig(BASE());
+    const { p, asked, messages } = prompts([
+      [/^MCP servers$/, ["add", "add", "done"]],
+      [/Add a server/, ["remote: https://mcp.example.com/mcp", "gh: npx -y gh-mcp"]],
+      [/Environment variables remote needs/, ""],
+      [/Environment variables gh needs/, "GITHUB_TOKEN, DISCORD_BOT_TOKEN"],
+      [/Paste value for GITHUB_TOKEN/, "ghp-secret"],
+    ]);
+    expect(await setup({ ...io(p) }, { section: "mcp" })).toBe(0);
+    const mcp = JSON.parse(readFileSync(mcpFile(), "utf8"));
+    expect(mcp.mcpServers.remote).toEqual({ url: "https://mcp.example.com/mcp" });
+    expect(mcp.mcpServers.gh).toEqual({
+      command: "npx",
+      args: ["-y", "gh-mcp"],
+      env: { GITHUB_TOKEN: "${GITHUB_TOKEN}", DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN}" },
+    });
+    expect(readFileSync(join(dir, ".env"), "utf8")).toContain("GITHUB_TOKEN=ghp-secret");
+    // DISCORD_BOT_TOKEN is already set in baseEnv(), so setup reuses it without asking.
+    expect(asked.some((a) => /DISCORD_BOT_TOKEN/.test(a.message) && a.kind === "secret")).toBe(false);
+    expect(asked.find((a) => /Paste value for GITHUB_TOKEN/.test(a.message))!.kind).toBe("secret");
+    expect(messages().join("\n")).not.toMatch(/trust|exposure/i);
   });
 
   test("M6: a same-name server is replaced only after asking, and keeps its other settings", async () => {
@@ -492,6 +507,27 @@ describe("MCP servers", () => {
     const c = await collect(io(s.p));
     expect(s.notes.join(" ")).toContain("not `name: command args`");
     expect(c!.mcp).toBeUndefined();
+  });
+
+  test("handles BOM in mcp.json, prevents namespace collision, strips stale transport fields on replace, and avoids spurious secret prompts for aliased env", async () => {
+    mkdirSync(join(dir, "xdg", "rho", "data", "agent"), { recursive: true });
+    writeFileSync(mcpFile(), "\uFEFF" + JSON.stringify({
+      mcpServers: {
+        docs_v1: { command: "npx", args: ["-y", "d"], type: "stdio", cwd: "/tmp", env: { K: "${OTHER}" } },
+      },
+    }));
+    writeConfig(BASE());
+    const { p, notes, asked } = prompts([
+      [/^MCP servers$/, ["add", "add", "done"]],
+      [/Add a server/, ["docs-v1: https://x/mcp", "docs_v1: https://x/mcp"]],
+      [/already exists/, true],
+      [/Environment variables docs_v1 needs/, "K"],
+    ]);
+    expect(await setup(io(p), { section: "mcp" })).toBe(0);
+    expect(notes.join(" ")).toContain("conflicts with configured server");
+    expect(asked.some((a) => a.kind === "secret" && /Paste value for K/.test(a.message))).toBe(false);
+    const mcp = JSON.parse(readFileSync(mcpFile(), "utf8"));
+    expect(mcp.mcpServers.docs_v1).toEqual({ url: "https://x/mcp", env: { K: "${OTHER}" } });
   });
 
   test("I8: a bad mcp.json is refused before any question, and no file is touched", async () => {
@@ -647,7 +683,6 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
       [/Your Discord user ID/, "200000000000000002"],
       [/^MCP servers$/, ["add", "done"]],
       [/Add a server/, "docs: npx -y docs-mcp"],
-      [/Trust docs/, false],
     ]);
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
     const after = readFileSync(configFile, "utf8");
@@ -676,23 +711,24 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     expect(cfg.discord?.channels).toEqual([]);
   });
 
-  test("Esc in the middle of mcp drops mcp and trusted_mcp edits while writing other sections", async () => {
+  test("Esc in the middle of mcp drops mcp and secret edits while writing other sections", async () => {
     mkdirSync(join(dir, "xdg", "rho", "data", "agent"), { recursive: true });
     const origMcp = JSON.stringify({ mcpServers: { old: { command: "old" } } }, null, 2) + "\n";
     writeFileSync(mcpFile(), origMcp);
-    writeConfig(BASE(ACME, '[approval]\nmode = "ask"\ntrusted_mcp = ["old"]\n'));
+    writeConfig(BASE(ACME, '[approval]\nmode = "ask"\n'));
     const { rt } = fakeRuntime(PROVIDERS());
     const s = prompts([
       [/Your Discord user ID/, "200000000000000003"],
       [/^MCP servers$/, ["add", "add"]],
       [/Add a server/, ["docs: npx -y docs-mcp", ESC]],
-      [/Trust docs/, true],
+      [/Environment variables docs needs/, "SECRET_A"],
+      [/Paste value for SECRET_A/, "sec-val"],
     ]);
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
     const cfg = parsed(readFileSync(configFile, "utf8"));
     expect(cfg.discord?.ownerId).toBe("200000000000000003");
-    expect(cfg.approval.trustedMcp).toEqual(["old"]);
     expect(readFileSync(mcpFile(), "utf8")).toBe(origMcp);
+    expect(readFileSync(join(dir, ".env"), "utf8")).not.toContain("SECRET_A");
   });
 
   test("first setup skipping section 1 with Esc ends normally without extra warning, and rho's config check then says roles.default is required", async () => {

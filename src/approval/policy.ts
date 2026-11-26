@@ -17,19 +17,12 @@ export interface PolicyContext {
   home: string;
   protectedFiles: readonly string[];
   rhoPid: number;
-  trustedMcp: readonly string[];
-  /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
-  skillsDir?: string;
-  mcpJson?: string;
-  /** The agent dir (any write under it asks) and `~/.agents` (other agents load skills from it). */
+  /** The agent dir (writes outside skills/, mcp.json, and valid memory files ask once-only). */
   agentDir?: string;
-  homeAgents?: string;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
   agentExempt?: readonly string[];
   /** pi's credential stores (piCredentialFiles): any read asks once-only. Never protectedFiles, whose directory is a config directory. */
   credentialFiles?: readonly string[];
-  /** rho's install staging (`<data_dir>/staging`): any write under it asks once-only; reads stay free. */
-  stagingDir?: string;
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG`, when set in rho's process. */
   ownerVars?: Readonly<Record<string, string>>;
   rules: RuleSet;
@@ -51,7 +44,7 @@ export function piCredentialFiles(agentDir: string): string[] {
   return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json")];
 }
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "install", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
 
 /** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
 const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control"]);
@@ -119,11 +112,11 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   const server = mcpServer(call);
   const isBash = server === undefined && call.tool === "bash";
   const isWrite = server === undefined && (call.tool === "write" || call.tool === "edit");
-  const path = callPath(call, env);
+  const path = server === undefined ? callPath(call, env) : undefined;
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, ...(ctx.dataDir ? { dataDir: ctx.dataDir } : {}), skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt, credentialFiles: ctx.credentialFiles, stagingDir: ctx.stagingDir, ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}) });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, ...(ctx.dataDir ? { dataDir: ctx.dataDir } : {}), ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}), ...(ctx.agentExempt ? { agentExempt: ctx.agentExempt } : {}), ...(ctx.credentialFiles ? { credentialFiles: ctx.credentialFiles } : {}), ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}) });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
@@ -150,26 +143,25 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     const secret = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
     if (secret !== undefined) always.push(`reads rho's config (${basename(secret)})`);
   }
-  // v2's install paths: nothing lands in the agent dir without the owner's yes, so a skills/ write and any
-  // touch of mcp.json ask once-only, whatever tool spells the path.
+  // Credentials always ask to be read; writes under the agent dir outside skills/, mcp.json, and unlinked memory
+  // files ask once-only (skills/ and mcp.json writes are ordinary outside-workspace writes).
   if (!isBash && path !== undefined) {
     const real = realish(path);
-    if (ctx.mcpJson !== undefined && (path === ctx.mcpJson || real === realish(ctx.mcpJson))) always.push("reads or writes mcp.json");
     // pi's credentials: every tool that can show the file's content (a plain write only replaces it, and asks anyway).
     if (call.tool !== "write" && (ctx.credentialFiles ?? []).some((f) => f === path || realish(f) === real)) always.push("reads pi's credentials");
-    const mcpHit = ctx.mcpJson !== undefined && real === realish(ctx.mcpJson);
-    const inside = (root: string | undefined) => root !== undefined && (within(path, resolve(root)) || within(real, realish(root)));
-    // A memory file is matched by where its directory really is, never by following a link at the file itself;
-    // and a link there (symbolic, dangling or not, or hard) is never exempt: a write through it lands elsewhere.
-    const atFile = (p: string) => join(realish(dirname(p)), basename(p));
-    const memoryFile = (ctx.agentExempt ?? []).some((f) => atFile(f) === atFile(path) && real === atFile(f)) && !linked(atFile(path));
-    if (isWrite && !mcpHit) {
-      if (inside(ctx.skillsDir)) always.push("writes an installed skill");
-      else if (inside(ctx.agentDir) && !memoryFile) always.push("writes rho's agent directory");
+    if (isWrite && ctx.agentDir !== undefined) {
+      const skillsDir = join(ctx.agentDir, "skills");
+      const mcpJson = join(ctx.agentDir, "mcp.json");
+      const inside = (root: string) => within(path, resolve(root)) || within(real, realish(root));
+      // Memory files and mcp.json are matched by where their directory really is, never through a link escaping there.
+      const atFile = (p: string) => join(realish(dirname(p)), basename(p));
+      const memoryFile = (ctx.agentExempt ?? []).some((f) => atFile(f) === atFile(path) && real === atFile(f)) && !linked(atFile(path));
+      const inSkills = within(real, realish(skillsDir))
+        && (!within(path, resolve(ctx.agentDir)) || within(path, resolve(skillsDir)))
+        && !linked(resolve(skillsDir));
+      const unlinkedMcp = atFile(mcpJson) === atFile(path) && real === atFile(path) && !linked(atFile(path));
+      if (inside(ctx.agentDir) && !memoryFile && !inSkills && !unlinkedMcp) always.push("writes rho's agent directory");
     }
-    if (isWrite && inside(ctx.homeAgents)) always.push("writes ~/.agents, which other agents load skills from");
-    // What the vetting reads and the install applies: a write there would change what the owner approves.
-    if (isWrite && inside(ctx.stagingDir)) always.push("writes rho's install staging");
   }
   // A process's environment holds every variable rho was started with, provider keys included.
   if (!isBash && !isWrite && path !== undefined) {
@@ -190,25 +182,9 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
         if (!always.includes(reason)) always.push(reason);
       }
     }
-    if (ctx.mcpJson !== undefined && searchReaches(path, ctx.mcpJson, typeof glob === "string" ? glob : undefined) && !always.includes("reads or writes mcp.json")) {
-      always.push("reads or writes mcp.json");
-    }
     if ((ctx.credentialFiles ?? []).some((f) => searchReaches(path, f, typeof glob === "string" ? glob : undefined)) && !always.includes("reads pi's credentials")) {
       always.push("reads pi's credentials");
     }
-  }
-  // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
-  // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.
-  // An install is the owner's decision alone (v2 spec): never offered to the approval role, never saved
-  // as a rule or grant, and in an unattended run denied before anything is fetched.
-  const INSTALL_TOOLS: Record<string, string> = {
-    skill_install: "installs a skill",
-    skill_remove: "removes a skill",
-    mcp_add: "adds an MCP server",
-    mcp_remove: "removes an MCP server",
-  };
-  if (server === undefined && call.tool in INSTALL_TOOLS) {
-    always.push(INSTALL_TOOLS[call.tool]!);
   }
   // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
   // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.
@@ -238,9 +214,6 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   const reasons: string[] = [];
   if (isWrite && path !== undefined && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
   if (isBash) for (const p of parts) reasons.push(...p.reasons);
-  if (server !== undefined && call.annotations?.readOnlyHint !== true && !ctx.trustedMcp.includes(server)) {
-    reasons.push(`MCP call that may change things (server ${server})`);
-  }
   if (server === undefined && CRON_WRITE_TOOLS.has(call.tool)) reasons.push("creates or changes a cron entry");
   if (tierOf(call) === "unknown") reasons.push(`unknown tool ${call.tool}`);
   if (reasons.length === 0) return { kind: "run" };

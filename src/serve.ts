@@ -236,17 +236,16 @@ export function buildRouter(d: RouterDeps): Router {
     },
     // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
     openSubagent: (r, _parent, sub) => {
-      // Vetting reads files an outsider wrote: it gets four tools bound to the staging directory and nothing else.
-      if (sub?.vetting) {
+      // Install subagent reads files an outsider wrote: confined readers, stage, and web search/fetch only.
+      if (sub?.install) {
         return openAgent({
           ...openCommon(),
           sessionDir: sessionDirFor(r.platform),
           model: r.model,
           ephemeral: true,
-          // Ignored by a vetting session, which allows only its own four tools.
           approval: { check: (call, o) => approvals.check(r.approvalKey, call, o) },
           subagent: true,
-          vetting: sub.vetting,
+          install: sub.install,
         });
       }
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
@@ -344,7 +343,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const common = openCommon();
   // The startup probe runs no tools, but it is a session like any other: it gets a hook that denies every call.
   const denyAll = { check: async () => ({ allow: false as const, why: "this session runs no tools", endRun: true }) };
-  const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary, approval: denyAll });
+  const probe = await openAgent({ ...common, sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary, approval: denyAll, noMcp: true });
   await probe.dispose();
 
   const store = new SessionStore(db);
@@ -363,7 +362,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
     rhoPid: process.pid,
     ownerVars,
-    installPaths: { agentDir, skillsDir: join(agentDir, "skills"), mcpJson: join(agentDir, "mcp.json"), homeAgents: join(home, ".agents"), stagingDir: join(dataDir, "staging"), dataDir },
+    installPaths: { agentDir, dataDir },
   });
   log.info(`approval mode ${cfg.approval.mode}`, "serve");
   const commands = new CommandRegistry();
@@ -436,14 +435,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
   });
 
-  // The install tools and commands: the same paths, driven by the agent or by text. Their approvals are owner-only,
-  // and a subagent's session never gets them (it cannot install). Each caller is bound to its own session or place.
-  // The live trust list: Approvals reads config.trustedMcp on every check, so replacing its contents
-  // updates the running policy with no restart.
-  const trustedLive = cfg.approval.trustedMcp as string[];
+  const searchTools = searchToolsFor(cfg.search);
   const install = installWiring({
-    agentDir, dataDir, configDir: cfg.paths.configDir, configFile: cfg.paths.configFile, trustedMcp: trustedLive, approvals,
-    setTrustedMcp: (names) => { trustedLive.length = 0; trustedLive.push(...names); },
+    agentDir, dataDir, configDir: cfg.paths.configDir, searchTools, approvals,
     reservedEnv: hiddenEnv,
     router: () => router,
   });

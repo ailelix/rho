@@ -1,7 +1,6 @@
-/** What is installed: the agent dir's skills and MCP servers (plan 4, task 1). */
+/** What is installed: the agent dir's skills and MCP servers. */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { unwrapMcpCommand } from "../mcp-exec.ts";
 
 export function installedSkills(agentDir: string): { name: string; dir: string }[] {
   const root = join(agentDir, "skills");
@@ -12,9 +11,13 @@ export function installedSkills(agentDir: string): { name: string; dir: string }
     .map((name) => ({ name, dir: join(root, name) }));
 }
 
-export interface InstalledMcp { name: string; command?: string; url?: string; trusted: boolean }
+export interface InstalledMcp {
+  name: string;
+  command?: string;
+  url?: string;
+}
 
-export function installedMcp(agentDir: string, trusted: readonly string[]): InstalledMcp[] {
+export function installedMcp(agentDir: string): InstalledMcp[] {
   const file = join(agentDir, "mcp.json");
   if (!existsSync(file)) return [];
   let doc: { mcpServers?: Record<string, { command?: string[] | string; args?: string[]; url?: string }> };
@@ -29,10 +32,14 @@ export function installedMcp(agentDir: string, trusted: readonly string[]): Inst
     .map((name) => {
       const s = servers[name]!;
       const command = Array.isArray(s.command)
-        ? unwrapMcpCommand(String(s.command[0] ?? ""), s.command.slice(1).map(String))
+        ? s.command.map(String).join(" ")
         : s.command !== undefined
-          ? unwrapMcpCommand(s.command, s.args)
+          ? [s.command, ...(s.args ?? [])].join(" ")
           : undefined;
-      return { name, ...(command !== undefined ? { command } : {}), ...(s.url !== undefined ? { url: s.url } : {}), trusted: trusted.includes(name) };
+      return {
+        name,
+        ...(command !== undefined ? { command } : {}),
+        ...(s.url !== undefined ? { url: s.url } : {}),
+      };
     });
 }

@@ -39,8 +39,8 @@ export interface ApprovalControl {
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
   workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
-  /** The always-ask paths: the agent dir, its skills/ and mcp.json, `~/.agents`, and rho's install staging. */
-  installPaths: { agentDir: string; skillsDir: string; mcpJson: string; homeAgents: string; stagingDir: string; dataDir?: string };
+  /** The always-ask agent dir (for writes outside skills/, mcp.json, and memory files, plus credential reads) and portable data dir. */
+  installPaths: { agentDir: string; dataDir?: string };
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
   ownerVars?: Readonly<Record<string, string>>;
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
@@ -141,10 +141,9 @@ export class Approvals implements ApprovalControl {
       const policy: PolicyContext = {
         workspace: this.o.workspace, home: this.o.home, protectedFiles: this.o.protectedFiles, rhoPid: this.o.rhoPid,
         ...(this.o.installPaths.dataDir ? { dataDir: this.o.installPaths.dataDir } : {}),
-        trustedMcp: this.o.config.trustedMcp, skillsDir: this.o.installPaths.skillsDir, mcpJson: this.o.installPaths.mcpJson,
-        agentDir: this.o.installPaths.agentDir, homeAgents: this.o.installPaths.homeAgents,
+        agentDir: this.o.installPaths.agentDir,
         agentExempt: Object.values(memoryPaths(this.o.installPaths.agentDir)),
-        credentialFiles: piCredentialFiles(this.o.installPaths.agentDir), stagingDir: this.o.installPaths.stagingDir,
+        credentialFiles: piCredentialFiles(this.o.installPaths.agentDir),
         ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],

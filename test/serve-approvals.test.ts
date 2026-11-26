@@ -30,12 +30,12 @@ async function waitFor(cond: () => boolean) {
 function served() {
   const dir = mkdtempSync(join(tmpdir(), "rho-serve-approvals-"));
   const approvals = new Approvals({
-    config: { mode: "ask", policy: "", timeoutSeconds: 300, trustedMcp: [], allow: [], ask: [], deny: [] },
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
     ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
     workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
-    installPaths: { agentDir: "/home/o/agent", skillsDir: "/home/o/agent/skills", mcpJson: "/home/o/agent/mcp.json", homeAgents: "/home/o/.agents", stagingDir: "/home/o/staging" },
+    installPaths: { agentDir: "/home/o/agent" },
     after: () => () => {},
     log: quiet,
   });
@@ -50,7 +50,7 @@ function served() {
     runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" },
     sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
     memory: { enabled: false },
-    approval: { trustedMcp: [] },
+    approval: {},
   } as unknown as ReturnType<typeof loadConfig>;
   const router = buildRouter({
     cfg, runtime: {} as never, envFile: join(dir, ".env"), store: memSessions(), plans: memPlans(), commands,

@@ -31,7 +31,7 @@ export interface RhoConfig {
   roles: Record<string, RoleSpec>;
   models: Record<string, ModelOverride>;
   providers: Record<string, ProviderConfig>;
-  approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; trustedMcp: string[]; allow: string[]; ask: string[]; deny: string[] };
+  approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; allow: string[]; ask: string[]; deny: string[] };
   cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
   memory: { enabled: boolean; memoryBytes: number; userBytes: number; nudgeEveryTurns: number; nudgeEveryMinutes: number; idleRefreshMinutes: number };
   reflect: { maxChars: number; withheldResults: string[]; timeoutSeconds: number };
@@ -253,6 +253,9 @@ function parseCronSection(raw: unknown): RhoConfig["cron"] {
 
 function parseApproval(raw: unknown): RhoConfig["approval"] {
   const a = table(raw, "approval");
+  if (a.trusted_mcp !== undefined) {
+    throw new ConfigError("approval.trusted_mcp was removed in v3; delete the trusted_mcp line under [approval] in config.toml");
+  }
   const mode = a.mode ?? "ask";
   if (mode !== "ask" && mode !== "auto") throw new ConfigError('approval.mode must be "ask" or "auto"');
   if (a.policy !== undefined && typeof a.policy !== "string") throw new ConfigError("approval.policy must be a string");
@@ -263,7 +266,6 @@ function parseApproval(raw: unknown): RhoConfig["approval"] {
     mode,
     policy: (a.policy as string | undefined) ?? "",
     timeoutSeconds: timeout,
-    trustedMcp: strList(a.trusted_mcp, "approval.trusted_mcp"),
     allow: ruleList(a.allow, "approval.allow"),
     ask: ruleList(a.ask, "approval.ask"),
     deny: ruleList(a.deny, "approval.deny"),

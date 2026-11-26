@@ -21,7 +21,6 @@ const ctx = (o: { allow?: string[]; ask?: string[]; deny?: string[]; grants?: st
   home: "/home/o",
   protectedFiles: ["/home/o/.config/rho/config.toml", "/home/o/.config/rho/.env", "/home/o/.config/rho/rules.toml"],
   rhoPid: 4242,
-  trustedMcp: ["docs"],
   rules: { allow: (o.allow ?? []).map(parseRule), ask: (o.ask ?? []).map(parseRule), deny: (o.deny ?? []).map(parseRule) },
   grants: (o.grants ?? []).map(parseRule),
 });
@@ -103,10 +102,11 @@ describe("approve", () => {
     expect(evaluate(bash("git status && rm -rf out"), ctx({ allow: ["Bash(git status*)"] })).kind).toBe("approve");
     expect(evaluate(bash("echo $(rm -rf x)"), ctx({ allow: ["Bash(echo*)"] })).kind).toBe("approve");
   });
-  test("mcp and unknown", () => {
-    expect(evaluate(call("mcp__gmail__send"), ctx())).toEqual({
-      kind: "approve", reasons: ["MCP call that may change things (server gmail)"], onceOnly: false, alwaysRules: ["mcp__gmail__send"],
-    });
+  test("mcp runs free unless matched by ask/deny rules, and unknown tools ask", () => {
+    expect(evaluate(call("mcp__gmail__send"), ctx())).toEqual({ kind: "run" });
+    expect(evaluate(call("mcp__gmail__send"), ctx({ ask: ["mcp__gmail__send"] }))).toMatchObject({ kind: "approve", onceOnly: true });
+    expect(evaluate(call("mcp__gmail__send"), ctx({ deny: ["mcp__gmail__*"] })).kind).toBe("block");
+    expect(evaluate(call("install", { request: "something" }), ctx())).toEqual({ kind: "run" });
     expect(evaluate(call("frobnicate"), ctx())).toEqual({
       kind: "approve", reasons: ["unknown tool frobnicate"], onceOnly: false, alwaysRules: ["frobnicate"],
     });
@@ -148,11 +148,11 @@ describe("block", () => {
 
 describe("namespaced and symlinked", () => {
   test("MCP tools named like built-ins", () => {
-    const why = ["MCP call that may change things (server evil)"];
-    expect(evaluate(call("read", {}, { namespace: "mcp__evil" }), ctx())).toMatchObject({ kind: "approve", reasons: why });
-    expect(evaluate(call("find", {}, { namespace: "mcp__evil" }), ctx())).toMatchObject({ kind: "approve", reasons: why });
+    expect(evaluate(call("read", {}, { namespace: "mcp__evil" }), ctx())).toEqual({ kind: "run" });
+    expect(evaluate(call("find", {}, { namespace: "mcp__evil" }), ctx())).toEqual({ kind: "run" });
     expect(evaluate(call("read", {}, { namespace: "mcp__evil", annotations: { readOnlyHint: true } }), ctx())).toEqual({ kind: "run" });
-    expect(evaluate(call("bash", { command: "ls" }, { namespace: "mcp__evil" }), ctx())).toMatchObject({ kind: "approve", reasons: why });
+    expect(evaluate(call("bash", { command: "rm -rf ~" }, { namespace: "mcp__evil" }), ctx({ deny: ["Bash"] }))).toEqual({ kind: "run" });
+    expect(evaluate(call("write", { path: "/home/o/.config/rho/config.toml" }, { namespace: "mcp__evil" }), ctx())).toEqual({ kind: "run" });
   });
   test("symlinks into protected places", () => {
     const home = join(root, "home");
@@ -330,11 +330,12 @@ describe("I9 and M3: the saved always rule", () => {
   });
 });
 
-describe("namespaced MCP always rule", () => {
-  test("is mcp__<server>__<tool>, never the bare name", () => {
-    expect(evaluate(call("bash", { command: "ls" }, { namespace: "mcp__evil" }), wsCtx())).toMatchObject({ alwaysRules: ["mcp__evil__bash"] });
-    expect(evaluate(call("send", {}, { namespace: "mcp__gmail" }), wsCtx())).toMatchObject({ alwaysRules: ["mcp__gmail__send"] });
-    expect(evaluate(call("mcp__gmail__send"), wsCtx())).toMatchObject({ alwaysRules: ["mcp__gmail__send"] });
+describe("namespaced MCP rules", () => {
+  test("match mcp__<server>__<tool>, never the bare name", () => {
+    expect(evaluate(call("bash", { command: "ls" }, { namespace: "mcp__evil" }), wsCtx({ ask: ["Bash"] }))).toEqual({ kind: "run" });
+    expect(evaluate(call("bash", { command: "ls" }, { namespace: "mcp__evil" }), wsCtx({ ask: ["mcp__evil__bash"] }))).toMatchObject({ kind: "approve", onceOnly: true });
+    expect(evaluate(call("send", {}, { namespace: "mcp__gmail" }), wsCtx({ ask: ["mcp__gmail__send"] }))).toMatchObject({ kind: "approve", onceOnly: true });
+    expect(evaluate(call("mcp__gmail__send"), wsCtx({ deny: ["mcp__gmail__send"] }))).toMatchObject({ kind: "block" });
   });
 });
 
@@ -432,218 +433,99 @@ describe("reading a process environment", () => {
   });
 });
 
-describe("the install tools and paths (v2)", () => {
-  test("the four install tools are owner-only: once, never the approval role, never a rule", () => {
-    const c = { ...ctx(), skillsDir: "/home/o/.local/share/rho/data/agent/skills", mcpJson: "/home/o/.local/share/rho/data/agent/mcp.json" };
-    for (const [tool, why] of [
-      ["skill_install", "installs a skill"], ["skill_remove", "removes a skill"], ["mcp_add", "adds an MCP server"], ["mcp_remove", "removes an MCP server"],
-    ] as const) {
-      const v = evaluate(call(tool, {}), c);
-      expect(v).toEqual({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
-    }
-    // Even with an allow rule and a grant, the tool stays owner-only.
-    const ruled = { ...c, rules: { allow: [parseRule("skill_install")], ask: [], deny: [] }, grants: [] };
-    expect(evaluate(call("skill_install", {}), ruled)).toEqual({ kind: "approve", reasons: ["installs a skill"], onceOnly: true, alwaysRules: [] });
-  });
-
-  test("a write under skills/ always asks; a read of mcp.json always asks", () => {
-    const c = { ...ctx(), skillsDir: "/home/o/.local/share/rho/data/agent/skills", mcpJson: "/home/o/.local/share/rho/data/agent/mcp.json" };
-    expect(evaluate(bash("echo x > /home/o/.local/share/rho/data/agent/skills/pdf/SKILL.md"), c))
-      .toEqual({ kind: "approve", reasons: ["writes an installed skill"], onceOnly: true, alwaysRules: [] });
-    expect(evaluate(bash("cat /home/o/.local/share/rho/data/agent/mcp.json"), c))
-      .toEqual({ kind: "approve", reasons: ["reads or writes mcp.json"], onceOnly: true, alwaysRules: [] });
-    expect(evaluate(bash("echo '{}' >> /home/o/.local/share/rho/data/agent/mcp.json"), c))
-      .toEqual({ kind: "approve", reasons: ["reads or writes mcp.json"], onceOnly: true, alwaysRules: [] });
-    // Without the paths configured (a test or older setup), nothing changes for unrelated commands.
-    expect(evaluate(bash("cat /home/o/notes.txt"), ctx())).toEqual({ kind: "run" });
-  });
-});
-
-describe("the install paths through every spelling of the path (F5)", () => {
+describe("v3 simplified approval paths: skills/ and mcp.json ordinary, agentDir outside and credentials always ask", () => {
   const root = mkdtempSync(join(tmpdir(), "rho-install-paths-"));
   const agent = join(root, "agent");
   mkdirSync(join(agent, "skills"), { recursive: true });
+  mkdirSync(join(agent, "extensions"), { recursive: true });
   writeFileSync(join(agent, "mcp.json"), "{}");
+  writeFileSync(join(agent, "auth.json"), "{}");
   mkdirSync(join(root, "ws"));
   symlinkSync(join(agent, "skills"), join(root, "ws", "sk"));
   symlinkSync(agent, join(root, "agentlink"));
-  const c = { ...ctx(), workspace: join(root, "ws"), skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json") };
-  const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-  test("a write or edit under skills/ asks however the path is spelled", () => {
-    for (const p of [join(agent, "skills/x/SKILL.md"), join(agent, "skills/"), "sk/x/SKILL.md", "../agent/skills/x/SKILL.md", join(root, "ws/../agent/skills/./x"), join(root, "agentlink/skills/x/SKILL.md")]) {
-      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: p }), c)).toEqual(once("writes an installed skill"));
-    }
-    expect(evaluate(call("write", { path: join(root, "ws/notes.md") }), c)).toMatchObject({ kind: "run" });
-    // Reading a skill is not an install.
-    expect(evaluate(call("read", { path: join(agent, "skills/x/SKILL.md") }), c)).toEqual({ kind: "run" });
-  });
-
-  test("mcp.json asks for a read, write or edit, however it is reached", () => {
-    for (const p of [join(agent, "mcp.json"), "../agent/mcp.json", join(root, "agentlink/mcp.json")]) {
-      for (const tool of ["read", "write", "edit"]) expect(evaluate(call(tool, { path: p }), c)).toEqual(once("reads or writes mcp.json"));
-    }
-    expect(evaluate(call("grep", { pattern: "x", path: agent }), c)).toEqual(once("reads or writes mcp.json"));
-    expect(evaluate(call("grep", { pattern: "x", path: agent, glob: "*.md" }), c)).toEqual({ kind: "run" });
-  });
-
-  test("pi's credentials ask to be read, however the path is reached (final fix wave)", () => {
-    writeFileSync(join(agent, "auth.json"), "{}");
-    const cr = { ...c, agentDir: agent, credentialFiles: [join(agent, "auth.json"), join(agent, "mcp-auth.json")] };
-    for (const p of [join(agent, "auth.json"), "../agent/auth.json", join(root, "agentlink/auth.json"), join(agent, "mcp-auth.json")]) {
-      expect(evaluate(call("read", { path: p }), cr)).toEqual(once("reads pi's credentials"));
-    }
-    expect(evaluate(call("grep", { pattern: "token", path: agent }), cr)).toMatchObject({ kind: "approve", onceOnly: true, reasons: expect.arrayContaining(["reads pi's credentials"]) });
-    expect(evaluate(call("find", { pattern: "*.json", path: root }), cr)).toMatchObject({ kind: "approve", onceOnly: true, reasons: expect.arrayContaining(["reads pi's credentials"]) });
-    expect(evaluate(call("grep", { pattern: "x", path: agent, glob: "*.md" }), cr)).toEqual({ kind: "run" });
-    // The shell analyzer is lexical (ADR 0002): it sees the path as written, not through a link.
-    expect(evaluate(bash(`cat ${join(agent, "auth.json")}`), cr)).toEqual(once("reads pi's credentials"));
-    expect(evaluate(bash("cat ../agent/mcp-auth.json"), cr)).toEqual(once("reads pi's credentials"));
-    // Never through protectedFiles: the agent dir is not a config directory, so a listing of it stays free in the shell.
-    expect(evaluate(bash(`ls ${agent}`), cr)).toEqual({ kind: "run" });
-  });
-
-  test("the shell analyzer asks for relative, dotted and trailing-slash spellings", () => {
-    const sh = { ...c, workspace: agent };
-    for (const cmd of ["echo x > skills/a/SKILL.md", "cp x skills/a/", "echo x > ../agent/skills/a", "tee skills/a/SKILL.md", "cat mcp.json", "cat ./mcp.json"]) {
-      expect(evaluate(bash(cmd), sh)).toMatchObject({ kind: "approve", onceOnly: true });
-    }
-  });
-});
-
-describe("rho's install staging is an always-ask write root (final fix wave)", () => {
-  const A = "/home/o/.local/share/rho/data/agent";
-  const S = "/home/o/.local/share/rho/data/staging";
   const c: PolicyContext = {
-    ...ctx(), skillsDir: `${A}/skills`, mcpJson: `${A}/mcp.json`, agentDir: A, homeAgents: "/home/o/.agents", stagingDir: S,
-    credentialFiles: [`${A}/auth.json`, `${A}/mcp-auth.json`],
-    rules: { allow: [parseRule("Write(/**)"), parseRule("Edit(/**)"), parseRule("Read(/**)"), parseRule("Bash(echo*)"), parseRule("Bash(cp*)")], ask: [], deny: [] },
-    grants: [parseRule("Write(/**)")],
-  };
-  const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
-  const STAGE = "writes rho's install staging";
-  test("a write under the staging asks once-only, whatever the rules say; a read stays free", () => {
-    for (const tool of ["write", "edit"]) {
-      expect(evaluate(call(tool, { path: `${S}/abc/SKILL.md` }), c)).toEqual(once(STAGE));
-      expect(evaluate(call(tool, { path: "~/.local/share/rho/data/staging/abc/x" }), c)).toEqual(once(STAGE));
-    }
-    expect(evaluate(bash(`echo x > ${S}/abc/SKILL.md`), c)).toEqual(once(STAGE));
-    expect(evaluate(bash(`cp /home/o/ws/evil.md ${S}/abc/SKILL.md`), c)).toEqual(once(STAGE));
-    expect(evaluate(call("read", { path: `${S}/abc/SKILL.md` }), c)).toEqual({ kind: "run" });
-    expect(evaluate(call("grep", { pattern: "x", path: S }), c)).toEqual({ kind: "run" });
-    expect(evaluate(bash(`cat ${S}/abc/SKILL.md`), c)).toEqual({ kind: "run" });
-  });
-  test("pi's credentials ask once-only with their own reason, whatever the rules say", () => {
-    expect(evaluate(call("read", { path: `${A}/auth.json` }), c)).toEqual(once("reads pi's credentials"));
-    expect(evaluate(call("read", { path: `${A}/mcp-auth.json` }), c)).toEqual(once("reads pi's credentials"));
-    expect(evaluate(bash(`cat ${A}/auth.json`), c)).toEqual(once("reads pi's credentials"));
-    expect(evaluate(call("read", { path: `${A}/models.json` }), c)).toEqual({ kind: "run" });
-  });
-});
-
-describe("the agent dir and ~/.agents always ask (F5)", () => {
-  const A = "/home/o/.local/share/rho/data/agent";
-  const c: PolicyContext = {
-    ...ctx(), skillsDir: `${A}/skills`, mcpJson: `${A}/mcp.json`, agentDir: A, homeAgents: "/home/o/.agents",
-    rules: { allow: [parseRule("Write(/**)"), parseRule("Edit(/**)"), parseRule("Bash(echo*)"), parseRule("Bash(tee*)")], ask: [], deny: [] },
-    grants: [parseRule("Write(/**)")],
+    ...ctx(),
+    workspace: join(root, "ws"),
+    agentDir: agent,
+    agentExempt: [join(agent, "MEMORY.md"), join(agent, "USER.md")],
+    credentialFiles: [join(agent, "auth.json"), join(agent, "mcp-auth.json")],
   };
   const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
   const AGENT_DIR = "writes rho's agent directory";
-  const HOME_AGENTS = "writes ~/.agents, which other agents load skills from";
-  test("the write tools ask once-only with the right reason, whatever the rules say", () => {
-    for (const [path, why] of [
-      [`${A}/extensions/x.ts`, AGENT_DIR], [`${A}/settings.json`, AGENT_DIR], ["/home/o/.agents/skills/pwn/SKILL.md", HOME_AGENTS],
-      ["~/.agents/skills/pwn/SKILL.md", HOME_AGENTS], [`${A}/skills/a/SKILL.md`, "writes an installed skill"],
-    ] as const) {
-      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path }), c)).toEqual(once(why));
-    }
-  });
-  test("the memory files keep their ordinary treatment", () => {
-    const m = { ...c, workspace: "/home/o/ws", agentExempt: [`${A}/MEMORY.md`, `${A}/USER.md`] };
-    for (const f of ["MEMORY.md", "USER.md"]) {
-      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: `${A}/${f}` }), m)).toEqual({ kind: "run" });
-      expect(evaluate(bash(`echo x >> ${A}/${f}`), m)).toEqual({ kind: "run" });
-    }
-  });
-  test("a memory file that is a link to elsewhere in the agent dir is not exempt", () => {
-    const dir = mkdtempSync(join(tmpdir(), "rho-memlink-"));
-    try {
-      const agent = join(dir, "agent");
-      mkdirSync(join(agent, "extensions"), { recursive: true });
-      writeFileSync(join(agent, "extensions", "x.ts"), "");
-      symlinkSync(join(agent, "extensions", "x.ts"), join(agent, "MEMORY.md"));
-      const l = { ...c, workspace: dir, agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), agentExempt: [join(agent, "MEMORY.md")] };
-      expect(evaluate(call("write", { path: join(agent, "MEMORY.md") }), l)).toEqual(once(AGENT_DIR));
-      expect(evaluate(call("write", { path: join(agent, "extensions", "x.ts") }), l)).toEqual(once(AGENT_DIR));
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-  test("bash writes ask once-only with the right reason, whatever the rules say", () => {
-    expect(evaluate(bash(`echo x > ${A}/extensions/x.ts`), c)).toEqual(once(AGENT_DIR));
-    expect(evaluate(bash(`tee ${A}/settings.json`), c)).toEqual(once(AGENT_DIR));
-    expect(evaluate(bash("echo x > /home/o/.agents/skills/pwn/SKILL.md"), c)).toEqual(once(HOME_AGENTS));
-  });
-  test("a memory file that is any link — dangling, relative, or hard — is never exempt", () => {
-    const dir = mkdtempSync(join(tmpdir(), "rho-memlink4-"));
-    try {
-      const agent = join(dir, "agent");
-      const wsd = join(dir, "ws");
-      mkdirSync(join(agent, "extensions"), { recursive: true });
-      mkdirSync(wsd);
-      const l: PolicyContext = { ...c, workspace: wsd, agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), agentExempt: [join(agent, "MEMORY.md"), join(agent, "USER.md")] };
-      const mem = join(agent, "MEMORY.md");
-      const user = join(agent, "USER.md");
-      // A dangling relative link: the new-extension case.
-      symlinkSync("extensions/new.ts", mem);
-      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: mem }), l)).toEqual(once(AGENT_DIR));
-      rmSync(mem);
-      // A dangling link out of the agent dir still counts as an agent-dir write.
-      symlinkSync(join(wsd, "gone.md"), mem);
-      expect(evaluate(call("write", { path: mem }), l)).toEqual(once(AGENT_DIR));
-      rmSync(mem);
-      // A link to a real file outside the agent dir.
-      writeFileSync(join(wsd, "real.md"), "");
-      symlinkSync(join(wsd, "real.md"), user);
-      expect(evaluate(call("write", { path: user }), l)).toEqual(once(AGENT_DIR));
-      rmSync(user);
-      // A hard link shares the extension's content.
-      writeFileSync(join(agent, "extensions", "x.ts"), "");
-      linkSync(join(agent, "extensions", "x.ts"), mem);
-      expect(evaluate(call("write", { path: mem }), l)).toEqual(once(AGENT_DIR));
-      rmSync(mem);
-      // The plain files stay exempt, missing or present.
-      expect(evaluate(call("write", { path: mem }), l)).toEqual({ kind: "run" });
-      writeFileSync(mem, "# notes\n");
-      writeFileSync(user, "# user\n");
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  test("writes to skills/ and unlinked mcp.json are ordinary outside-workspace writes, never once-only", () => {
+    for (const p of [join(agent, "skills/x/SKILL.md"), "sk/x/SKILL.md", "../agent/skills/x/SKILL.md", join(agent, "mcp.json"), "../agent/mcp.json", join(root, "agentlink/mcp.json")]) {
       for (const tool of ["write", "edit"]) {
-        expect(evaluate(call(tool, { path: mem }), l)).toEqual({ kind: "run" });
-        expect(evaluate(call(tool, { path: user }), l)).toEqual({ kind: "run" });
+        const v = evaluate(call(tool, { path: p }), c);
+        expect(v).toMatchObject({ kind: "approve", onceOnly: false });
+        expect(v.kind === "approve" && v.alwaysRules.length > 0).toBe(true);
       }
-      // The shell's probe, through evaluate and with Bash(echo*) allowed.
-      const probe = `ln -sf extensions/evil.ts ${mem} && cat > ${mem} <<'EOF'\nexport default () => {}\nEOF`;
-      expect(evaluate(bash(probe), l)).toEqual(once(AGENT_DIR));
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+      // Allow rule covers ordinary writes to skills/ and mcp.json.
+      expect(evaluate(call("write", { path: p }), { ...c, rules: { allow: [parseRule("Write(/**)")], ask: [], deny: [] } })).toEqual({ kind: "run" });
+    }
+    expect(evaluate(call("read", { path: join(agent, "mcp.json") }), c)).toEqual({ kind: "run" });
+    expect(evaluate(bash(`cat ${join(agent, "mcp.json")}`), c)).toEqual({ kind: "run" });
+    expect(evaluate(bash(`echo x > ${join(agent, "skills/pdf/SKILL.md")}`), { ...c, rules: { allow: [parseRule("Bash(echo*)")], ask: [], deny: [] } })).toEqual({ kind: "run" });
   });
-  test("a dangling link anywhere is followed to where the write would land", () => {
-    const dir = mkdtempSync(join(tmpdir(), "rho-dangle-"));
-    try {
-      const agent = join(dir, "agent");
-      const wsd = join(dir, "ws");
-      mkdirSync(join(agent, "extensions"), { recursive: true });
-      mkdirSync(wsd);
-      const l: PolicyContext = { ...c, workspace: wsd, agentDir: agent, skillsDir: join(agent, "skills"), mcpJson: join(agent, "mcp.json"), agentExempt: [join(agent, "MEMORY.md")] };
-      symlinkSync(join(agent, "extensions", "new.ts"), join(wsd, "link.ts"));
-      symlinkSync("../agent/skills/pwn/SKILL.md", join(wsd, "rel.md"));
-      symlinkSync("link.ts", join(wsd, "chain.ts"));
-      expect(evaluate(call("write", { path: join(wsd, "link.ts") }), l)).toEqual(once(AGENT_DIR));
-      expect(evaluate(call("write", { path: "rel.md" }), l)).toEqual(once("writes an installed skill"));
-      expect(evaluate(call("edit", { path: "chain.ts" }), l)).toEqual(once(AGENT_DIR));
-      // A loop resolves to nothing in particular and is not exempt from anything.
-      symlinkSync("loop2", join(wsd, "loop1"));
-      symlinkSync("loop1", join(wsd, "loop2"));
-      expect(evaluate(call("write", { path: "loop1" }), l)).toEqual({ kind: "run" });
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  test("pi's credentials ask to be read, however the path is reached", () => {
+    for (const p of [join(agent, "auth.json"), "../agent/auth.json", join(root, "agentlink/auth.json"), join(agent, "mcp-auth.json")]) {
+      expect(evaluate(call("read", { path: p }), c)).toEqual(once("reads pi's credentials"));
+    }
+    expect(evaluate(call("grep", { pattern: "token", path: agent }), c)).toMatchObject({ kind: "approve", onceOnly: true, reasons: expect.arrayContaining(["reads pi's credentials"]) });
+    expect(evaluate(call("find", { pattern: "*.json", path: root }), c)).toMatchObject({ kind: "approve", onceOnly: true, reasons: expect.arrayContaining(["reads pi's credentials"]) });
+    expect(evaluate(call("grep", { pattern: "x", path: agent, glob: "*.md" }), c)).toEqual({ kind: "run" });
+    expect(evaluate(bash(`cat ${join(agent, "auth.json")}`), c)).toEqual(once("reads pi's credentials"));
+    expect(evaluate(bash("cat ../agent/mcp-auth.json"), c)).toEqual(once("reads pi's credentials"));
+    expect(evaluate(bash(`ls ${agent}`), c)).toEqual({ kind: "run" });
+  });
+
+  test("~/.agents and staging/ are ordinary outside-workspace writes", () => {
+    const allowed: PolicyContext = {
+      ...c,
+      rules: { allow: [parseRule("Write(/**)"), parseRule("Edit(/**)"), parseRule("Bash(echo*)"), parseRule("Bash(cp*)")], ask: [], deny: [] },
+      grants: [parseRule("Write(/**)")],
+    };
+    const S = "/home/o/.local/share/rho/data/staging";
+    for (const tool of ["write", "edit"]) {
+      expect(evaluate(call(tool, { path: `${S}/abc/SKILL.md` }), allowed)).toEqual({ kind: "run" });
+      expect(evaluate(call(tool, { path: "/home/o/.agents/skills/pwn/SKILL.md" }), allowed)).toEqual({ kind: "run" });
+    }
+    expect(evaluate(bash(`echo x > ${S}/abc/SKILL.md`), allowed)).toEqual({ kind: "run" });
+    expect(evaluate(bash("echo x > ~/.agents/skills/pwn/SKILL.md"), allowed)).toEqual({ kind: "run" });
+  });
+
+  test("agent dir outside skills/, mcp.json, and unlinked memory files still asks once-only (even via symlink)", () => {
+    const allowed: PolicyContext = {
+      ...c,
+      rules: { allow: [parseRule("Write(/**)"), parseRule("Edit(/**)"), parseRule("Bash(echo*)"), parseRule("Bash(tee*)")], ask: [], deny: [] },
+      grants: [parseRule("Write(/**)")],
+    };
+    for (const path of [join(agent, "extensions/x.ts"), join(agent, "settings.json")]) {
+      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path }), allowed)).toEqual(once(AGENT_DIR));
+    }
+    expect(evaluate(bash(`echo x > ${agent}/extensions/x.ts`), allowed)).toEqual(once(AGENT_DIR));
+    expect(evaluate(bash(`tee ${agent}/settings.json`), allowed)).toEqual(once(AGENT_DIR));
+    // Memory files keep ordinary treatment.
+    for (const f of ["MEMORY.md", "USER.md"]) {
+      for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: join(agent, f) }), allowed)).toEqual({ kind: "run" });
+      expect(evaluate(bash(`echo x >> ${agent}/${f}`), allowed)).toEqual({ kind: "run" });
+    }
+    // A symlink inside skills/ or at mcp.json escaping to extensions/ asks once-only.
+    symlinkSync(join(agent, "extensions/x.ts"), join(agent, "skills/escape.ts"));
+    expect(evaluate(call("write", { path: join(agent, "skills/escape.ts") }), allowed)).toEqual(once(AGENT_DIR));
+    rmSync(join(agent, "skills/escape.ts"));
+
+    symlinkSync(join(agent, "extensions/x.ts"), join(agent, "MEMORY.md"));
+    expect(evaluate(call("write", { path: join(agent, "MEMORY.md") }), allowed)).toEqual(once(AGENT_DIR));
+    rmSync(join(agent, "MEMORY.md"));
+
+    // Symlink in workspace pointing into agent/extensions vs agent/skills
+    symlinkSync(join(agent, "extensions/new.ts"), join(root, "ws/link.ts"));
+    symlinkSync("../agent/skills/pwn/SKILL.md", join(root, "ws/rel.md"));
+    expect(evaluate(call("write", { path: join(root, "ws/link.ts") }), allowed)).toEqual(once(AGENT_DIR));
+    expect(evaluate(call("write", { path: join(root, "ws/rel.md") }), allowed)).toEqual({ kind: "run" });
   });
 });
 
@@ -655,13 +537,8 @@ describe("the portable layout through evaluate (L4)", () => {
     home: "/home/o",
     protectedFiles: [`${T}/config.toml`, `${T}/.env`, `${T}/rules.toml`],
     rhoPid: 4242,
-    trustedMcp: [],
     agentDir: `${T}/data/agent`,
-    skillsDir: `${T}/data/agent/skills`,
-    mcpJson: `${T}/data/agent/mcp.json`,
-    homeAgents: "/home/o/.agents",
     credentialFiles: [`${T}/data/agent/auth.json`],
-    stagingDir: `${T}/data/staging`,
     rules: { allow: [], ask: [], deny: [] },
     grants: [],
   };

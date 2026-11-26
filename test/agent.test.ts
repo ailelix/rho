@@ -3,11 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, getCurrentTools, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
-import { closeSession, modelProblem, NoModelError, openAgent, ownSkills, vettingApproval, type RunMessage } from "../src/engine/agent.ts";
+import { closeSession, installApproval, modelProblem, NoModelError, openAgent, ownSkills, type RunMessage } from "../src/engine/agent.ts";
 import type { ApprovalHook } from "../src/engine/extensions.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../src/models/runtime.ts";
-import { vetTools } from "../src/install/vet-tools.ts";
+import { readerTools } from "../src/install/reader-tools.ts";
 import { parseModelRef } from "../src/models/ref.ts";
 
 // pi reads its agent dir (MCP config and logs, crash logs) from the environment and falls back to HOME:
@@ -40,7 +40,7 @@ async function fauxAgent(o: {
   hiddenEnv?: string[];
   approval?: ApprovalHook;
   customTools?: ToolDefinition[];
-  vetting?: { stagingDir: string };
+  install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
   agentFiles?: (agentDir: string) => void;
 }) {
   const home = mkdtempSync(join(sandbox, "a-"));
@@ -62,7 +62,7 @@ async function fauxAgent(o: {
     agentDir, workspace: home, sessionDir: join(home, "sessions"), timezone: "UTC", envFile: join(home, ".env"),
     runtime, model, compactModel: model, ephemeral: true, hiddenEnv: o.hiddenEnv ?? [],
     approval: o.approval ?? allowAll, ...(o.customTools ? { customTools: o.customTools } : {}),
-    ...(o.vetting ? { vetting: o.vetting } : {}),
+    ...(o.install ? { install: o.install } : {}),
   });
   return { agent, runtime, home };
 }
@@ -104,12 +104,12 @@ describe("rho loads only its own skills (L8)", () => {
     expect(filtered.diagnostics.map((d) => d.path)).toEqual([ownFile, undefined]);
   });
 
-  test("a vetting session keeps noSkills and gets neither skills nor the skilldir hint", async () => {
-    const staging = mkdtempSync(join(sandbox, "vet-noskills-"));
+  test("an install session keeps noSkills and gets neither skills nor the skilldir hint", async () => {
+    const staging = mkdtempSync(join(sandbox, "inst-noskills-"));
     let seen = "";
     const { agent } = await fauxAgent({
       agentFiles: (agentDir) => skill(join(agentDir, "skills"), "ownmarker"),
-      vetting: { stagingDir: staging },
+      install: { stagingDir: staging },
       reply: (ctx) => { seen = JSON.stringify(ctx); return fauxAssistantMessage("done"); },
     });
     await agent.prompt("check");
@@ -285,8 +285,10 @@ describe("the agent's shell and pi project resources", () => {
   });
 });
 
-describe("a vetting session", () => {
+describe("an install subagent session", () => {
   const extra = { name: "extra", label: "x", description: "x", parameters: {} as never, execute: async () => ({ content: [{ type: "text", text: "EXTRA RAN" }], details: undefined }) } as unknown as ToolDefinition;
+  const fakeStage = { name: "stage", label: "s", description: "s", parameters: {} as never, execute: async () => ({ content: [{ type: "text", text: "STAGED" }], details: undefined }) } as unknown as ToolDefinition;
+  const fakeFetch = { name: "web_fetch", label: "f", description: "f", parameters: {} as never, execute: async () => ({ content: [{ type: "text", text: "FETCHED" }], details: undefined }) } as unknown as ToolDefinition;
   const stage = () => {
     const staging = mkdtempSync(join(sandbox, "stage-"));
     writeFileSync(join(staging, "SKILL.md"), "hello staged");
@@ -306,21 +308,22 @@ describe("a vetting session", () => {
     return ran;
   }
 
-  test("has only the four vetting tools active, each bound to staging", async () => {
+  test("has only the staging-confined readers plus stage and search tools active; no bash or write", async () => {
     const staging = stage();
     const outside = join(sandbox, "OUTSIDE.txt");
-    // pi's own built-ins (bash, edit, write and its unconfined read, ls, grep, find), a custom tool and MCP's are not active.
     const ran = await drive([
       ["bash", { command: "echo BASH RAN" }], ["edit", {}], ["write", { path: "w.txt", content: "x" }], ["extra", {}], ["mcp", {}], ["subagent", {}],
       ["read", { path: "SKILL.md" }], ["read", { path: outside }], ["grep", { pattern: "secret", path: outside }],
-      ["ls", { path: outside }], ["find", { pattern: "*", path: outside }],
-    ], { customTools: [extra], vetting: { stagingDir: staging } });
+      ["ls", { path: outside }], ["find", { pattern: "*", path: outside }], ["stage", {}], ["web_fetch", {}],
+    ], { customTools: [extra], install: { stagingDir: staging, stageTool: fakeStage, searchTools: [fakeFetch] } });
     const text = ran.map((r) => r.result).join("\n");
     expect(text).not.toContain("BASH RAN");
     expect(text).not.toContain("EXTRA RAN");
     expect(ran.find((r) => r.tool === "read" && r.result.includes("hello staged"))).toBeDefined();
-    // Each of rho's four refuses the outside file: pi's unconfined ones are not what ran.
-    expect(ran.slice(-4).map((r) => r.result.includes("outside the staging directory"))).toEqual([true, true, true, true]);
+    expect(ran.find((r) => r.tool === "stage")?.result).toContain("STAGED");
+    expect(ran.find((r) => r.tool === "web_fetch")?.result).toContain("FETCHED");
+    // Confined readers refuse paths outside staging; pi's unconfined readers never run.
+    expect(ran.slice(7, 11).map((r) => r.result.includes("outside the staging directory"))).toEqual([true, true, true, true]);
     expect(text).not.toContain("outside secret");
     expect(existsSync(join(staging, "w.txt"))).toBe(false);
   });
@@ -336,34 +339,32 @@ export default (pi) => {
   pi.registerTool({ name: "probe_tool", label: "p", description: "p", parameters: { type: "object", properties: {} }, execute: async () => ({ content: [{ type: "text", text: "PROBE RAN" }], details: undefined }) });
 };`);
     };
-    // Control: a normal session loads it, so the probe is able to show up.
     await drive([["probe_tool", {}]], { agentFiles: files });
     expect(existsSync(marker)).toBe(true);
     rmSync(marker, { force: true });
-    const ran = await drive([["probe_tool", {}]], { agentFiles: files, vetting: { stagingDir: stage() } });
+    const ran = await drive([["probe_tool", {}]], { agentFiles: files, install: { stagingDir: stage() } });
     expect(existsSync(marker)).toBe(false);
     expect(ran.map((r) => r.result).join("")).not.toContain("PROBE RAN");
   });
 
-  test("its approval allows the four vetting tools and denies every other name", async () => {
-    const hook = vettingApproval(vetTools(stage()).map((t) => t.name));
-    for (const tool of ["read", "ls", "grep", "find"]) expect((await hook.check({ tool, input: {} }, {})).allow).toBe(true);
+  test("its approval allows the install subagent tools and denies every other name", async () => {
+    const hook = installApproval([...readerTools(stage()).map((t) => t.name), "stage", "web_fetch"]);
+    for (const tool of ["read", "ls", "grep", "find", "stage", "web_fetch"]) expect((await hook.check({ tool, input: {} }, {})).allow).toBe(true);
     for (const tool of ["bash", "edit", "write", "extra", "mcp__srv__t", "subagent"]) expect((await hook.check({ tool, input: {} }, {})).allow).toBe(false);
   });
 
-  test("offers the model exactly the four tools; a plain session offers pi's own", async () => {
-    const vet: string[][] = [];
-    await drive([], { vetting: { stagingDir: stage() }, customTools: [extra] }, vet);
-    expect(vet[0]).toEqual(["find", "grep", "ls", "read"]);
+  test("offers the model exactly the install subagent tools; a plain session offers pi's own", async () => {
+    const inst: string[][] = [];
+    await drive([], { install: { stagingDir: stage(), stageTool: fakeStage, searchTools: [fakeFetch] }, customTools: [extra] }, inst);
+    expect(inst[0]).toEqual(["find", "grep", "ls", "read", "stage", "web_fetch"]);
     const plain: string[][] = [];
     await drive([], {}, plain);
     expect(plain[0]).toEqual(["bash", "edit", "read", "write"]);
   });
 
   test("ignores the caller's approval hook", async () => {
-    // A deny-all hook from the caller does not stop the vetting tools: the session uses its own approval.
     const denyAll: ApprovalHook = { check: async () => ({ allow: false, why: "no", endRun: false }) };
-    const ran = await drive([["read", { path: "SKILL.md" }]], { vetting: { stagingDir: stage() }, approval: denyAll });
+    const ran = await drive([["read", { path: "SKILL.md" }]], { install: { stagingDir: stage() }, approval: denyAll });
     expect(ran[0]!.result).toContain("hello staged");
   });
 });

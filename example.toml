@@ -28,7 +28,6 @@ compact_at_tokens    = 120000
 mode            = "ask"        # ask | auto
 policy          = ""           # extra guidance for the approval role
 timeout_seconds = 300
-trusted_mcp     = []           # MCP servers whose calls skip approval
 allow = []
 ask   = []
 deny  = []
