@@ -6,6 +6,8 @@
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
+export type CancelReason = "skip" | "quit";
+
 /** The prompt surface the wizard needs. `undefined` from any prompt means the owner cancelled. */
 export interface Prompts {
   select(o: { message: string; options: { value: string; label: string; hint?: string }[]; initial?: string }): Promise<string | undefined>;
@@ -16,6 +18,8 @@ export interface Prompts {
   info(line: string): void;
   note(line: string): void;
   confirm(o: { message: string; initial?: boolean }): Promise<boolean | undefined>;
+  /** Why the most recent cancelled prompt returned `undefined` (`skip` for Esc, `quit` for Ctrl+C). Defaults to `quit`. */
+  cancelReason?(): CancelReason;
 }
 
 export type LoginResult = "ok" | "cancelled" | "no-login" | "failed";

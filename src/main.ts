@@ -23,14 +23,16 @@ export function buildProgram(): Command {
 
   program
     .command("setup")
-    .description("set up rho: provider, models, Discord, time zone, approval, MCP")
-    .addHelpText("after", "\nWrites config.toml, .env and agent/mcp.json only; it writes nothing when cancelled, and it needs a terminal unless --yes. It keeps every setting but not comments. A hand-edited config is equally valid.")
+    .argument("[section]", "section to configure: provider, platform, search, mcp")
+    .description("set up rho: provider, models, platform, web search, MCP")
+    .addHelpText("after", "\nSections: provider, platform, search, mcp. Esc skips the current section; Ctrl+C quits without writing. Writes config.toml, .env and agent/mcp.json only, and needs a terminal unless --yes. It keeps every setting but not comments. A hand-edited config is equally valid.")
     .addOption(new Option("--yes", "take every default and write without asking"))
-    .action(async (opts) => {
+    .action(async (section, opts) => {
       // clack prints to the terminal, so it is loaded only here, like the TUI's screen.
       const [{ setupCommand }, { clackPrompts }] = await Promise.all([import("./setup/command.ts"), import("./setup/clack.ts")]);
       const code = await setupCommand({
         yes: opts.yes === true,
+        ...(section !== undefined ? { section } : {}),
         env: process.env,
         isTty: process.stdin.isTTY === true,
         prompts: clackPrompts(),

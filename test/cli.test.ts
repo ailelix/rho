@@ -78,10 +78,11 @@ test("only src/tui/screen imports pi-tui, and only main.ts reaches the screen, w
   expect(imports(join("src", "main.ts")).dynamic).toContain("./tui/screen/app.ts");
 });
 
-test("rho setup is registered, with a non-interactive --yes", () => {
+test("rho setup is registered with an optional section and --yes", () => {
   const setup = buildProgram().commands.find((c) => c.name() === "setup");
   expect(setup).toBeDefined();
   expect(setup!.options.map((o) => o.long)).toContain("--yes");
+  expect(setup!.registeredArguments.map((a) => a.name())).toEqual(["section"]);
   expect(setup!.description()).toContain("set up rho");
 });
 
@@ -89,6 +90,38 @@ test("only src/setup/clack.ts imports @clack/prompts", () => {
   const files = [...new Bun.Glob("src/**/*.{ts,tsx}").scanSync(".")];
   const importing = files.filter((f) => /@clack\/prompts/.test(readFileSync(f, "utf8")));
   expect(importing).toEqual([join("src", "setup", "clack.ts")]);
+});
+
+test("clackPrompts tells Esc apart from Ctrl+C across prompt kinds", async () => {
+  const { PassThrough } = await import("node:stream");
+  const { clackPrompts } = await import("../src/setup/clack.ts");
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const p = clackPrompts({ input, output });
+  const send = (bytes: string) => setTimeout(() => input.write(bytes), 15);
+
+  send("\x1b");
+  expect(await p.select({ message: "s", options: [{ value: "a", label: "A" }] })).toBeUndefined();
+  expect(p.cancelReason!()).toBe("skip");
+
+  send("\x1b[B\r");
+  expect(await p.select({ message: "s", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }] })).toBe("b");
+
+  send("\x03");
+  expect(await p.text({ message: "t" })).toBeUndefined();
+  expect(p.cancelReason!()).toBe("quit");
+
+  send("\x1b");
+  expect(await p.autocomplete({ message: "a", options: [{ value: "x", label: "X" }] })).toBeUndefined();
+  expect(p.cancelReason!()).toBe("skip");
+
+  send("\x03");
+  expect(await p.secret({ message: "sec" })).toBeUndefined();
+  expect(p.cancelReason!()).toBe("quit");
+
+  send("\x1b");
+  expect(await p.confirm({ message: "c" })).toBeUndefined();
+  expect(p.cancelReason!()).toBe("skip");
 });
 
 describe("rho setup command", () => {
@@ -152,6 +185,40 @@ describe("rho setup command", () => {
       expect(existsSync(join(dir, "mydata", "agent", "models.json"))).toBe(true);
       await setupRuntime({ HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "none", "config.toml") }, join(dir, "rho"));
       expect(existsSync(join(dir, "xdg", "rho", "data", "agent", "models.json"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rho setup <section> runs one section without building a runtime when not provider; unknown prints valid names", async () => {
+    const dir = tmp();
+    try {
+      writeFileSync(join(dir, "config.toml"), '[discord]\nowner_id = "900000000000000009"\n[roles]\ndefault = "a/b"\n');
+      const env = { HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "config.toml"), DISCORD_BOT_TOKEN: "t" };
+      const log: string[] = [];
+      let built = 0;
+      const makeRuntime = async () => { built++; return {} as ModelRuntime; };
+
+      expect(await setupCommand({ yes: false, section: "platform", env, isTty: true, prompts: noPrompts(log), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
+      expect(built).toBe(0);
+      expect(log).toEqual([
+        "Your Discord user ID (the only account rho answers)",
+        "Channels rho answers without being mentioned (IDs, comma separated; empty for none)",
+        "Environment variable holding the bot token",
+      ]);
+
+      const infos: string[] = [];
+      const p = { ...noPrompts([]), info: (l: string) => infos.push(l) };
+      expect(await setupCommand({ yes: false, section: "search", env, isTty: true, prompts: p, stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
+      expect(built).toBe(0);
+      expect(infos.join("\n")).toContain("not available yet");
+
+      const errs: string[] = [];
+      expect(await setupCommand({ yes: false, section: "bogus", env, isTty: true, prompts: p, stderr: (l) => errs.push(l), execPath: join(dir, "rho"), makeRuntime })).toBe(1);
+      expect(errs.join("\n")).toMatch(/provider.*platform.*search.*mcp/);
+
+      expect(await setupCommand({ yes: true, section: "platform", env, isTty: false, prompts: noPrompts([]), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime })).toBe(0);
+      expect(built).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

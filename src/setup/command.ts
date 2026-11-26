@@ -9,7 +9,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ConfigError, loadDotenv } from "../config/load.ts";
 import { createModelRuntime, writeModelsJson } from "../models/runtime.ts";
 import type { Prompts } from "./login.ts";
-import { currentConfig, setup } from "./wizard.ts";
+import { currentConfig, isSetupSection, SETUP_SECTIONS, setup, type SetupSection } from "./wizard.ts";
 import { defaultConfigPath, readConfigText } from "./write.ts";
 
 /** The runtime for the config the wizard is about to write, or for the default data dir when there is none yet. */
@@ -26,6 +26,7 @@ export async function setupRuntime(env: Record<string, string | undefined>, exec
 
 export interface SetupCommandDeps {
   yes: boolean;
+  section?: string;
   env: Record<string, string | undefined>;
   isTty: boolean;
   prompts: Prompts;
@@ -37,16 +38,25 @@ export interface SetupCommandDeps {
 
 /** The exit code of `rho setup`. */
 export async function setupCommand(d: SetupCommandDeps): Promise<number> {
+  let section: SetupSection | undefined;
+  if (d.section !== undefined) {
+    if (!isSetupSection(d.section)) {
+      d.stderr(`rho: unknown setup section "${d.section}"; valid sections: ${SETUP_SECTIONS.join(", ")}`);
+      return 1;
+    }
+    section = d.section;
+  }
   if (!d.yes && !d.isTty) {
     d.stderr("rho: setup needs a terminal; use --yes to take the defaults");
     return 1;
   }
   const execPath = d.execPath ?? process.execPath;
+  const needsRuntime = !d.yes && (section === undefined || section === "provider");
   try {
-    const runtime = d.yes ? undefined : await (d.makeRuntime ?? setupRuntime)(d.env, execPath);
+    const runtime = needsRuntime ? await (d.makeRuntime ?? setupRuntime)(d.env, execPath) : undefined;
     return await setup(
       { env: d.env, prompts: d.prompts, stderr: d.stderr, execPath, ...(runtime ? { runtime } : {}) },
-      { interactive: !d.yes },
+      { interactive: !d.yes, ...(section ? { section } : {}) },
     );
   } catch (e) {
     if (e instanceof ConfigError) {

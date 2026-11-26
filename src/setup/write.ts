@@ -20,7 +20,7 @@ export interface SetupAnswers {
   discord?: { tokenEnv: string; ownerId: string; channels: string[] };
   timezone?: string;
   /** `policy: ""` clears the policy; undefined leaves it alone. */
-  approval?: { mode: "ask" | "auto"; policy?: string; trustedMcp?: string[] };
+  approval?: { mode?: "ask" | "auto"; policy?: string; trustedMcp?: string[] };
   mcp?: McpAnswer[];
 }
 
@@ -150,7 +150,7 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
   }
   if (a.approval) {
     const approval = table("approval");
-    approval.mode = a.approval.mode;
+    if (a.approval.mode !== undefined) approval.mode = a.approval.mode;
     if (a.approval.policy === "") delete approval.policy;
     else if (a.approval.policy !== undefined) approval.policy = a.approval.policy;
     if (a.approval.trustedMcp !== undefined) approval.trusted_mcp = a.approval.trustedMcp;
