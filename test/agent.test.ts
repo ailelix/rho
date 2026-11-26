@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, getCurrentTools, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
-import { closeSession, modelProblem, NoModelError, openAgent, vettingApproval, type RunMessage } from "../src/engine/agent.ts";
+import { closeSession, modelProblem, NoModelError, openAgent, ownSkills, vettingApproval, type RunMessage } from "../src/engine/agent.ts";
 import type { ApprovalHook } from "../src/engine/extensions.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../src/models/runtime.ts";
@@ -66,6 +66,58 @@ async function fauxAgent(o: {
   });
   return { agent, runtime, home };
 }
+
+describe("rho loads only its own skills (L8)", () => {
+  const skill = (dir: string, name: string) => {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: The ${name} marker skill.\n---\nBody of ${name}.\n`);
+  };
+
+  test("a skill in ~/.agents/skills does not load, one in <agentDir>/skills does, and the prompt hint names the real dir", async () => {
+    skill(join(process.env.HOME!, ".agents", "skills"), "sharedmarker");
+    let seen = "";
+    const { agent, home } = await fauxAgent({
+      agentFiles: (agentDir) => skill(join(agentDir, "skills"), "ownmarker"),
+      reply: (ctx) => { seen = JSON.stringify(ctx); return fauxAssistantMessage("ok"); },
+    });
+    await agent.prompt("hi");
+    await agent.dispose();
+    expect(seen).toContain("ownmarker");
+    expect(seen).not.toContain("sharedmarker");
+    expect(seen).toContain(`Your skills are in ${join(home, "agent", "skills", "<name>", "SKILL.md")}; a skill you write goes there.`);
+  });
+
+  test("ownSkills drops skills and diagnostics outside <agentDir>/skills, keeping its own", () => {
+    const home = mkdtempSync(join(sandbox, "ownskills-"));
+    const agentDir = join(home, "agent");
+    const ownFile = join(agentDir, "skills", "mine", "SKILL.md");
+    const extFile = join(home, ".agents", "skills", "theirs", "SKILL.md");
+    mkdirSync(join(agentDir, "skills", "mine"), { recursive: true });
+    mkdirSync(join(home, ".agents", "skills", "theirs"), { recursive: true });
+    writeFileSync(ownFile, "mine");
+    writeFileSync(extFile, "theirs");
+    const filtered = ownSkills({
+      skills: [{ filePath: ownFile }, { filePath: extFile }],
+      diagnostics: [{ path: ownFile }, { path: extFile }, {}],
+    }, agentDir);
+    expect(filtered.skills.map((s) => s.filePath)).toEqual([ownFile]);
+    expect(filtered.diagnostics.map((d) => d.path)).toEqual([ownFile, undefined]);
+  });
+
+  test("a vetting session keeps noSkills and gets neither skills nor the skilldir hint", async () => {
+    const staging = mkdtempSync(join(sandbox, "vet-noskills-"));
+    let seen = "";
+    const { agent } = await fauxAgent({
+      agentFiles: (agentDir) => skill(join(agentDir, "skills"), "ownmarker"),
+      vetting: { stagingDir: staging },
+      reply: (ctx) => { seen = JSON.stringify(ctx); return fauxAssistantMessage("done"); },
+    });
+    await agent.prompt("check");
+    await agent.dispose();
+    expect(seen).not.toContain("ownmarker");
+    expect(seen).not.toContain("Your skills are in");
+  });
+});
 
 // Run with PI_OFFLINE=1 and an env without provider keys.
 test("openAgent refuses a model with no credentials", async () => {

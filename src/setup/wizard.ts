@@ -1,7 +1,9 @@
 /**
- * The setup interview: the spec's six steps in order, every default taken from the current config, and one
- * atomic write at the end. Cancelling anywhere writes nothing. The wizard keeps every setting it does not ask about
- * and drops comments (it rewrites the file).
+ * The setup interview: four skippable sections (`provider`, `platform`, `search`, `mcp`) in order, every default
+ * taken from the current config, and one atomic write at the end. Esc skips the current section (dropping its partial
+ * answers and keeping its existing config untouched); Ctrl+C quits and writes nothing. The wizard keeps every setting
+ * it does not ask about (including timezone, approval mode/policy and progress mode) and drops comments (it rewrites
+ * the file).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,12 +14,16 @@ import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import { KNOWN_ROLES, resolveRoles } from "../models/roles.ts";
 import { loginProvider, type Prompts } from "./login.ts";
 import {
-  defaultRoles, modelChoices, modelLevels, parseChannels, parseMcpServer, parseOwnerId, providerChoices, systemTimezone,
-  validateChannels, validateEnvName, validateTimezone,
+  defaultRoles, modelChoices, modelLevels, parseChannels, parseMcpServer, parseOwnerId, providerChoices,
+  validateChannels, validateEnvName,
 } from "./steps.ts";
 import {
   defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
 } from "./write.ts";
+
+export const SETUP_SECTIONS = ["provider", "platform", "search", "mcp"] as const;
+export type SetupSection = (typeof SETUP_SECTIONS)[number];
+export const isSetupSection = (s: string): s is SetupSection => (SETUP_SECTIONS as readonly string[]).includes(s);
 
 export interface SetupIo {
   env: Record<string, string | undefined>;
@@ -37,30 +43,31 @@ export interface Collected {
   mcp?: { file: string; text: string };
   /** The bot token variable when neither the environment, `.env` nor an answer provides it. */
   tokenMissing?: string;
+  /** True when nothing was applied (every active section was skipped with Esc, or `search` placeholder alone); setup writes nothing and exits 0. */
+  unchanged?: boolean;
 }
 
 type Table = Record<string, unknown>;
 
-/** A cancelled prompt anywhere in the interview. */
+/** Ctrl+C anywhere in the interview: quits without writing. */
 class Cancelled extends Error {}
+/** Esc anywhere inside a section: drops only that section's partial answers and moves on. */
+class SkipSection extends Error {}
 
 const asTable = (v: unknown): Table => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Table) : {});
 const asString = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const asStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** An error in a value the wizard itself asks about: the owner repairs it by answering, so it does not refuse the run. */
-const REPAIRABLE = /roles\.default is required|general\.timezone|discord\.(token_env|owner_id|channels)|approval\.mode|approval\.policy|approval\.trusted_mcp/;
+const REPAIRABLE = /roles\.default is required|discord\.(token_env|owner_id|channels)|approval\.trusted_mcp/;
 
 /** The document without the values the wizard asks about, with a stand-in default role: what is left must load. */
 function withoutAsked(doc: Table): Table {
   const d: Table = { ...doc };
   delete d.roles;
   delete d.discord;
-  const general = { ...asTable(d.general) };
-  delete general.timezone;
-  if (d.general !== undefined) d.general = general;
   const approval = { ...asTable(d.approval) };
-  for (const k of ["mode", "policy", "trusted_mcp"]) delete approval[k];
+  delete approval.trusted_mcp;
   if (d.approval !== undefined) d.approval = approval;
   d.roles = { default: "x/y" };
   return d;
@@ -68,9 +75,9 @@ function withoutAsked(doc: Table): Table {
 
 /**
  * The current config. `doc` is the raw TOML, which every default is read from. `cfg` is the config minus what the
- * wizard asks about (paths, providers, models, the rest): it has to load, so a file that is broken somewhere the
- * wizard does not ask about is refused before any question. A value the wizard asks about (roles, time zone, Discord,
- * approval mode) may be missing or wrong: the owner repairs it by answering.
+ * wizard asks about (paths, providers, models, timezone, approval mode/policy, the rest): it has to load, so a file
+ * that is broken somewhere the wizard does not ask about is refused before any question. A value the wizard asks about
+ * (roles, Discord) may be missing or wrong: the owner repairs it by answering.
  */
 export function currentConfig(text: string | undefined, env: Record<string, string | undefined>, configFile: string): { doc: Table; cfg: RhoConfig } {
   let doc: Table = {};
@@ -115,11 +122,12 @@ const CUSTOM = "__custom__";
 const TYPE_REF = "__type__";
 
 /**
- * The whole interview. Returns the files it would write, or undefined when the owner cancels.
+ * The interview. Returns the files it would write, or undefined when the owner quits with Ctrl+C.
  * With `interactive: false` every question takes its default and nothing is prompted (the `--yes` path).
  */
-export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): Promise<Collected | undefined> {
+export async function collect(io: SetupIo, o: { interactive?: boolean; section?: SetupSection } = {}): Promise<Collected | undefined> {
   const interactive = o.interactive ?? true;
+  const sections: readonly SetupSection[] = o.section ? [o.section] : SETUP_SECTIONS;
   const configFile = defaultConfigPath(io.env, io.execPath ?? process.execPath);
   const envFile = join(dirname(configFile), ".env");
   // The .env beside the config counts: it is where the wizard itself puts a token. A variable already set wins.
@@ -132,126 +140,166 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
   const answers: SetupAnswers = {};
   const secrets: Record<string, string | undefined> = {};
 
+  const abortForCancel = (): never => {
+    if (io.prompts.cancelReason?.() === "skip") throw new SkipSection();
+    throw new Cancelled();
+  };
+
   /**
-   * Asks when interactive and returns the answer; a cancelled prompt (`undefined`) cancels the interview.
-   * Non-interactive runs take the fallback unasked.
+   * Asks when interactive and returns the answer; a cancelled prompt (`undefined`) skips the section on Esc
+   * or cancels the interview on Ctrl+C. Non-interactive runs take the fallback unasked.
    */
   const q = async (ask: () => Promise<string | undefined>, fallback?: string): Promise<string | undefined> => {
     if (!interactive) return fallback;
     const answer = await ask();
-    if (answer === undefined) throw new Cancelled();
+    if (answer === undefined) abortForCancel();
     return answer;
   };
-  /** A prompt's answer; cancelling throws. */
+  /** A prompt's answer; cancelling skips the section on Esc or cancels setup on Ctrl+C. */
   const need = <T>(v: T | undefined): T => {
-    if (v === undefined) throw new Cancelled();
-    return v;
+    if (v === undefined) abortForCancel();
+    return v as T;
   };
 
   const docRoles = asTable(doc.roles);
   const curDefault = roleModel(docRoles.default);
   const curSmol = roleModel(docRoles.smol);
   const changedRoles: Record<string, string> = {};
+  const discord = asTable(doc.discord);
+  const approvalDoc = asTable(doc.approval);
+  let servers: Table = { ...asTable(mcpDoc.mcpServers) };
+  let mcpChanged = false;
+  let providerSkipped = false;
+  let applied = 0;
 
   try {
-    // 1. Provider and models.
-    if (interactive && io.runtime) await providerStep(io.runtime);
-
-    // Without a default model the config cannot load: say so now, not after the last question.
-    if (!(changedRoles.default ?? curDefault)) {
-      throw new ConfigError(interactive
-        ? "nothing to write yet: there is no default model. Pick a provider that lists models, or set roles.default in config.toml"
-        : "nothing to write yet: there is no default model. Run `rho setup` without --yes to pick one");
+    if (!interactive && !curDefault && o.section !== "search") {
+      throw new ConfigError("nothing to write yet: there is no default model. Run `rho setup` without --yes to pick one");
     }
-
-    // 2. Discord.
-    const discord = asTable(doc.discord);
-    const curChannels = asStrings(discord.channels).join(", ");
-    const curTokenEnv = asString(discord.token_env) ?? "DISCORD_BOT_TOKEN";
-    const ownerId = await q(
-      async () => io.prompts.text({
-        message: "Your Discord user ID (the only account rho answers)",
-        ...(asString(discord.owner_id) ? { initial: asString(discord.owner_id)! } : {}),
-        validate: (v) => (parseOwnerId(v) ? undefined : "a Discord user ID is 17 to 20 digits"),
-      }),
-      asString(discord.owner_id),
-    );
-    const channels = await q(
-      async () => io.prompts.text({
-        message: "Channels rho answers without being mentioned (IDs, comma separated; empty for none)",
-        initial: curChannels,
-        validate: validateChannels,
-      }),
-      curChannels,
-    );
-    const tokenEnv = await q(
-      async () => io.prompts.text({ message: "Environment variable holding the bot token", initial: curTokenEnv, validate: validateEnvName }),
-      curTokenEnv,
-    );
-    if (ownerId !== undefined && tokenEnv) {
-      answers.discord = { tokenEnv, ownerId: parseOwnerId(ownerId) ?? ownerId, channels: parseChannels(channels ?? "") };
-      // Asked only when no token is set in the environment or the .env beside the config; empty leaves it for later.
-      if (interactive && !env[tokenEnv]) {
-        const token = need(await io.prompts.secret({ message: `Paste the bot token for ${tokenEnv} (Enter to set it later)` }));
-        if (token) secrets[tokenEnv] = token;
+    for (const sec of sections) {
+      if (sec === "provider") {
+        if (interactive && io.runtime) {
+          if (!o.section) io.prompts.info("1/4 Provider, model and roles (Esc to skip)");
+          else io.prompts.info("Provider, model and roles (Esc to skip)");
+          try {
+            const res = await providerStep(io.runtime);
+            if (res.provider) answers.provider = res.provider;
+            if (res.models.length) answers.models = res.models;
+            Object.assign(changedRoles, res.roles);
+            Object.assign(secrets, res.secrets);
+            applied++;
+          } catch (e) {
+            if (!(e instanceof SkipSection)) throw e;
+            providerSkipped = true;
+            io.prompts.info("Skipped provider, model and roles.");
+          }
+        } else if (!interactive) {
+          applied++;
+        }
+      } else if (sec === "platform") {
+        if (interactive) {
+          io.prompts.info(o.section ? "Platform — Discord (Esc to skip)" : "2/4 Platform — Discord (Esc to skip)");
+        }
+        try {
+          const curChannels = asStrings(discord.channels).join(", ");
+          const curTokenEnv = asString(discord.token_env) ?? "DISCORD_BOT_TOKEN";
+          const ownerId = await q(
+            async () => io.prompts.text({
+              message: "Your Discord user ID (the only account rho answers)",
+              ...(asString(discord.owner_id) ? { initial: asString(discord.owner_id)! } : {}),
+              validate: (v) => (parseOwnerId(v) ? undefined : "a Discord user ID is 17 to 20 digits"),
+            }),
+            asString(discord.owner_id),
+          );
+          const channels = await q(
+            async () => io.prompts.text({
+              message: "Channels rho answers without being mentioned (IDs, comma separated; empty for none)",
+              initial: curChannels,
+              validate: validateChannels,
+            }),
+            curChannels,
+          );
+          const tokenEnv = await q(
+            async () => io.prompts.text({ message: "Environment variable holding the bot token", initial: curTokenEnv, validate: validateEnvName }),
+            curTokenEnv,
+          );
+          let token: string | undefined;
+          if (ownerId !== undefined && tokenEnv && interactive && !env[tokenEnv]) {
+            token = need(await io.prompts.secret({ message: `Paste the bot token for ${tokenEnv} (Enter to set it later)` }));
+          }
+          if (ownerId !== undefined && tokenEnv) {
+            answers.discord = { tokenEnv, ownerId: parseOwnerId(ownerId) ?? ownerId, channels: parseChannels(channels ?? "") };
+            if (token) secrets[tokenEnv] = token;
+          }
+          applied++;
+        } catch (e) {
+          if (!(e instanceof SkipSection)) throw e;
+          io.prompts.info("Skipped platform.");
+        }
+      } else if (sec === "search") {
+        // Seam for plan 2 (web search).
+        if (interactive || o.section === "search") {
+          io.prompts.info(o.section ? "Web search setup is not available yet." : "3/4 Web search: not available yet");
+        }
+        if (!interactive && !o.section) applied++;
+      } else if (sec === "mcp") {
+        if (interactive) {
+          io.prompts.info(o.section ? "Custom MCP servers (Esc to skip)" : "4/4 Custom MCP servers (Esc to skip)");
+          const secServers: Table = { ...servers };
+          const trustedOrig = asStrings(approvalDoc.trusted_mcp);
+          const secTrusted = new Set(trustedOrig);
+          try {
+            const changed = await mcpStep(secServers, secTrusted);
+            if (changed) {
+              servers = secServers;
+              mcpChanged = true;
+            }
+            if (secTrusted.size !== trustedOrig.length || trustedOrig.some((n) => !secTrusted.has(n))) {
+              answers.approval = { trustedMcp: [...secTrusted] };
+            }
+            applied++;
+          } catch (e) {
+            if (!(e instanceof SkipSection)) throw e;
+            io.prompts.info("Skipped custom MCP.");
+          }
+        } else {
+          applied++;
+        }
       }
     }
-    const tokenMissing = tokenEnv && !env[tokenEnv] && !secrets[tokenEnv] ? tokenEnv : undefined;
 
-    // 3. Time zone.
-    const docTz = asString(asTable(doc.general).timezone);
-    const tzDefault = docTz && !validateTimezone(docTz) ? docTz : systemTimezone(env);
-    const tz = await q(
-      async () => io.prompts.text({ message: "Time zone (IANA name)", initial: tzDefault, validate: validateTimezone }),
-      tzDefault,
-    );
-    if (tz) answers.timezone = tz;
+    if ((interactive && applied === 0) || o.section === "search") {
+      return {
+        config: existing ?? "",
+        env: readConfigText(envFile) ?? "",
+        configFile,
+        envFile,
+        unchanged: true,
+      };
+    }
 
-    // 4. Approval.
-    const approvalDoc = asTable(doc.approval);
-    const curMode = approvalDoc.mode === "auto" ? "auto" : "ask";
-    const mode = await q(
-      async () => io.prompts.select({
-        message: "Who decides when the agent wants to do something risky?",
-        options: [
-          { value: "ask", label: "I do (rho asks me)", hint: "the safe default" },
-          { value: "auto", label: "The approval role decides, and asks me when unsure" },
-        ],
-        initial: curMode,
-      }),
-      curMode,
-    );
-    if (mode === "ask" || mode === "auto") {
-      answers.approval = { mode };
-      // Asked, so an empty answer clears the policy.
-      if (interactive && mode === "auto") {
-        answers.approval.policy = need(await io.prompts.text({
-          message: "Extra guidance for the approval role (empty for none)",
-          initial: asString(approvalDoc.policy) ?? "",
-        }));
+    const effectiveDiscord = answers.discord ?? (asString(discord.owner_id) ? { tokenEnv: asString(discord.token_env) ?? "DISCORD_BOT_TOKEN" } : undefined);
+    const tokenMissing = effectiveDiscord && !env[effectiveDiscord.tokenEnv] && !secrets[effectiveDiscord.tokenEnv]
+      ? effectiveDiscord.tokenEnv
+      : undefined;
+
+    if (Object.keys(changedRoles).length || (!curDefault && !providerSkipped && (!o.section || o.section === "provider"))) {
+      if (changedRoles.default ?? curDefault) {
+        // A fresh config also gets the roles the wizard's defaults name; roles already there are left to the owner.
+        const base = defaultRoles(changedRoles.default ?? curDefault!, changedRoles.smol ?? curSmol ?? changedRoles.default ?? curDefault!);
+        const fresh = Object.fromEntries(Object.entries(base).filter(([n]) => docRoles[n] === undefined && changedRoles[n] === undefined));
+        answers.roles = { ...fresh, ...changedRoles };
       }
-    }
-
-    // 5. MCP servers.
-    const servers: Table = { ...asTable(mcpDoc.mcpServers) };
-    const trustedOrig = asStrings(approvalDoc.trusted_mcp);
-    const trusted = new Set(trustedOrig);
-    let mcpChanged = false;
-    if (interactive) mcpChanged = await mcpStep(servers, trusted);
-    if (answers.approval && (trusted.size !== trustedOrig.length || trustedOrig.some((n) => !trusted.has(n)))) {
-      answers.approval.trustedMcp = [...trusted];
-    }
-
-    // 6. Write.
-    if (Object.keys(changedRoles).length || !curDefault) {
-      // A fresh config also gets the roles the wizard's defaults name; roles already there are left to the owner.
-      const base = defaultRoles(changedRoles.default ?? curDefault!, changedRoles.smol ?? curSmol ?? changedRoles.default ?? curDefault!);
-      const fresh = Object.fromEntries(Object.entries(base).filter(([n]) => docRoles[n] === undefined && changedRoles[n] === undefined));
-      answers.roles = { ...fresh, ...changedRoles };
     }
     const config = renderConfig(existing, answers);
     const envText = renderEnv(readConfigText(envFile), secrets);
-    const valid = validateConfig(config, { ...env, ...secrets }, configFile);
+    const hasDefaultRole = Boolean(changedRoles.default ?? curDefault);
+    // Skipping section 1 on a first setup (or running another section first) leaves roles.default unset:
+    // validate the rest of the config with a stand-in role, and write config.toml as answered so rho's own
+    // `roles.default is required` says what is missing when started.
+    const valid = hasDefaultRole
+      ? validateConfig(config, { ...env, ...secrets }, configFile)
+      : validateConfig(stringifyToml({ ...(parseToml(config) as Table), roles: { ...docRoles, default: "x/y" } }), { ...env, ...secrets }, configFile);
     const mcp = mcpChanged
       ? { file: mcpPath(valid.paths.dataDir), text: `${JSON.stringify({ ...mcpDoc, mcpServers: servers }, null, 2)}\n` }
       : undefined;
@@ -261,8 +309,18 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
     throw e;
   }
 
-  /** Step 1: provider (and its endpoint and login), then the default and smol models, then optionally the other roles. */
-  async function providerStep(runtime: ModelRuntime): Promise<void> {
+  /** Section 1: provider (and its endpoint and login), then the default and smol models, then optionally the other roles. */
+  async function providerStep(runtime: ModelRuntime): Promise<{
+    provider?: SetupAnswers["provider"];
+    models: string[];
+    roles: Record<string, string>;
+    secrets: Record<string, string>;
+  }> {
+    let secProvider: SetupAnswers["provider"];
+    const secModels: string[] = [];
+    const secRoles: Record<string, string> = {};
+    const secSecrets: Record<string, string> = {};
+
     const providers = providerChoices(runtime);
     const known = new Set(providers.map((p) => p.id));
     const docProviders = asTable(doc.providers);
@@ -310,10 +368,10 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
         initial: asString(existingEndpoint.api_key_env) ?? "",
         validate: (v) => (v ? validateEnvName(v) : undefined),
       }));
-      answers.provider = { id, baseUrl, ...(api ? { api } : {}), ...(keyEnv ? { apiKeyEnv: keyEnv } : {}) };
+      secProvider = { id, baseUrl, ...(api ? { api } : {}), ...(keyEnv ? { apiKeyEnv: keyEnv } : {}) };
       if (keyEnv && !env[keyEnv]) {
         const key = need(await io.prompts.secret({ message: `Paste the API key for ${keyEnv} (Enter to set it later)` }));
-        if (key) secrets[keyEnv] = key;
+        if (key) secSecrets[keyEnv] = key;
       }
     } else if (choice && !choice.configured) {
       await credentials(runtime, choice.id, name);
@@ -324,18 +382,18 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
     const typeModel = async (message: string, initial: string | undefined): Promise<string> => {
       const modelId = need(await io.prompts.text({ message, ...(initial ? { initial } : {}), validate: (v) => (v.trim() && !/\s/.test(v) ? undefined : "a model id, as the endpoint names it") }));
       const ref = `${id}/${modelId}`;
-      (answers.models ??= []).push(ref);
+      secModels.push(ref);
       return ref;
     };
     const sameProvider = curRef?.provider === id;
     const model = list.length
       ? await pickRole(runtime, "Which model should be the default?", list, sameProvider ? curDefault : undefined)
       : await typeModel(`Model id on ${name}, as it names it`, sameProvider ? curRef?.model : undefined);
-    if (model !== curDefault) changedRoles.default = model;
+    if (model !== curDefault) secRoles.default = model;
     const smol = list.length
       ? await pickRole(runtime, "Which model for the small jobs (titles, compaction)?", list, curSmol, model)
       : need(await io.prompts.text({ message: "Model for the small jobs (titles, compaction)", initial: curSmol ?? model, validate: (v) => (v.startsWith("@") || safeRef(v) ? undefined : "provider/model, or @default") }));
-    if (smol !== curSmol) changedRoles.smol = smol;
+    if (smol !== curSmol) secRoles.smol = smol;
 
     // Optionally the other roles.
     if (need(await io.prompts.confirm({ message: "Set the other roles (vision, compact, title, approval, ...) too?", initial: false }))) {
@@ -347,46 +405,49 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
         if (pick === TYPE_REF) {
           pick = need(await io.prompts.text({ message: `Model for the ${role} role (provider/model, or @default, @smol)`, validate: (v) => (v.startsWith("@") || safeRef(v) ? undefined : "provider/model, or an alias like @default") }));
         }
-        if (pick !== roleModel(docRoles[role])) changedRoles[role] = pick;
+        if (pick !== roleModel(docRoles[role])) secRoles[role] = pick;
       }
     }
-  }
 
-  /** Credentials for a provider that has none: pi's login, then a failure menu; a provider with no login takes an API key. */
-  async function credentials(runtime: ModelRuntime, id: string, name: string): Promise<void> {
-    let again = true;
-    while (again) {
-      again = false;
-      const result = await loginProvider({ runtime, provider: id, prompts: io.prompts });
-      if (result === "ok") return;
-      if (result === "no-login") return apiKey(id, name);
-      const next = need(await io.prompts.select({
-        message: `${name} is not signed in. What now?`,
-        options: [
-          { value: "retry", label: "Try again" },
-          { value: "key", label: "Use an API key instead" },
-          { value: "skip", label: "Skip" },
-        ],
-        initial: "retry",
-      }));
-      if (next === "retry") again = true;
-      else if (next === "key") return apiKey(id, name);
-      else io.prompts.note(`${name} has no credentials yet: rho serve will not start until its API key is in .env (or the environment).`);
+    return { ...(secProvider ? { provider: secProvider } : {}), models: secModels, roles: secRoles, secrets: secSecrets };
+
+    /** Credentials for a provider that has none: pi's login, then a failure menu; a provider with no login takes an API key. */
+    async function credentials(rt: ModelRuntime, provId: string, provName: string): Promise<void> {
+      let again = true;
+      while (again) {
+        again = false;
+        const result = await loginProvider({ runtime: rt, provider: provId, prompts: io.prompts });
+        if (result === "ok") return;
+        if (result === "cancelled") abortForCancel();
+        if (result === "no-login") return apiKey(provId, provName);
+        const next = need(await io.prompts.select({
+          message: `${provName} is not signed in. What now?`,
+          options: [
+            { value: "retry", label: "Try again" },
+            { value: "key", label: "Use an API key instead" },
+            { value: "skip", label: "Skip" },
+          ],
+          initial: "retry",
+        }));
+        if (next === "retry") again = true;
+        else if (next === "key") return apiKey(provId, provName);
+        else io.prompts.note(`${provName} has no credentials yet: rho serve will not start until its API key is in .env (or the environment).`);
+      }
     }
-  }
 
-  async function apiKey(id: string, name: string): Promise<void> {
-    const varName = need(await io.prompts.text({
-      message: "Environment variable to store the key in",
-      initial: `${id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`,
-      validate: validateEnvName,
-    }));
-    const key = need(await io.prompts.secret({
-      message: `Paste ${name}'s API key (it goes into .env)`,
-      validate: (v) => (v.trim() ? undefined : "the key is empty"),
-    }));
-    secrets[varName] = key;
-    answers.provider = { ...answers.provider, id, apiKeyEnv: varName };
+    async function apiKey(provId: string, provName: string): Promise<void> {
+      const varName = need(await io.prompts.text({
+        message: "Environment variable to store the key in",
+        initial: `${provId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`,
+        validate: validateEnvName,
+      }));
+      const key = need(await io.prompts.secret({
+        message: `Paste ${provName}'s API key (it goes into .env)`,
+        validate: (v) => (v.trim() ? undefined : "the key is empty"),
+      }));
+      secSecrets[varName] = key;
+      secProvider = { ...secProvider, id: provId, apiKeyEnv: varName };
+    }
   }
 
   /**
@@ -422,12 +483,12 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
     return level === "default" ? pick : `${pick}:${level}`;
   }
 
-  /** Step 5: show the servers, then add, remove or mark trusted until done. Returns whether mcp.json changes. */
-  async function mcpStep(servers: Table, trusted: Set<string>): Promise<boolean> {
+  /** Section 4: show the servers, then add, remove or mark trusted until done. Returns whether mcp.json changes. */
+  async function mcpStep(secServers: Table, trusted: Set<string>): Promise<boolean> {
     let changed = false;
     const label = (n: string) => `${n}${trusted.has(n) ? " (trusted)" : ""}`;
     for (;;) {
-      const names = Object.keys(servers);
+      const names = Object.keys(secServers);
       io.prompts.info(names.length ? `MCP servers: ${names.map(label).join(", ")}` : "No MCP servers yet.");
       const action = need(await io.prompts.select({
         message: "MCP servers",
@@ -450,12 +511,12 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
           io.prompts.note("That is not `name: command args`; try again.");
           continue;
         }
-        const old = servers[parsed.name];
+        const old = secServers[parsed.name];
         if (old !== undefined && !need(await io.prompts.confirm({ message: `${parsed.name} already exists. Replace its command and arguments? (its other settings stay)`, initial: false }))) continue;
         const entry: Table = { ...asTable(old), command: parsed.command };
         if (parsed.args.length) entry.args = parsed.args;
         else delete entry.args;
-        servers[parsed.name] = entry;
+        secServers[parsed.name] = entry;
         const trust = need(await io.prompts.confirm({ message: `Trust ${parsed.name}? Its calls then skip approval.`, initial: trusted.has(parsed.name) }));
         if (trust) trusted.add(parsed.name);
         else trusted.delete(parsed.name);
@@ -469,7 +530,7 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
         if (!name) continue;
         if (action === "remove") {
           if (!need(await io.prompts.confirm({ message: `Remove ${name} from mcp.json?`, initial: false }))) continue;
-          delete servers[name];
+          delete secServers[name];
           trusted.delete(name);
           changed = true;
         } else if (trusted.has(name)) trusted.delete(name);
@@ -480,7 +541,7 @@ export async function collect(io: SetupIo, o: { interactive?: boolean } = {}): P
 }
 
 /** Runs the interview and writes; the exit code `rho setup` returns. */
-export async function setup(io: SetupIo, o: { interactive?: boolean } = {}): Promise<number> {
+export async function setup(io: SetupIo, o: { interactive?: boolean; section?: SetupSection } = {}): Promise<number> {
   let collected: Collected | undefined;
   try {
     collected = await collect(io, o);
@@ -494,6 +555,10 @@ export async function setup(io: SetupIo, o: { interactive?: boolean } = {}): Pro
   if (!collected) {
     io.prompts.info("Nothing was written.");
     return 1;
+  }
+  if (collected.unchanged) {
+    if (o.section !== "search") io.prompts.info("Nothing was written.");
+    return 0;
   }
   let written: string[];
   try {

@@ -12,6 +12,8 @@ export type Tier = "read" | "write" | "exec";
 
 export interface PolicyContext {
   workspace: string;
+  /** rho's data dir: a working tree like the workspace, never "rho's config" even inside the config dir. */
+  dataDir?: string;
   home: string;
   protectedFiles: readonly string[];
   rhoPid: number;
@@ -19,7 +21,7 @@ export interface PolicyContext {
   /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
   skillsDir?: string;
   mcpJson?: string;
-  /** The agent dir (any write under it asks) and `~/.agents` (pi loads skills from it). */
+  /** The agent dir (any write under it asks) and `~/.agents` (other agents load skills from it). */
   agentDir?: string;
   homeAgents?: string;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
@@ -49,7 +51,7 @@ export function piCredentialFiles(agentDir: string): string[] {
   return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json")];
 }
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
 
 /** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
 const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control"]);
@@ -121,7 +123,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt, credentialFiles: ctx.credentialFiles, stagingDir: ctx.stagingDir, ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}) });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, ...(ctx.dataDir ? { dataDir: ctx.dataDir } : {}), skillsDir: ctx.skillsDir, mcpJson: ctx.mcpJson, agentDir: ctx.agentDir, homeAgents: ctx.homeAgents, agentExempt: ctx.agentExempt, credentialFiles: ctx.credentialFiles, stagingDir: ctx.stagingDir, ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}) });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
@@ -165,7 +167,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
       if (inside(ctx.skillsDir)) always.push("writes an installed skill");
       else if (inside(ctx.agentDir) && !memoryFile) always.push("writes rho's agent directory");
     }
-    if (isWrite && inside(ctx.homeAgents)) always.push("writes ~/.agents, which pi loads skills from");
+    if (isWrite && inside(ctx.homeAgents)) always.push("writes ~/.agents, which other agents load skills from");
     // What the vetting reads and the install applies: a write there would change what the owner approves.
     if (isWrite && inside(ctx.stagingDir)) always.push("writes rho's install staging");
   }

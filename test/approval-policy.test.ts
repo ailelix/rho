@@ -55,6 +55,10 @@ describe("cron tools", () => {
     expect(evaluate(add(), ctx())).toEqual({ kind: "approve", reasons: ["creates or changes a cron entry"], onceOnly: false, alwaysRules: ["cron_add"] });
     expect(evaluate(call("cron_control", { id: "a", action: "delete" }), ctx())).toMatchObject({ kind: "approve", reasons: ["creates or changes a cron entry"] });
     expect(evaluate(call("cron_list"), ctx())).toEqual({ kind: "run" });
+    for (const t of ["skill_list", "mcp_list"]) {
+      expect(tierOf(call(t))).toBe("read");
+      expect(evaluate(call(t), ctx())).toEqual({ kind: "run" });
+    }
   });
   test("a cron_add with pre-grants is once-only and lists them, even with an allow rule or a session grant", () => {
     const v = evaluate(add(["Bash(rm -r*)", "Write(/home/o/x/**)"]), ctx({ allow: ["cron_add"], grants: ["cron_add"] }));
@@ -547,7 +551,7 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
   };
   const once = (why: string): Verdict => ({ kind: "approve", reasons: [why], onceOnly: true, alwaysRules: [] });
   const AGENT_DIR = "writes rho's agent directory";
-  const HOME_AGENTS = "writes ~/.agents, which pi loads skills from";
+  const HOME_AGENTS = "writes ~/.agents, which other agents load skills from";
   test("the write tools ask once-only with the right reason, whatever the rules say", () => {
     for (const [path, why] of [
       [`${A}/extensions/x.ts`, AGENT_DIR], [`${A}/settings.json`, AGENT_DIR], ["/home/o/.agents/skills/pwn/SKILL.md", HOME_AGENTS],
@@ -640,5 +644,34 @@ describe("the agent dir and ~/.agents always ask (F5)", () => {
       symlinkSync("loop1", join(wsd, "loop2"));
       expect(evaluate(call("write", { path: "loop1" }), l)).toEqual({ kind: "run" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("the portable layout through evaluate (L4)", () => {
+  const T = "/home/o/t";
+  const p: PolicyContext = {
+    workspace: `${T}/workspace`,
+    dataDir: `${T}/data`,
+    home: "/home/o",
+    protectedFiles: [`${T}/config.toml`, `${T}/.env`, `${T}/rules.toml`],
+    rhoPid: 4242,
+    trustedMcp: [],
+    agentDir: `${T}/data/agent`,
+    skillsDir: `${T}/data/agent/skills`,
+    mcpJson: `${T}/data/agent/mcp.json`,
+    homeAgents: "/home/o/.agents",
+    credentialFiles: [`${T}/data/agent/auth.json`],
+    stagingDir: `${T}/data/staging`,
+    rules: { allow: [], ask: [], deny: [] },
+    grants: [],
+  };
+  test("workspace commands and read tools run free while config reads still ask", () => {
+    for (const cmd of ["printf 'hello world\\n'", "ls notes", "echo x > notes.md", "git status"]) {
+      expect(evaluate(bash(cmd), p)).toEqual({ kind: "run" });
+    }
+    expect(evaluate(call("ls", { path: `${T}/workspace` }), p)).toEqual({ kind: "run" });
+    expect(evaluate(call("write", { path: `${T}/workspace/notes.md` }), p)).toEqual({ kind: "run" });
+    expect(evaluate(bash("cat ../.env"), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["reads rho's config (.env)"] });
+    expect(evaluate(call("read", { path: `${T}/.env` }), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["reads rho's config (.env)"] });
   });
 });

@@ -12,10 +12,12 @@ export interface ShellEnv {
   rhoPid: number;
   /** The directory relative paths resolve against; without it a relative operand is not resolved. */
   workspace?: string;
+  /** rho's data dir: with the workspace, a working tree that is never "rho's config", even inside the config dir (the portable layout). */
+  dataDir?: string;
   /** v2's always-ask installs: writes under the agent dir's skills/, and mcp.json reads and writes. */
   skillsDir?: string;
   mcpJson?: string;
-  /** The agent dir (writes anywhere under it ask) and `~/.agents` (pi loads skills from it). */
+  /** The agent dir (writes anywhere under it ask) and `~/.agents` (other agents load skills from it). */
   agentDir?: string;
   homeAgents?: string;
   /** Paths under the agent dir exempt from its always-ask (the memory files). */
@@ -700,6 +702,8 @@ const RECURSIVE_WITH_FLAG = new Set(["grep", "egrep", "fgrep", "cp", "scp"]);
 interface Protected {
   files: readonly string[];
   dirs: readonly string[];
+  /** rho's own working trees (the workspace, the data dir): inside one, a path is not "rho's config" even under a config dir. */
+  trees: readonly string[];
   ssh: string | null;
   /** v2's always-ask install paths: the agent dir's skills/ and mcp.json. */
   skillsDir: string | null;
@@ -1091,7 +1095,7 @@ function installReasons(path: string, writes: boolean, searches: boolean, prot: 
     if (under(prot.skillsDir)) reasons.push("writes an installed skill");
     else if (!exempt && under(prot.agentDir)) reasons.push("writes rho's agent directory");
   }
-  if (writes && under(prot.homeAgents)) reasons.push("writes ~/.agents, which pi loads skills from");
+  if (writes && under(prot.homeAgents)) reasons.push("writes ~/.agents, which other agents load skills from");
   if (writes && under(prot.stagingDir)) reasons.push("writes rho's install staging");
   return reasons;
 }
@@ -1199,19 +1203,33 @@ type Hit =
   | { kind: "ssh" }
   | { kind: "ancestor" };
 
-function classify(path: string, prot: Protected): Hit[] {
+/**
+ * Whether a path lies inside one of rho's working trees and cannot leave it: no `..` segment, and for a glob a literal
+ * prefix inside the tree and no later segment that could match `.` or `..` (one containing `.`, `[`, `{` or `\`).
+ */
+function inTree(path: string, glob: boolean, prefix: string, trees: readonly string[]): boolean {
+  if (path.split("/").includes("..")) return false;
+  if (!glob) return trees.some((t) => path === t || path.startsWith(`${t}/`));
+  const rest = path.slice(prefix.lastIndexOf("/") + 1).split("/");
+  if (rest.some((seg) => /^[.[{\\]/.test(seg) || seg.includes("{"))) return false;
+  return trees.some((t) => prefix.startsWith(`${t}/`));
+}
+
+function classify(path: string, prot: Protected, unsafeGlob = false): Hit[] {
   const glob = GLOB.test(path);
   const re = glob ? globRe(path) : null;
   const test = (target: string) => (re ? re.test(target) : path === target);
   const prefix = glob ? path.slice(0, path.search(/[*?[{]/)) : path;
   const hits: Hit[] = [];
   for (const f of prot.files) if (test(f)) hits.push({ kind: "file", name: posix.basename(f) });
-  for (const d of prot.dirs) {
-    if (test(d)) hits.push({ kind: "dir" });
-    else if (prefix.startsWith(`${d}/`) && !hits.some((h) => h.kind === "file")) {
-      hits.push({ kind: "under", rel: path.slice(d.length + 1) });
-    } else if (!glob && path !== "/" && d.startsWith(`${path}/`)) hits.push({ kind: "ancestor" });
-    else if (!glob && path === "/") hits.push({ kind: "ancestor" });
+  if (unsafeGlob || !inTree(path, glob, prefix, prot.trees)) {
+    for (const d of prot.dirs) {
+      if (test(d)) hits.push({ kind: "dir" });
+      else if (prefix.startsWith(`${d}/`) && !hits.some((h) => h.kind === "file")) {
+        hits.push({ kind: "under", rel: path.slice(d.length + 1) });
+      } else if (!glob && path !== "/" && d.startsWith(`${path}/`)) hits.push({ kind: "ancestor" });
+      else if (!glob && path === "/") hits.push({ kind: "ancestor" });
+    }
   }
   if (prot.ssh !== null && (test(prot.ssh) || prefix.startsWith(`${prot.ssh}/`))) hits.push({ kind: "ssh" });
   return hits;
@@ -1342,16 +1360,22 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
     else if (/[/=~]/.test(word)) push(word, true);
     for (const cand of cands) {
       const clean = cand.replace(/^&/, "");
-      const path = resolveWord(clean, cwd);
-      if (path === null) {
-        // Relative to a directory nobody knows (after a `cd` to something dynamic): a protected file's own name.
-        if (cwd === null && !clean.startsWith("-") && !clean.startsWith("/")) {
-          const hit = [...baseNames].find((n) => (GLOB.test(clean) ? globRe(clean).test(n) : clean === n));
-          if (hit) flag({ kind: "file", name: hit }, writes, false);
+      const expanded = clean.includes("{") ? expandBraces(clean) : [clean];
+      const alts = expanded ?? [clean];
+      for (const alt of alts) {
+        const path = resolveWord(alt, cwd);
+        if (path === null) {
+          // Relative to a directory nobody knows (after a `cd` to something dynamic): a protected file's own name.
+          if (cwd === null && !alt.startsWith("-") && !alt.startsWith("/")) {
+            const hit = [...baseNames].find((n) => (GLOB.test(alt) ? globRe(alt).test(n) : alt === n));
+            if (hit) flag({ kind: "file", name: hit }, writes, false);
+          }
+          continue;
         }
-        continue;
+        // Brace overflow or a glob paired with `..` (where posix.resolve collapses `*/..` or `**/..` before classify): never exempt via inTree.
+        const unsafeGlob = expanded === null || (alt.split("/").includes("..") && GLOB.test(alt));
+        for (const hit of classify(path, prot, unsafeGlob)) flag(hit, writes, searches);
       }
-      for (const hit of classify(path, prot)) flag(hit, writes, searches);
     }
   });
   // An `ln`'s relative target is resolved against the link's own directory too, where the kernel resolves it.
@@ -1367,7 +1391,7 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
   // After a `cd` into rho's config directory or ~/.ssh, a command that is not just naming things works there.
   if (cwd !== null && verb !== "" && !NAMES_ONLY.has(verb)) {
     const writes = WRITE_VERBS.has(verb) || words.some((w) => isWriteOp(w));
-    if (prot.dirs.some((d) => cwd === d || cwd.startsWith(`${d}/`))) {
+    if (!prot.trees.some((t) => cwd === t || cwd.startsWith(`${t}/`)) && prot.dirs.some((d) => cwd === d || cwd.startsWith(`${d}/`))) {
       reasons.add(writes ? "writes rho's config directory" : "reads rho's config directory");
     }
     if (prot.ssh !== null && (cwd === prot.ssh || cwd.startsWith(`${prot.ssh}/`))) {
@@ -1379,7 +1403,7 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
     const within = (root: string | null) => root !== null && (cwd === root || cwd.startsWith(`${root}/`));
     if (within(prot.skillsDir)) reasons.add("writes an installed skill");
     else if (within(prot.agentDir)) reasons.add("writes rho's agent directory");
-    if (within(prot.homeAgents)) reasons.add("writes ~/.agents, which pi loads skills from");
+    if (within(prot.homeAgents)) reasons.add("writes ~/.agents, which other agents load skills from");
     if (within(prot.stagingDir)) reasons.add("writes rho's install staging");
   }
   // A write reason already says more than a read reason for the same file.
@@ -1451,7 +1475,12 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
 
   // Path-aware limits walk the commands in order, tracking the directory a `cd` has moved to.
   const dirs = [...new Set(env.protectedFiles.map((f) => posix.dirname(f)))];
-  const prot: Protected = { files: env.protectedFiles, dirs, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], credentials: env.credentialFiles ?? [], stagingDir: env.stagingDir ?? null, home: env.home };
+  // A tree that holds a config directory is no exemption for it.
+  const trees = [env.workspace, env.dataDir]
+    .filter((t): t is string => t !== undefined && t !== "")
+    .map((t) => posix.resolve(t))
+    .filter((t) => !dirs.some((d) => t === "/" || d === t || d.startsWith(`${t}/`)));
+  const prot: Protected = { files: env.protectedFiles, dirs, trees, ssh: env.home === "" ? null : `${env.home}/.ssh`, skillsDir: env.skillsDir ?? null, mcpJson: env.mcpJson ?? null, agentDir: env.agentDir ?? null, homeAgents: env.homeAgents ?? null, agentExempt: env.agentExempt ?? [], credentials: env.credentialFiles ?? [], stagingDir: env.stagingDir ?? null, home: env.home };
   // The cwd tracker fails closed: it keeps every directory the command may be in. A `cd` never replaces the set,
   // since one that runs can still fail (`cd /nonexistent`, `cd ''`, `cd ~nobody`) and leave the shell where it was:
   // every `cd`, `pushd`, `popd` and `cd -` adds to it, and one in a heredoc's body changes nothing. Every check runs

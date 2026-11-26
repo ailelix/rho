@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { parseConfig } from "../src/config/load.ts";
-import type { Prompts } from "../src/setup/login.ts";
-import { collect, currentConfig, setup } from "../src/setup/wizard.ts";
+import type { CancelReason, Prompts } from "../src/setup/login.ts";
+import { collect, currentConfig, SETUP_SECTIONS, setup } from "../src/setup/wizard.ts";
 
 let dir: string;
 let configFile: string;
@@ -21,30 +21,35 @@ const OWNER = "900000000000000009";
 const baseEnv = (): Record<string, string | undefined> => ({ HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: configFile, DISCORD_BOT_TOKEN: "tok" });
 const mcpFile = () => join(dir, "xdg", "rho", "data", "agent", "mcp.json");
 
-type Answer = string | boolean | undefined;
+const ESC = Symbol("esc");
+type Answer = string | boolean | undefined | typeof ESC;
 type Rule = [RegExp, Answer | Answer[]];
 interface Asked { kind: string; message: string; options?: { value: string; label: string }[]; initial?: string | boolean; validate?: (v: string) => string | undefined }
 
 /**
  * A scripted prompt surface. A prompt whose message matches a rule gets that answer (an array answers one prompt
  * at a time, then falls back to Enter); with no rule, it gets what Enter would give: the initial value, else the
- * first option. `undefined` as an answer is a cancel.
+ * first option. `undefined` as an answer is Ctrl+C (`quit`); `ESC` is Esc (`skip` section).
  */
 function prompts(rules: Rule[] = []) {
   const asked: Asked[] = [];
   const infos: string[] = [];
   const notes: string[] = [];
+  let reason: CancelReason = "quit";
   const queues = rules.map(([re, a]) => ({ re, a: Array.isArray(a) ? [...a] : a, list: Array.isArray(a) }));
   const answer = (a: Asked, enter: Answer): Answer => {
     asked.push(a);
     for (const r of queues) {
       if (!r.re.test(a.message)) continue;
-      if (!r.list) return r.a as Answer;
-      if ((r.a as Answer[]).length) return (r.a as Answer[]).shift();
+      const picked: Answer = !r.list ? (r.a as Answer) : (r.a as Answer[]).length ? (r.a as Answer[]).shift()! : enter;
+      if (picked === ESC) { reason = "skip"; return undefined; }
+      if (picked === undefined) { reason = "quit"; return undefined; }
+      return picked;
     }
     return enter;
   };
   const p: Prompts = {
+    cancelReason: () => reason,
     async select(o) { return answer({ kind: "select", message: o.message, options: o.options, initial: o.initial }, o.initial ?? o.options[0]?.value) as string | undefined; },
     async autocomplete(o) { return answer({ kind: "autocomplete", message: o.message, options: o.options, initial: o.initial }, o.initial ?? o.options[0]?.value) as string | undefined; },
     async text(o) { return answer({ kind: "text", message: o.message, initial: o.initial, ...(o.validate ? { validate: o.validate } : {}) }, o.initial ?? "") as string | undefined; },
@@ -143,24 +148,25 @@ describe("collect, without a terminal (--yes)", () => {
 });
 
 describe("the interactive interview, without a runtime", () => {
-  test("a full run writes the scripted answers", async () => {
-    writeConfig(BASE());
-    const { p } = prompts([
-      [/Discord user ID/, "200000000000000001"], [/Channels/, "111, 222"], [/Time zone/, "Europe/Berlin"], [/Who decides/, "auto"],
-    ]);
-    const cfg = parsed((await collect(io(p)))!.config);
+  test("a full run writes the scripted answers and leaves timezone and approval untouched", async () => {
+    writeConfig(BASE(undefined, '[general]\ntimezone = "Europe/Berlin"\n[approval]\nmode = "auto"\npolicy = "never touch prod"\n'));
+    const s = prompts([[/Discord user ID/, "200000000000000001"], [/Channels/, "111, 222"]]);
+    const cfg = parsed((await collect(io(s.p)))!.config);
     expect(cfg.discord?.ownerId).toBe("200000000000000001");
     expect(cfg.discord?.channels).toEqual(["111", "222"]);
     expect(cfg.timezone).toBe("Europe/Berlin");
     expect(cfg.approval.mode).toBe("auto");
+    expect(cfg.approval.policy).toBe("never touch prod");
+    const msgs = s.messages().join("\n");
+    expect(msgs).not.toMatch(/Time zone|Who decides|Extra guidance/);
   });
 
-  test("cancelling at each prompt writes nothing", async () => {
-    // Discord ID, channels, token variable, time zone, approval mode, MCP menu.
-    for (const cancel of [/Discord user ID/, /Channels/, /Environment variable holding/, /Time zone/, /Who decides/, /^MCP servers$/]) {
-      writeConfig(BASE());
+  test("cancelling with Ctrl+C at each prompt writes nothing", async () => {
+    const { rt } = fakeRuntime(PROVIDERS());
+    for (const cancel of [/Which provider/, /default\?/, /Discord user ID/, /Channels/, /Environment variable holding/, /^MCP servers$/]) {
+      writeConfig(BASE(ACME));
       const before = readFileSync(configFile, "utf8");
-      const c = await collect(io(prompts([[cancel, undefined]]).p));
+      const c = await collect(io(prompts([[cancel, undefined]]).p, { runtime: rt }));
       expect(c).toBeUndefined();
       expect(readFileSync(configFile, "utf8")).toBe(before);
       expect(existsSync(join(dir, ".env"))).toBe(false);
@@ -210,29 +216,28 @@ describe("the interactive interview, without a runtime", () => {
     const s = prompts();
     await collect(io(s.p));
     const v = (re: RegExp) => s.asked.find((a) => re.test(a.message))!.validate!;
-    expect(v(/Time zone/)("Europe/Londn")).toMatch(/not a valid IANA/);
-    expect(v(/Time zone/)("Europe/London")).toBeUndefined();
     expect(v(/Environment variable holding/)("my var")).toBeDefined();
     expect(v(/Channels/)("general")).toBeDefined();
     expect(v(/Channels/)("123, 456")).toBeUndefined();
     expect(v(/Discord user ID/)("12")).toBeDefined();
   });
 
-  test("I5: clearing the approval guidance clears the stored policy", async () => {
-    writeConfig(BASE(undefined, '[approval]\nmode = "auto"\npolicy = "never touch prod"\n'));
-    const s = prompts([[/Extra guidance/, ""]]);
-    const c = await collect(io(s.p));
-    expect(s.asked.find((a) => /Extra guidance/.test(a.message))!.initial).toBe("never touch prod");
-    expect(c!.config).not.toContain("never touch prod");
-    expect(parsed(c!.config).approval.policy).toBe("");
-  });
-
-  test("I1: no default model anywhere is said before any question, not after the last", async () => {
-    writeConfig('[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "900000000000000009"\n');
+  test("existing timezone and approval settings survive a full run untouched, and missing ones default on load", async () => {
+    writeConfig(BASE(ACME, '[general]\ntimezone = "Asia/Tokyo"\n[approval]\nmode = "auto"\npolicy = "keep"\n'));
+    const { rt } = fakeRuntime(PROVIDERS());
     const s = prompts();
-    expect(await setup(io(s.p))).toBe(1);
-    expect(errors.join(" ")).toContain("nothing to write yet");
-    expect(s.asked.length).toBe(0);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    const cfg = parsed(readFileSync(configFile, "utf8"));
+    expect(cfg.timezone).toBe("Asia/Tokyo");
+    expect(cfg.approval.mode).toBe("auto");
+    expect(cfg.approval.policy).toBe("keep");
+    // Fresh config without timezone or approval.mode loads with system timezone and "ask".
+    rmSync(configFile);
+    const fresh = prompts([[/Which provider/, "acme"], [/default\?/, "acme/m1"], [/small jobs/, "acme/m2"], [/Discord user ID/, OWNER]]);
+    expect(await setup(io(fresh.p, { runtime: rt }))).toBe(0);
+    const freshCfg = parsed(readFileSync(configFile, "utf8"));
+    expect(freshCfg.approval.mode).toBe("ask");
+    expect(freshCfg.timezone).toBeTruthy();
   });
 });
 
@@ -283,7 +288,7 @@ describe("step 1, with a runtime", () => {
   test("I1/I7: a first run with no config: pick a provider and models, then the rest; mcp.json lands where serve reads", async () => {
     const { rt } = fakeRuntime(PROVIDERS());
     const s = prompts([
-      [/Which provider/, "acme"], [/default\?/, "acme/m1"], [/small jobs/, "acme/m2"], [/Discord user ID/, OWNER], [/Time zone/, "UTC"],
+      [/Which provider/, "acme"], [/default\?/, "acme/m1"], [/small jobs/, "acme/m2"], [/Discord user ID/, OWNER],
       [/^MCP servers$/, ["add", "done"]], [/Add a server/, "docs: npx -y docs-mcp"], [/Trust docs/, true],
     ]);
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
@@ -358,13 +363,16 @@ describe("step 1, with a runtime", () => {
     expect(parsed(readFileSync(configFile, "utf8")).roles.default?.model).toBe("acme/m1");
   });
 
-  test("I13: a bad time zone is offered for repair, with the system zone as the default", async () => {
+  test("a bad time zone or approval mode (moved out of setup) is refused before any question", async () => {
     writeConfig(BASE(ACME, '[general]\ntimezone = "Europe/Londn"\n'));
     const s = prompts();
-    const c = await collect(io(s.p));
-    const tz = s.asked.find((a) => /Time zone/.test(a.message))!;
-    expect(tz.initial).not.toBe("Europe/Londn");
-    expect(parsed(c!.config).timezone).toBe(tz.initial as string);
+    expect(await setup(io(s.p))).toBe(1);
+    expect(errors.join(" ")).toContain("general.timezone");
+    expect(s.asked.length).toBe(0);
+    errors.length = 0;
+    writeConfig(BASE(ACME, '[approval]\nmode = "yolo"\n'));
+    expect(await setup(io(s.p))).toBe(1);
+    expect(errors.join(" ")).toContain("approval.mode");
   });
 
   test("I13: a value the wizard does not ask about is still refused, with its message", async () => {
@@ -528,5 +536,153 @@ describe("a config directory is created when missing", () => {
     writeFileSync(nested, BASE());
     expect(await setup({ env, prompts: prompts().p, stderr: () => {} }, { interactive: false })).toBe(0);
     expect(existsSync(join(dir, "a", "b", ".env"))).toBe(true);
+  });
+});
+
+describe("v3 setup sections and Esc vs Ctrl+C", () => {
+  test("sections run in order (provider, platform, search placeholder, mcp) and never ask removed questions", async () => {
+    expect(SETUP_SECTIONS).toEqual(["provider", "platform", "search", "mcp"]);
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts();
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    const msgs = s.messages();
+    const providerIdx = msgs.findIndex((m) => /Which provider/.test(m));
+    const platformIdx = msgs.findIndex((m) => /Your Discord user ID/.test(m));
+    const mcpIdx = msgs.findIndex((m) => /^MCP servers$/.test(m));
+    expect(providerIdx).toBeGreaterThanOrEqual(0);
+    expect(platformIdx).toBeGreaterThan(providerIdx);
+    expect(mcpIdx).toBeGreaterThan(platformIdx);
+    expect(s.infos.some((l) => /Web search: not available yet/.test(l))).toBe(true);
+    expect(msgs.join("\n")).not.toMatch(/Time zone|Who decides|Extra guidance/);
+  });
+
+  test("Esc in the middle of provider drops provider answers (keeping [providers]/[models]/[roles] identical) while writing other sections", async () => {
+    writeConfig(BASE(ACME));
+    const first = await collect(io(prompts().p, { interactive: false }));
+    writeFileSync(configFile, first!.config);
+    const before = readFileSync(configFile, "utf8");
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/Which provider/, "__custom__"],
+      [/An id for this provider/, "local"],
+      [/Base URL/, "http://localhost:11434/v1"],
+      [/Which API/, "openai-completions"],
+      [/Environment variable holding its API key/, "LOCAL_KEY"],
+      [/Paste the API key/, "sk-drop"],
+      [/Model id on/, "qwen3"],
+      [/Model for the small jobs/, ESC],
+      [/Your Discord user ID/, "200000000000000002"],
+      [/^MCP servers$/, ["add", "done"]],
+      [/Add a server/, "docs: npx -y docs-mcp"],
+      [/Trust docs/, false],
+    ]);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    const after = readFileSync(configFile, "utf8");
+    const cfg = parsed(after);
+    expect(cfg.providers).toEqual({});
+    expect(cfg.models).toEqual({});
+    expect(cfg.roles).toEqual(parsed(before).roles);
+    expect(cfg.discord?.ownerId).toBe("200000000000000002");
+    expect(readFileSync(join(dir, ".env"), "utf8")).not.toContain("LOCAL_KEY");
+    expect(JSON.parse(readFileSync(mcpFile(), "utf8")).mcpServers.docs).toEqual({ command: "npx", args: ["-y", "docs-mcp"] });
+  });
+
+  test("Esc in the middle of platform drops platform answers while writing other sections", async () => {
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/default\?/, "acme/m2"],
+      [/Your Discord user ID/, "200000000000000009"],
+      [/Channels/, "999"],
+      [/Environment variable holding/, ESC],
+    ]);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    const cfg = parsed(readFileSync(configFile, "utf8"));
+    expect(cfg.roles.default?.model).toBe("acme/m2");
+    expect(cfg.discord?.ownerId).toBe(OWNER);
+    expect(cfg.discord?.channels).toEqual([]);
+  });
+
+  test("Esc in the middle of mcp drops mcp and trusted_mcp edits while writing other sections", async () => {
+    mkdirSync(join(dir, "xdg", "rho", "data", "agent"), { recursive: true });
+    const origMcp = JSON.stringify({ mcpServers: { old: { command: "old" } } }, null, 2) + "\n";
+    writeFileSync(mcpFile(), origMcp);
+    writeConfig(BASE(ACME, '[approval]\nmode = "ask"\ntrusted_mcp = ["old"]\n'));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/Your Discord user ID/, "200000000000000003"],
+      [/^MCP servers$/, ["add", "add"]],
+      [/Add a server/, ["docs: npx -y docs-mcp", ESC]],
+      [/Trust docs/, true],
+    ]);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    const cfg = parsed(readFileSync(configFile, "utf8"));
+    expect(cfg.discord?.ownerId).toBe("200000000000000003");
+    expect(cfg.approval.trustedMcp).toEqual(["old"]);
+    expect(readFileSync(mcpFile(), "utf8")).toBe(origMcp);
+  });
+
+  test("first setup skipping section 1 with Esc ends normally without extra warning, and rho's config check then says roles.default is required", async () => {
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/Which provider/, ESC],
+      [/Your Discord user ID/, OWNER],
+    ]);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    expect(errors).toEqual([]);
+    const text = readFileSync(configFile, "utf8");
+    expect(text).toContain(OWNER);
+    expect(() => parsed(text)).toThrow("roles.default is required");
+  });
+
+  test("Esc skipping every section writes nothing and returns 0", async () => {
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/Which provider/, ESC],
+      [/Your Discord user ID/, ESC],
+      [/^MCP servers$/, ESC],
+    ]);
+    expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
+    expect(existsSync(configFile)).toBe(false);
+    expect(s.infos).toContain("Nothing was written.");
+  });
+
+  test("Esc during provider login skips provider section; Ctrl+C during login quits and writes nothing", async () => {
+    const { rt } = fakeRuntime(PROVIDERS());
+    (rt as any).login = async (_id: string, _type: string, inter: { prompt(p: { type: string; message: string }): Promise<string> }) => {
+      await inter.prompt({ type: "text", message: "Paste code" });
+    };
+    const escLogin = prompts([
+      [/Which provider/, "newco"],
+      [/Paste code/, ESC],
+      [/Your Discord user ID/, OWNER],
+    ]);
+    expect(await setup(io(escLogin.p, { runtime: rt }))).toBe(0);
+    expect(existsSync(configFile)).toBe(true);
+    expect(escLogin.messages()).not.toContain("NewCo is not signed in. What now?");
+
+    rmSync(configFile);
+    const ctrlcLogin = prompts([
+      [/Which provider/, "newco"],
+      [/Paste code/, undefined],
+    ]);
+    expect(await setup(io(ctrlcLogin.p, { runtime: rt }))).toBe(1);
+    expect(existsSync(configFile)).toBe(false);
+  });
+
+  test("single-section platform asks only the platform questions and leaves roles untouched", async () => {
+    writeConfig(BASE(ACME));
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/Your Discord user ID/, "200000000000000007"]]);
+    expect(await setup(io(s.p, { runtime: rt }), { section: "platform" })).toBe(0);
+    expect(s.messages()).toEqual([
+      "Your Discord user ID (the only account rho answers)",
+      "Channels rho answers without being mentioned (IDs, comma separated; empty for none)",
+      "Environment variable holding the bot token",
+    ]);
+    const cfg = parsed(readFileSync(configFile, "utf8"));
+    expect(cfg.discord?.ownerId).toBe("200000000000000007");
+    expect(cfg.roles.default?.model).toBe("acme/m1");
   });
 });

@@ -1,4 +1,5 @@
 import type { ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
 import { compact } from "@earendil-works/pi-coding-agent";
 import { findModel } from "../models/runtime.ts";
 import type { ModelRef } from "../models/ref.ts";
@@ -30,6 +31,15 @@ export function planExtension(plan: () => PlanStep[] | undefined): ExtensionFact
       event.systemPromptOptions.sections.plan = `The current plan for this work:\n${steps
         .map((s) => `- [${s.status === "in_progress" ? "~" : s.status === "done" ? "x" : " "}] ${s.text}`)
         .join("\n")}\nKeep it current with update_plan.`;
+    });
+  };
+}
+
+/** Tells the model where rho loads skills from so new skills go into `<agentDir>/skills`. */
+export function skillsDirExtension(agentDir: string): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      event.systemPromptOptions.sections.skilldir = `Your skills are in ${join(agentDir, "skills", "<name>", "SKILL.md")}; a skill you write goes there.`;
     });
   };
 }
