@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gateway, Outgoing } from "../src/gateway/platform.ts";
@@ -32,11 +32,17 @@ describe("TuiPlatform", () => {
 
   test("messageTools gives the agent send_file, bounded to the workspace", async () => {
     dir = mkdtempSync(join(tmpdir(), "rho-tuip-"));
-    const p = new TuiPlatform({ path: join(dir, "rho.sock"), runs, commands, workspace: dir, log: quiet });
+    // A file planted just outside the workspace, so the test does not depend on where the temp dir is.
+    const ws = join(dir, "ws");
+    mkdirSync(ws);
+    writeFileSync(join(dir, "outside.txt"), "not yours\n");
+    const p = new TuiPlatform({ path: join(dir, "rho.sock"), runs, commands, workspace: ws, log: quiet });
     const tools = p.messageTools(TUI_PLACE, out);
     expect(tools.map((t) => t.name)).toEqual(["send_file"]);
-    const result = await tools[0]!.execute("1", { path: "../../etc/passwd" }, undefined as never, undefined as never, undefined as never);
-    expect(JSON.stringify(result)).toContain("outside the workspace");
+    for (const path of ["../outside.txt", join(dir, "outside.txt")]) {
+      const result = await tools[0]!.execute("1", { path }, undefined as never, undefined as never, undefined as never);
+      expect([path, JSON.stringify(result)]).toEqual([path, expect.stringContaining("outside the workspace")]);
+    }
   });
 });
 

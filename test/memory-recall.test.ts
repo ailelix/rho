@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recall } from "../src/memory/recall.ts";
@@ -84,6 +84,10 @@ describe("recall", () => {
   test("newest session first on a tie", () => {
     sessionFile("2026-11-20T15-00-00.jsonl", [{ role: "user", text: "deploy", at: "2026-11-20T15:00:01Z" }]);
     sessionFile("2026-11-21T15-00-00.jsonl", [{ role: "user", text: "deploy", at: "2026-11-21T15:00:01Z" }]);
+    // recall orders by each file's mtime. Two files written back to back can share one (a coarse-timestamp file
+    // system such as btrfs under ~), so the mtimes are set as the sessions' own times.
+    utimesSync(join(sessions, "2026-11-20T15-00-00.jsonl"), new Date("2026-11-20T15:00:01Z"), new Date("2026-11-20T15:00:01Z"));
+    utimesSync(join(sessions, "2026-11-21T15-00-00.jsonl"), new Date("2026-11-21T15:00:01Z"), new Date("2026-11-21T15:00:01Z"));
     const hits = recall("deploy", { root });
     expect(hits[0]!.at.toISOString()).toBe("2026-11-21T15:00:01.000Z");
   });
