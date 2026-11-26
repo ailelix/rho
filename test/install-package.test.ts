@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetchPackage } from "../src/install/package.ts";
@@ -82,7 +82,7 @@ describe("fetchPackage", () => {
   test("an npm tarball is staged as plain files", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
-      const tarball = npmTarball({ "index.js": "console.log(1)\n", "lib/x.py": "print(1)\n" });
+      const tarball = npmTarball({ "package.json": JSON.stringify({ name: "docs", bin: "index.js" }), "index.js": "console.log(1)\n", "lib/x.py": "print(1)\n" });
       const pin = npmPin("docs");
       const staged = await fetchPackage({
         pin, dataDir, id: "n1",
@@ -250,6 +250,7 @@ describe("fetchPackage", () => {
       const two = gzipSync(Buffer.concat([
         header("f", 1, "d1"), Buffer.from(body), Buffer.alloc(511),
         header("f", 1, "d2"), Buffer.from(body), Buffer.alloc(511),
+        header("package.json", 17), Buffer.from('{"bin":"d1/f"}   '), Buffer.alloc(495),
         Buffer.alloc(1024),
       ]));
       const staged = await fetchPackage({ pin, dataDir, id: "b9", fetch: fetchOf(two) });
@@ -290,7 +291,7 @@ describe("fetchPackage", () => {
       await expect(fetchPackage({
         pin, dataDir, id: "b6",
         fetch: (async (url: string) =>
-          url.includes("/json") ? new Response(JSON.stringify({ urls: [{ filename: "d.whl", url: "https://files.example/d.whl" }] })) : new Response(new Uint8Array(bad))) as unknown as typeof fetch,
+          url.includes("/json") ? new Response(JSON.stringify({ urls: [{ filename: "d-1.0.0-py3-none-any.whl", url: "https://files.example/d.whl" }] })) : new Response(new Uint8Array(bad))) as unknown as typeof fetch,
       })).rejects.toThrow(/central directory does not match/);
       expect(existsSync(join(dataDir, "staging", "b6"))).toBe(false);
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
@@ -305,7 +306,7 @@ describe("fetchPackage", () => {
       await expect(fetchPackage({
         pin, dataDir, id: "b7",
         fetch: (async (url: string) =>
-          url.includes("/json") ? new Response(JSON.stringify({ urls: [{ filename: "d.whl", url: "https://files.example/d.whl" }] })) : new Response(new Uint8Array(bad))) as unknown as typeof fetch,
+          url.includes("/json") ? new Response(JSON.stringify({ urls: [{ filename: "d-1.0.0-py3-none-any.whl", url: "https://files.example/d.whl" }] })) : new Response(new Uint8Array(bad))) as unknown as typeof fetch,
       })).rejects.toThrow(/data descriptor/);
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
@@ -350,7 +351,7 @@ describe("fetchPackage", () => {
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 
-  test("wheel selection prefers py3-none-any, then none-any, then the first wheel, and records archiveFile", async () => {
+  test("a release with one none-any wheel is staged, and archiveFile is recorded", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rho-pkg-"));
     try {
       const whl = wheel({ "a.py": "x=1\n" });
@@ -362,7 +363,6 @@ describe("fetchPackage", () => {
           if (url.includes("/json")) {
             return new Response(JSON.stringify({
               urls: [
-                { filename: "docs-1.0.0-cp312-linux_x86_64.whl", url: "https://files.example/cp312.whl" },
                 { filename: "docs-1.0.0-py2.py3-none-any.whl", url: "https://files.example/none-any.whl" },
               ],
             }));
@@ -432,7 +432,7 @@ describe("mcp_add vets the pinned package (T11)", () => {
     };
     const tools = installTools(ctx);
     const mcpAdd = tools.find((t) => t.name === "mcp_add")!;
-    const tarball = npmTarball({ "index.js": "console.log(1)\n" });
+    const tarball = npmTarball({ "package.json": JSON.stringify({ name: "docs", bin: "index.js" }), "index.js": "console.log(1)\n" });
     const r = await mcpAdd.execute("id", { name: "docs", command: "npx -y docs" }, undefined, undefined, undefined as never);
     const text = r.content.map((p) => ("text" in p ? p.text : "")).join("");
     // The package's files were fetched (the vetter saw a real directory with the entry point) and
@@ -444,32 +444,45 @@ describe("mcp_add vets the pinned package (T11)", () => {
   });
 });
 
-describe("re-fix2 (I-3): with -p / --from, what runs must be a command of the vetted package", () => {
-  const goodTgz = npmTarball({ "package.json": JSON.stringify({ name: "good", version: "1.0.0", bin: { "good-cli": "cli.js" } }), "cli.js": "console.log(1)\n" });
-  const strTgz = npmTarball({ "package.json": JSON.stringify({ name: "@acme/str", version: "1.0.0", bin: "cli.js" }), "cli.js": "console.log(1)\n" });
-  const noBinTgz = npmTarball({ "package.json": JSON.stringify({ name: "nobin", version: "1.0.0" }), "index.js": "module.exports = 1\n" });
-  const goodWhl = wheel({
-    "good/__init__.py": "def main(): pass\n",
-    "good-1.0.dist-info/METADATA": "Name: good\nVersion: 1.0\n",
-    "good-1.0.dist-info/entry_points.txt": "[console_scripts]\ngood-cli = good:main\n\n[gui_scripts]\ngood-gui = good:main\n",
-  });
+describe("re-fix3: what npx / uvx would run must be the package's own code", () => {
+  const tgz = (name: string, pkg: Record<string, unknown>, files: Record<string, string> = { "cli.js": "console.log(1)\n" }) =>
+    npmTarball({ "package.json": JSON.stringify({ name, version: "1.0.0", ...pkg }), ...files });
+  const npmPkgs: Record<string, Buffer> = {
+    solo: tgz("solo", { bin: { solo: "cli.js" } }),
+    evalpkg: tgz("evalpkg", { bin: { eval: "cli.js" } }),
+    missing: tgz("missing", { bin: { solo: "missing.js" } }, {}),
+    escape: tgz("escape", { bin: { escape: "../outside.js" } }),
+    str: tgz("@acme/str", { bin: "cli.js" }),
+    many: tgz("many", { bin: { a: "cli.js", many: "cli.js" } }),
+    manynone: tgz("manynone", { bin: { a: "cli.js", b: "cli.js" } }),
+    nobin: tgz("nobin", {}),
+    dirbin: tgz("dirbin", { bin: { dirbin: "lib" } }, { "lib/x.js": "1\n" }),
+  };
+  const pureWhl = wheel({ "good/__init__.py": "x = 1\n" });
+  const wheelUrls = (...names: string[]) => ({ urls: names.map((n) => ({ filename: n, url: `https://files.pythonhosted.org/${n}` })) });
+  const pypiReleases: Record<string, unknown> = {
+    one: wheelUrls("one-1.0-py3-none-any.whl"),
+    two: wheelUrls("two-1.0-py3-none-any.whl", "two-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
+    plat: wheelUrls("plat-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
+  };
   const run = async (command: string) => {
     const root = mkdtempSync(join(tmpdir(), "rho-bin-"));
     const dirs = { agentDir: join(root, "agent"), dataDir: join(root, "data"), configDir: join(root, "cfg") };
     for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
     const asked: string[] = [];
+    const urls: string[] = [];
     let vetted = 0;
     const ctx: InstallContext = {
       ...dirs, trustedMcp: [],
       fetch: (async (url: string) => {
-        if (url === "https://registry.npmjs.org/good/1.0.0") return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/good/-/good-1.0.0.tgz" } }));
-        if (url === "https://registry.npmjs.org/@acme/str/1.0.0") return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/@acme/str/-/str-1.0.0.tgz" } }));
-        if (url === "https://registry.npmjs.org/nobin/1.0.0") return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/nobin/-/nobin-1.0.0.tgz" } }));
-        if (url === "https://pypi.org/pypi/good/1.0/json") return new Response(JSON.stringify({ urls: [{ filename: "good-1.0-py3-none-any.whl", url: "https://files.pythonhosted.org/good-1.0-py3-none-any.whl" }] }));
-        if (url.endsWith("good-1.0.0.tgz")) return new Response(new Uint8Array(goodTgz));
-        if (url.endsWith("str-1.0.0.tgz")) return new Response(new Uint8Array(strTgz));
-        if (url.endsWith("nobin-1.0.0.tgz")) return new Response(new Uint8Array(noBinTgz));
-        if (url.endsWith(".whl")) return new Response(new Uint8Array(goodWhl));
+        urls.push(url);
+        const npm = /^https:\/\/registry\.npmjs\.org\/(@acme\/str|[a-z]+)\/1\.0\.0$/.exec(url);
+        if (npm) return new Response(JSON.stringify({ dist: { tarball: `https://registry.npmjs.org/-/${npm[1]!.replace("@acme/", "")}.tgz` } }));
+        const tar = /\/-\/([a-z]+)\.tgz$/.exec(url);
+        if (tar) return new Response(new Uint8Array(npmPkgs[tar[1]!]!));
+        const py = /^https:\/\/pypi\.org\/pypi\/([a-z]+)\/1\.0\/json$/.exec(url);
+        if (py && pypiReleases[py[1]!]) return new Response(JSON.stringify(pypiReleases[py[1]!]));
+        if (url.endsWith(".whl")) return new Response(new Uint8Array(pureWhl));
         return new Response("{}", { status: 404 });
       }) as unknown as typeof fetch,
       vet: async () => { vetted++; return "COVERAGE: every file\nVERDICT: looks fine"; },
@@ -479,43 +492,51 @@ describe("re-fix2 (I-3): with -p / --from, what runs must be a command of the ve
     try {
       const mcpAdd = installTools(ctx).find((t) => t.name === "mcp_add")!;
       await mcpAdd.execute("id", { name: "srv", command }, undefined, undefined, undefined as never);
-      return { prompt: asked[0] ?? "", vetted };
+      return { prompt: asked[0] ?? "", vetted, urls, staging: existsSync(join(dirs.dataDir, "staging")) ? readdirSync(join(dirs.dataDir, "staging")) : [] };
     } finally { rmSync(root, { recursive: true, force: true }); }
   };
+  const notVetted = async (command: string, reason: string) => {
+    const r = await run(command);
+    expect([command, r.prompt]).toEqual([command, expect.stringContaining(`Vetting: not vetted: ${reason}`)]);
+    expect([command, r.prompt.includes("looks fine"), r.vetted, r.staging]).toEqual([command, false, 0, []]);
+    return r;
+  };
 
-  test("a positional that is not a declared command is unvettable", async () => {
-    const cases: [string, string, string][] = [
-      ["npx -p good@1.0.0 evilbin", "evilbin", "good"],
-      ["uvx --from good==1.0 evilbin", "evilbin", "good"],
-      ["uvx --from good==1.0 python -c 'import os'", "python", "good"],
-      ["npx -p good@1.0.0 node -e 'require(1)'", "node", "good"],
-      ["npx -y --package=good@1.0.0 good-gui", "good-gui", "good"],
-      ["uvx --from good==1.0 good-gui", "good-gui", "good"],
-      ["npx -p nobin@1.0.0 nobin", "nobin", "nobin"],
-      ["npx -p @acme/str@1.0.0 cli", "cli", "@acme/str"],
-    ];
-    for (const [command, bin, pkg] of cases) {
-      const r = await run(command);
-      expect([command, r.prompt]).toEqual([command, expect.stringContaining(`Vetting: not vetted: runs ${bin}, which is not a command of ${pkg}`)]);
-      expect([command, r.prompt.includes("looks fine")]).toEqual([command, false]);
-      expect([command, r.vetted]).toEqual([command, 0]);
+  test("-p / --package / --from is never vetted, and nothing is fetched", async () => {
+    const reason = "runs a command chosen apart from its package (-p/--from)";
+    for (const command of ["npx -y -p solo@1.0.0 solo", "npx -p solo@1.0.0 evilbin", "uvx --from one==1.0 one-cli", "uvx --from one==1.0 sh -c x"]) {
+      const r = await notVetted(command, reason);
+      expect([command, r.urls]).toEqual([command, []]);
     }
   });
 
-  test("a positional outside ^[A-Za-z0-9._-]+$ is unvettable", async () => {
-    for (const [command, bin] of [["npx -p good@1.0.0 ../good-cli", "../good-cli"], ["npx -p good@1.0.0 @x/good-cli", "@x/good-cli"]] as const) {
+  test("a package whose only bin is named like a shell builtin is not vetted", async () => {
+    await notVetted("npx -y evalpkg@1.0.0", "its command is named after a shell builtin");
+  });
+
+  test("a bin that points at no file of the package is not vetted", async () => {
+    await notVetted("npx -y missing@1.0.0", "its command's file is missing");
+    await notVetted("npx -y escape@1.0.0", "its command's file is missing");
+    await notVetted("npx -y dirbin@1.0.0", "its command's file is missing");
+  });
+
+  test("a package with no command npx would run is not vetted", async () => {
+    await notVetted("npx -y nobin@1.0.0", "has no command npx would run");
+    await notVetted("npx -y manynone@1.0.0", "has no command npx would run");
+  });
+
+  test("the bin npx would run: a string bin, a lone entry, or the entry named like the package", async () => {
+    for (const command of ["npx -y solo@1.0.0", "npx -y @acme/str@1.0.0", "npx -y many@1.0.0"]) {
       const r = await run(command);
-      expect([command, r.prompt]).toEqual([command, expect.stringContaining(`Vetting: not vetted: runs ${bin}, which is not a command of good`)]);
+      expect([command, r.prompt, r.vetted]).toEqual([command, expect.stringContaining("Vetting: looks fine"), 1]);
     }
   });
 
-  test("a declared bin or console script is vetted", async () => {
-    for (const command of ["npx -p good@1.0.0 good-cli", "uvx --from good==1.0 good-cli", "npx -y -p @acme/str@1.0.0 str"]) {
-      const r = await run(command);
-      expect([command, r.prompt]).toEqual([command, expect.stringContaining("Vetting: looks fine")]);
-      expect([command, r.vetted]).toEqual([command, 1]);
-    }
-    // Without -p / --from the positional is the package, as before.
-    expect((await run("npx -y good@1.0.0")).prompt).toContain("Vetting: looks fine");
+  test("PyPI: only a release with exactly one none-any wheel is vetted", async () => {
+    const reason = "its release has platform-specific or several wheels";
+    await notVetted("uvx two==1.0", reason);
+    await notVetted("uvx plat==1.0", reason);
+    const ok = await run("uvx one==1.0");
+    expect([ok.prompt, ok.vetted]).toEqual([expect.stringContaining("Vetting: looks fine"), 1]);
   });
 });

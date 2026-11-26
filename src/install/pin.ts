@@ -12,6 +12,7 @@ export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: 
 }>;
 
 const LOOKUP_SECONDS = 15;
+const VIA_OPTION = "runs a command chosen apart from its package (-p/--from)";
 
 export interface PinnedPackage {
   registry: "npm" | "pypi";
@@ -26,15 +27,10 @@ export interface PinResult {
   note: string;
   /** The resolved exact registry package when the command can be fetched and vetted. */
   package?: PinnedPackage;
-  /** Why a registry-runner command runs code outside the vetted package and is not vetted. */
+  /** Why a registry-runner command runs code outside the vetted package and is not vetted. Set instead of `package`. */
   unvettable?: string;
   /** The (pinned) argv, when the caller gave an argv array: every token as written but the package token. */
   argv?: string[];
-  /**
-   * With `-p`/`--package` (npx) or `--from` (uvx): the first positional, the command that runs ("" when none is
-   * given). It must be a command the fetched package declares (package.ts `notACommandOf`), else nothing is vetted.
-   */
-  runs?: string;
 }
 
 /** A registry package is a bare name: no path, URL, VCS reference or whitespace. */
@@ -61,7 +57,7 @@ const PACKAGE_OPTIONS: Record<"npm" | "pypi", { short?: string; long: string }> 
  * everything after it belong to the bin, never to rho's package choice). The token to pin is the package option's
  * value when there is one, else the first positional. Any option rho does not know makes the command unvettable.
  */
-function packageToken(tokens: string[], registry: "npm" | "pypi"): { index: number; value: string; runs?: string } | { unvettable: string } | undefined {
+function packageToken(tokens: string[], registry: "npm" | "pypi"): { index: number; value: string; viaOption: boolean } | { unvettable: string } | undefined {
   const pkgOpt = PACKAGE_OPTIONS[registry];
   let pkg: { index: number; value: string } | undefined;
   let i = 1;
@@ -82,10 +78,10 @@ function packageToken(tokens: string[], registry: "npm" | "pypi"): { index: numb
     }
     pkg = { index: found.index, value: found.value };
   }
-  if (pkg !== undefined) return { ...pkg, runs: tokens[i] ?? "" };
+  if (pkg !== undefined) return { ...pkg, viaOption: true };
   const t = tokens[i];
   // A positional path, not a package.
-  return t === undefined || !isRegistryName(t) ? undefined : { index: i, value: t };
+  return t === undefined || !isRegistryName(t) ? undefined : { index: i, value: t, viaOption: false };
 }
 
 /** `pkg@1.2.3` or `@scope/pkg@1.2.3` already names a version; a bare `@scope/pkg` and `pkg@latest` do not. */
@@ -132,9 +128,14 @@ export async function pinCommand(o: { command?: string; argv?: readonly string[]
   const tokens = o.argv !== undefined ? [...o.argv] : (o.command ?? "").trim().split(/\s+/).filter((t) => t !== "");
   const asArgv = o.argv !== undefined;
   const command = o.command ?? tokens.join(" ");
-  let runs: string | undefined;
-  const done = (r: Omit<PinResult, "command"> & { command?: string }, argv: string[] = tokens): PinResult =>
-    ({ command, ...r, ...(asArgv ? { argv } : {}), ...(runs !== undefined ? { runs } : {}) });
+  // With -p/--package/--from the command that runs is chosen apart from its package: the version is pinned, but
+  // the package is never handed on to be fetched and vetted.
+  let viaOption = false;
+  const done = (r: Omit<PinResult, "command"> & { command?: string }, argv: string[] = tokens): PinResult => {
+    const { package: pkg, ...rest } = r;
+    const out = viaOption ? { ...rest, unvettable: r.unvettable ?? VIA_OPTION } : r;
+    return { command, ...out, ...(asArgv ? { argv } : {}) };
+  };
   if (tokens.length === 0) return done({ pinned: false, note: "not pinned: no command" });
 
   const runner = tokens[0];
@@ -146,7 +147,7 @@ export async function pinCommand(o: { command?: string; argv?: readonly string[]
     return done({ pinned: false, note: `not pinned: ${found.unvettable}`, unvettable: found.unvettable });
   }
   if (found === undefined) return done({ pinned: false, note: "not pinned: no registry package in the command" });
-  runs = found.runs;
+  viaOption = found.viaOption;
   // `pkg@latest` asks for whatever is current: resolve it, the same as a bare name.
   const pkg = found.value.replace(/@latest$/, "");
   const shown = found.value;

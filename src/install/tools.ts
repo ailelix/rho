@@ -9,7 +9,7 @@ import { parseSource, type Source } from "./source.ts";
 import { fetchToStaging } from "./fetch.ts";
 import { reducePlugin } from "./plugin.ts";
 import { pinCommand, type FetchLike, type PinResult } from "./pin.ts";
-import { fetchPackage, notACommandOf } from "./package.ts";
+import { fetchPackage, NotVetted } from "./package.ts";
 import { computeFacts, envValueFlag, factsText, parseReport, vetPrompt, type VetFacts, type VetReport, type VetVerdict } from "./vet.ts";
 import { applyMcp, applySkill, checkMcpSlot, installPromptText, removeMcp } from "./apply.ts";
 import type { Staged } from "./fetch.ts";
@@ -155,13 +155,6 @@ async function stageAndVet(ctx: InstallContext, source: Source, id: string, sign
         const pkgId = crypto.randomUUID();
         try {
           const pkgStaged = await fetchPackage({ pin, dataDir: ctx.dataDir, id: pkgId, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) });
-          // With -p/--from, what runs must be one of the fetched package's commands, else nothing here is vetted.
-          const notOwn = notACommandOf(pin, pkgStaged.dir);
-          if (notOwn !== undefined) {
-            extraVerdict = worseVerdict(extraVerdict, "has concerns");
-            pluginNotes.push(`server ${srvName}: not vetted (${notOwn})`);
-            continue;
-          }
           const pkgFacts = computeFacts(pkgStaged);
           const pkgVetText = await ctx.vet(vetPrompt(pkgStaged, pkgFacts), pkgStaged.dir).catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
           const pkgReport = parseReport(pkgVetText);
@@ -171,12 +164,15 @@ async function stageAndVet(ctx: InstallContext, source: Source, id: string, sign
           coverages.push(`${srvName}: ${pkgReport.coverage}`);
         } catch (e) {
           extraVerdict = worseVerdict(extraVerdict, "has concerns");
-          pluginNotes.push(`server ${srvName}: vetting failed (${(e as Error).message})`);
+          pluginNotes.push(e instanceof NotVetted ? `server ${srvName}: Vetting: not vetted: ${e.message}` : `server ${srvName}: vetting failed (${(e as Error).message})`);
         } finally {
           rmSync(join(ctx.dataDir, "staging", pkgId), { recursive: true, force: true });
         }
+      } else if (pin.unvettable) {
+        extraVerdict = worseVerdict(extraVerdict, "has concerns");
+        pluginNotes.push(`server ${srvName}: Vetting: not vetted: ${pin.unvettable}`);
       } else {
-        pluginNotes.push(`server ${srvName}: not pinned, not vetted${pin.unvettable ? ` (${pin.unvettable})` : ""}`);
+        pluginNotes.push(`server ${srvName}: not pinned, not vetted`);
       }
     }
   }
@@ -311,19 +307,15 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
         const id = crypto.randomUUID();
         try {
           const staged = await fetchPackage({ pin: pinned, dataDir: ctx.dataDir, id, ...(ctx.fetch ? { fetch: ctx.fetch } : {}), ...(signal ? { signal } : {}) });
-          // With -p/--from, what runs must be one of the fetched package's commands, else the command is unvettable.
-          const notOwn = notACommandOf(pinned, staged.dir);
-          if (notOwn !== undefined) pinned = { ...pinned, unvettable: notOwn };
-          else {
-            packageVetFacts = computeFacts(staged);
-            packageNotes.push(`package file: ${staged.archiveFile}`);
-            const vetText = await ctx.vet(vetPrompt(staged, packageVetFacts), staged.dir)
-              .catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
-            report = parseReport(vetText);
-            packageFacts = factsText(packageVetFacts);
-          }
+          packageVetFacts = computeFacts(staged);
+          packageNotes.push(`package file: ${staged.archiveFile}`);
+          const vetText = await ctx.vet(vetPrompt(staged, packageVetFacts), staged.dir)
+            .catch(() => "The vetting model could not be reached.\nVERDICT: has concerns");
+          report = parseReport(vetText);
+          packageFacts = factsText(packageVetFacts);
         } catch (e) {
-          report = { verdict: "has concerns", text: (e as Error).message, coverage: "nothing could be read" };
+          if (e instanceof NotVetted) pinned = { ...pinned, unvettable: e.message };
+          else report = { verdict: "has concerns", text: (e as Error).message, coverage: "nothing could be read" };
         } finally {
           rmSync(join(ctx.dataDir, "staging", id), { recursive: true, force: true });
         }

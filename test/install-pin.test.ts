@@ -170,9 +170,8 @@ test("npx -p <pkg> <bin> pins the package", async () => {
     command: "npx -p lodash@4.17.21 some-bin --flag",
     pinned: true,
     note: "pinned to lodash@4.17.21 (npm latest)",
-    package: { registry: "npm", name: "lodash", version: "4.17.21" },
-    // What runs, checked against the fetched package's bins before anything is vetted.
-    runs: "some-bin",
+    // Pinned, but the command is chosen apart from its package: nothing is handed on to be fetched.
+    unvettable: "runs a command chosen apart from its package (-p/--from)",
   });
   expect(b.urls).toEqual(["https://registry.npmjs.org/lodash/latest"]);
   const c = recorded({ "https://registry.npmjs.org/lodash/latest": { body: { version: "4.17.21" } } });
@@ -187,8 +186,7 @@ test("uvx --from <pkg> <bin> pins the package", async () => {
     command: "uvx --from mcp-server-fetch==0.5.0 mcp-fetch",
     pinned: true,
     note: "pinned to mcp-server-fetch==0.5.0 (PyPI latest)",
-    package: { registry: "pypi", name: "mcp-server-fetch", version: "0.5.0" },
-    runs: "mcp-fetch",
+    unvettable: "runs a command chosen apart from its package (-p/--from)",
   });
   // A --from that is not a registry package (a URL or a path) is left alone and marked unvettable.
   const none = recorded({});
@@ -297,6 +295,23 @@ describe("re-fix wave (B-I3): pinning follows npx/uvx argument grammar", () => {
       expect(res.pinned).toBe(false);
     }
     expect(none.urls).toEqual([]);
+  });
+
+  test("re-fix3 (1): -p / --package / --from is unvettable, still pinned, and nothing is handed on", async () => {
+    const reason = "runs a command chosen apart from its package (-p/--from)";
+    const cases: [string, string][] = [
+      ["npx -y -p good@1.0.0 good-cli", "npx -y -p good@1.0.0 good-cli"],
+      ["npx -p good@1.0.0 evilbin", "npx -p good@1.0.0 evilbin"],
+      ["npx --package=good good-cli", "npx --package=good@1.0.0 good-cli"],
+      ["uvx --from good==1.0 good-cli", "uvx --from good==1.0 good-cli"],
+      ["uvx --from good==1.0 sh -c x", "uvx --from good==1.0 sh -c x"],
+      ["uvx --from=good sh -c x", "uvx --from=good==1.0 sh -c x"],
+    ];
+    for (const [command, pinnedAs] of cases) {
+      const a = reg();
+      const res = await pinCommand({ command, fetch: a.fetcher });
+      expect([command, res.unvettable, res.command, res.package]).toEqual([command, reason, pinnedAs, undefined]);
+    }
   });
 
   test("the allowlisted options still pin", async () => {

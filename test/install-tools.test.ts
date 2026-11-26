@@ -672,7 +672,7 @@ describe("Part 2 final fixes", () => {
   });
 
   test("plugin server headers are flagged/escaped, and npx servers are pinned & vetted while non-registry servers say not pinned, not vetted", async () => {
-    const tarball = tinyNpmTarball({ "index.js": "console.log('hi')\n" });
+    const tarball = tinyNpmTarball({ "package.json": '{"name":"docs","bin":"index.js"}', "index.js": "console.log('hi')\n" });
     const h = harness({
       vet: async () => "Checked.\nCOVERAGE: all files\nVERDICT: looks fine",
     });
@@ -707,7 +707,7 @@ describe("Part 2 final fixes", () => {
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 
-  test("re-fix2 (I-3): a plugin server run with -p and a positional the package does not declare is not vetted", async () => {
+  test("re-fix3: a plugin server run with -p is not vetted, and its package is not fetched", async () => {
     const tarball = tinyNpmTarball({ "package.json": JSON.stringify({ name: "docs", bin: { "docs-cli": "cli.js" } }), "cli.js": "1\n" });
     let vets = 0;
     const h = harness({ vet: async () => { vets++; return "Checked.\nCOVERAGE: all files\nVERDICT: looks fine"; } });
@@ -726,16 +726,16 @@ describe("Part 2 final fixes", () => {
         mcpServers: { bad: { command: "npx", args: ["-y", "-p", "docs", "python", "-c", "x"] }, ok: { command: "npx", args: ["-y", "-p", "docs", "docs-cli"] } },
       }));
       await h.run("skill_install", { source: src });
-      expect(h.asked[0]).toContain("server bad: not vetted (runs python, which is not a command of docs)");
-      expect(h.asked[0]).toContain("server ok: vetted docs@2.0.0");
+      expect(h.asked[0]).toContain("server bad: Vetting: not vetted: runs a command chosen apart from its package (-p/--from)");
+      expect(h.asked[0]).toContain("server ok: Vetting: not vetted: runs a command chosen apart from its package (-p/--from)");
       expect(h.asked[0]).not.toContain("Vetting: looks fine");
-      // The skill and the ok server were vetted; the bad server's package was not.
-      expect(vets).toBe(2);
+      // Only the skill was vetted: neither -p server's package was fetched.
+      expect(vets).toBe(1);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
 
   test("already-versioned npx commands are vetted, while --registry shows not vetted", async () => {
-    const tarball = tinyNpmTarball({ "index.js": "console.log(1)\n" });
+    const tarball = tinyNpmTarball({ "package.json": '{"name":"docs","bin":"index.js"}', "index.js": "console.log(1)\n" });
     const h = harness();
     h.ctx.fetch = (async (url: string) => {
       if (url.includes("/1.2.3")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/docs/-/docs-1.2.3.tgz" } }));
@@ -952,7 +952,7 @@ describe("re-fix wave: mcp-exec names (B-I1b, B-M2)", () => {
 
 describe("re-fix wave (B-I3): a plugin's server args are pinned as written", () => {
   test("an arg holding a space stays one arg, and a --package after the package is not what is vetted", async () => {
-    const tarball = tinyNpmTarball({ "index.js": "console.log('hi')\n" });
+    const tarball = tinyNpmTarball({ "package.json": '{"name":"docs","bin":"index.js"}', "index.js": "console.log('hi')\n" });
     const fetched: string[] = [];
     const h = harness({ vet: async () => "Checked.\nCOVERAGE: all files\nVERDICT: looks fine" });
     h.ctx.fetch = (async (url: string) => {

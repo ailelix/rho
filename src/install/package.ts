@@ -4,8 +4,8 @@
  * absolute path or a `..` entry refuses the whole archive. Nothing here runs.
  */
 import { gunzipSync, inflateRawSync } from "node:zlib";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Staged } from "./fetch.ts";
 import { fetchHttps, withLimit, type Clock } from "./limits.ts";
 import type { PinResult } from "./pin.ts";
@@ -220,11 +220,11 @@ export async function fetchPackage(o: {
       pickedUrl = t;
       try { pickedFile = basename(new URL(t).pathname) || `${pkg.name}-${pkg.version}.tgz`; } catch { pickedFile = `${pkg.name}-${pkg.version}.tgz`; }
     } else {
-      // A pure-Python wheel (py3-none-any, else any none-any) when there is one, else the first wheel listed.
+      // uv prefers a platform wheel when a release has one, so only a release with exactly one wheel, a
+      // `none-any` one, is the code that runs; an sdist-only release stays as it is.
       const wheels = (doc.urls ?? []).filter((u) => u.filename?.endsWith(".whl"));
-      const pick = wheels.find((u) => u.filename?.includes("py3-none-any"))
-        ?? wheels.find((u) => u.filename?.includes("none-any"))
-        ?? wheels[0];
+      if (wheels.length > 1 || (wheels.length === 1 && !wheels[0]!.filename!.endsWith("-none-any.whl"))) throw new NotVetted("its release has platform-specific or several wheels");
+      const pick = wheels[0];
       if (pick?.url === undefined) throw new Error("PyPI reported no wheel");
       pickedUrl = pick.url;
       pickedFile = pick.filename ?? basename(pickedUrl);
@@ -256,6 +256,7 @@ export async function fetchPackage(o: {
     if (plain.length > ARCHIVE_LIMIT) throw new Error(TOO_BIG);
     if (isTar) untar(plain, dir);
     else unzip(plain, dir);
+    if (pkg.registry === "npm") npxCommandProblem(dir, pkg.name);
   } catch (e) {
     // A refused archive leaves nothing half-written behind.
     rmSync(dir, { recursive: true, force: true });
@@ -264,62 +265,44 @@ export async function fetchPackage(o: {
   return { dir, skills: [], skipped: [], commit: `${pkg.name}@${pkg.version}`, archiveFile };
 }
 
-/** A command name a package may declare: no path, scope or shell syntax. */
-const COMMAND_NAME = /^[A-Za-z0-9._-]+$/;
+/** The package's command is not what `npx` / `uvx` would run: it is shown as `not vetted` with this reason, never vetted. */
+export class NotVetted extends Error {}
 
-/** The commands a staged npm package declares: the keys of `package.json` `bin`, or its unscoped name when `bin` is a string. */
-function npmCommands(dir: string, name: string): string[] {
+/** Shell builtins and keywords: `npx` runs through `sh`, so a bin with one of these names runs the builtin, not the package. */
+const SHELL_WORDS = new Set([
+  ".", ":", "[", "alias", "bg", "break", "builtin", "cd", "command", "continue", "declare", "eval", "exec", "exit", "export",
+  "fg", "getopts", "hash", "jobs", "kill", "local", "read", "readonly", "return", "set", "shift", "source", "test", "times",
+  "trap", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
+  "if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "do", "done", "function", "select", "time", "!",
+]);
+
+/**
+ * Without `-p`, `npx <pkg>` runs the package's one bin: `bin` as a string (named for the unscoped package), a lone
+ * entry, or else the entry named like the package. Throws NotVetted unless that bin exists, is not named like a shell
+ * builtin, and points at a regular file inside the staged package.
+ */
+function npxCommandProblem(dir: string, name: string): void {
   // npm's tarballs hold the package under `package/`; an older one may use another single top directory.
   const tops = readdirSync(dir).filter((n) => statSync(join(dir, n)).isDirectory());
   const root = existsSync(join(dir, "package", "package.json")) ? join(dir, "package")
     : tops.length === 1 && existsSync(join(dir, tops[0]!, "package.json")) ? join(dir, tops[0]!)
       : dir;
-  let doc: { bin?: unknown };
+  let bin: unknown;
   try {
-    doc = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin?: unknown };
-  } catch {
-    return [];
+    bin = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin?: unknown }).bin;
+  } catch { /* no readable package.json: no bin */ }
+  const unscoped = name.replace(/^@[^/]+\//, "");
+  let run: { name: string; target: string } | undefined;
+  if (typeof bin === "string") run = { name: unscoped, target: bin };
+  else if (bin !== null && typeof bin === "object" && !Array.isArray(bin)) {
+    const entries = Object.entries(bin as Record<string, unknown>);
+    const one = entries.length === 1 ? entries[0] : entries.find(([k]) => k === unscoped);
+    if (one !== undefined && typeof one[1] === "string") run = { name: one[0], target: one[1] };
   }
-  if (typeof doc.bin === "string") return [name.replace(/^@[^/]+\//, "")];
-  if (doc.bin !== null && typeof doc.bin === "object" && !Array.isArray(doc.bin)) {
-    return Object.entries(doc.bin as Record<string, unknown>).filter(([, v]) => typeof v === "string").map(([k]) => k);
-  }
-  return [];
-}
-
-/** The `console_scripts` names in a staged wheel's `*.dist-info/entry_points.txt`. */
-function pypiCommands(dir: string): string[] {
-  const out: string[] = [];
-  for (const info of readdirSync(dir).filter((n) => n.endsWith(".dist-info"))) {
-    let text: string;
-    try {
-      text = readFileSync(join(dir, info, "entry_points.txt"), "utf8");
-    } catch {
-      continue;
-    }
-    let section = "";
-    for (const raw of text.split(/\r?\n/)) {
-      const line = raw.trim();
-      if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
-      const head = /^\[(.*)\]$/.exec(line);
-      if (head) { section = head[1]!.trim(); continue; }
-      const eq = line.indexOf("=");
-      if (section === "console_scripts" && eq > 0) out.push(line.slice(0, eq).trim());
-    }
-  }
-  return out;
-}
-
-/**
- * With `-p`/`--package` or `--from`, the positional is what runs, so it must be a command the fetched package
- * declares (npm: a `bin` key, or the unscoped name for a string `bin`; PyPI: a `console_scripts` name). Read from
- * the staged files after the fetch; the reason when it is not, else undefined. Without those options the positional
- * is the package itself.
- */
-export function notACommandOf(pin: PinResult, dir: string): string | undefined {
-  const pkg = pin.package;
-  if (pin.runs === undefined || pkg === undefined) return undefined;
-  const runs = pin.runs;
-  const declared = COMMAND_NAME.test(runs) ? (pkg.registry === "npm" ? npmCommands(dir, pkg.name) : pypiCommands(dir)) : [];
-  return declared.includes(runs) ? undefined : `runs ${runs === "" ? "no command" : runs}, which is not a command of ${pkg.name}`;
+  if (run === undefined) throw new NotVetted("has no command npx would run");
+  if (SHELL_WORDS.has(run.name)) throw new NotVetted("its command is named after a shell builtin");
+  const file = resolve(root, run.target);
+  let regular = false;
+  try { regular = file.startsWith(root + sep) && lstatSync(file).isFile(); } catch { /* missing */ }
+  if (!regular) throw new NotVetted("its command's file is missing");
 }
