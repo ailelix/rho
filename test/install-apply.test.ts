@@ -297,7 +297,8 @@ describe("the MCP server shape (T10)", () => {
 
 describe("re-fix wave (B-I2): the compact detail is bounded by construction", () => {
   const big = <T,>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i));
-  const huge = "Q".repeat(2000);
+  const Q = "Q".repeat(2000);
+  let huge = Q;
   const worst = (o: { kind: "skill" | "mcp"; withVf: boolean; report: string; commit?: string; verdictLine?: string }) => installPromptText({
     kind: o.kind,
     name: "n".repeat(3000),
@@ -352,6 +353,29 @@ describe("re-fix wave (B-I2): the compact detail is bounded by construction", ()
         }
       }
     }
+  });
+
+  test("re-fix2 (I-2): over the worst cases filled with backticks, the detail is at most 1800 counting each backtick as two", () => {
+    const ticks = "`".repeat(2000);
+    const weight = (t: string) => t.length + (t.match(/`/g)?.length ?? 0);
+    try {
+      huge = ticks;
+      for (const kind of ["skill", "mcp"] as const) {
+        for (const withVf of [true, false]) {
+          for (const report of ["", ticks, big(150, () => "``").join("\n")]) {
+            for (const verdictLine of [undefined, `Vetting: not vetted: runs with an option rho does not vet: --${ticks}`]) {
+              const p = worst({ kind, withVf, report, ...(verdictLine !== undefined ? { verdictLine } : {}) });
+              const label = `${kind} vf=${withVf} report=${report.length} verdict=${verdictLine?.length}`;
+              expect([label, weight(p.detail) <= 1800]).toEqual([label, true]);
+              expect(p.detail).toContain("Vetting:");
+              expect(p.detail).toContain("\nCoverage: ");
+              expect(p.detail).toContain("\nCommand: npx -y ``");
+              expect(p.detail.endsWith("(full list above)")).toBe(true);
+            }
+          }
+        }
+      }
+    } finally { huge = Q; }
   });
 
   test("the header's source and path are cut to 200 characters with …", () => {

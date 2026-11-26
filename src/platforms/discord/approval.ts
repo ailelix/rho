@@ -57,6 +57,36 @@ export function fullDetailPosts(text: string): { content: string; files?: Attach
   return [{ content: "Full list attached.", files: [new AttachmentBuilder(Buffer.from(text, "utf8"), { name: "install-list.txt" })] }];
 }
 
+/** `s` cut to at most `n` UTF-16 units without splitting a surrogate pair. */
+function headOf(s: string, n: number): string {
+  const t = s.slice(0, Math.max(0, n));
+  return /[\uD800-\uDBFF]$/.test(t) ? t.slice(0, -1) : t;
+}
+
+/**
+ * The escaped detail within `budget`. An install prompt (`rho's list:` second, `Coverage:` and the tag last) is cut
+ * from inside its report, the indented lines just before `Coverage:`, and then from the end of rho's list, never from
+ * its tail. installPromptText bounds the compact detail on the escaped measure, so this is a last resort. Any other
+ * detail is cut at its end.
+ */
+function fitDetail(detail: string, budget: number): string {
+  if (detail.length <= budget) return detail;
+  const lines = detail.split("\n");
+  const cov = lines.findLastIndex((l) => l.startsWith("Coverage: "));
+  const install = lines[1] === "rho's list:" && cov >= 2 && lines.slice(cov + 1).every((l) => l === "(full list above)");
+  if (!install) return `${headOf(detail, budget - 1)}…`;
+  let start = cov;
+  while (start > 2 && (lines[start - 1]!.startsWith("  ") || lines[start - 1] === "")) start--;
+  const before = lines.slice(0, start).join("\n");
+  const report = lines.slice(start, cov).join("\n");
+  const after = lines.slice(cov).join("\n");
+  // Room for the report once rho's list and the tail are kept: before + "\n" + report + "…" + "\n" + after.
+  const room = budget - before.length - after.length - 3;
+  if (report !== "" && room >= 0) return `${before}\n${headOf(report, room)}…\n${after}`;
+  // Even without its report, rho's list is too long here: cut the list's end, keep the tail.
+  return `${headOf(before, Math.max(0, budget - after.length - 2))}…\n${after}`;
+}
+
 export function approvalText(view: ApprovalView, outcome?: string): string {
   const always = view.choices.includes("always");
   const scopes = always
@@ -76,8 +106,7 @@ export function approvalText(view: ApprovalView, outcome?: string): string {
   // head + "\n```\n" + detail + "\n```\n" + tail + end. Every part but the detail has a fixed cap, and the
   // detail takes whatever is left, so these maxima sum below LIMIT and the detail can go empty but never negative.
   const budget = LIMIT - (head.length + 5 + 5 + tail.length + end.length);
-  let detail = escapeFence(view.detail);
-  if (detail.length > budget) detail = `${detail.slice(0, Math.max(0, budget - 1))}…`;
+  const detail = fitDetail(escapeFence(view.detail), budget);
   return `${head}\n\`\`\`\n${detail}\n\`\`\`\n${tail}${end}`;
 }
 

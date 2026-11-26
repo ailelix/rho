@@ -166,19 +166,37 @@ function formatBytes(n: number): string {
   return n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
 }
 
-/** `s` cut to `n` UTF-16 units without splitting a surrogate pair. */
-function head(s: string, n: number): string {
+/**
+ * A text's length as the Discord prompt will hold it, at worst: its fence escaping gives a backtick followed by
+ * another a zero-width space, so every backtick counts as two. Every bound of the compact detail is on this measure.
+ */
+export const promptLength = (s: string): number => s.length + (s.match(/`/g)?.length ?? 0);
+
+/** `s` cut to at most `n` UTF-16 units without splitting a surrogate pair. */
+function headRaw(s: string, n: number): string {
   const t = s.slice(0, Math.max(0, n));
   return /[\uD800-\uDBFF]$/.test(t) ? t.slice(0, -1) : t;
 }
-/** At most `max` characters, ending in `…` when cut. */
-const cut = (s: string, max: number): string => (s.length <= max ? s : `${head(s, max - 1)}…`);
-/** At most `max` characters, cut in the middle so a flag at the end (`(runs at every connect)`) stays. */
+/** `s` cut to at most `n` by `promptLength`, without splitting a surrogate pair. */
+function head(s: string, n: number): string {
+  let w = 0;
+  let i = 0;
+  for (; i < s.length; i++) {
+    const cw = s[i] === "`" ? 2 : 1;
+    if (w + cw > n) break;
+    w += cw;
+  }
+  return headRaw(s, i);
+}
+/** At most `max` characters (by `promptLength`), ending in `…` when cut. */
+const cut = (s: string, max: number): string => (promptLength(s) <= max ? s : `${head(s, max - 1)}…`);
+/** At most `max` characters (by `promptLength`), cut in the middle so a flag at the end (`(runs at every connect)`) stays. */
 function cutMiddle(s: string, max: number): string {
-  if (s.length <= max) return s;
+  if (promptLength(s) <= max) return s;
   let tail = s.slice(-25);
   if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
-  return `${head(s, max - 1 - tail.length)}…${tail}`;
+  if (max - 1 - promptLength(tail) < 0) return cut(s, max);
+  return `${head(s, max - 1 - promptLength(tail))}…${tail}`;
 }
 
 /**
@@ -186,7 +204,7 @@ function cutMiddle(s: string, max: number): string {
  * it fits, else the first entries that fit, then `+ N more <label> (full list above)`. `keepFirst` always keeps the first.
  */
 function fitCategory(whole: string[], budget: number, label: string, o: { keepFirst?: boolean; firstMax?: number } = {}): { lines: string[]; cut: boolean } {
-  const total = whole.reduce((n, l) => n + l.length + 1, 0);
+  const total = whole.reduce((n, l) => n + promptLength(l) + 1, 0);
   if (total <= budget) return { lines: whole, cut: false };
   // Over budget: every entry is cut to LINE_MAX (the first to `firstMax`), and the first that fit are shown.
   const keepFirst = o.keepFirst ?? false;
@@ -196,11 +214,12 @@ function fitCategory(whole: string[], budget: number, label: string, o: { keepFi
   let used = 0;
   for (const l of lines) {
     const rest = lines.length - out.length - 1;
-    if (!(keepFirst && out.length === 0) && used + l.length + 1 + more(rest).length + 1 > budget) break;
+    if (!(keepFirst && out.length === 0) && used + promptLength(l) + 1 + more(rest).length + 1 > budget) break;
     out.push(l);
-    used += l.length + 1;
+    used += promptLength(l) + 1;
   }
-  return { lines: [...out, more(lines.length - out.length)], cut: true };
+  // Every entry shown, one of them shortened: no `+ 0 more` line.
+  return { lines: out.length < lines.length ? [...out, more(lines.length - out.length)] : out, cut: true };
 }
 
 /**
@@ -291,11 +310,11 @@ export function installPromptText(o: {
   const lineCut = (ls: string[], max: number) => ls.map((l) => cutMiddle(l, max));
   const scriptsCompact = (): { lines: string[]; cut: boolean } => {
     const full = scriptLines[0];
-    if (full === undefined || full.length + 1 <= BUDGET.scripts) return { lines: scriptLines, cut: false };
+    if (full === undefined || promptLength(full) + 1 <= BUDGET.scripts) return { lines: scriptLines, cut: false };
     const names = scripts.map((n) => cut(visible(n), 40));
     let shown = 0;
     const line = (k: number) => `scripts: ${names.slice(0, k).join(", ")}${k > 0 ? " " : ""}+ ${scripts.length - k} more scripts (full list above)`;
-    while (shown < names.length && line(shown + 1).length + 1 <= BUDGET.scripts) shown++;
+    while (shown < names.length && promptLength(line(shown + 1)) + 1 <= BUDGET.scripts) shown++;
     return { lines: [line(shown)], cut: true };
   };
   const cats = [
@@ -333,7 +352,7 @@ export function installPromptText(o: {
   }
 
   const TAG = "(full list above)";
-  const size = (mid: string[], report: string[] = []) => [headLine, "rho's list:", verdict, ...mid, ...report, coverage, TAG].join("\n").length;
+  const size = (mid: string[], report: string[] = []) => promptLength([headLine, "rho's list:", verdict, ...mid, ...report, coverage, TAG].join("\n"));
 
   // The optional lines join while the compact detail stays within COMPACT_LIMIT; the whole file list first, else its count.
   const mid = [...essential];
@@ -362,9 +381,9 @@ export function installPromptText(o: {
       let room = COMPACT_LIMIT - size(mid) - 1;
       for (const l of whole) {
         if (room <= 1) break;
-        const piece = l.length + 1 <= room ? l : head(l, room - 1);
+        const piece = promptLength(l) + 1 <= room ? l : head(l, room - 1);
         compactReport.push(piece);
-        room -= piece.length + 1;
+        room -= promptLength(piece) + 1;
         if (piece !== l) break;
       }
       while (compactReport.length > 0 && compactReport.at(-1)!.trim() === "") compactReport.pop();
@@ -385,7 +404,7 @@ export function installPromptText(o: {
   ];
   let fullDetail = fullLines.join("\n");
   if (fullDetail.length > FULL_LIMIT) {
-    fullDetail = `${head(fullDetail, FULL_LIMIT - 16)}\n…(truncated)`;
+    fullDetail = `${headRaw(fullDetail, FULL_LIMIT - 16)}\n…(truncated)`;
   }
   return { detail, fullDetail };
 }

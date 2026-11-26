@@ -216,3 +216,51 @@ describe("re-fix wave (B-M1): fullDetail on Discord is fenced, escaped and bound
     expect(many.map((m) => m.slice(4, -4)).join("\n").replace(/\u200b/g, "")).toBe(long);
   });
 });
+
+describe("re-fix2 (I-2): backticks never push Coverage out of the Discord prompt", () => {
+  const render = (p: { detail: string; fullDetail?: string }) => approvalText(view({
+    tool: "install", detail: p.detail, ...(p.fullDetail !== undefined ? { fullDetail: p.fullDetail } : {}), reasons: ["installs a skill or server"],
+    alwaysRules: [], choices: ["once", "deny"], session: { short: "ab12", title: "x".repeat(120) }, attached: false,
+  }));
+  const keeps = (text: string, command: string) => {
+    expect(text.length).toBeLessThanOrEqual(2000);
+    expect(text).toContain("Vetting: ");
+    expect(text).toContain(command);
+    expect(text).toContain("Coverage: read every file");
+    expect(text).toContain("(full list above)");
+    expect(fences(text)).toBe(2);
+  };
+
+  test("a report of 1400 backticks", async () => {
+    const { installPromptText } = await import("../src/install/apply.ts");
+    const p = installPromptText({
+      kind: "mcp", name: "srv", source: "npx -y docs@1.0.0", commit: "1.0.0",
+      report: { verdict: "has concerns", text: "`".repeat(1400), coverage: "read every file" },
+      facts: "", mcp: { command: "npx -y docs@1.0.0", env: big(30, (i) => `E${i} = plain-${i}`) },
+    });
+    keeps(render(p), "Command: npx -y docs@1.0.0");
+  });
+
+  test("backtick-filled env, ref and command lines", async () => {
+    const { installPromptText } = await import("../src/install/apply.ts");
+    const t = "`".repeat(300);
+    const p = installPromptText({
+      kind: "mcp", name: "srv", source: `npx -y ${t}`, commit: t,
+      report: { verdict: "dangerous", text: `Bad.\n${t}\n${t}`, coverage: "read every file" },
+      facts: "",
+      mcp: {
+        command: `npx -y d${t}`,
+        env: [
+          ...big(40, (i) => `B${i} = !${t} (runs at every connect)`),
+          ...big(40, (i) => `R${i} = \${${t}} (reads rho's environment)`),
+          ...big(40, (i) => `P${i} = ${t}`),
+        ],
+        headers: big(40, (i) => `H${i} = ${t}`),
+        notes: big(10, () => t),
+      },
+    });
+    keeps(render(p), "Command: npx -y d`\u200b`");
+  });
+});
+
+const big = <T,>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i));
