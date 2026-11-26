@@ -785,7 +785,7 @@ describe("Part 2 final fixes", () => {
     }
   });
 
-  test("writeEnv replaces export/spaced keys and duplicates, and a failed rename leaves process.env untouched while hiding the name", async () => {
+  test("writeEnv replaces export/spaced keys and duplicates; a failed rename or a write-time collision leaves process.env and the hidden set untouched", async () => {
     const { writeEnv, writtenEnvNames } = await import("../src/install/tools.ts");
     const { loadDotenv } = await import("../src/config/load.ts");
     const dir = mkdtempSync(join(tmpdir(), "rho-env-"));
@@ -800,10 +800,16 @@ describe("Part 2 final fixes", () => {
       expect(fresh.TOKEN).toBe('a"#b\nnext');
       expect(fresh.GH).toBe("u\u2028v");
 
-      // Failed rename does not pollute process.env, but records the name in writtenEnvNames().
+      // A failed rename writes nothing: process.env is untouched and the name joins no hidden set (re-fix2 item 6;
+      // a .env that did change is still hidden, since the hidden names re-read .env at every spawn).
       await expect(writeEnv(dir, { FAIL_VAR: "sekrit" }, { rename: async () => { throw new Error("EXDEV"); } })).rejects.toThrow("EXDEV");
       expect(process.env.FAIL_VAR).toBeUndefined();
-      expect(writtenEnvNames()).toContain("FAIL_VAR");
+      expect(writtenEnvNames()).not.toContain("FAIL_VAR");
+      expect(writtenEnvNames()).toEqual(expect.arrayContaining(["TOKEN", "GH"]));
+      // A name the collision check refuses at write time is not in the hidden set either.
+      await expect(writeEnv(dir, { CLASH_VAR: "v" }, { collision: (n) => `"${n}" is already in use; choose another name.` })).rejects.toThrow("already in use");
+      expect(process.env.CLASH_VAR).toBeUndefined();
+      expect(writtenEnvNames()).not.toContain("CLASH_VAR");
     } finally {
       delete process.env.TOKEN;
       delete process.env.GH;

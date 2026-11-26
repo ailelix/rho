@@ -430,7 +430,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
   return [skillInstall, skillRemove, mcpAdd, mcpRemove, skillList, mcpList];
 }
 
-/** Env names `writeEnv` has put (or attempted to put) into `process.env` during this run. */
+/** Env names `writeEnv` has put into `.env` and `process.env` during this run (only after the rename succeeded). */
 const writtenSecrets = new Set<string>();
 export function writtenEnvNames(): string[] {
   return [...writtenSecrets];
@@ -440,7 +440,7 @@ export function writtenEnvNames(): string[] {
  * Writes secrets into the config dir's `.env`: replaces every occurrence of each key (supporting `export`
  * and whitespace around `=`), quotes values with `quoteEnvValue` so `loadDotenv` round-trips them, keeps the
  * owner's other lines (blank ones too) and the file's line ending, writes through a 0600 temp file and rename,
- * and sets `process.env` only after the rename succeeds.
+ * and sets `process.env`, and adds the names to the hidden set, only after the rename succeeds.
  *
  * `collision` re-runs the install's name check against the `.env` and `process.env` of this moment, just before
  * the rename: a name another install wrote since the checks ran writes nothing and throws the collision message.
@@ -460,7 +460,6 @@ export async function writeEnv(
   // A final line break leaves one empty element: it is the file's last eol, not a blank line of the owner's.
   if (lines.length > 0 && lines.at(-1) === "") lines.pop();
   for (const [name, value] of Object.entries(entries)) {
-    writtenSecrets.add(name);
     const formatted = `${name}=${quoteEnvValue(value)}`;
     let replaced = false;
     const next: string[] = [];
@@ -489,7 +488,9 @@ export async function writeEnv(
     rmSync(tmp, { force: true });
     throw e;
   }
+  // Only a name that is now in .env joins the hidden set, in the same step as process.env.
   for (const [name, value] of Object.entries(entries)) {
+    writtenSecrets.add(name);
     process.env[name] = value;
   }
 }
