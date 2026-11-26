@@ -17,7 +17,7 @@ describe("hiddenEnvNames", () => {
       },
       runtime(["ANTHROPIC_API_KEY", "not a name"]),
     );
-    expect(names.sort()).toEqual(["ANTHROPIC_API_KEY", "DISC_TOK", "FROM_DOTENV", "X_KEY"]);
+    expect(names.sort()).toEqual(["ANTHROPIC_API_KEY", "DISC_TOK", "FROM_DOTENV", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "RHO_CODING_AGENT_DIR", "X_KEY"]);
   });
 
   test("a hidden list read at spawn hides a name added after the tool was built", async () => {
@@ -55,6 +55,33 @@ describe("agentBashTool", () => {
     } finally {
       delete process.env.RHO_T_HIDE;
       delete process.env.RHO_T_KEEP;
+    }
+  });
+});
+
+describe("re-fix2 (I-0): rho's agent-dir variables", () => {
+  test("a real spawn of the agent's shell shows neither agent-dir variable, nor PI_PACKAGE_DIR", async () => {
+    const saved = { R: process.env.RHO_CODING_AGENT_DIR, P: process.env.PI_CODING_AGENT_DIR, K: process.env.PI_PACKAGE_DIR };
+    process.env.RHO_CODING_AGENT_DIR = "/home/o/.local/share/rho/data/agent";
+    process.env.PI_CODING_AGENT_DIR = "/home/o/.local/share/rho/data/agent";
+    process.env.PI_PACKAGE_DIR = "/home/o/rho/pkg";
+    process.env.RHO_T_VISIBLE = "seen";
+    try {
+      const hidden = hiddenEnvNames({ dotenvNames: [], providers: {}, discord: undefined }, runtime([]));
+      const tool = agentBashTool(process.cwd(), () => hidden);
+      const r = await (tool.execute as (...a: unknown[]) => Promise<{ content: { type: string; text?: string }[] }>)(
+        "id", { command: "env | cut -d= -f1" }, undefined, undefined, undefined,
+      );
+      // Names only, so a failure never prints a value.
+      const names = r.content.map((c) => c.text ?? "").join("").split("\n").filter((n) => /^[A-Z_]+$/.test(n));
+      expect(names).toContain("RHO_T_VISIBLE");
+      expect(names.filter((n) => /CODING_AGENT_DIR|PI_PACKAGE_DIR/.test(n))).toEqual([]);
+    } finally {
+      for (const [k, v] of [["RHO_CODING_AGENT_DIR", saved.R], ["PI_CODING_AGENT_DIR", saved.P], ["PI_PACKAGE_DIR", saved.K]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      delete process.env.RHO_T_VISIBLE;
     }
   });
 });

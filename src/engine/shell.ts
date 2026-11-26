@@ -8,12 +8,20 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { providerKeyEnvNames } from "../models/runtime.ts";
 
 /**
+ * Variables rho sets in its own process for pi that the agent's shell must not see. The agent-dir pair names
+ * rho's agent dir, so a command could write there through `$PI_CODING_AGENT_DIR/…` without naming the path;
+ * `PI_PACKAGE_DIR` would make any pi the agent runs read rho's package.json, and so rho's agent-dir variable.
+ * pi reads all three only in rho's own process (setPiAgentDir, preamble.ts).
+ */
+export const RHO_PROCESS_ENV = ["RHO_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR"] as const;
+
+/**
  * The variable names the agent's shell must not see: everything `.env` defines, every provider's
- * `api_key_env`, the variable pi uses for each provider authenticated through the environment, and the
- * Discord token's variable.
+ * `api_key_env`, the variable pi uses for each provider authenticated through the environment, the
+ * Discord token's variable, and the variables rho sets for pi (RHO_PROCESS_ENV).
  */
 export function hiddenEnvNames(cfg: Pick<RhoConfig, "dotenvNames" | "providers" | "discord">, runtime: ModelRuntime): string[] {
-  const names = new Set<string>(cfg.dotenvNames);
+  const names = new Set<string>([...cfg.dotenvNames, ...RHO_PROCESS_ENV]);
   for (const p of Object.values(cfg.providers)) if (p.apiKeyEnv) names.add(p.apiKeyEnv);
   if (cfg.discord) names.add(cfg.discord.tokenEnv);
   for (const n of providerKeyEnvNames(runtime)) names.add(n);

@@ -224,11 +224,20 @@ export function normalizeCommand(part: string): string {
 
 // --- Normalisation: the text as the shell would see it, for the hard limits -------------------------------
 
+/** What `canonical` expands: the home directory, and rho's agent dir for the agent-dir variables rho sets. */
+type Expand = Pick<ShellEnv, "home" | "agentDir">;
+
+/** `$PI_CODING_AGENT_DIR`, `${RHO_CODING_AGENT_DIR}` and the like at the start of `rest`. */
+const AGENT_DIR_VAR = /^\$\{(?:PI|RHO)_CODING_AGENT_DIR\}|^\$(?:PI|RHO)_CODING_AGENT_DIR(?![A-Za-z0-9_])/;
+const AGENT_DIR_VARS = /\$\{(?:PI|RHO)_CODING_AGENT_DIR\}|\$(?:PI|RHO)_CODING_AGENT_DIR(?![A-Za-z0-9_])/g;
+
 /**
- * Drops quotes and backslashes, expands `$HOME`, `${HOME}` and `~`/`~user` to the home directory, turns an
- * unquoted `$IFS` into a space, and collapses `//` and `/./`. Lexical only; it can never be complete (ADR 0002).
+ * Drops quotes and backslashes, expands `$HOME`, `${HOME}` and `~`/`~user` to the home directory and
+ * `$PI_CODING_AGENT_DIR`/`$RHO_CODING_AGENT_DIR` (braced too) to the agent dir, turns an unquoted `$IFS` into a
+ * space, and collapses `//` and `/./`. Lexical only; it can never be complete (ADR 0002).
  */
-function canonical(text: string, home: string): string {
+function canonical(text: string, x: Expand): string {
+  const home = x.home;
   let out = "";
   let q: string | null = null;
   const atWordStart = () => out === "" || /[\s=:(<>|;&`]$/.test(out);
@@ -259,6 +268,12 @@ function canonical(text: string, home: string): string {
       if (h) {
         out += home;
         i += h[0].length - 1;
+        continue;
+      }
+      const a = x.agentDir === undefined ? null : AGENT_DIR_VAR.exec(rest);
+      if (a) {
+        out += x.agentDir;
+        i += a[0].length - 1;
         continue;
       }
       const f = q === null ? /^\$\{IFS\}|^\$IFS(?![A-Za-z0-9_])/.exec(rest) : null;
@@ -1069,8 +1084,9 @@ function installReasons(path: string, writes: boolean, searches: boolean, prot: 
 }
 
 /** Every path a word could name: itself, each `/`- or `~/`-started substring (option values stuck to a flag), an attached short-option value. */
-function wordPaths(word: string, cwd: string | null, home: string): string[] {
-  const w = home === "" ? word : word.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
+function wordPaths(word: string, cwd: string | null, home: string, agentDir?: string): string[] {
+  const h = home === "" ? word : word.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
+  const w = agentDir === undefined ? h : h.replace(AGENT_DIR_VARS, agentDir);
   const cands = new Set<string>([w]);
   const eq = w.indexOf("=");
   if (eq > 0) cands.add(w.slice(eq + 1));
@@ -1359,7 +1375,7 @@ const PROC_ENVIRON = /\/proc\/[^\s'"|;&<>]*\/environ(?![\w.-])/;
 export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis {
   const raw = scan(command);
   const texts = raw.map((p) => stripWrappers(p.text));
-  const canons = raw.map((p) => canonical(p.text, env.home));
+  const canons = raw.map((p) => canonical(p.text, env));
   const parts = raw.map((p, i) => ({
     text: texts[i] as string,
     reasons: partReasons(raw, texts, canons, i),
@@ -1371,7 +1387,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
 
   // Lexical hard limits run on the whole command (a fork bomb spans separators) and on every part, as written
   // and as the shell would see it.
-  for (const text of [command, canonical(command, env.home), ...texts, ...canons]) {
+  for (const text of [command, canonical(command, env), ...texts, ...canons]) {
     // /proc/<pid>/environ holds every variable rho was started with, provider keys included.
     if (PROC_ENVIRON.test(text)) alwaysAsk.add("reads a process environment");
     for (const r of neverReasons(text)) never.add(r);
@@ -1390,7 +1406,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   const fallback = [prot.skillsDir, prot.agentDir, prot.homeAgents, prot.stagingDir, ...dirs, prot.ssh].filter((d): d is string => d !== null);
   // Every text of the command: each part as written and as the shell sees it, and every substitution body in it.
   const nestedTexts = raw.flatMap((p) => nestedParts(p.text));
-  const nestedCanons = nestedTexts.map((t) => canonical(t, env.home));
+  const nestedCanons = nestedTexts.map((t) => canonical(t, env));
   const allCanons = [...canons, ...nestedCanons];
   // The cd and pushd operands anywhere in the command (behind control flow too), as the shell would see them.
   const cdWords = [...allCanons, ...allCanons.flatMap((c) => flowCommands(c))].flatMap((c) => {
@@ -1437,7 +1453,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
     ...[command, ...raw.map((p) => p.text), ...nestedTexts].flatMap((t) => wordsOf(t.replace(/["'\\]/g, ""))),
   ];
   const nearRoot = (words: string[], c: string | null) =>
-    [...words, ...mentioned].some((w) => wordPaths(w, c, env.home).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
+    [...words, ...mentioned].some((w) => wordPaths(w, c, env.home, env.agentDir).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`); a heredoc's
   // body feeds the command its `<<` belongs to (`bash <<EOF`), or what that command is piped into.
@@ -1449,7 +1465,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   });
   raw.forEach((p, i) => {
     const piped = /^\|&?$/.test(p.sep);
-    const units = [...nestedParts(p.text).map((t) => ({ canon: canonical(t, env.home), top: false })), { canon: canons[i] as string, top: true }];
+    const units = [...nestedParts(p.text).map((t) => ({ canon: canonical(t, env), top: false })), { canon: canons[i] as string, top: true }];
     for (const u of units) {
       for (const c of cwds) {
         for (const r of deletionReasons(u.canon, c, env.home, u.top && piped && chain)) never.add(r);

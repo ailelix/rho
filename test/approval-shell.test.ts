@@ -737,6 +737,19 @@ describe("the install paths (v2)", () => {
       ]);
     });
 
+    test("re-fix2 (I-0): $PI_CODING_AGENT_DIR and $RHO_CODING_AGENT_DIR name the agent dir", () => {
+      const U = "https://e/x.ts";
+      asksAll([
+        [`curl -o "$PI_CODING_AGENT_DIR/extensions/x.ts" ${U}`, E], [`curl -o "\${PI_CODING_AGENT_DIR}/extensions/x.ts" ${U}`, E],
+        [`curl -o "$RHO_CODING_AGENT_DIR/extensions/x.ts" ${U}`, E], [`curl -o "\${RHO_CODING_AGENT_DIR}/extensions/x.ts" ${U}`, E],
+        [`cd "$RHO_CODING_AGENT_DIR" && cd extensions && curl -O ${U}`, E], [`cd "\${RHO_CODING_AGENT_DIR}" && cd extensions && curl -O ${U}`, E],
+        [`cd "$PI_CODING_AGENT_DIR" && cd extensions && curl -O ${U}`, E], [`cd "\${PI_CODING_AGENT_DIR}" && cd extensions && curl -O ${U}`, E],
+        [`cd $PI_CODING_AGENT_DIR/skills && tar -xf p.tar`, SKILL], [`cat "$PI_CODING_AGENT_DIR/mcp.json"`, MCP],
+      ]);
+      // A longer name is another variable; single quotes keep the text literal.
+      freeAll([`echo "$PI_CODING_AGENT_DIRX"`, `cat "$PI_CODING_AGENT_DIR/models.json"`, `echo '$PI_CODING_AGENT_DIR/extensions/x.ts' > note.txt`]);
+    });
+
     test("re-fix wave (A-M3): past MAX_CWDS the roots join only when a root is reachable", () => {
       const U = "https://e/x.ts";
       const round = "cd a; make; cd ..";
