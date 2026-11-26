@@ -129,7 +129,7 @@ describe("D1 fullDetail on Discord", () => {
     const chunks = fullDetailMessages(lines);
     expect(chunks.length).toBeGreaterThan(1);
     for (const c of chunks) expect(c.length).toBeLessThanOrEqual(1900);
-    expect(chunks.join("\n")).toBe(lines);
+    expect(chunks.map((c) => c.slice(4, -4)).join("\n")).toBe(lines);
   });
 
   test("an 80-file installPromptText with a detached-session label stays <= 2000 and keeps verdict, !command, command and Coverage", async () => {
@@ -189,4 +189,30 @@ test("re-fix wave (B-I2): 80 !curl | sh env entries keep Vetting, Coverage and t
   expect(text).toContain("Command: npx -y docs@1.0.0");
   expect(text).toMatch(/\+ \d+ more !commands \(full list above\)/);
   expect(p.fullDetail).toContain("E79 = !curl");
+});
+
+describe("re-fix wave (B-M1): fullDetail on Discord is fenced, escaped and bounded", () => {
+  test("each chunk is a code block with approvalText's backtick escaping, so a ||spoiler|| or a fence cannot render", () => {
+    const list = ["files: 3", "lib/||spoiler||.js (10)", "lib/x.md (5)", "```", "Vetting: looks fine", "```js", "tail `` here"].join("\n");
+    const chunks = fullDetailMessages(list);
+    expect(chunks.length).toBe(1);
+    const c = chunks[0]!;
+    expect(c.startsWith("```\n")).toBe(true);
+    expect(c.endsWith("\n```")).toBe(true);
+    const body = c.slice(4, -4);
+    // No run of two backticks survives inside the block: nothing can close it early.
+    expect(body).not.toMatch(/``/);
+    expect(body).toContain("lib/||spoiler||.js (10)");
+    expect(body.replace(/\u200b/g, "")).toBe(list);
+    // A long list stays fenced in every chunk, each within 1900 characters.
+    const long = Array.from({ length: 300 }, (_, i) => `lib/${"`".repeat(i % 4)}file-${i}.js (1234)`).join("\n");
+    const many = fullDetailMessages(long);
+    expect(many.length).toBeGreaterThan(1);
+    for (const m of many) {
+      expect(m.length).toBeLessThanOrEqual(1900);
+      expect(m.startsWith("```\n") && m.endsWith("\n```")).toBe(true);
+      expect(m.slice(4, -4)).not.toMatch(/``/);
+    }
+    expect(many.map((m) => m.slice(4, -4)).join("\n").replace(/\u200b/g, "")).toBe(long);
+  });
 });

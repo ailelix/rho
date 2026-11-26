@@ -343,3 +343,31 @@ test("D1: approval posts fullDetail messages before the prompt message", async (
   expect(sent.slice(0, -1).join("\n")).toContain("lib/file-79.js (100)");
   expect(sent.at(-1)!).toContain("compact prompt");
 });
+
+test("re-fix wave (B-M1): a full detail over 5 chunks is one message with install-list.txt attached", async () => {
+  const { internals } = platform();
+  const posted: { content?: string; files?: unknown[] }[] = [];
+  const channel = {
+    ...fakeChannel({ dm: true }).channel,
+    send: async (m: { content?: string; files?: unknown[] }) => { posted.push(m); return { edit: async () => {}, delete: async () => {} }; },
+  };
+  const out = (internals as unknown as { channelOutgoing(ch: unknown): Outgoing }).channelOutgoing(channel);
+  const full = Array.from({ length: 256 * 1024 / 64 }, (_, i) => `lib/${String(i).padStart(8, "0")}-${"x".repeat(45)}.js (1)`).join("\n");
+  expect(full.length).toBeGreaterThan(250 * 1024);
+  await out.approval({ id: "p1", tool: "install", detail: "compact\n(full list above)", fullDetail: full, reasons: ["installs a skill or server"], alwaysRules: [], choices: ["once", "deny"] });
+  expect(posted.length).toBe(2);
+  expect(posted[0]!.content).toBe("Full list attached.");
+  expect(posted[0]!.files?.length).toBe(1);
+  const file = posted[0]!.files![0] as { name?: string; attachment?: unknown };
+  expect(file.name).toBe("install-list.txt");
+  expect(Buffer.from(file.attachment as Buffer).toString("utf8")).toBe(full);
+  expect(posted[1]!.content).toContain("compact");
+
+  // Five chunks or fewer are posted as fenced messages.
+  posted.length = 0;
+  const few = Array.from({ length: 200 }, (_, i) => `lib/file-${i}.js (100)`).join("\n");
+  await out.approval({ id: "p2", tool: "install", detail: "compact", fullDetail: few, reasons: ["r"], alwaysRules: [], choices: ["once", "deny"] });
+  expect(posted.length).toBeGreaterThan(2);
+  expect(posted.length).toBeLessThanOrEqual(6);
+  for (const m of posted.slice(0, -1)) expect(m.content!.startsWith("```\n")).toBe(true);
+});

@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 import type { ApprovalChoice, ApprovalView } from "../../gateway/platform.ts";
 
 const LIMIT = 2000;
@@ -21,25 +21,40 @@ const TITLE_MAX = 100;
 /** "Always allowed" lists every saved rule, so the settle outcome needs its own cap. */
 const OUTCOME_MAX = 400;
 
-/** Splits a complete `fullDetail` string into plain Discord messages, each at most `maxLen` characters. */
+/** A backtick followed by another gets a zero-width space, so no text can close a code block early. */
+const escapeFence = (s: string): string => s.replace(/`(?=`)/g, "`\u200b");
+
+/**
+ * Splits a complete `fullDetail` string into Discord messages of at most `maxLen` characters, each a code block
+ * with approvalText's backtick escaping: a file named `||x||` or a fence in the list is shown, never rendered.
+ */
 export function fullDetailMessages(text: string, maxLen = 1900): string[] {
+  const room = maxLen - 8; // "```\n" + body + "\n```"
   const chunks: string[] = [];
   let cur = "";
   const pushLine = (line: string) => {
-    if (line.length <= maxLen) {
+    if (line.length <= room) {
       if (cur === "") cur = line;
-      else if (cur.length + 1 + line.length <= maxLen) cur += `\n${line}`;
+      else if (cur.length + 1 + line.length <= room) cur += `\n${line}`;
       else { chunks.push(cur); cur = line; }
       return;
     }
     if (cur !== "") { chunks.push(cur); cur = ""; }
-    for (let i = 0; i < line.length; i += maxLen) {
-      chunks.push(line.slice(i, i + maxLen));
-    }
+    for (let i = 0; i < line.length; i += room) chunks.push(line.slice(i, i + room));
   };
-  for (const line of text.split("\n")) pushLine(line);
+  for (const line of escapeFence(text).split("\n")) pushLine(line);
   if (cur !== "") chunks.push(cur);
-  return chunks;
+  return chunks.map((c) => `\`\`\`\n${c}\n\`\`\``);
+}
+
+/** More than this many full-detail messages are sent as one attachment instead. */
+export const FULL_DETAIL_MAX_MESSAGES = 5;
+
+/** What to post before an install prompt: up to five fenced messages, or one message with the whole list attached. */
+export function fullDetailPosts(text: string): { content: string; files?: AttachmentBuilder[] }[] {
+  const chunks = fullDetailMessages(text);
+  if (chunks.length <= FULL_DETAIL_MAX_MESSAGES) return chunks.map((content) => ({ content }));
+  return [{ content: "Full list attached.", files: [new AttachmentBuilder(Buffer.from(text, "utf8"), { name: "install-list.txt" })] }];
 }
 
 export function approvalText(view: ApprovalView, outcome?: string): string {
@@ -61,7 +76,7 @@ export function approvalText(view: ApprovalView, outcome?: string): string {
   // head + "\n```\n" + detail + "\n```\n" + tail + end. Every part but the detail has a fixed cap, and the
   // detail takes whatever is left, so these maxima sum below LIMIT and the detail can go empty but never negative.
   const budget = LIMIT - (head.length + 5 + 5 + tail.length + end.length);
-  let detail = view.detail.replace(/`(?=`)/g, "`​");
+  let detail = escapeFence(view.detail);
   if (detail.length > budget) detail = `${detail.slice(0, Math.max(0, budget - 1))}…`;
   return `${head}\n\`\`\`\n${detail}\n\`\`\`\n${tail}${end}`;
 }
