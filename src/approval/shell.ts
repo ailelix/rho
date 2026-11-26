@@ -1104,6 +1104,43 @@ function wordPaths(word: string, cwd: string | null, home: string, agentDir?: st
   return out;
 }
 
+/** A URL: never a local path, whatever its own path part says. */
+const URL_WORD = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
+/**
+ * The paths a word in an unknown cd's whole-command scan may mention: the word, its value after `=`, an attached
+ * short-option value, and a path right after an expansion (`${P:-}/x`, `$(…)/x`) or a `:` list separator; each with
+ * its trailing slashes stripped. Unlike wordPaths there are no candidates from every `/` inside the word, so `x/` or
+ * `packages/*` never reads as `/`: `/` counts only when the word itself is `/` (or `/` followed by globs). A URL
+ * never counts by its path.
+ */
+function mentionPaths(word: string, cwd: string | null, home: string, agentDir?: string): string[] {
+  const h = home === "" ? word : word.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
+  const w = agentDir === undefined ? h : h.replace(AGENT_DIR_VARS, agentDir);
+  if (URL_WORD.test(w)) return [];
+  const cands = new Set<string>([w]);
+  const eq = w.indexOf("=");
+  if (eq > 0) cands.add(w.slice(eq + 1));
+  if (/^-[A-Za-z]./.test(w) && !w.startsWith("--")) cands.add(w.slice(2));
+  for (let i = 1; i < w.length; i++) if (w[i] === "/" && /[})`:]/.test(w[i - 1] as string)) cands.add(w.slice(i));
+  const out: string[] = [];
+  for (const raw of cands) {
+    let c = raw.replace(/^&/, "");
+    if (c.startsWith("~/") && home !== "") c = `${home}${c.slice(1)}`;
+    if (c === "" || URL_WORD.test(c)) continue;
+    const stripped = c.replace(/\/+$/, "");
+    const bare = stripped === "" ? "/" : stripped;
+    // `/` itself, or `/` and globs only: counted only when it is the whole word.
+    if (/^\/(?:[*?]|\[[^\]]*\])*$/.test(bare)) {
+      if (raw === w) out.push(bare);
+      continue;
+    }
+    const r = resolveWord(bare, cwd);
+    if (r !== null) out.push(r);
+  }
+  return out;
+}
+
 /** A short-option cluster (`-xvf`), or tar's dashless first word (`xzf`), holding `letter`. */
 const clusterHas = (operands: string[], letter: string, dashless: boolean): boolean =>
   operands.some((w, k) => (/^-[a-zA-Z]+$/.test(w) || (dashless && k === 0 && /^[a-zA-Z]+$/.test(w))) && w.includes(letter));
@@ -1453,7 +1490,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
     ...[command, ...raw.map((p) => p.text), ...nestedTexts].flatMap((t) => wordsOf(t.replace(/["'\\]/g, ""))),
   ];
   const nearRoot = (words: string[], c: string | null) =>
-    [...words, ...mentioned].some((w) => wordPaths(w, c, env.home, env.agentDir).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
+    [...words, ...mentioned].some((w) => mentionPaths(w, c, env.home, env.agentDir).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
   // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`); a heredoc's
   // body feeds the command its `<<` belongs to (`bash <<EOF`), or what that command is piped into.

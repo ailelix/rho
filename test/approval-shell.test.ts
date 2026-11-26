@@ -750,6 +750,33 @@ describe("the install paths (v2)", () => {
       freeAll([`echo "$PI_CODING_AGENT_DIRX"`, `cat "$PI_CODING_AGENT_DIR/models.json"`, `echo '$PI_CODING_AGENT_DIR/extensions/x.ts' > note.txt`]);
     });
 
+    test("re-fix2 (I-4): an unknown cd's whole-command scan does not read `x/` or a URL's path as `/`", () => {
+      const U = "https://e/x.ts";
+      const top = `cd "$(git rev-parse --show-toplevel)"`;
+      freeAll([
+        `for d in */; do (cd "$d" && git pull); done`,
+        `for d in packages/*; do (cd "$d" && npm test); done`,
+        `${top} && npm run build -- --out ./dist/`,
+        `${top} && ls src/`,
+        `${top} && curl https://example.com/ -o index.html`,
+        `${top} && echo "see https://docs.npmjs.com/"`,
+        `for d in a/ b// ./c/; do (cd "$d" && make); done`,
+      ]);
+      asksAll([
+        // Every near-root probe of the earlier waves still asks.
+        [`cd "$(echo ${A}/extensions)" && curl -O ${U}`, E], [`D=${A}/extensions; cd "$D" && curl -O ${U}`, E],
+        [`D="$(echo ${A}/extensions)"; cd "$D" && curl -O ${U}`, E], [`printf -v D %s ${A}/extensions; cd "$D"; curl -O ${U}`, E],
+        [`read D <<< ${A}/extensions; cd "$D"; curl -O ${U}`, E], [`export D=~/.local/share/rho/data; cd "$D/agent/skills" && tar -xf p.tar`, SKILL],
+        [`D=${A}/; cd "$D" && cd extensions && curl -O ${U}`, E], [`D=/home/o/; cd "$D/.local/share/rho/data/agent/extensions" && curl -O ${U}`, E],
+        // A path right after an expansion or a `:` list separator still counts.
+        [`D=\${P:-}${A}; cd "$D" && cd extensions && curl -O ${U}`, E], [`D=x:${A}/extensions; cd "\${D#x:}" && curl -O ${U}`, E],
+        [`D="$(pwd)"${A}/extensions; cd "$D" && curl -O ${U}`, E],
+        // `/` itself, or `/` with globs, still counts.
+        [`cd "$X" && cd / && curl -O ${U}`, E], [`D=/; cd "$D" && cd home/o/.local/share/rho/data/agent/extensions && curl -O ${U}`, E],
+        [`cd "$X" && ls /* && curl -O ${U}`, E], [`cd "$X" && echo / && curl -O ${U}`, E],
+      ]);
+    });
+
     test("re-fix wave (A-M3): past MAX_CWDS the roots join only when a root is reachable", () => {
       const U = "https://e/x.ts";
       const round = "cd a; make; cd ..";
