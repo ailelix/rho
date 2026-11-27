@@ -441,7 +441,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
 
   const searchTools = searchToolsFor(cfg.search);
   const install = installWiring({
-    agentDir, dataDir, configDir: cfg.paths.configDir, searchTools, approvals,
+    agentDir, dataDir, configDir: cfg.paths.configDir, localRoots: [workspace], searchTools, approvals,
     reservedEnv: hiddenEnv,
     router: () => router,
   });

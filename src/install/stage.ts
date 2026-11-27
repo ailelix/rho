@@ -5,9 +5,9 @@
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, posix, resolve } from "node:path";
+import { basename, join, posix, relative, resolve, sep } from "node:path";
 import { fetchUrlWithFinal, withLimit, type Clock, type FetchResponseLike } from "./limits.ts";
 import { ARCHIVE_LIMIT, extractTarGz, extractZip, fetchPackage, MiB, readBodyCapped, TOO_BIG, TOO_MANY } from "./package.ts";
 import { pinCommand, type PinResult } from "./pin.ts";
@@ -151,6 +151,28 @@ function expandHome(raw: string): string {
   return raw;
 }
 
+function within(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep));
+}
+
+/**
+ * Resolves a local source and returns its real path when it lies inside one of `roots`, lexically and after
+ * `realpathSync` (so neither `..` nor a symlinked parent can leave the roots); otherwise returns an error.
+ */
+function confineLocal(source: string, roots: readonly string[]): { path: string } | { error: string } {
+  const denied = roots.length === 0
+    ? `Local paths cannot be staged here: ${source}`
+    : `Local paths must be inside ${roots.join(" or ")}; copy the files there first: ${source}`;
+  const lexical = resolve(expandHome(source));
+  const real = roots.flatMap((r) => (existsSync(r) ? [realpathSync(r)] : []));
+  if (!roots.some((r) => within(resolve(r), lexical)) && !real.some((r) => within(r, lexical))) return { error: denied };
+  if (!existsSync(lexical)) return { error: `Source not found: ${source}` };
+  if (lstatSync(lexical).isSymbolicLink()) return { error: `Source is a symbolic link and was skipped: ${source}` };
+  const resolved = realpathSync(lexical);
+  return real.some((r) => within(r, resolved)) ? { path: resolved } : { error: denied };
+}
+
 interface GitSource {
   cloneUrl: string;
   branch?: string;
@@ -253,6 +275,8 @@ export function createStagingSession(o: {
   spawn?: SpawnLike;
   signal?: AbortSignal;
   clock?: Clock;
+  /** Directories local sources may come from; a local path outside them (or any local path, when empty) is refused. */
+  localRoots?: readonly string[];
 }): StagingSession {
   let seq = 0;
   const stagedSlots: StagedSlot[] = [];
@@ -403,13 +427,11 @@ export function createStagingSession(o: {
           return entry;
         }
 
-        // Local path fallback
-        const local = expandHome(source);
-        if (!existsSync(local)) throw new Error(`Source not found: ${source}`);
+        // Local path fallback, confined to the local roots
+        const confined = confineLocal(source, o.localRoots ?? []);
+        if ("error" in confined) throw new Error(confined.error);
+        const local = confined.path;
         const st = lstatSync(local);
-        if (st.isSymbolicLink()) {
-          throw new Error(`Source is a symbolic link and was skipped: ${source}`);
-        }
         mkdirSync(slotDir, { recursive: true });
         if (st.isDirectory()) {
           const copied = copySafeDir(local, slotDir, ARCHIVE_LIMIT);
@@ -470,7 +492,7 @@ export function createStageTool(session: StagingSession): ToolDefinition {
     name: "stage",
     label: "Stage source",
     description:
-      "Fetch a git repository, HTTP/HTTPS URL, local directory/file, or npm/PyPI/npx/uvx MCP package into staging for inspection. Automatically pins npx/uvx packages to their current registry version, skips symbolic links, and enforces size/time bounds.",
+      "Fetch a git repository, HTTP/HTTPS URL, local directory/file (only inside the workspace), or npm/PyPI/npx/uvx MCP package into staging for inspection. Automatically pins npx/uvx packages to their current registry version, skips symbolic links, and enforces size/time bounds.",
     parameters: Type.Object({
       source: Type.String({
         description: "Git URL, HTTP(S) URL, local path, or `npx ...` / `uvx ...` / `npm:<pkg>` / `pypi:<pkg>` command",
