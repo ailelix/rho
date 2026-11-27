@@ -21,7 +21,7 @@ const storeKey = (p: Place) => `${p.platform}:${p.key}`;
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
 
-const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" as "steer" | "queue" };
+const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as "default" | "detailed", cleanupProgress: false, busyInput: "steer" as "steer" | "queue" };
 const sessions = { idleDisposeMinutes: 30, compactAtTokens: 120000 };
 const primary = { provider: "p", model: "a" };
 const fallback = { provider: "p", model: "b" };
@@ -2364,5 +2364,274 @@ describe("/refresh", () => {
     hold.release("done");
     await h.router.whenIdle(place);
     expect(out.replies.at(-1)).toBe("Reloaded skills and MCP servers.\n\nMCP servers:\n  fs: connected (6 tools)");
+  });
+});
+
+describe("Plan 4: detailed progress, /status, and /resume", () => {
+  test("detailed progress shows only succeeded tool calls and prefixes subagent calls with subagent short id", async () => {
+    let subAgent!: FakeAgent;
+    const h = setup({
+      runs: { progress: "detailed" },
+      opts: {
+        roles: new Map([["default", { primary, fallback: [] }], ["smol", { primary, fallback: [] }]]),
+        openSubagent: async () => {
+          subAgent = new FakeAgent();
+          subAgent.script((_a, _t, ev) => {
+            ev?.onToolEnd?.("grep", { query: "needle" }, "match", false);
+            ev?.onToolEnd?.("read", { path: "missing.txt" }, "ENOENT", true);
+            subAgent.emit({ role: "assistant", content: [{ type: "text", text: "sub ok" }], stopReason: "stop" });
+          });
+          return subAgent;
+        },
+      },
+    });
+    const a = h.next();
+    a.script(async (_ag, _t, ev) => {
+      ev?.onToolEnd?.("read", { path: "a.ts" }, "ok", false);
+      ev?.onToolEnd?.("bash", { command: "rm -rf /" }, "denied", true);
+      const s = h.router.sessionState(h.sid());
+      await h.router.runSubagent(s, "check sub", "smol");
+      ev?.onToolEnd?.("subagent", { task: "check sub" }, "sub ok", false);
+      a.emit({ role: "assistant", content: [{ type: "text", text: "all done" }], stopReason: "stop" });
+    });
+    const out = recorder();
+    await h.router.message(place, out, "work");
+    await h.router.whenIdle(place);
+    expect(out.replies).toEqual(["all done"]);
+    expect(out.detailLines.length).toBe(3);
+    expect(out.detailLines[0]).toBe("✓ read: a.ts");
+    expect(out.detailLines[1]).toMatch(/^[0-9a-f]+ ✓ grep: needle$/);
+    expect(out.detailLines[2]).toBe('✓ subagent: {"task":"check sub"}');
+    expect(out.detailLines.join("\n")).not.toContain("rm -rf");
+    expect(out.detailLines.join("\n")).not.toContain("missing.txt");
+
+    // Default mode emits no detailLines.
+    const d = setup({ runs: { progress: "default" } });
+    d.next().script((_ag, _t, ev) => {
+      ev?.onToolEnd?.("read", { path: "a.ts" }, "ok", false);
+      d.opened[0]!.emit({ role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" });
+    });
+    const outDef = recorder();
+    await d.router.message(place, outDef, "work");
+    await d.router.whenIdle(place);
+    expect(outDef.detailLines).toEqual([]);
+  });
+
+  test("/status reports this place and rho as a whole without approval mode", async () => {
+    const ap = fakeApprovals();
+    const plans = memPlans();
+    let releaseSub!: () => void;
+    const subGate = new Promise<void>((r) => { releaseSub = r; });
+    let holdBg!: { release(t: string): void };
+    const h = setup({
+      opts: {
+        approvals: ap.ctl,
+        plans,
+        roles: new Map([["default", { primary, fallback: [] }], ["smol", { primary, fallback: [] }]]),
+        configuredMcpNames: () => ["docs"],
+        openSubagent: async () => {
+          const sa = new FakeAgent();
+          sa.script(async () => { await subGate; sa.emit({ role: "assistant", content: [{ type: "text", text: "s" }], stopReason: "stop" }); });
+          return sa;
+        },
+      },
+    });
+    const out = recorder();
+    await h.router.message(place, out, "/status");
+    const idleText = out.replies.at(-1)!;
+    expect(idleText).toContain("Session: none");
+    expect(idleText).toContain("Run: idle");
+    expect(idleText).toContain("Detached running: 0");
+    expect(idleText).toContain("docs: not connected yet");
+
+    // Start a background session so detached running = 1.
+    const bgAgent = h.next();
+    holdBg = bgAgent.hold();
+    await h.router.message(place, out, "/bg bg task");
+
+    // Start an attached run with plan, tokens, MCP status, subagent, and pending approval.
+    const mainAgent = h.next();
+    mainAgent.tokens = 12_300;
+    mainAgent.window = 200_000;
+    mainAgent.mcpStatus = { configErrors: [], servers: [{ name: "docs", state: "connected", tools: 4 }, { name: "bad", state: "failed", error: "ENOENT" }] };
+    let startSub!: Promise<string>;
+    mainAgent.script(async (_ag, _t, ev) => {
+      ev?.onTurnEnd?.(3);
+      const s = h.router.sessionState(h.sid());
+      plans.set(s.id, [{ text: "Inspect files", status: "done" }, { text: "Edit code", status: "in_progress" }]);
+      ap.pendingFor = (k) => k === s.id;
+      ap.ctl.pendingTool = (k) => (k === s.id ? "bash" : undefined);
+      startSub = h.router.runSubagent(s, "sub", "smol");
+      await waitFor(() => s.subagents.size === 1);
+      h.clock.t += 65_000;
+      await h.router.message(place, out, "/status");
+      mainAgent.emit({ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" });
+    });
+    await h.router.message(place, out, "run it");
+    await waitFor(() => out.replies.some((r) => r.includes("This place:") && r.includes("running (turn 3/200")));
+    const activeText = out.replies.find((r) => r.includes("running (turn 3/200"))!;
+    expect(activeText).toContain("Run: running (turn 3/200, 1m 5s)");
+    expect(activeText).toContain("Subagents: 1 running");
+    expect(activeText).toContain("Plan: 2/2 Edit code");
+    expect(activeText).toContain("Model: fake/model (context: 12.3k / 200k)");
+    expect(activeText).toContain("Pending approval: bash");
+    expect(activeText).toContain("Detached running: 1");
+    expect(activeText).toContain("docs: connected (4 tools)");
+    expect(activeText).toContain("bad: failed (ENOENT)");
+    expect(activeText.toLowerCase()).not.toContain("approval mode");
+
+    releaseSub();
+    await startSub!;
+    holdBg.release("bg done");
+    await h.router.whenIdle(place);
+  });
+
+  test("/resume lists sessions when bare, loads by id, and completes ids", async () => {
+    const h = setup();
+    const id1 = h.store.create({ id: "a3f9" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(place), reportTitle: "t", now: 100 }).id;
+    h.store.setTitle(id1, "Earlier");
+    const id2 = h.store.create({ id: "b4e1" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(place), reportTitle: "t", now: 200 }).id;
+    h.store.setTitle(id2, "Recent");
+
+    const out = recorder();
+    await h.router.message(place, out, "/resume");
+    expect(out.replies.at(-1)).toBe([
+      "b4e1  Recent  detached → t  idle  16m ago",
+      "a3f9  Earlier  detached → t  idle  16m ago",
+    ].join("\n"));
+    expect(h.store.attached(storeKey(place))).toBeUndefined();
+
+    expect(h.router.complete("/resume ")).toEqual([
+      { value: "b4e1", label: "b4e1  Recent" },
+      { value: "a3f9", label: "a3f9  Earlier" },
+    ]);
+
+    await h.router.message(place, out, "/resume a3f9");
+    expect(out.replies.at(-1)).toBe("Loaded Earlier (a3f9) here.");
+    expect(h.store.attached(storeKey(place))?.id).toBe(id1);
+  });
+
+  test("detailed progress follows sink changes (/new detaches, /session load redirects) and covers runSubagentAt", async () => {
+    const h = setup({
+      runs: { progress: "detailed" },
+      opts: {
+        roles: new Map([["default", { primary, fallback: [] }], ["smol", { primary, fallback: [] }]]),
+        openSubagent: async () => {
+          const sa = new FakeAgent();
+          sa.script((_ag, _t, ev) => {
+            ev?.onToolEnd?.("grep", { query: "moved" }, "ok", false);
+            sa.emit({ role: "assistant", content: [{ type: "text", text: "sub moved ok" }], stopReason: "stop" });
+          });
+          return sa;
+        },
+      },
+    });
+    const out1 = recorder();
+    const out2 = recorder();
+    h.outs.set(storeKey(place), out1);
+    h.outs.set(storeKey(other), out2);
+
+    const a = h.next();
+    let releaseStep1!: () => void;
+    const step1 = new Promise<void>((r) => { releaseStep1 = r; });
+    a.script(async (_ag, _t, ev) => {
+      const s = h.router.sessionState(h.sid());
+      ev?.onToolEnd?.("read", { path: "before.ts" }, "ok", false);
+      await step1;
+      await h.router.runSubagent(s, "sub", "smol");
+      ev?.onToolEnd?.("read", { path: "after.ts" }, "ok", false);
+      a.emit({ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" });
+    });
+
+    const msgRun = h.router.message(place, out1, "go");
+    await waitFor(() => out1.detailLines.length === 1);
+    // Load session from `place` onto `other` mid-run: subsequent parent & subagent detail flows to `other`, not `place`.
+    await h.router.load(other, out2, h.sid());
+    releaseStep1();
+    await msgRun;
+    await h.router.whenIdle(other);
+    expect(out1.detailLines).toEqual(["✓ read: before.ts"]);
+    expect(out2.detailLines).toHaveLength(2);
+    expect(out2.detailLines[0]).toMatch(/^[0-9a-f]+ ✓ grep: moved$/);
+    expect(out2.detailLines[1]).toBe("✓ read: after.ts");
+
+    // Offloading mid-run drops subsequent detailed lines.
+    const outNew = recorder();
+    h.outs.set(storeKey(place), outNew);
+    const a2 = h.next("c1");
+    let releaseOffload!: () => void;
+    const offloadGate = new Promise<void>((r) => { releaseOffload = r; });
+    a2.script(async (_ag, _t, ev) => {
+      ev?.onToolEnd?.("read", { path: "a2-before.ts" }, "ok", false);
+      await offloadGate;
+      ev?.onToolEnd?.("read", { path: "a2-after.ts" }, "ok", false);
+      a2.emit({ role: "assistant", content: [{ type: "text", text: "offloaded done" }], stopReason: "stop" });
+    });
+    const run2 = h.router.message(place, outNew, "go2");
+    await waitFor(() => outNew.detailLines.length === 1);
+    await h.router.offload(place, outNew);
+    releaseOffload();
+    await run2;
+    await h.router.whenIdle(place);
+    expect(outNew.detailLines).toEqual(["✓ read: a2-before.ts"]);
+
+    // Command subagent (runSubagentAt) streams prefixed detail lines to the command's Outgoing.
+    const cmdOut = recorder();
+    const h2 = setup({
+      runs: { progress: "detailed" },
+      opts: {
+        roles: new Map([["default", { primary, fallback: [] }]]),
+        openSubagent: async () => {
+          const sa = new FakeAgent();
+          sa.script((_ag, _t, ev) => {
+            ev?.onToolEnd?.("web_fetch", { url: "https://example.com" }, "ok", false);
+            sa.emit({ role: "assistant", content: [{ type: "text", text: "cmd sub" }], stopReason: "stop" });
+          });
+          return sa;
+        },
+      },
+    });
+    await h2.router.runSubagentAt(place, cmdOut, "check", "default");
+    expect(cmdOut.detailLines).toHaveLength(1);
+    expect(cmdOut.detailLines[0]).toMatch(/^[0-9a-f]+ ✓ web_fetch: https:\/\/example\.com$/);
+  });
+
+  test("/status edge cases: unlimited turns, queued count, subagent/place approvals, done plan, unknown context, 0 MCP servers", async () => {
+    const ap = fakeApprovals();
+    const plans = memPlans();
+    const h = setup({
+      runs: { maxTurns: 0 },
+      opts: {
+        approvals: ap.ctl,
+        plans,
+        roles: new Map([["default", { primary, fallback: [] }], ["smol", { primary, fallback: [] }]]),
+        openSubagent: async () => new FakeAgent(),
+      },
+    });
+    const out = recorder();
+    const agent = h.next();
+    agent.tokens = null;
+    agent.window = null;
+    agent.mcpStatus = { configErrors: [], servers: [] };
+    const gate = agent.hold();
+    await h.router.message(place, out, "first");
+    await waitFor(() => agent.isStreaming);
+    await h.router.message(place, out, "/queue queued second");
+    const s = h.router.sessionState(h.sid());
+    plans.set(s.id, [{ text: "Step 1", status: "done" }]);
+    ap.pendingFor = (k) => k === h.router.placeApprovalKey(place);
+    ap.ctl.pendingTool = (k) => (k === h.router.placeApprovalKey(place) ? "install" : undefined);
+
+    await h.router.message(place, out, "/status");
+    const report = out.replies.at(-1)!;
+    expect(report).toContain("Run: running (turn 0/∞, 0s, 1 queued)");
+    expect(report).toContain("Plan: 1/1 done");
+    expect(report).toContain("Model: fake/model (context: unknown)");
+    expect(report).toContain("Pending approval: install");
+    expect(report).toContain("MCP servers: none configured");
+
+    gate.release("done");
+    h.next().script((a) => a.emit({ role: "assistant", content: [{ type: "text", text: "second" }], stopReason: "stop" }));
+    await h.router.whenIdle(place);
   });
 });

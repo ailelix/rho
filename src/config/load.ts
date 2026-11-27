@@ -26,7 +26,7 @@ export interface RhoConfig {
   /** `token` is absent when its variable is unset: only `rho serve`, which starts Discord, refuses then. */
   discord?: { tokenEnv: string; token?: string; ownerId: string; channels: string[] };
   search: SearchConfig;
-  runs: { maxTurns: number; maxMinutes: number; progressEvery: number; cleanupProgress: boolean; busyInput: "steer" | "queue" };
+  runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue" };
   sessions: { idleDisposeMinutes: number; compactAtTokens: number };
   roles: Record<string, RoleSpec>;
   models: Record<string, ModelOverride>;
@@ -296,6 +296,8 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
   const runs = table(doc.runs, "runs");
   const busy = runs.busy_input ?? "steer";
   if (busy !== "steer" && busy !== "queue") throw new ConfigError('runs.busy_input must be "steer" or "queue"');
+  const progress = runs.progress ?? "default";
+  if (progress !== "default" && progress !== "detailed") throw new ConfigError('runs.progress must be "default" or "detailed"');
   const sessions = table(doc.sessions, "sessions");
   return {
     paths,
@@ -306,6 +308,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
       maxTurns: count(runs.max_turns, "runs.max_turns", 200),
       maxMinutes: count(runs.max_minutes, "runs.max_minutes", 20),
       progressEvery: count(runs.progress_every, "runs.progress_every", 10),
+      progress,
       cleanupProgress: bool(runs.cleanup_progress, "runs.cleanup_progress", false),
       busyInput: busy,
     },

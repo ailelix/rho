@@ -61,3 +61,61 @@ test("finish does not edit again when the last line was shown", async () => {
   await p.finish(false, true);
   expect(log).toEqual(["send a", "edit c"]);
 });
+
+test("detailed lines grow one message, keep the last 15 with … N earlier, and honour cleanup", async () => {
+  const { log, p, at } = setup();
+  await p.detail("✓ read: f1");
+  at(3000);
+  await p.detail("✓ read: f2");
+  expect(log).toEqual(["send ✓ read: f1", "edit ✓ read: f1\n✓ read: f2"]);
+
+  for (let i = 3; i <= 18; i++) {
+    at(i * 1000);
+    await p.detail(`✓ read: f${i}`);
+  }
+  await p.finish(true, false);
+  const last = log.at(-1)!;
+  expect(last.startsWith("edit … 3 earlier\n✓ read: f4\n")).toBe(true);
+  expect(last).toContain("✓ read: f18");
+  expect(last).not.toContain("✓ read: f3\n");
+
+  await p.detail("✓ bash: ls");
+  await p.finish(true, true);
+  expect(log.at(-1)).toBe("delete");
+});
+
+test("detail + update share one message, shrink below 15 lines at 2000 chars, and serialize concurrent calls", async () => {
+  const { log, p, at } = setup();
+  await p.detail("✓ read: a.ts");
+  at(3000);
+  await p.update("1/200: bash ls");
+  expect(log).toEqual(["send ✓ read: a.ts", "edit ✓ read: a.ts\n1/200: bash ls"]);
+
+  // Lines > 180 chars force kept detail lines < 15 to fit under Discord's 2000-char cap.
+  at(6000);
+  for (let i = 1; i <= 15; i++) await p.detail(`✓ read: ${"x".repeat(180)}-${i}`);
+  at(9000);
+  await p.update("2/200: done");
+  const lastEdit = log.at(-1)!;
+  expect(lastEdit.length - "edit ".length).toBeLessThanOrEqual(2000);
+  expect(lastEdit).toMatch(/^edit … \d+ earlier\n/);
+  expect(lastEdit.endsWith("\n2/200: done")).toBe(true);
+  await p.finish(true, true);
+
+  // Concurrent un-awaited detail() calls while send() is delayed never send duplicate messages.
+  const ops: string[] = [];
+  let releaseSend!: () => void;
+  const gate = new Promise<void>((r) => { releaseSend = r; });
+  const slow = new ProgressMessage(async (text) => {
+    ops.push(`send:${text}`);
+    await gate;
+    return { edit: async (x) => { ops.push(`edit:${x}`); }, delete: async () => { ops.push("delete"); } };
+  }, () => 0);
+  const p1 = slow.detail("✓ read: 1");
+  const p2 = slow.detail("✓ read: 2");
+  const pf = slow.finish(true, false);
+  await Promise.resolve();
+  releaseSend();
+  await Promise.all([p1, p2, pf]);
+  expect(ops).toEqual(["send:✓ read: 1\n✓ read: 2"]);
+});

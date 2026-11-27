@@ -17,6 +17,7 @@ channels  = []                 # guild channels answered without an @mention
 max_turns        = 200         # 0 = unlimited
 max_minutes      = 20          # 0 = unlimited
 progress_every   = 10          # turns between progress updates
+progress         = "default"   # default | detailed
 cleanup_progress = false       # delete the progress message after a successful reply
 busy_input       = "steer"     # steer | queue
 

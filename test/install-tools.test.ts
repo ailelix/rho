@@ -81,7 +81,7 @@ function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subage
   for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
   const cfg = {
-    runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" },
+    runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
     sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
     memory: { enabled: false },
     approval: { mode: o.mode ?? "ask" },

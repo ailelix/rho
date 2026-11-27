@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION, type ServerFrame } from "../src/tui/protocol.ts";
 import { runTui, type TuiView } from "../src/tui/run.ts";
 import type { ServeIo } from "../src/serve.ts";
 
-const runs = { maxTurns: 0, maxMinutes: 0, progressEvery: 0, cleanupProgress: false, busyInput: "steer" as const };
+const runs = { maxTurns: 0, maxMinutes: 0, progressEvery: 0, progress: "default" as const, cleanupProgress: false, busyInput: "steer" as const };
 let dir: string;
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 

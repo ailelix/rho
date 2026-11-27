@@ -18,7 +18,7 @@ import { planReply, type LongReply } from "./split.ts";
 
 const NO_PING = { parse: [] as never[] };
 const IMAGE_LIMIT = 20 * 1024 * 1024;
-const NO_TEXT_OPTION = new Set(["new", "compact", "help"]);
+const NO_TEXT_OPTION = new Set(["new", "compact", "help", "status"]);
 const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
 /** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
 const RUN_COMMANDS = new Set(["steer", "queue"]);
@@ -134,6 +134,7 @@ export class DiscordPlatform implements Platform {
       reply: async (t) => { await via((o) => o.reply(t)); },
       typing: async () => { await via((o) => o.typing()); },
       progress: async (l) => { await via((o) => o.progress(l)); },
+      detail: async (l) => { await via((o) => o.detail?.(l) ?? Promise.resolve()); },
       finishProgress: async (ok) => { await via((o) => o.finishProgress(ok)); },
       ack: async () => {},
       attach: async (path, caption) => { await via((o) => o.attach(path, caption)); },
@@ -226,6 +227,7 @@ export class DiscordPlatform implements Platform {
       reply: (text) => sendPlan(channel, planReply(text), 0),
       typing: async () => { await channel.sendTyping(); },
       progress: (line) => progress.update(line),
+      detail: (line) => progress.detail(line),
       finishProgress: (ok) => progress.finish(ok, this.runs.cleanupProgress),
       ack: async (kind) => { await message?.react(kind === "steered" ? "↪️" : "⏳"); },
       attach: async (path, caption) => { await send({ files: [{ attachment: path }], content: caption }); },
@@ -292,7 +294,15 @@ export class DiscordPlatform implements Platform {
     const title = m.channel.isDMBased() ? "DM" : `${m.channel.isThread() ? "thread" : "#"}${"name" in m.channel ? ` ${m.channel.name}` : ""}`.trim();
     // A reply to a cron message brings that output back as context, once, for this run only.
     const quoted = await this.quotedFrom(m);
-    await this.gateway.message(placeOf(key, title), this.channelOutgoing(m.channel, m), text, images.length ? images : undefined, quoted);
+    const out = this.channelOutgoing(m.channel, m);
+    const cmdName = this.commands.match(text)?.command.name;
+    try {
+      await this.gateway.message(placeOf(key, title), out, text, images.length ? images : undefined, quoted);
+    } finally {
+      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+        await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "discord"));
+      }
+    }
   }
 
   /** The cron output a reply is answering, when the replied-to message is one rho posted for a trigger. */
@@ -404,10 +414,17 @@ export class DiscordPlatform implements Platform {
       ack: async (kind) => { if (!answered) await confirm(ACK_TEXT[kind]); },
     };
     const title = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
-    await this.gateway.message(placeOf(placeKey(meta), title), out, text);
+    const cmdName = this.commands.match(text)?.command.name ?? "";
+    try {
+      await this.gateway.message(placeOf(placeKey(meta), title), out, text);
+    } finally {
+      if (!RUN_COMMANDS.has(cmdName)) {
+        await base.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "discord"));
+      }
+    }
     if (answered) return;
     // /steer or /queue on an idle place started a run; its reply comes later, in the channel.
-    if (RUN_COMMANDS.has(this.commands.match(text)?.command.name ?? "")) await confirm(ACK_TEXT.queued);
+    if (RUN_COMMANDS.has(cmdName)) await confirm(ACK_TEXT.queued);
     else await i.deleteReply().catch(() => undefined);
   }
 }

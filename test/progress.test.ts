@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { progressLine } from "../src/gateway/progress.ts";
+import { detailLine, progressLine } from "../src/gateway/progress.ts";
 
 test("uses the command as preview", () => {
   expect(progressLine(10, 200, "bash", { command: "ls -la /tmp" })).toBe("10/200: bash ls -la /tmp");
@@ -35,4 +35,15 @@ test("a plan step over 40 characters is cut; newlines and control characters are
 
 test("no plan leaves the line unchanged", () => {
   expect(progressLine(10, 200, "bash", { command: "ls" }, undefined)).toBe("10/200: bash ls");
+});
+
+test("detailLine formats succeeded calls with <= 80 char preview and optional subagent prefix", () => {
+  expect(detailLine("bash", { command: "bun test" })).toBe("✓ bash: bun test");
+  expect(detailLine("read", { path: "src/index.ts" }, "a3f9")).toBe("a3f9 ✓ read: src/index.ts");
+  const long = detailLine("web_fetch", { url: "https://example.com/" + "x".repeat(120) });
+  expect(long.startsWith("✓ web_fetch: ")).toBe(true);
+  expect(long.length).toBe("✓ web_fetch: ".length + 80);
+  expect(long.endsWith("…")).toBe(true);
+  expect(detailLine("bash", { command: "a\nb\u0007" })).toBe("✓ bash: a b");
+  expect(detailLine("ba\rsh\u202e", { command: "x\ry\u0085\u2028\u2066z" }, "a1\u202e")).toBe("a1 ✓ ba sh: x yz");
 });

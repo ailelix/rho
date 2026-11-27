@@ -259,7 +259,7 @@ test("approval.mode = \"yolo\" exits 1", async () => {
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
-test("a good config registers 14 command names (aliases included), approval, deny and cron included", async () => {
+test("a good config registers 16 command names (aliases included), approval, deny, status, resume and cron included", async () => {
   process.env.OPENROUTER_API_KEY = "k";
   writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
   let names: string[] = [];
@@ -272,9 +272,11 @@ test("a good config registers 14 command names (aliases included), approval, den
       await stop();
     });
     expect(r.error).toBeUndefined();
-    expect(names).toHaveLength(14);
+    expect(names).toHaveLength(16);
     expect(names).toContain("approval");
     expect(names).toContain("deny");
+    expect(names).toContain("status");
+    expect(names).toContain("resume");
     expect(names).toContain("cron");
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
@@ -294,7 +296,7 @@ test("with noPlatforms the same config registers the same commands minus cron", 
       await stop();
     });
     expect(r.error).toBeUndefined();
-    expect(names).toHaveLength(13);
+    expect(names).toHaveLength(15);
     expect(names).not.toContain("cron");
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
@@ -424,7 +426,7 @@ test("buildRouter wires web_search and web_fetch into main sessions, cron tasks,
     });
     const cfg = {
       search: { provider: searchProvider },
-      runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" },
+      runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
       sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
       memory: { enabled: false },
       approval: {},

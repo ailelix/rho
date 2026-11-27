@@ -43,5 +43,7 @@ check("agent-session.js enforces the allowlist with createToolNameMatcher(config
 let version = "";
 try { version = JSON.parse(read("package.json")).version; } catch {}
 check(`pi-coding-agent version is 1.5.2 (found ${version || "none"})`, version === "1.5.2");
+const tuiEditor = join(root, "..", "pi-tui", "dist", "components", "editor.js");
+check("pi-tui Editor exposes tryTriggerAutocomplete", existsSync(tuiEditor) && readFileSync(tuiEditor, "utf8").includes("tryTriggerAutocomplete("));
 
 process.exit(failed ? 1 : 0);

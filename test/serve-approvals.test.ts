@@ -47,7 +47,7 @@ function served() {
   const ran: string[] = [];
   const reasons: string[] = [];
   const cfg = {
-    runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" },
+    runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
     sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
     memory: { enabled: false },
     approval: {},

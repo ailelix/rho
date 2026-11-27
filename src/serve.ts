@@ -33,6 +33,7 @@ import { CronStore } from "./cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
 import { subagentTool } from "./engine/subagent.ts";
 import { writtenEnvNames } from "./install/tools.ts";
+import { installedMcp } from "./install/inventory.ts";
 import { installWiring } from "./install/wiring.ts";
 import { planSlot, updatePlanTool } from "./engine/plan.ts";
 import { ensureFiles, memoryPaths } from "./memory/files.ts";
@@ -132,6 +133,7 @@ export interface RouterDeps {
   /** A session's install tools, built when it opens; they ask and vet through that session. */
   installToolsFor(r: OpenRequest): ToolDefinition[];
   outgoingFor(placeId: string): Outgoing | undefined;
+  configuredMcpNames?: () => string[];
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
@@ -174,6 +176,7 @@ export function buildRouter(d: RouterDeps): Router {
       }
       : {}),
     store,
+    ...(d.configuredMcpNames ? { configuredMcpNames: d.configuredMcpNames } : {}),
     ...(titler ? { titler } : {}),
     defaultRole,
     roles,
@@ -433,6 +436,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     memPaths, memLimits, snapshotFor, dataDir, workspace, home,
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
+    configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
   });
 
   const searchTools = searchToolsFor(cfg.search);

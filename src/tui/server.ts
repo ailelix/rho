@@ -64,6 +64,7 @@ export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: num
   reply: async (text) => send({ t: "reply", text }),
   typing: async () => {},
   progress: async (line) => send({ t: "progress", line }),
+  detail: async (line) => send({ t: "detail", line }),
   finishProgress: async (ok) => send({ t: "finishProgress", ok }),
   ack: async (kind) => send({ t: "ack", kind }),
   attach: async (path, caption) => send(caption === undefined ? { t: "attach", path } : { t: "attach", path, caption }),

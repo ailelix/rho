@@ -155,6 +155,7 @@ export class FakeAgent implements Agent {
 export interface Recorder extends Outgoing {
   replies: string[];
   progressLines: string[];
+  detailLines: string[];
   acks: string[];
   finished: boolean[];
   typings: number;
@@ -171,6 +172,7 @@ export function recorder(): Recorder {
   const r = {
     replies: [] as string[],
     progressLines: [] as string[],
+    detailLines: [] as string[],
     acks: [] as string[],
     finished: [] as boolean[],
     typings: 0,
@@ -183,6 +185,7 @@ export function recorder(): Recorder {
     async reply(text: string) { if (gate) await gate; r.replies.push(text); },
     async typing() { r.typings++; },
     async progress(line: string) { r.progressLines.push(line); },
+    async detail(line: string) { r.detailLines.push(line); },
     async finishProgress(ok: boolean) { r.finished.push(ok); },
     async ack(kind: "steered" | "queued") { r.acks.push(kind); },
     async attach() {},

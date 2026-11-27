@@ -37,5 +37,19 @@ export function sessionCommands(): Command[] {
       name: "refresh", aliases: [], usage: "", description: "Reload skills and reconnect MCP servers here",
       run: (c) => c.router.refresh(c.place),
     },
+    {
+      name: "status", aliases: [], usage: "", description: "Show this place and overall rho status",
+      run: (c) => c.router.statusReport(c.place),
+    },
+    {
+      name: "resume", aliases: [], usage: "[id]", description: "Resume a session, or list sessions",
+      async run(c) {
+        const arg = c.args.trim();
+        if (!arg) return c.router.listSessions(c.place);
+        if (/\s/.test(arg)) return "Usage: /resume [id]";
+        return c.router.load(c.place, c.out, arg);
+      },
+      complete: (args, router) => (/\s/.test(args.trimStart()) ? [] : router.sessionChoices(args.trim())),
+    },
   ];
 }

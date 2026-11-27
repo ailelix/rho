@@ -12,7 +12,7 @@ describe("config", () => {
     const c = parse(base);
     expect(c.paths).toEqual({ configFile: "/h/config.toml", configDir: "/h", dataDir: "/u/.local/share/rho/data", workDir: "/u/.local/share/rho/workspace" });
     expect(c.timezone).toBe("UTC");
-    expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" });
+    expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" });
     expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
     expect(c.discord).toBeUndefined();
     expect(c.roles.default).toEqual({ model: "a/b", fallback: [] });
@@ -21,6 +21,11 @@ describe("config", () => {
   test("reads roles in string and table form", () => {
     const c = parse(`${base}[roles.research]\nmodel = "x/y:high"\nfallback = ["z/w", "@default"]\n`);
     expect(c.roles.research).toEqual({ model: "x/y:high", fallback: ["z/w", "@default"] });
+  });
+
+  test("reads [runs] progress and rejects unknown values", () => {
+    expect(parse(`${base}[runs]\nprogress = "detailed"\n`).runs.progress).toBe("detailed");
+    expect(() => parse(`${base}[runs]\nprogress = "verbose"\n`)).toThrow('runs.progress must be "default" or "detailed"');
   });
 
   test("reads models and providers", () => {
