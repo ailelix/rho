@@ -332,7 +332,7 @@ describe("Router", () => {
     await waitFor(() => a.isStreaming);
     await h.router.message(place, out, "/stop");
     await h.router.whenIdle(place);
-    expect(out.replies).toEqual(["Stopped."]);
+    expect(out.replies).toEqual(["⏹️ Stopped."]);
     expect(out.finished).toEqual([false]);
   });
 
@@ -424,7 +424,7 @@ describe("Router", () => {
     await h.router.whenIdle(place);
     expect(a.aborted).toBe(0);
     expect(out.replies).toEqual(["done"]);
-    expect(out.progressLines[0]).toBe("10/∞: bash {}");
+    expect(out.progressLines[0]).toBe("10/∞: 💻 bash {}");
   });
 
   test("max_minutes aborts via the injected timer; 0 sets no timer", async () => {
@@ -453,7 +453,7 @@ describe("Router", () => {
     const out = recorder();
     await h.router.message(place, out, "go");
     await h.router.whenIdle(place);
-    expect(out.progressLines).toEqual(["10/200: bash ls", "20/200: bash ls"]);
+    expect(out.progressLines).toEqual(["10/200: 💻 bash ls", "20/200: 💻 bash ls"]);
   });
 
   test("progress_every 0 disables progress", async () => {
@@ -518,10 +518,10 @@ describe("Router", () => {
     await h.router.message(place, out, "/model reset");
     expect(out.replies).toEqual([
       "ok",
-      "Model: fake/model",
-      "Model for this session: q/z:high",
-      "Model: q/z:high (session override)",
-      "Model reset to p/a",
+      "🤖 Model: fake/model",
+      "🤖 Model for this session: q/z:high",
+      "🤖 Model: q/z:high (session override)",
+      "🤖 Model reset to p/a",
     ]);
     expect(a.models).toEqual(["q/z:high", "p/a"]);
     expect(h.store.attached(storeKey(place))?.modelOverride).toBeNull();
@@ -534,7 +534,7 @@ describe("Router", () => {
     await h.router.message(place, out, "/model q/bad");
     expect(h.store.attached(storeKey(place))?.modelOverride ?? null).toBeNull();
     await h.router.message(place, out, "/model q/good");
-    expect(out.replies).toEqual(["No usable model for q/bad: unknown model q/bad", "Model for this session: q/good"]);
+    expect(out.replies).toEqual(["🤖 No usable model for q/bad: unknown model q/bad", "🤖 Model for this session: q/good"]);
     expect(checked).toEqual(["q/bad", "q/good"]);
     expect(h.store.attached(storeKey(place))?.modelOverride).toBe("q/good");
     expect(h.opened).toEqual([]);
@@ -550,7 +550,7 @@ describe("Router", () => {
     a.setModelError = new Error("No usable model for q/z");
     await h.router.message(place, out, "/model q/z");
     expect(out.replies[1]).toContain('needs a provider');
-    expect(out.replies[2]).toBe("No usable model for q/z");
+    expect(out.replies[2]).toBe("🤖 No usable model for q/z");
     expect(h.store.attached(storeKey(place))?.modelOverride ?? null).toBeNull();
   });
 
@@ -570,9 +570,9 @@ describe("Router", () => {
     expect(h.store.get(old)).toMatchObject({ attachedPlace: null, reportPlace: storeKey(place) });
     // An idle session has no progress message to finish.
     expect(out.progressLines).toEqual([]);
-    expect(out.replies.at(-1)).toBe(`Detached Plans (${shortIds(h.store.ids()).get(old)}). Your next message starts a fresh session.`);
+    expect(out.replies.at(-1)).toBe(`🆕 Detached Plans (${shortIds(h.store.ids()).get(old)}). Your next message starts a fresh session.`);
     await h.router.message(place, out, "/new");
-    expect(out.replies.at(-1)).toBe("Started a fresh session.");
+    expect(out.replies.at(-1)).toBe("🆕 Started a fresh session.");
     await h.router.message(place, out, "again");
     await h.router.whenIdle(place);
     expect(h.sid()).not.toBe(old);
@@ -686,7 +686,7 @@ describe("Router", () => {
     release();
     await h.router.whenIdle(place);
     expect(a.prompts).toEqual([]);
-    expect(out.replies).toEqual(["Stopped."]);
+    expect(out.replies).toEqual(["⏹️ Stopped."]);
   });
 
   test("/stop between a failed primary and the fallback stops the run", async () => {
@@ -760,7 +760,7 @@ describe("Router", () => {
     await h.router.whenIdle(place);
     expect(a.aborted).toBe(0);
     expect(a.compacted).toBe(1);
-    expect(out.replies).toEqual(["done", "Compacted."]);
+    expect(out.replies).toEqual(["done", "🗜️ Compacted."]);
   });
 
   test("/compact while idle runs on the place's queue: a message meanwhile waits for it", async () => {
@@ -779,7 +779,7 @@ describe("Router", () => {
     await cmd;
     await h.router.whenIdle(place);
     expect(a.prompts).toEqual(["hi", "next"]);
-    expect([...out.replies].sort()).toEqual(["Compacted.", "ok", "ok"]);
+    expect([...out.replies].sort()).toEqual(["ok", "ok", "🗜️ Compacted."]);
   });
 
   test("compaction errors render the error notice; nothing-to-compact maps to nothing", async () => {
@@ -792,7 +792,7 @@ describe("Router", () => {
     await h.router.message(place, out, "/compact");
     a.compactError = new Error("provider exploded");
     await h.router.message(place, out, "/compact");
-    expect(out.replies.slice(1)).toEqual(["Nothing to compact yet.", "⚠️ Something went wrong: provider exploded"]);
+    expect(out.replies.slice(1)).toEqual(["🗜️ Nothing to compact yet.", "⚠️ Something went wrong: provider exploded"]);
   });
 
   test("a throwing typing() does not break the place's queue", async () => {
@@ -1205,7 +1205,7 @@ describe("Router approvals", () => {
     f.pending = true;
     await h.router.message(place, out, "/stop");
     await h.router.whenIdle(place);
-    expect(out.replies).toEqual(["Stopped."]);
+    expect(out.replies).toEqual(["⏹️ Stopped."]);
   });
 });
 
@@ -1229,14 +1229,14 @@ describe("detaching and background sessions", () => {
     expect(runOut.finished).toEqual([true]);
     expect(cmdOut.progressLines).toEqual([]);
     expect(cmdOut.finished).toEqual([]);
-    expect(cmdOut.replies).toEqual([`Detached (untitled) (${short}). Your next message starts a fresh session.`]);
+    expect(cmdOut.replies).toEqual([`🆕 Detached (untitled) (${short}). Your next message starts a fresh session.`]);
     hold.release("done");
     await waitFor(() => report.replies.length === 1);
     expect(report.replies).toEqual([`**(untitled)** (${short})\n\ndone`]);
     // The detached run's own end touches neither out.
     expect(runOut.replies).toEqual([]);
     expect(runOut.finished).toEqual([true]);
-    expect(cmdOut.replies).toEqual([`Detached (untitled) (${short}). Your next message starts a fresh session.`]);
+    expect(cmdOut.replies).toEqual([`🆕 Detached (untitled) (${short}). Your next message starts a fresh session.`]);
     h.next().replyWith("fresh");
     const out = recorder();
     await h.router.message(place, out, "again");
@@ -1334,7 +1334,7 @@ describe("detaching and background sessions", () => {
       const shown = runOut.approvals[0]!;
       const cmdOut = recorder();
       await h.router.message(place, cmdOut, "/new");
-      expect(cmdOut.replies).toEqual([`Detached (untitled) (${short}). Your next message starts a fresh session.`]);
+      expect(cmdOut.replies).toEqual([`🆕 Detached (untitled) (${short}). Your next message starts a fresh session.`]);
 
       // The next plain yes in the place goes to the new session as a message; the old prompt stays pending.
       const fresh = h.next();
@@ -2243,7 +2243,7 @@ describe("plans", () => {
     const out = recorder();
     await h.router.message(place, out, "go");
     await h.router.whenIdle(place);
-    expect(out.progressLines).toEqual(["2/3 write the report · 10/200: bash ls", "2/3 write the report · 20/200: bash ls"]);
+    expect(out.progressLines).toEqual(["2/3 write the report · 10/200: 💻 bash ls", "2/3 write the report · 20/200: 💻 bash ls"]);
   });
 
   test("info shows the plan block; a session with none shows no block", async () => {
@@ -2279,7 +2279,7 @@ describe("plans", () => {
 describe("/refresh", () => {
   test("with no run it reloads at once; with no session it says so", async () => {
     const h = setup();
-    expect(await h.router.refresh(place)).toBe("Nothing is running here; open a session first.");
+    expect(await h.router.refresh(place)).toBe("No session is open here yet; your next message loads the current skills and MCP servers.");
     h.next().replyWith("ok");
     await h.router.message(place, recorder(), "go");
     await h.router.whenIdle(place);
@@ -2400,9 +2400,9 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     await h.router.whenIdle(place);
     expect(out.replies).toEqual(["all done"]);
     expect(out.detailLines.length).toBe(3);
-    expect(out.detailLines[0]).toBe("✓ read: a.ts");
-    expect(out.detailLines[1]).toMatch(/^[0-9a-f]+ ✓ grep: needle$/);
-    expect(out.detailLines[2]).toBe('✓ subagent: {"task":"check sub"}');
+    expect(out.detailLines[0]).toBe("📖 read: a.ts");
+    expect(out.detailLines[1]).toMatch(/^[0-9a-f]+ 🔍 grep: needle$/);
+    expect(out.detailLines[2]).toBe("🤖 subagent: check sub");
     expect(out.detailLines.join("\n")).not.toContain("rm -rf");
     expect(out.detailLines.join("\n")).not.toContain("missing.txt");
 
@@ -2551,10 +2551,10 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     releaseStep1();
     await msgRun;
     await h.router.whenIdle(other);
-    expect(out1.detailLines).toEqual(["✓ read: before.ts"]);
+    expect(out1.detailLines).toEqual(["📖 read: before.ts"]);
     expect(out2.detailLines).toHaveLength(2);
-    expect(out2.detailLines[0]).toMatch(/^[0-9a-f]+ ✓ grep: moved$/);
-    expect(out2.detailLines[1]).toBe("✓ read: after.ts");
+    expect(out2.detailLines[0]).toMatch(/^[0-9a-f]+ 🔍 grep: moved$/);
+    expect(out2.detailLines[1]).toBe("📖 read: after.ts");
 
     // Offloading mid-run drops subsequent detailed lines.
     const outNew = recorder();
@@ -2574,7 +2574,7 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     releaseOffload();
     await run2;
     await h.router.whenIdle(place);
-    expect(outNew.detailLines).toEqual(["✓ read: a2-before.ts"]);
+    expect(outNew.detailLines).toEqual(["📖 read: a2-before.ts"]);
 
     // Command subagent (runSubagentAt) streams prefixed detail lines to the command's Outgoing.
     const cmdOut = recorder();
@@ -2594,7 +2594,7 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     });
     await h2.router.runSubagentAt(place, cmdOut, "check", "default");
     expect(cmdOut.detailLines).toHaveLength(1);
-    expect(cmdOut.detailLines[0]).toMatch(/^[0-9a-f]+ ✓ web_fetch: https:\/\/example\.com$/);
+    expect(cmdOut.detailLines[0]).toMatch(/^[0-9a-f]+ 🌐 web_fetch: https:\/\/example\.com$/);
   });
 
   test("/status edge cases: unlimited turns, queued count, subagent/place approvals, done plan, unknown context, 0 MCP servers", async () => {
@@ -2685,12 +2685,12 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     await h.router.message(place, loadOut, "/resume b1e2");
     expect(pushed).toEqual([[
       { kind: "you", text: "Old Q" },
-      { kind: "tool", line: "✓ read: f.ts" },
+      { kind: "tool", line: "📖 read: f.ts" },
       { kind: "rho", text: "Old A" },
     ]]);
     expect(h.router.history(storeKey(place))).toEqual([
       { kind: "you", text: "Old Q" },
-      { kind: "tool", line: "✓ read: f.ts" },
+      { kind: "tool", line: "📖 read: f.ts" },
       { kind: "rho", text: "Old A" },
     ]);
     rmSync(dir, { recursive: true, force: true });

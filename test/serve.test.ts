@@ -218,8 +218,8 @@ test("/model is checked against the catalog and credentials before any agent is 
       await stop();
     });
     expect(r.error).toBeUndefined();
-    expect(replies[0]).toMatch(/^No usable model for openrouter\/nope: unknown model/);
-    expect(replies[1]).toBe(`No usable model for anthropic/claude-haiku-5-5: no credentials for provider anthropic. Run rho setup or set the provider's API key in ${join(home, ".env")}.`);
+    expect(replies[0]).toMatch(/^🤖 No usable model for openrouter\/nope: unknown model/);
+    expect(replies[1]).toBe(`🤖 No usable model for anthropic/claude-haiku-5-5: no credentials for provider anthropic. Run rho setup or set the provider's API key in ${join(home, ".env")}.`);
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 

@@ -319,3 +319,83 @@ describe("a subagent follows its parent", () => {
     expect(notices).toHaveLength(1); // the parent's own, not a second one for the subagent
   });
 });
+
+describe("a command's subagent shows it is alive", () => {
+  /** A router whose subagent is held; the place's status is read through the recorder's pushes too. */
+  function held() {
+    const sub = new FakeAgent();
+    const gate = sub.hold();
+    const pushed: unknown[] = [];
+    const out = recorder();
+    out.status = (v: unknown) => { pushed.push(v); };
+    const h = setup({ opts: { openSubagent: async () => sub, outgoingFor: () => out } });
+    return { ...h, sub, gate, out, pushed };
+  }
+
+  test("typing starts with the run, for the default progress mode too", async () => {
+    const { router, out, gate, sub } = held();
+    const run = router.runSubagentAt(place, out, "install", "default");
+    await waitFor(() => sub.isStreaming);
+    expect(out.typings).toBeGreaterThan(0);
+    gate.release("ok");
+    await run;
+  });
+
+  test("the typing timer is cleared when the run ends, fails or is stopped", async () => {
+    const started: unknown[] = [];
+    const cleared: unknown[] = [];
+    const { setInterval: si, clearInterval: ci } = globalThis;
+    globalThis.setInterval = ((...a: Parameters<typeof si>) => { const t = si(...a); started.push(t); return t; }) as typeof si;
+    globalThis.clearInterval = ((t: Parameters<typeof ci>[0]) => { cleared.push(t); return ci(t); }) as typeof ci;
+    try {
+      const a = held();
+      const ra = a.router.runSubagentAt(place, a.out, "t", "default");
+      await waitFor(() => a.sub.isStreaming);
+      a.gate.release("ok");
+      await ra;
+
+      const b = held();
+      (internals(b.router).o as { openSubagent: unknown }).openSubagent = async () => { throw new Error("boom"); };
+      await expect(b.router.runSubagentAt(place, b.out, "t", "default")).rejects.toThrow("boom");
+
+      const c = held();
+      const ac = new AbortController();
+      const rc = c.router.runSubagentAt(place, c.out, "t", "default", { signal: ac.signal });
+      await waitFor(() => c.sub.isStreaming);
+      ac.abort();
+      await rc;
+    } finally {
+      globalThis.setInterval = si;
+      globalThis.clearInterval = ci;
+    }
+    for (const t of started) expect(cleared).toContain(t);
+  });
+
+  test("/status lists the running command subagent, and nothing stays behind", async () => {
+    const { router, out, gate, sub, pushed } = held();
+    const before = { s: internals(router).sessions.size, c: (internals(router) as unknown as { commandRuns: Set<unknown> }).commandRuns.size };
+    const run = router.runSubagentAt(place, out, "install", "default");
+    await waitFor(() => sub.isStreaming);
+    const report = await router.statusReport(place);
+    expect(report).toMatch(/Subagents: 1 running \([0-9a-f]+: turn \d+, \d+s\)/);
+    expect(router.status("discord:c1")).toMatchObject({ running: true, subagents: 1 });
+    // Another place sees none of it.
+    expect(await router.statusReport({ platform: "discord", key: "other", title: "o" })).toContain("Subagents: none");
+    gate.release("ok");
+    await run;
+    expect(await router.statusReport(place)).toContain("Subagents: none");
+    expect(router.status("discord:c1").subagents).toBeUndefined();
+    expect(pushed.length).toBeGreaterThanOrEqual(2);
+    expect(internals(router).sessions.size).toBe(before.s);
+    expect((internals(router) as unknown as { commandRuns: Set<unknown> }).commandRuns.size).toBe(before.c);
+  });
+
+  test("repeated installs do not grow the maps", async () => {
+    const { router } = setup();
+    const out = recorder();
+    for (let i = 0; i < 3; i++) await router.runSubagentAt(place, out, "t", "default");
+    const r = internals(router) as unknown as { commandRuns: Set<unknown>; sessions: Map<unknown, unknown> };
+    expect(r.commandRuns.size).toBe(0);
+    expect(r.sessions.size).toBe(0);
+  });
+});

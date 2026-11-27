@@ -1,11 +1,17 @@
 const MAX_PREVIEW = 80;
-const MAIN_KEYS = ["command", "url", "path", "query", "text"] as const;
+const MAIN_KEYS = ["command", "url", "path", "query", "text", "source", "request"] as const;
 
+/**
+ * The argument a line shows: a known main key, else the only string argument, else the JSON. A bare value also
+ * keeps JSON's closing `"}` out of a URL that Discord links.
+ */
 function mainArg(args: unknown): string {
   if (typeof args === "string") return args;
   if (args && typeof args === "object") {
     const o = args as Record<string, unknown>;
     for (const k of MAIN_KEYS) if (typeof o[k] === "string") return o[k] as string;
+    const strings = Object.values(o).filter((v): v is string => typeof v === "string");
+    if (strings.length === 1) return strings[0]!;
   }
   return JSON.stringify(args) ?? "";
 }
@@ -40,13 +46,29 @@ export function argPreview(args: unknown): string {
   return one.length > MAX_PREVIEW ? one.slice(0, MAX_PREVIEW - 1) + "…" : one;
 }
 
+/** One emoji per tool, so a progress line says at a glance what kind of work it is. */
+const TOOL_EMOJI: Record<string, string> = {
+  read: "📖", ls: "📂", find: "🔍", grep: "🔍", bash: "💻", write: "✏️", edit: "✏️",
+  web_search: "🔎", web_fetch: "🌐", stage: "📦", install: "📦", subagent: "🤖", update_plan: "📋",
+  tool_search: "🧰", send_file: "📎", skill_list: "🧩", mcp_list: "🔌", mcp: "🔌",
+};
+
+export function toolEmoji(tool: string): string {
+  const known = TOOL_EMOJI[tool];
+  if (known) return known;
+  if (tool.startsWith("memory_")) return "🧠";
+  if (tool.startsWith("cron_")) return "⏰";
+  if (tool.startsWith("mcp__") || tool.startsWith("mcp_")) return "🔌";
+  return "🔧";
+}
+
 export function progressLine(turn: number, maxTurns: number, tool: string, args: unknown, plan?: PlanInLine): string {
   const head = plan ? `${plan.at}/${plan.of} ${stepText(plan.step)} · ` : "";
-  return `${head}${turn}/${maxTurns === 0 ? "∞" : maxTurns}: ${stripControls(tool)} ${argPreview(args)}`;
+  return `${head}${turn}/${maxTurns === 0 ? "∞" : maxTurns}: ${toolEmoji(tool)} ${stripControls(tool)} ${argPreview(args)}`;
 }
 
 /** One succeeded-tool line for `[runs] progress = "detailed"`; subagent calls are prefixed with `<short> `. */
 export function detailLine(tool: string, args: unknown, subagentShort?: string): string {
   const prefix = subagentShort ? `${stripControls(subagentShort)} ` : "";
-  return `${prefix}✓ ${stripControls(tool)}: ${argPreview(args)}`;
+  return `${prefix}${toolEmoji(tool)} ${stripControls(tool)}: ${argPreview(args)}`;
 }

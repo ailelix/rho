@@ -42,7 +42,7 @@ export function statusLine(
   const prefix = view?.session ? `${visible(view.session.short)}:` : "";
   // A title is model-written, and the model is config text: neither may drive the terminal.
   let title = view?.session ? visible(view.session.title) : "new session";
-  const running = Boolean(view?.session && view?.running);
+  const running = Boolean(view?.running);
   const spin = running ? (spinnerChar ?? "⠋") : "";
   const subText = running && view?.subagents && view.subagents > 0 ? ` +${view.subagents} sub` : "";
   const activity = running ? ` ${spin}${subText}` : "";
@@ -70,7 +70,7 @@ export function statusLine(
 
   const spinStyled = spin ? ` ${(style.spinner ?? style.session)(spin)}` : "";
   const subStyled = subText ? style.dim(subText) : "";
-  const left = prefix ? `${style.session(`${prefix}${title}`)}${spinStyled}${subStyled}` : style.dim(title);
+  const left = prefix ? `${style.session(`${prefix}${title}`)}${spinStyled}${subStyled}` : `${style.dim(title)}${spinStyled}${subStyled}`;
   const right = style.dim(`${model}${tail}`);
   return `${style.rule("── ")}${left}${style.rule(` ${"─".repeat(room() + 1)} `)}${right}${style.rule(" ──")}`;
 }

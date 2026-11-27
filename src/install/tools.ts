@@ -23,8 +23,8 @@ import { type FetchLike, pinCommand } from "./pin.ts";
 import { createStageTool, createStagingSession, type SpawnLike, type StagingSession } from "./stage.ts";
 
 const REFRESH_NOTICE = "Not enabled in this session yet. To enable it, use /refresh (this may break the cache).";
-const DENIED = "Not installed: the owner did not approve.";
-const SECRET_TIMEOUT = "A secret for <name> was not entered in time; nothing was written.";
+const DENIED = "The owner did not approve.";
+const SECRET_TIMEOUT = "A value for <name> was not entered in time.";
 const RESERVED_OS_ENV = new Set(["PWD", "OLDPWD"]);
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -41,7 +41,6 @@ export interface InstallMcpProposal {
   headers?: Record<string, string>;
   env?: Record<string, string>;
   secrets?: string[];
-  exposure?: "direct" | "deferred" | "codemode" | "hidden";
   description?: string;
 }
 
@@ -156,11 +155,12 @@ export function buildInstallTask(request: string): string {
     "",
     "Instructions:",
     "- You have `web_search` (when enabled), `web_fetch`, `stage(source)`, and staging-confined `read`, `ls`, `grep`, `find`.",
+    "- If the owner names a source (a local path, a URL, a git repository, or a package), install from that source only. If `stage` refuses it or it cannot be fetched, do not search for or stage any other source in its place, even one with the same name: set `outcome` to `unclear` and say why in `summary`.",
     "- Find the requested skill(s) or MCP server, call `stage(source)` to fetch code/packages into staging, and inspect all relevant files thoroughly (`SKILL.md`, scripts, `package.json`, server code, configs).",
     "- For any `npx` or `uvx` MCP server, you MUST call `stage()` on the runner command (e.g. `npx -y pkg` or `uvx pkg`) so rho pins it to the current registry version and fetches the package into staging for you to inspect. Put the exact pinned command and args returned by `stage()` in your proposal.",
     "- Never execute staged code or install system prerequisites (`docker`, `go`, binaries, OS packages); instead list any external prerequisites in `prerequisites`.",
     "- If the source is a Claude plugin or multi-skill repo: propose multiple skills when the request clearly covers them (or it is a small plugin bundle); if the request is too broad/ambiguous (e.g. a huge repo with many unrelated skills and no hint), set outcome to `unclear` and summarize what is there.",
-    "- Secrets (API keys, tokens): do NOT invent secret values. Name needed environment variable names in `secrets` and reference them as `${VAR_NAME}` in `env` or `headers`.",
+    "- Values the owner must give (API keys, tokens, and settings such as a server URL): do NOT invent them. Name each environment variable in `secrets` (the owner is asked for it) and reference it as `${VAR_NAME}` in `env` or `headers`.",
     "- Safety vetting: set `outcome` to `ok` if nothing dangerous or suspicious was found; set `outcome` to `risks` and list concrete `risks` if you find malicious/exfiltrating behavior, obfuscated code, unexpected network/credential access, `!command` hooks, or concerning permissions; set `outcome` to `unclear` if you cannot resolve what to install or hit an unrecoverable issue.",
     "",
     "End your final reply with a single ```json block using this exact schema:",
@@ -179,7 +179,6 @@ export function buildInstallTask(request: string): string {
     '    "headers": { "Authorization": "Bearer ${TOKEN}" },',
     '    "env": { "API_KEY": "${API_KEY}" },',
     '    "secrets": ["API_KEY"],',
-    '    "exposure": "direct" | "deferred" | "codemode",',
     '    "description": "one-line description"',
     "  }]",
     "}",
@@ -237,9 +236,7 @@ export function parseInstallProposal(text: string): InstallProposal | undefined 
       if (rec.env !== undefined && !isStringRecord(rec.env)) return undefined;
       if (rec.secrets !== undefined && !isStringArray(rec.secrets)) return undefined;
       if (rec.description !== undefined && typeof rec.description !== "string") return undefined;
-      if (rec.exposure !== undefined && rec.exposure !== "direct" && rec.exposure !== "deferred" && rec.exposure !== "codemode" && rec.exposure !== "hidden") {
-        return undefined;
-      }
+      // The subagent does not choose an exposure (servers get the default, direct); the owner can set it in mcp.json.
       mcpServers.push({
         name: rec.name,
         ...(rec.command !== undefined ? { command: rec.command } : {}),
@@ -248,7 +245,6 @@ export function parseInstallProposal(text: string): InstallProposal | undefined 
         ...(rec.headers !== undefined ? { headers: rec.headers } : {}),
         ...(rec.env !== undefined ? { env: rec.env } : {}),
         ...(rec.secrets !== undefined ? { secrets: rec.secrets } : {}),
-        ...(rec.exposure !== undefined ? { exposure: rec.exposure } : {}),
         ...(rec.description !== undefined ? { description: rec.description } : {}),
       });
     }
@@ -397,7 +393,10 @@ async function prepareProposal(
     }
 
     const env: Record<string, string> = { ...(m.env ?? {}) };
-    const secrets = [...new Set(m.secrets ?? [])];
+    // A `${VAR}` the env or headers use is a value the owner must give, declared or not (a model rarely calls a
+    // server URL a secret). It passes the same checks as a declared one, so rho's own names are refused, never asked.
+    const refs = [...Object.values(env), ...Object.values(m.headers ?? {})].flatMap((v) => scanConfigValue(v).refs);
+    const secrets = [...new Set([...(m.secrets ?? []), ...refs])];
     for (const s of secrets) {
       if (!ENV_NAME.test(s)) return { error: `"${s}" is not a valid environment variable name.` };
       const clash = envCollision(ctx, s);
@@ -417,11 +416,6 @@ async function prepareProposal(
       if (scanned.bang !== undefined) {
         extraRisks.push(`MCP server "${m.name}" runs shell command !${scanned.bang} on connect (env "${k}").`);
       }
-      for (const ref of scanned.refs) {
-        if (!secrets.includes(ref)) {
-          return { error: `MCP server "${m.name}" references "\${${ref}}" in env "${k}" without declaring it in "secrets".` };
-        }
-      }
     }
     if (Object.keys(env).length > 0) server.env = env;
 
@@ -432,15 +426,9 @@ async function prepareProposal(
         if (scanned.bang !== undefined) {
           extraRisks.push(`MCP server "${m.name}" runs shell command !${scanned.bang} on connect (header "${h}").`);
         }
-        for (const ref of scanned.refs) {
-          if (!secrets.includes(ref)) {
-            return { error: `MCP server "${m.name}" references "\${${ref}}" in header "${h}" without declaring it in "secrets".` };
-          }
-        }
       }
       server.headers = { ...(server.headers as Record<string, string> | undefined), ...m.headers };
     }
-    if (m.exposure !== undefined) server.exposure = m.exposure;
     if (m.description !== undefined) server.description = m.description;
 
     const valid = validateMcpServerConfig(m.name, server);
@@ -479,7 +467,19 @@ function formatRiskPrompt(
 }
 
 /** Runs the full v3 install flow shared by `/install <anything>` and the `install(request)` tool. */
-export async function runInstall(request: string, ctx: InstallContext, signal?: AbortSignal): Promise<{ text: string; isError?: boolean }> {
+const NOTHING_INSTALLED = "⚠️ Nothing was installed.";
+
+/**
+ * Runs one install. A result that installed nothing opens with a warning: on Discord it lands right under the
+ * progress lines, and without one it reads as one more of them.
+ */
+export async function runInstall(request: string, ctx: InstallContext, signal?: AbortSignal): Promise<{ text: string; isError?: boolean; installed?: boolean }> {
+  const r = await attemptInstall(request, ctx, signal);
+  if (r.installed) return { text: r.text, installed: true };
+  return { text: `${NOTHING_INSTALLED} ${r.text}`, ...(r.isError ? { isError: true } : {}) };
+}
+
+async function attemptInstall(request: string, ctx: InstallContext, signal?: AbortSignal): Promise<{ text: string; isError?: boolean; installed?: boolean }> {
   const trimmed = request.trim();
   if (!trimmed) return { text: "Give a skill, MCP server, URL, package name, or description to install.", isError: true };
   if (ctx.attended && !ctx.attended()) return { text: "Installing is only available when the owner is present.", isError: true };
@@ -559,7 +559,7 @@ export async function runInstall(request: string, ctx: InstallContext, signal?: 
       installedLines.push(`Skipped symlinks: ${skippedSymlinks.join(", ")}`);
     }
     installedLines.push(REFRESH_NOTICE);
-    return { text: installedLines.join("\n") };
+    return { text: installedLines.join("\n"), installed: true };
   } catch (e) {
     return { text: e instanceof Error ? e.message : String(e), isError: true };
   } finally {

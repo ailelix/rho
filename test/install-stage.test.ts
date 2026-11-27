@@ -73,7 +73,7 @@ describe("createStagingSession & createStageTool", () => {
     await expect(stage([workspace], join(workspace, "escape", ".env"))).rejects.toThrow("Local paths must be inside");
     await expect(stage([workspace], join(workspace, "escape"))).rejects.toThrow("symbolic link");
     await expect(stage([workspace + "-twin"], join(workspace, "skill"))).rejects.toThrow("Local paths must be inside");
-    await expect(stage([workspace], "~/.ssh")).rejects.toThrow("Local paths must be inside");
+    await expect(stage([workspace], "~/.ssh")).rejects.toThrow("Do not stage another source in its place");
     expect(existsSync(join(root, "staging", "1"))).toBe(false);
 
     const ok = await stage([workspace], join(workspace, "skill"));

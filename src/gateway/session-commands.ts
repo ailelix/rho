@@ -7,6 +7,14 @@ export function sessionCommands(): Command[] {
     {
       name: "session", aliases: [], usage: "list | info <id> | load <id> | offload | redirect <id> | delete <id>",
       description: "List, inspect, load, offload, redirect or delete sessions",
+      subcommands: [
+        { name: "list", description: "List sessions" },
+        { name: "info", description: "Show a session", arg: "<id>" },
+        { name: "load", description: "Load a session here", arg: "<id>" },
+        { name: "offload", description: "Detach this place's session" },
+        { name: "redirect", description: "Send a detached session's output here", arg: "<id>" },
+        { name: "delete", description: "Delete a session", arg: "<id> [confirm]" },
+      ],
       async run(c) {
         const [sub = "", id, ...rest] = c.args.split(/\s+/).filter(Boolean);
         switch (sub.toLowerCase()) {
@@ -26,7 +34,7 @@ export function sessionCommands(): Command[] {
       },
     },
     {
-      name: "new", aliases: [], usage: "", description: "Same as /session offload",
+      name: "new", icon: "🆕", aliases: [], usage: "", description: "Same as /session offload",
       run: (c) => c.router.offload(c.place, c.out),
     },
     {
@@ -34,11 +42,11 @@ export function sessionCommands(): Command[] {
       async run(c) { return c.args ? c.router.background(c.place, c.args) : "Usage: /bg <text>"; },
     },
     {
-      name: "refresh", aliases: [], usage: "", description: "Reload skills and reconnect MCP servers here",
+      name: "refresh", icon: "🔄", aliases: [], usage: "", description: "Reload skills and reconnect MCP servers here",
       run: (c) => c.router.refresh(c.place),
     },
     {
-      name: "status", aliases: [], usage: "", description: "Show this place and overall rho status",
+      name: "status", icon: "📊", aliases: [], usage: "", description: "Show this place and overall rho status",
       run: (c) => c.router.statusReport(c.place),
     },
     {

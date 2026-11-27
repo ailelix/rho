@@ -222,6 +222,12 @@ export function normalizeCommand(part: string): string {
 
 // --- Normalisation: the text as the shell would see it, for the hard limits -------------------------------
 
+/** Quoted glob and redirection characters, as `canonical` marks them: private-use stand-ins that match no glob or operator pattern. */
+const LITERALS = new Map([["*", "\uE000"], ["?", "\uE001"], ["[", "\uE002"], ["{", "\uE003"], [">", "\uE004"], ["<", "\uE005"]]);
+const UNLITERALS = new Map([...LITERALS].map(([k, v]) => [v, k]));
+const unmark = (text: string): string => text.replace(/[\uE000-\uE005]/g, (c) => UNLITERALS.get(c) as string);
+const GT = "\uE004";
+
 /** What `canonical` expands: the home directory, and rho's agent dir for the agent-dir variables rho sets. */
 type Expand = Pick<ShellEnv, "home" | "agentDir" | "ownerVars">;
 
@@ -238,8 +244,11 @@ const AGENT_DIR_VARS = /\$\{(?:PI|RHO)_CODING_AGENT_DIR\}|\$(?:PI|RHO)_CODING_AG
  * `$PI_CODING_AGENT_DIR`/`$RHO_CODING_AGENT_DIR` (braced too) to the agent dir, turns an unquoted `$IFS` into a
  * space, and collapses `//` and `/./`. Lexical only; it can never be complete (ADR 0002).
  */
-function canonical(text: string, x: Expand): string {
+function canonical(text: string, x: Expand, mark = false): string {
   const home = x.home;
+  // With `mark`, a glob character or redirection operator that is quoted or escaped is replaced by a private-use
+  // stand-in: in a shell it is literal there. `unmark` turns them back for commands that glob or parse them themselves.
+  const lit = (ch: string) => (mark ? (LITERALS.get(ch) ?? ch) : ch);
   let out = "";
   let q: string | null = null;
   const atWordStart = () => out === "" || /[\s=:(<>|;&`]$/.test(out);
@@ -247,12 +256,12 @@ function canonical(text: string, x: Expand): string {
     const c = text[i] as string;
     if (q === "'") {
       if (c === "'") q = null;
-      else out += c;
+      else out += lit(c);
       continue;
     }
     if (c === "\\") {
       const n = text[i + 1];
-      if (n !== undefined && n !== "\n") out += n;
+      if (n !== undefined && n !== "\n") out += lit(n);
       if (n !== undefined) i++;
       continue;
     }
@@ -300,7 +309,7 @@ function canonical(text: string, x: Expand): string {
         continue;
       }
     }
-    out += c;
+    out += q === null ? c : lit(c);
   }
   return out.replace(/\/{2,}/g, "/").replace(/\/(?:\.\/)+/g, "/");
 }
@@ -720,10 +729,15 @@ const SCRIPT_RUNNERS = /^(?:python[\d.]*|node|nodejs|bun|deno|bash|sh|zsh|dash|k
 /** Commands whose destination, when none is named, is the directory they run in. */
 const IMPLICIT_CWD = new Set(["git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "tar", "unzip", "wget", "curl", "ln", "cpio"]);
 
+/** Commands that expand a quoted glob themselves (git's pathspecs) or run what they are given as a command line. */
+const UNQUOTES_GLOBS = new Set(["git", "eval", "exec", "source", ".", "xargs", "rsync", "scp", "tar", "zip", "unzip", "7z"]);
+
 const isOption = (w: string) => w.startsWith("-") && w !== "-";
 
 /** Whether a verb, given its words, only reads. A find that executes, deletes or writes does not. */
 function strictlyReadOnly(verb: string, words: string[]): boolean {
+  // awk reads its operands; what it writes is named in its program (`print > "f"`, scanned apart) or is an in-place edit.
+  if (verb === "awk" || verb === "gawk" || verb === "mawk") return !words.some((t) => /inplace/.test(t));
   if (!READ_ONLY_VERBS.has(verb)) return false;
   return !(verb === "find" && words.some((t) => /^-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)$/.test(t)));
 }
@@ -1190,14 +1204,31 @@ type Hit =
   | { kind: "ancestor" };
 
 /**
+ * Whether a glob segment could match `.` or `..`: one starting with `.` or `\`, one with a brace (which can expand to
+ * anything), or one starting with a bracket expression that might match a leading dot. POSIX leaves open whether an
+ * explicit `.` in a bracket does (older bash says yes), so a bracket counts when it holds `.`, `\` or a class, or is
+ * negated. Any other bracket matches one ordinary character, so `['a','b']:` in a script's code is not an escape.
+ */
+function mayMatchDot(seg: string): boolean {
+  if (/^[.\\]/.test(seg) || seg.includes("{")) return true;
+  if (!seg.startsWith("[")) return false;
+  // A `]` right after `[` (or `[!`, `[^`) is a literal member of the list, not its end.
+  const negated = /^\[[!^]/.test(seg);
+  const from = negated ? 2 : 1;
+  const close = seg.indexOf("]", seg[from] === "]" ? from + 1 : from);
+  if (close < 0) return false; // An unclosed `[` is a literal character.
+  return negated || /[.\\[]/.test(seg.slice(from, close));
+}
+
+/**
  * Whether a path lies inside one of rho's working trees and cannot leave it: no `..` segment, and for a glob a literal
- * prefix inside the tree and no later segment that could match `.` or `..` (one containing `.`, `[`, `{` or `\`).
+ * prefix inside the tree and no later segment that could match `.` or `..` (see `mayMatchDot`).
  */
 function inTree(path: string, glob: boolean, prefix: string, trees: readonly string[]): boolean {
   if (path.split("/").includes("..")) return false;
   if (!glob) return trees.some((t) => path === t || path.startsWith(`${t}/`));
   const rest = path.slice(prefix.lastIndexOf("/") + 1).split("/");
-  if (rest.some((seg) => /^[.[{\\]/.test(seg) || seg.includes("{"))) return false;
+  if (rest.some(mayMatchDot)) return false;
   return trees.some((t) => prefix.startsWith(`${t}/`));
 }
 
@@ -1286,11 +1317,20 @@ function verbIndex(words: string[]): number {
  */
 function protectedReasons(canon: string, cwd: string | null, prot: Protected, feeds = false): string[] {
   const reasons = new Set<string>();
-  const words = wordsOf(canon);
+  let words = wordsOf(canon);
   // The verb is found past leading redirections, assignments and wrappers, never taken from a redirection's word.
   const vi = verbIndex(words);
   const verbWord = words[vi] ?? "";
   const verb = posix.basename(verbWord);
+  // Quoted globs and `>` are literal to the shell, but not to a command that globs or parses them itself: a script
+  // runner's code (`glob.glob('../.e*')`), `eval`, git's pathspecs. Those see them as written; awk's `>` is read below.
+  if (SCRIPT_RUNNERS.test(verb)) {
+    // Inline code keeps its inner quotes (`open('../.env', 'w')`): split on them, so each string literal is a word.
+    words = wordsOf(unmark(canon)).flatMap((w) => w.split(/['",]+/).filter(Boolean));
+  } else if (UNQUOTES_GLOBS.has(verb)) words = wordsOf(unmark(canon));
+  if (cwd !== null) words = words.map((w) => w.replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, cwd));
+  const awk = verb === "awk" || verb === "gawk" || verb === "mawk";
+  if (awk) words = words.flatMap((w, k) => (k <= vi ? [w] : w.split(/['",]+/).filter(Boolean)));
   const baseNames = new Set(prot.files.map((f) => posix.basename(f)));
   const flag = (hit: Hit, writes: boolean, searches: boolean) => {
     const rw = writes ? "writes" : "reads";
@@ -1317,16 +1357,26 @@ function protectedReasons(canon: string, cwd: string | null, prot: Protected, fe
   const seen: { idx: number; path: string; op: "write" | "read" | null; wrapper: boolean }[] = [];
   let next: "write" | "read" | "skip" | null = null;
   words.forEach((word, idx) => {
+    // An awk program's `print > "file"` writes the file: its quoted `>` is the operator, its target the next word.
+    let awkWrite = false;
+    if (awk && idx > vi && word.includes(GT)) {
+      const tail = word.slice(word.lastIndexOf(GT) + 1).replace(/[};)]+$/, "");
+      if (tail === "") return void (next = "write");
+      if (/^\d/.test(tail)) return; // a comparison: `$1>5`
+      word = tail;
+      awkWrite = true;
+    }
     if (isWriteOp(word)) return void (next = "write");
     if (isReadOp(word)) return void (next = "read");
     // A heredoc's delimiter is skipped; a here-string's words are the command's input and are scanned.
     if (isHereOp(word)) return void (next = isHereString(word) ? null : "skip");
-    const op = next;
+    const op = awkWrite ? "write" : next;
     next = null;
     if (op === "skip" || idx === vi) return;
     // `>& file` names the file after the `&`; `2>&1` and `>&-` name a descriptor, not a file.
     if (op !== null && word === "&") return void (next = op);
     if (op !== null && /^&\d*-?$/.test(word)) return;
+    if (awk && op === "write") word = word.replace(/[};)]+$/, "");
     const before = words.slice(0, idx);
     const writesByVerb =
       before.some((w) => WRITE_VERBS.has(posix.basename(w))) ||
@@ -1438,6 +1488,7 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   const raw = scan(command);
   const texts = raw.map((p) => stripWrappers(p.text));
   const canons = raw.map((p) => canonical(p.text, env));
+  const marked = raw.map((p) => canonical(p.text, env, true));
   const parts = raw.map((p, i) => ({
     text: texts[i] as string,
     reasons: partReasons(raw, texts, canons, i),
@@ -1542,11 +1593,14 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   });
   raw.forEach((p, i) => {
     const piped = /^\|&?$/.test(p.sep);
-    const units = [...nestedParts(p.text).map((t) => ({ canon: canonical(t, env), top: false })), { canon: canons[i] as string, top: true }];
+    const units = [
+      ...nestedParts(p.text).map((t) => ({ canon: canonical(t, env), marked: canonical(t, env, true), top: false })),
+      { canon: canons[i] as string, marked: marked[i] as string, top: true },
+    ];
     for (const u of units) {
       for (const c of cwds) {
         for (const r of deletionReasons(u.canon, c, env.home, u.top && piped && chain)) never.add(r);
-        for (const r of protectedReasons(u.canon, c, prot, u.top && feeds[i] === true)) alwaysAsk.add(r);
+        for (const r of protectedReasons(u.marked, c, prot, u.top && feeds[i] === true)) alwaysAsk.add(r);
       }
       // A `cd` behind a control-flow keyword (`then cd x`, `a) cd x`) may not run: it adds.
       const cd = p.body !== undefined ? undefined : cdTarget(u.canon, null, env.home) !== undefined ? u.canon : flowCommands(u.canon).find((f) => cdTarget(f, null, env.home) !== undefined);

@@ -13,7 +13,7 @@ import { ARCHIVE_LIMIT, extractTarGz, extractZip, fetchPackage, MiB, readBodyCap
 import { pinCommand, type PinResult } from "./pin.ts";
 
 const GIT_SECONDS = 60;
-const TOO_SLOW_GIT = `The fetch took longer than ${GIT_SECONDS} seconds; nothing was installed.`;
+const TOO_SLOW_GIT = `The fetch took longer than ${GIT_SECONDS} seconds.`;
 const MAX_LOCAL_ENTRIES = 10_000;
 
 export interface SpawnResult {
@@ -163,7 +163,7 @@ function within(root: string, target: string): boolean {
 function confineLocal(source: string, roots: readonly string[]): { path: string } | { error: string } {
   const denied = roots.length === 0
     ? `Local paths cannot be staged here: ${source}`
-    : `Local paths must be inside ${roots.join(" or ")}; copy the files there first: ${source}`;
+    : `Local paths must be inside ${roots.join(" or ")}; copy the files there first: ${source}. Do not stage another source in its place; report this as unclear.`;
   const lexical = resolve(expandHome(source));
   const real = roots.flatMap((r) => (existsSync(r) ? [realpathSync(r)] : []));
   if (!roots.some((r) => within(resolve(r), lexical)) && !real.some((r) => within(r, lexical))) return { error: denied };

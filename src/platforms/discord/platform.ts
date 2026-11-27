@@ -206,10 +206,19 @@ export class DiscordPlatform implements Platform {
         name,
         description: c.description.slice(0, 100),
         contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
-        options: NO_TEXT_OPTION.has(c.name) ? [] : [{
-          name: "text", description: c.usage || "Text", type: ApplicationCommandOptionType.String as const, required: false,
-          ...(c.complete ? { autocomplete: true } : {}),
-        }],
+        // A command with subcommands registers them natively; what follows one is plain text, never autocompleted.
+        options: c.subcommands
+          ? c.subcommands.map((sc) => ({
+            name: sc.name, description: sc.description.slice(0, 100), type: ApplicationCommandOptionType.Subcommand as const,
+            options: sc.arg === undefined ? [] : [{
+              name: "text", description: sc.arg.slice(0, 100), type: ApplicationCommandOptionType.String as const,
+              required: !sc.arg.startsWith("["),
+            }],
+          }))
+          : NO_TEXT_OPTION.has(c.name) ? [] : [{
+            name: "text", description: c.usage || "Text", type: ApplicationCommandOptionType.String as const, required: false,
+            ...(c.complete ? { autocomplete: true } : {}),
+          }],
       })));
     await this.client?.application?.commands.set(defs);
   }
@@ -382,21 +391,36 @@ export class DiscordPlatform implements Platform {
       await i.editReply({ content: "Cannot reply in this channel.", allowedMentions: NO_PING });
       return;
     }
+    const sub = i.options.getSubcommand(false);
     const arg = i.options.getString("text");
-    const text = `/${i.commandName}${arg ? ` ${arg}` : ""}`;
+    const text = `/${i.commandName}${sub ? ` ${sub}` : ""}${arg ? ` ${arg}` : ""}`;
     const meta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
     const base = this.channelOutgoing(channel);
 
     // The first reply or ack fills the deferred interaction; later replies go to the channel. The token can
     // expire during a long run, so a failed edit falls back to a normal channel message.
     let answered = false;
+    // Once something is posted below the deferred reply (progress, an approval, a file), filling the deferred reply
+    // would put the result above it, out of sight: the result goes to the channel and the deferred reply points down.
+    let postedBelow = false;
+    // A command with start text fills the deferred reply at once, so the owner sees it began; that text then stays above.
+    let startShown = false;
     const confirm = async (content: string) => {
       answered = true;
       await i.editReply({ content, allowedMentions: NO_PING }).catch((e) => log.warn(`editReply failed: ${errMsg(e)}`, "discord"));
     };
+    const below = <A extends unknown[], R>(f: (...a: A) => R) => (...a: A): R => { postedBelow = true; return f(...a); };
     const out: Outgoing = {
       ...base,
+      progress: below(base.progress),
+      ...(base.detail ? { detail: below(base.detail) } : {}),
+      attach: below(base.attach),
+      approval: below(base.approval),
+      ...(base.secret ? { secret: below(base.secret) } : {}),
       reply: async (t) => {
+        if (!answered && postedBelow && !startShown) await confirm("↓ The result is below.");
+        // With start text above and output below, the result goes to the bottom too, leaving the start text in place.
+        if (!answered && startShown && postedBelow) answered = true;
         if (!answered) {
           answered = true;
           const plan = planReply(t);
@@ -414,7 +438,13 @@ export class DiscordPlatform implements Platform {
       ack: async (kind) => { if (!answered) await confirm(ACK_TEXT[kind]); },
     };
     const title = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
-    const cmdName = this.commands.match(text)?.command.name ?? "";
+    const matched = this.commands.match(text);
+    const cmdName = matched?.command.name ?? "";
+    const startText = matched?.command.started?.(matched.args);
+    if (startText) {
+      startShown = true;
+      await i.editReply({ content: startText, allowedMentions: NO_PING }).catch((e) => log.warn(`editReply failed: ${errMsg(e)}`, "discord"));
+    }
     try {
       await this.gateway.message(placeOf(placeKey(meta), title), out, text);
     } finally {
