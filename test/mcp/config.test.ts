@@ -13,11 +13,11 @@ describe("loadRhoMcpConfig", () => {
     expect(loadRhoMcpConfig(dir)).toEqual({ servers: [], errors: [] });
   });
 
-  test("defaults omitted exposure to direct in memory without touching disk mcp.json", () => {
+  test("defaults omitted exposure to deferred in memory without touching disk mcp.json", () => {
     const raw = JSON.stringify({
       mcpServers: {
         fs: { command: "npx", args: ["-y", "server"] },
-        docs: { url: "https://example.com/mcp", exposure: "deferred" },
+        docs: { url: "https://example.com/mcp", exposure: "direct" },
         code: { url: "https://code.example.com/mcp", exposure: "codemode" },
         legacy: { url: "https://old.example.com/mcp", exposure: "codemode-deferred" },
         quiet: { command: "q", exposure: "hidden" },
@@ -30,13 +30,13 @@ describe("loadRhoMcpConfig", () => {
     expect(loaded.errors).toEqual([]);
     expect(loaded.projectConfig).toBeUndefined();
     const byName = Object.fromEntries(loaded.servers.map((s) => [s.name, s]));
-    expect(byName.fs!.config.exposure).toBe("direct");
-    expect(byName.docs!.config.exposure).toBe("deferred");
+    expect(byName.fs!.config.exposure).toBe("deferred");
+    expect(byName.docs!.config.exposure).toBe("direct");
     expect(byName.code!.config.exposure).toBe("codemode");
     expect(byName.legacy!.config.exposure).toBe("codemode");
     expect(byName.quiet!.config.exposure).toBe("hidden");
 
-    // Disk file stays untouched without injected "exposure": "direct".
+    // Disk file stays untouched without injected "exposure": "deferred".
     expect(readFileSync(file, "utf8")).toBe(raw);
     expect(JSON.parse(raw).mcpServers.fs.exposure).toBeUndefined();
   });
@@ -60,7 +60,7 @@ describe("loadRhoMcpConfig", () => {
     const loaded = loadRhoMcpConfig(dir);
     expect(loaded.autoEnableCodemode).toBe(false);
     expect(loaded.servers.map((s) => s.name)).toEqual(["good-srv"]);
-    expect(loaded.servers[0]!.config.exposure).toBe("direct");
+    expect(loaded.servers[0]!.config.exposure).toBe("deferred");
     expect(loaded.servers[0]!.config.toolExposure).toEqual({ secret: "hidden", search: "deferred" });
     expect(loaded.errors.some((e) => e.includes('conflicts with "good-srv"'))).toBe(true);
     expect(loaded.errors.some((e) => e.includes("bad_exp"))).toBe(true);

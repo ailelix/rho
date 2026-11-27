@@ -10,8 +10,8 @@ import { ConfigError } from "../config/load.ts";
 import type { Command, CommandContext } from "../gateway/commands.ts";
 import type { Place } from "../gateway/platform.ts";
 import { placeId } from "../gateway/platform.ts";
-import { parseCron, parseOnce, type Schedule } from "./schedule.ts";
-import type { CronEntry, CronStore } from "./store.ts";
+import { parseCron, parseOnce, nextAfter, type Schedule } from "./schedule.ts";
+import { SILENT_PLACE, type CronEntry, type CronStore } from "./store.ts";
 
 const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError ? { isError } : {}) });
 
@@ -25,7 +25,9 @@ const shorten = (s: string, max = 80): string => (s.length <= max ? s : `${s.sli
 /** One entry as a line, for the tools and `/cron`. */
 export function describeEntry(e: CronEntry): string {
   const state = e.paused ? "paused" : e.nextAt ? `next ${e.nextAt.toISOString()}` : "finished";
-  return `${e.id.slice(0, 8)} ${e.kind} ${when(e)} → ${e.place} (${state}): ${shorten(e.body)}`;
+  const role = e.role && e.role !== "cron" ? ` (${e.role})` : "";
+  const target = e.place === SILENT_PLACE ? "(silent)" : e.place;
+  return `${e.id.slice(0, 8)} ${e.kind}${role} ${when(e)} → ${target} (${state}): ${shorten(e.body)}`;
 }
 
 /** The agent's own trigger history: read tier, no approval. */
@@ -66,6 +68,13 @@ const addParams = Type.Object({
   body: Type.String({ description: "The task's prompt, or the job's script name under cron/scripts (or an absolute path)" }),
   schedule: Type.String({ description: 'A five-field cron expression ("0 9 * * 1-5"), or a one-off time ("2026-11-20 09:00")' }),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Allow rules this entry's runs may use, e.g. Bash(rm -r*). They never override a hard limit." })),
+});
+
+const editParams = Type.Object({
+  id: Type.String({ description: "The entry's id, or its first 8 characters" }),
+  schedule: Type.Optional(Type.String({ description: 'New five-field cron expression ("0 9 * * 1-5"), or one-off time ("2026-11-20 09:00")' })),
+  body: Type.Optional(Type.String({ description: "New task prompt, or job script path" })),
+  pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Replacement allow rules this entry's runs may use" })),
 });
 
 export interface CronToolContext {
@@ -144,8 +153,48 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
     },
   };
 
-  // The three are one list to the engine; each keeps its own parameter type above.
-  return [add, listTool, control] as unknown as ToolDefinition[];
+  const edit: ToolDefinition<typeof editParams> = {
+    name: "cron_edit",
+    label: "Edit a cron entry",
+    description: "Change an existing cron entry's schedule, prompt/script body, or pre-grants without altering its kind, place, or role.",
+    parameters: editParams,
+    async execute(_id, args) {
+      const entry = findEntry(c.store, args.id);
+      if (!entry) return result(`No cron entry ${args.id}.`, true);
+      if (args.schedule === undefined && args.body === undefined && args.pre_grants === undefined) {
+        return result("Provide at least one of schedule, body, or pre_grants to change.", true);
+      }
+      try {
+        const patch: Partial<Omit<CronEntry, "id" | "createdAt">> = {};
+        if (args.pre_grants !== undefined) {
+          for (const g of args.pre_grants) {
+            const problem = preGrantProblem(g);
+            if (problem !== undefined) return result(`Not updated: the pre-grant ${g} is refused: ${problem}. Give a narrow rule such as Bash(npm test*) or Write(/path/to/dir/**).`, true);
+          }
+          patch.preGrants = args.pre_grants;
+        }
+        if (args.schedule !== undefined) {
+          const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
+          patch.schedule = schedule;
+          patch.nextAt = nextAfter(schedule, c.timeZone, c.now());
+        }
+        if (args.body !== undefined) {
+          if (!args.body.trim()) return result("Body cannot be empty.", true);
+          patch.body = args.body;
+        }
+        c.store.update(entry.id, patch);
+        if (args.schedule !== undefined && !entry.paused) c.scheduler.nudge();
+        const updated = c.store.get(entry.id)!;
+        return result(`Updated ${entry.id.slice(0, 8)}: ${describeEntry(updated)}`);
+      } catch (e) {
+        if (e instanceof ConfigError) return result(e.message, true);
+        throw e;
+      }
+    },
+  };
+
+  // The four are one list to the engine; each keeps its own parameter type above.
+  return [add, listTool, control, edit] as unknown as ToolDefinition[];
 }
 
 /** A schedule from the tool's text: a time in the zone, or a cron expression. */

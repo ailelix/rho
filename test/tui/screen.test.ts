@@ -805,8 +805,7 @@ test("re-fix wave (A-I2): the secret mask never draws a grapheme of a value that
         expect([columns, l]).toEqual([columns, expect.stringMatching(/^ ?•* *$/)]);
       }
       s.term.input("\r");
-      // (The TUI trims a secret's trailing space; that is a known, deferred limit.)
-      expect(s.secrets).toEqual([["s1", value.trim()]]);
+      expect(s.secrets).toEqual([["s1", value]]);
     }
   }
 });
@@ -1058,4 +1057,29 @@ test("Plan 5 review fixes: mid-run /status & local /deny rules, dropdown keeps P
   fit.feed({ t: "progress", line: "1/200: bash ls" }); // 1 row progress + 2 rows editor + 10 rows popup = 13 > 12!
   fit.feed({ t: "approval", view: { ...prompt, detail: "a\nb\nc\nd\ne\nf", reasons: ["x"] } });
   expect(fit.index("too small")).toBeGreaterThanOrEqual(0);
+
+  // 6. Ctrl+F opens transcript search; Enter and Shift+Enter cycle matches; Escape closes.
+  const srch = setup([
+    { t: "reply", text: "first needle match" },
+    { t: "reply", text: "middle filler" },
+    { t: "reply", text: "second needle match" },
+  ]);
+  srch.lines(60);
+  srch.term.input("\x06"); // Ctrl+F
+  expect(srch.lines(60).join("\n")).toContain("Find in transcript");
+  srch.type("needle");
+  const afterType = srch.lines(60).join("\n");
+  expect(afterType).toContain("1/2");
+  srch.term.input("\r"); // Enter -> next match
+  expect(srch.lines(60).join("\n")).toContain("2/2");
+  srch.term.input("\x1b[13;2u"); // Shift+Enter -> previous match
+  expect(srch.lines(60).join("\n")).toContain("1/2");
+  srch.term.input("\x1b"); // Escape -> closes search
+  expect(srch.lines(60).join("\n")).not.toContain("Find in transcript");
+
+  // 7. Masked secrets preserve leading and trailing spaces.
+  const secSpace = setup();
+  secSpace.feed({ t: "secret", id: "sec-space", name: "TOKEN" });
+  secSpace.type("  my token  \r");
+  expect(secSpace.secrets).toEqual([["sec-space", "  my token  "]]);
 });

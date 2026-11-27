@@ -9,6 +9,7 @@ Download the `rho` binary for your platform from the releases page and put it on
 ```bash
 bun install
 bun run build        # writes the executable to dist/
+bun run build:all    # writes Linux x64 and arm64 binaries + dist/rho-linux-{x64,arm64}.tar.gz (each with rho and example.toml)
 ```
 
 ## Set up
@@ -21,7 +22,7 @@ rho setup --yes      # take every default and write without asking
 
 The wizard walks four sections in order:
 
-1. **Provider, model and roles:** the provider (a browser sign-in or an API key through pi's own login; optionally a custom endpoint, written as `[providers.<id>]`), then the `default` and `smol` models (type to filter the list; a model that reasons asks its thinking level), and optionally the other roles. A failed login offers to try again, to use an API key, or to skip (rho serve then needs the key in `.env`);
+1. **Provider, model and roles:** the provider (a browser sign-in or an API key through pi's own login; optionally a custom endpoint, written as `[providers.<id>]`), then the `default` model, an optional fallback model for `default` from configured providers, the `smol` model (type to filter the list; a model that reasons asks its thinking level), and optionally the other roles. A failed login offers to try again, to use an API key, or to skip (rho serve then needs the key in `.env`);
 2. **Platform:** your Discord user ID, the channels, the token's variable name, and the bot token (asked only when no token is set in the environment or in `.env`; Enter leaves it for later: `rho tui` runs without it, and `rho serve` refuses to start until it is set);
 3. **Web search:** the `web_search` provider (`brave`, `searxng`, `tavily`, `exa`, `duckduckgo`, or `off`; defaults to the current provider or `duckduckgo`), plus its API key variable and secret in `.env` (for `brave`, `tavily`, `exa`) or `base_url` (for `searxng`);
 4. **Custom MCP:** see the configured servers, add one as `name: command args` or `name: https://…`, pick which environment variables it needs (stored in `.env` through masked input if not already set, or reused), or remove one.
@@ -59,6 +60,7 @@ The `[runs]` section controls limits and progress display: `progress = "default"
 
 - `[providers.<id>]` with an id pi knows (for example `openrouter`) changes that provider, such as its `base_url`. `[models."<provider>/<model>"]` then only overrides catalog metadata (`context_window`, `vision`).
 - `[providers.<id>]` with a new id adds a provider; it needs `api` and `base_url`. pi knows no models for it, so list every model you want to use under `[models."<provider>/<model>"]`; a model that is not listed there cannot be used in a role.
+- **Retries and fallbacks:** session roles (`default`, `smol`, `cron`, `memory`) use pi's 3-try exponential backoff (2/4/8 s) on transient failures before falling back through `role.fallback`. Direct `approval` and `vision` calls use the same 3-try backoff on `429`/5xx/overload responses plus `role.fallback`; `title` and `reflect` remain best-effort.
 
 ## Web search
 
@@ -98,7 +100,7 @@ rho tui
 
 The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, and shows one session at a time; `/session load` or `/resume` brings another here (replacing the transcript from its session file, with compacted parts shown as `earlier messages compacted` and tool calls shown only when `progress = "detailed"`). Output produced while no terminal is connected is held (up to 256 frames) and shown when it reconnects.
 
-The screen runs in full-window alternate-screen mode (`TuiAltScreen`): the transcript scrolls and follows the end (scroll with `PgUp`/`PgDn` or the mouse wheel; drag to select and copy via OSC 52; `Ctrl+Shift+↑`/`↓` jump between your messages; transcript search is unbound), while the status line and editor stay fixed at the bottom. On quit (`Ctrl+C`), the terminal restores without dumping the transcript and prints `rho: session <short> · /resume <short>`. From the top:
+The screen runs in full-window alternate-screen mode (`TuiAltScreen`): the transcript scrolls and follows the end (scroll with `PgUp`/`PgDn` or the mouse wheel; drag to select and copy via OSC 52; `Ctrl+Shift+↑`/`↓` jump between your messages; `Ctrl+F` opens transcript search with `Enter`/`Shift+Enter` for next/previous match and `Esc` to close), while the status line and editor stay fixed at the bottom. On quit (`Ctrl+C`), the terminal restores without dumping the transcript and prints `rho: session <short> · /resume <short>`. From the top:
 
 - the messages: bold `you` and `rho`, system lines, and thin full-width rules between completed runs (no rule on steering), with replies drawn as markdown;
 - while a run works, a progress line with a spinner and the latest step (`⏳ Queued.` or `↪️ Steered.` for a moment after a message is queued or steers the run; with `[runs] progress = "detailed"`, succeeded tool calls appear dim in the transcript);
@@ -122,10 +124,10 @@ rho asks you before the agent does something risky. `[approval] mode` in `config
 
 What needs approval:
 
-- a `write` or `edit` outside the workspace;
+- a `write` or `edit` outside the workspace (except unlinked `MEMORY.md` and `USER.md`);
 - a shell command that matches a dangerous pattern: recursive deletion, `chmod 777`, `mkfs`/`dd`, writes into `/etc` or `~/.ssh`, `curl | sh`, killing processes or services, SQL `DROP`/`TRUNCATE`, container rm and prune, and similar;
 - an MCP tool that is not read-only (configured `allow`, `ask` and `deny` rules under `[approval]` control specific `mcp__<server>__<tool>` calls);
-- `cron_add` and `cron_control` (a cron entry outlives the run that makes it); a `cron_add` with pre-grants is asked once, never saved as "always", and the prompt lists them;
+- `cron_add`, `cron_edit`, and `cron_control` (a cron entry outlives the run that makes it); a `cron_add` with pre-grants (or a `cron_edit` setting pre-grants or changing the body of an entry that holds pre-grants) is asked once, never saved as "always", and the prompt lists them;
 - a tool rho does not know.
 
 Everything else runs without asking.
@@ -142,7 +144,7 @@ allow = ["Bash(git push*)"]
 deny = ["Bash(rm -rf ~*)"]
 ```
 
-`deny` and `ask` rules match the command as written, after rho strips wrappers (`sudo`, `env`, `timeout`, a leading backslash or absolute path), and also see the commands inside `$(…)`, backticks, `sh -c`, `if`/`while`/`for`/`case` bodies and the command `xargs` runs. They are patterns on text, so a differently spelled command (`git -C . push`, a variable, an alias, a script that runs it) can slip past a deny rule. Approval is not a sandbox (ADR 0002).
+`deny` and `ask` rules match the command as written, after rho strips wrappers (`sudo`, `env`, `timeout`, a leading backslash or absolute path), and also see the commands inside `$(…)`, backticks, `sh -c`, `if`/`while`/`for`/`case` bodies, `find -exec`, `xargs`, and `awk` `system()`/`|` pipes. The shell analyzer is backed by `tree-sitter-bash`; any command with a syntax parse error still runs hard-limit and `deny` checks on the raw text, then requires once-only approval. Approval is not a sandbox (ADR 0002).
 
 "Always allow" saves a rule in `rules.toml` next to `config.toml`. rho rewrites that file whole, so comments in it are lost (keep commented rules in `config.toml`). rho reads it at startup and after its own writes, never because the file changed: a hand edit applies after a restart, and rho will not save to it while it is invalid. rho records every rule it saves in `rho.db`; at startup it logs one warning naming any allow rule in `rules.toml` that it did not save (`rules.toml has allow rules rho did not save: …; they apply, but check they are yours`). A bad file at startup stops `rho serve`.
 
@@ -190,11 +192,13 @@ rho keeps two small markdown files, which it reads at the start of every session
 - `MEMORY.md` — rho's own notes (default cap 8 KiB);
 - `USER.md` — what rho knows about the owner (default cap 4 KiB).
 
-They live in `<data_dir>/agent/`, and you are free to read and edit them; the agent's prompt names their absolute paths so a write lands in the right file. rho condenses a file rather than letting it grow: a write that would push one past its cap is refused before approval, with the cap named, and rho is expected to shorten the file first.
+They live in `<data_dir>/agent/`, and you are free to read and edit them; the agent's prompt names their absolute paths so a write lands in the right file. Unlinked `write` and `edit` calls to `MEMORY.md` and `USER.md` need no approval in any mode (unless blocked by a `deny` rule; `bash` writes to them remain ordinary commands). rho condenses a file rather than letting it grow: a write that would push one past its cap is refused before approval, with the cap named, and rho is expected to shorten the file first.
 
 A **snapshot** is what a session sees. It is taken at the session's first run, after a compaction, and after an idle gap longer than `idle_refresh_minutes` — so editing a memory file does not change a session that is already running, which is what makes what rho remembers predictable.
 
 A **nudge** reminds rho, every `nudge_every_turns` turns (default 20), to consider whether anything from the conversation belongs in a memory file.
+
+**Upkeep** is a built-in nightly cron task (`0 3 * * *`, running on the `memory` role) created once at `rho serve` start when memory and cron are enabled. It reviews recent conversation text since the last successful upkeep, adds durable dated facts, condenses or deletes stale notes, skips the model call when nothing new arrived, and posts nothing (`(silent)` in `/cron`; output stays in `cron_history`). Pause it with `/cron pause <id>`, ask rho to reschedule or adjust it via `cron_edit`, or remove it permanently with `/cron delete <id>` (deleted entries are not recreated).
 
 **Recall** searches past sessions. rho asks it through the `memory_recall` tool; the search is a substring match over session files, so a two-character Chinese word is found, and `memory_status` shows what this session's snapshot holds and how full each file is. Both are read-only, so they need no approval.
 
@@ -208,11 +212,20 @@ nudge_every_minutes  = 0    # also nudge on time, if set
 idle_refresh_minutes = 5
 ```
 
+## Soul
+
+`<data_dir>/agent/SOUL.md` is yours to write: who rho is, its tone, and how it works. rho never creates it.
+
+- When it exists, main sessions, detached sessions and cron tasks carry it in their prompt as your own instructions, ahead of the memory files. Subagents, installs and upkeep do not.
+- It is read at a session's first run, after a compaction, and on `/refresh`. An edit shows in a new session or after `/refresh`.
+- Its cap is fixed at 4 KiB (UTF-8 bytes). A file over the cap is not loaded at all, never cut, and `rho serve` warns at startup with its size.
+- The agent changing it always asks you, once only, as any write to rho's agent directory does.
+
 ## Cron
 
 rho can be told to do something later, or on a schedule:
 
-- **A task** is a prompt rho runs in a fresh session with the `cron` role. Its reply is posted in the place the entry names.
+- **A task** is a prompt rho runs in a fresh session with the `cron` role (or the entry's configured role, such as `memory` for the built-in nightly upkeep). Its reply is posted in the place the entry names, or kept silent when `(silent)` (stored in `cron_history` only).
 - **A job** runs a script. Put it in `<data_dir>/cron/scripts/`, or give an absolute path. It runs as rho's user, in the workspace, with a timeout (`cron.job_timeout_seconds`, default 300 s).
 - **A reminder** is a job that only prints its text.
 
@@ -225,12 +238,12 @@ tick_seconds        = 30
 
 Talk to rho about it, or use the command:
 
-- `/cron` (or `/cron list`) lists entries with their next time;
+- `/cron` (or `/cron list`) lists entries with their next time (non-`cron` roles are shown, and silent entries show `(silent)`);
 - `/cron add 0 9 * * 1-5 summarise what changed in the repo` creates a task at 09:00 on weekdays;
 - `/cron add 2026-11-20 09:00 remember the milk` creates a one-off reminder;
 - `/cron pause <id>`, `/cron resume <id>` and `/cron delete <id>` change an entry; the id can be given by its first 8 characters.
 
-The agent has the same power through tools: `cron_add` and `cron_control` (which need approval, as any write does), and `cron_list` and `cron_history` (read only).
+The agent has the same power through tools: `cron_add`, `cron_edit`, and `cron_control` (which need approval, as any write does), and `cron_list` and `cron_history` (read only).
 
 **Pre-grants** are allow rules you agreed to when the entry was made; they apply only to that entry's runs. They can raise what an unattended run may do, and they can never override a hard limit. `cron_add` refuses broad ones (a bare `Bash`, `Bash(*)`, a bare `Write`, `Write(/**)`, a wildcard tool name) and a stored one of that shape, or a malformed one, is dropped with a warning when the run starts.
 
@@ -248,7 +261,7 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 
 - `/new` (same as `/session offload`) detaches the current session, running or not, and the next message starts a fresh one.
 - `/bg <text>` runs the text in a new background session that reports here.
-- `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` attaches it here (moving it from another place, which is told); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
+- `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` (and `/resume <id>`) attaches it here (moving it from another place, which is told; on Discord it appends a clipped recap of the last 5 owner/rho exchanges); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
 - Detached runs are attended: the same limits apply, but there is no progress display and no typing indicator.
 - On Discord, a prompt for approval names its session when it is not the attached one; in the terminal, every prompt names its session. A button answers its own prompt. `/approval [scope] [id]` and `/deny [id]` answer session `<id>`'s oldest prompt; without an id they answer the attached session's (in the terminal, the prompt the popup is showing, and a running subagent's prompts count as its own).
 - One engine per data directory: `<data_dir>/rho.lock` holds the owner's pid. `rho serve` refuses to start while a private `rho tui` engine is running (`a private rho tui is running on this data dir (pid <n>)`), and a private engine refuses while serve runs. A lock left by a dead process is replaced.
@@ -283,7 +296,7 @@ On Discord, `/session`, `/skill`, `/mcp` and `/cron` are registered with native 
 
 The agent can delegate and keep a visible plan; both are tools it calls.
 
-- **`subagent(task, role?)`** runs a self-contained task in a session of its own and returns its final reply. It defaults to the `smol` role and may name any configured role. Its approvals go wherever the parent's go, live: a gated call inside it prompts you in the same place, labelled with its session, and `/new`, `/session load` or `/session redirect` moves the prompt with the parent's. It is attended exactly when the parent is, inherits the parent's pre-grants, has the same run limits counted from its own start, and a stop on the parent stops it. A subagent is never listed in `/session list`, never recalled, cannot spawn subagents or install anything of its own, and its plan lives only as long as it does.
+- **`subagent(task, role?, background?)`** runs a self-contained task in a session of its own and returns its final reply labelled with its short id (or, with `background: true`, returns its short id immediately while it works). It defaults to the `smol` role and may name any configured role. Subagents stay in memory with their full context until the parent session's idle disposal, so **`subagent_send(id, message, background?)`** can steer a running background subagent or continue an idle one. When a background subagent finishes, it steers an active parent run or queues a wake-up run on an idle parent. Its approvals go wherever the parent's go, live: a gated call inside it prompts you in the same place, labelled with its session, and `/new`, `/session load` or `/session redirect` moves the prompt with the parent's. It is attended exactly when the parent is, inherits the parent's pre-grants, has the same run limits counted from each continuation's start, and `/stop` stops running subagents with the parent. A subagent is never listed in `/session list`, never recalled, cannot spawn subagents (and cron tasks cannot spawn background subagents) or install anything of its own, and its plan lives only as long as it does.
 - **`update_plan(steps)`** replaces the session's step list (`pending`, `in_progress` — at most one — or `done`). The plan shows in the progress line (`3/7 <step> · n/max: …`), in `/session info` and in the terminal's status line, and it survives compaction and restarts: it is stored in `rho.db` keyed by the session. Deleting a session deletes its plan.
 
 
@@ -301,10 +314,10 @@ One entry point — `/install <anything>` for you, or `install(request)` for the
 
 ## MCP servers
 
-MCP servers configured in `<data_dir>/agent/mcp.json` default to `exposure = "direct"` in memory (explicit `deferred`, `codemode`, `hidden`, and `toolExposure` settings stay intact). Stdio servers run with `inheritEnv: false`: rho passes only the OS allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `TMPDIR`, `TZ`) plus variables declared in that server's `env` block, resolving `${VAR}`/`$VAR` against `.env` and host env. The install subagent does not choose an exposure, so an installed server is `direct`; set `exposure` in `mcp.json` yourself to change that. A run's first message waits up to 5 s for servers still connecting so their tools are there on its first turn, and the agent is told that rho connects the servers and supplies their secrets, so it calls their tools without reading `.env` or `mcp.json`. Server connection status and tool counts are shown on session startup, after `/refresh`, and in `/mcp list`.
+MCP servers configured in `<data_dir>/agent/mcp.json` default to `exposure = "deferred"` in memory (explicit `direct`, `codemode`, `hidden`, and `toolExposure` settings stay intact). Stdio servers run with `inheritEnv: false`: rho passes only the OS allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `TMPDIR`, `TZ`) plus variables declared in that server's `env` block, resolving `${VAR}`/`$VAR` against `.env` and host env. The install subagent does not choose an exposure, so an installed server is `deferred` and the agent discovers its tools via `tool_search`; set `exposure = "direct"` in `mcp.json` if you want a server's tools loaded directly. A run's first message waits up to 5 s for servers still connecting so their tools are there on its first turn, and the agent is told that rho connects the servers and supplies their secrets, so it calls their tools without reading `.env` or `mcp.json`. Server connection status and tool counts are shown on session startup, after `/refresh`, and in `/mcp list`.
 
 ## Security
 
 rho does not sandbox anything. The agent's shell commands and MCP servers run with every right of the Linux user rho runs as. Run rho as a dedicated user, on a machine you are prepared to have the agent use freely.
 
-The agent's shell does not see the values in `.env`: rho removes every variable `.env` defines, every provider's `api_key_env`, the variable pi reads each provider's key from, and `discord.token_env` from the environment of the commands the agent runs, and stdio MCP servers receive only the OS allowlist and their declared `env` entries through rho's transport filter. The agent's shell also loses `RHO_CODING_AGENT_DIR`, `PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`, which rho sets for pi in its own process, and the shell rules read `$PI_CODING_AGENT_DIR`/`$RHO_CODING_AGENT_DIR` (braced too) as the agent dir, as they read `$HOME`. A script that needs one must be given it explicitly. rho itself still reads them. A session also loads no pi extensions, skills or prompt templates from the workspace (`<workspace>/.pi`) or from `~/.agents/skills`; only the agent dir's resources load.
+The agent's shell does not see the values in `.env`: rho removes every variable `.env` defines, every provider's `api_key_env`, the variable pi reads each provider's key from, and `discord.token_env` from the environment of the commands the agent runs, and stdio MCP servers receive only the OS allowlist and their declared `env` entries through rho's transport filter. The agent's shell also omits `<agentDir>/bin` from `$PATH` and loses `RHO_CODING_AGENT_DIR`, `PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`, which rho sets for pi in its own process, and the shell rules read `$PI_CODING_AGENT_DIR`/`$RHO_CODING_AGENT_DIR` (braced too) as the agent dir, as they read `$HOME`. A script that needs one must be given it explicitly. rho itself still reads them. A session also loads no pi extensions, skills or prompt templates from the workspace (`<workspace>/.pi`) or from `~/.agents/skills`; only the agent dir's resources load.

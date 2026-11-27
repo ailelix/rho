@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Place } from "../../src/gateway/platform.ts";
 import { Router, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
 import { openDb, SessionStore } from "../../src/store/db.ts";
-import { subagentTool } from "../../src/engine/subagent.ts";
+import { subagentSendTool, subagentTool } from "../../src/engine/subagent.ts";
 import { FakeAgent, recorder } from "../fakes.ts";
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import { RuleFile } from "../../src/approval/rules.ts";
@@ -13,7 +13,7 @@ import type { Recorder } from "../fakes.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
-const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as const, cleanupProgress: false, busyInput: "steer" as const };
+const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as "default" | "detailed", cleanupProgress: false, busyInput: "steer" as const };
 const sessions = { idleDisposeMinutes: 30, compactAtTokens: 120000 };
 const primary = { provider: "p", model: "a" };
 const smol = { provider: "p", model: "sm" };
@@ -397,5 +397,294 @@ describe("a command's subagent shows it is alive", () => {
     const r = internals(router) as unknown as { commandRuns: Set<unknown>; sessions: Map<unknown, unknown> };
     expect(r.commandRuns.size).toBe(0);
     expect(r.sessions.size).toBe(0);
+  });
+});
+
+describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
+  test("foreground subagent stays resumable until parent idle disposal; subagent_send continues with full context", async () => {
+    let clock = 1_000_000;
+    let subOpens = 0;
+    const sub = new FakeAgent();
+    sub.replyWith("question: which env?");
+    sub.replyWith("done using prod");
+    const { router, store } = setup({
+      opts: {
+        now: () => clock,
+        openSubagent: async () => { subOpens++; return sub; },
+      },
+    });
+    const { state } = await parentIn(router, store);
+    const parent = stateOf(state);
+    const out1 = await router.spawnSubagent(parent, "deploy", "smol");
+    expect(out1).toContain("question: which env?");
+    const m = /^\[subagent ([0-9a-f]+)\]/.exec(out1);
+    expect(m).not.toBeNull();
+    const short = m![1]!;
+
+    // /status and status() count running subagents only (not idle/resumable ones).
+    expect(router.status("discord:c1").subagents).toBeUndefined();
+    expect(await router.statusReport(place)).toContain("Subagents: none");
+    expect(router.subagentInfos(parent.id)).toEqual([{ short, running: false, task: "deploy" }]);
+
+    // Continuing with subagent_send reuses the same agent/context.
+    const out2 = await router.sendToSubagent(parent, short, "use prod");
+    expect(out2).toBe(`[subagent ${short}]\ndone using prod`);
+    expect(subOpens).toBe(1);
+    expect(sub.prompts).toEqual(["deploy", "use prod"]);
+
+    // Parent idle disposal disposes kept subagents too.
+    clock += 31 * 60_000;
+    await router.sweepIdle();
+    expect(sub.disposed).toBe(true);
+    expect(router.subagentInfos(parent.id)).toEqual([]);
+    await expect(router.sendToSubagent(parent, short, "more")).rejects.toThrow("No subagent");
+  });
+
+  test("background subagent returns short id at once, wakes idle parent with SUBAGENT_WAKE_NOTE, and blocks idle disposal while running", async () => {
+    let clock = 1_000_000;
+    const sub = new FakeAgent();
+    const hold = sub.hold();
+    const parent = new FakeAgent();
+    parent.replyWith("working on other stuff");
+    parent.replyWith("subagent finished: summary");
+    const out = recorder();
+    let seenOwnerText = "";
+    const approvals = {
+      beginRun: (_id: string, info: { ownerText: string }) => { seenOwnerText = info.ownerText; },
+      noteOwnerMessage: () => {},
+      endRun: () => {},
+      pending: () => false,
+      answer: async () => "nothing" as const,
+      answerById: async () => false,
+      clearSession: () => {},
+      move: async () => false,
+      confirm: async () => false,
+    };
+    const { router, store } = setup({
+      opts: {
+        now: () => clock,
+        approvals,
+        open: async () => parent,
+        openSubagent: async () => sub,
+        outgoingFor: () => out,
+      },
+    });
+    await router.message(place, out, "start");
+    await router.whenIdle(place);
+    const pid = store.attached("discord:c1")!.id;
+    const pState = router.sessionState(pid);
+
+    const launch = await router.spawnSubagent(pState, "research", "smol", true);
+    const short = /Started background subagent ([0-9a-f]+)/.exec(launch)![1]!;
+    await waitFor(() => sub.isStreaming);
+
+    // Status shows +1 sub even when parent is idle; idle disposal skips parent while background sub runs; delete is refused.
+    expect(router.status("discord:c1")).toMatchObject({ running: true, subagents: 1 });
+    expect(await router.statusReport(place)).toContain(`1 running (${short}:`);
+    expect(await router.deleteSession(place, pid, true)).toContain("is running; /stop");
+    clock += 60 * 60_000;
+    await router.sweepIdle();
+    expect(parent.disposed).toBe(false);
+
+    // Finish background subagent while parent is idle -> queues wake-up run on parent.
+    hold.release("found 3 clues");
+    await router.whenIdle(place);
+    await waitFor(() => out.replies.some((r) => r.includes("subagent finished: summary")));
+    expect(parent.prompts.at(-1)).toContain(`[Subagent ${short} finished (text)]`);
+    expect(parent.prompts.at(-1)).toContain("found 3 clues");
+    expect(seenOwnerText).toContain("Notification from a background subagent");
+  });
+
+  test("background subagent steers active parent run when parent is still streaming", async () => {
+    const parent = new FakeAgent();
+    const pHold = parent.hold();
+    const sub = new FakeAgent();
+    const sHold = sub.hold();
+    const out = recorder();
+    const { router, store } = setup({
+      opts: {
+        open: async () => parent,
+        openSubagent: async () => sub,
+        outgoingFor: () => out,
+      },
+    });
+    await router.message(place, out, "start");
+    await waitFor(() => parent.isStreaming);
+    const pState = router.sessionState(store.attached("discord:c1")!.id);
+
+    const launch = await router.spawnSubagent(pState, "bg", "smol", true);
+    const short = /Started background subagent ([0-9a-f]+)/.exec(launch)![1]!;
+    await waitFor(() => sub.isStreaming);
+    sHold.release("bg result");
+    await waitFor(() => parent.steered.length === 1);
+    expect(parent.steered[0]).toContain(`[Subagent ${short} finished (text)]`);
+    expect(parent.steered[0]).toContain("bg result");
+    pHold.release("all done");
+    await router.whenIdle(place);
+  });
+
+  test("subagent_send steers running background subagent immediately, and falls back to queue if unsteerable", async () => {
+    const sub = new FakeAgent();
+    const hold1 = sub.hold();
+    sub.replyWith("after queued follow-up");
+    const out = recorder();
+    const { router, store } = setup({
+      opts: {
+        openSubagent: async () => sub,
+        outgoingFor: () => out,
+      },
+    });
+    const { state } = await parentIn(router, store);
+    const pState = stateOf(state);
+    const launch = await router.spawnSubagent(pState, "bg", "smol", true);
+    const short = /Started background subagent ([0-9a-f]+)/.exec(launch)![1]!;
+    await waitFor(() => sub.isStreaming);
+
+    expect(await router.sendToSubagent(pState, short, "focus on tests")).toBe(`Steered subagent ${short}.`);
+    expect(sub.steered).toEqual(["focus on tests"]);
+
+    // Simulate unsteerable finishing window -> queues continuation instead.
+    sub.steerError = new Error("cannot steer now");
+    expect(await router.sendToSubagent(pState, short, "second check")).toBe(`Queued for subagent ${short}.`);
+    hold1.release("first part");
+    await waitFor(() => sub.prompts.includes("second check"));
+    await router.whenIdle(place);
+  });
+
+  test("subagent_send can continue a stopped or failed subagent, and /stop stops running background subagent without waking parent", async () => {
+    const sub = new FakeAgent();
+    const hold = sub.hold();
+    sub.replyWith("resumed ok");
+    const parent = new FakeAgent();
+    const out = recorder();
+    const { router, store } = setup({
+      opts: {
+        open: async () => parent,
+        openSubagent: async () => sub,
+        outgoingFor: () => out,
+      },
+    });
+    await router.message(place, out, "hi");
+    await router.whenIdle(place);
+    const pState = router.sessionState(store.attached("discord:c1")!.id);
+
+    const launch = await router.spawnSubagent(pState, "work", "smol", true);
+    const short = /Started background subagent ([0-9a-f]+)/.exec(launch)![1]!;
+    await waitFor(() => sub.isStreaming);
+
+    // /stop while parent is idle stops the running background subagent and does not wake parent.
+    expect(await router.stop(place)).toBe("Stopped.");
+    await waitFor(() => !sub.isStreaming);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(parent.prompts).toEqual(["hi"]);
+
+    // Stopped subagent remains resumable via subagent_send.
+    const resumed = await router.sendToSubagent(pState, short, "continue please");
+    expect(resumed).toBe(`[subagent ${short}]\nresumed ok`);
+
+    void hold;
+  });
+
+  test("cron task refuses background: true, and foreground subagent skips Reflect", async () => {
+    let reflectCalls = 0;
+    const sub = new FakeAgent();
+    sub.replyWith("sub answer");
+    const parent = new FakeAgent();
+    let cronBgError = "";
+    parent.script(async (self) => {
+      const pState = stateOf(internals(router).sessions.values().find((x) => !(x as { persist: boolean }).persist && x !== stateOf(x)));
+      void pState;
+      self.emit({ role: "assistant", content: [{ type: "text", text: "cron done" }], stopReason: "stop" });
+    });
+    let router!: Router;
+    const store = new SessionStore(openDb(":memory:"));
+    router = new Router({
+      store,
+      open: async (r) => {
+        const a = new FakeAgent();
+        a.script(async (self) => {
+          const ps = router.sessionState(r.sessionId);
+          try {
+            await router.spawnSubagent(ps, "bg", "smol", true);
+          } catch (e) {
+            cronBgError = (e as Error).message;
+          }
+          await router.spawnSubagent(ps, "fg", "smol", false);
+          self.emit({ role: "assistant", content: [{ type: "text", text: "cron ok" }], stopReason: "stop" });
+        });
+        return a;
+      },
+      openSubagent: async () => sub,
+      outgoingFor: () => recorder(),
+      defaultRole: { primary, fallback: [] },
+      roles,
+      runs,
+      sessions,
+      commands: new CommandRegistry(),
+      reflect: {
+        reflector: { review: async () => { reflectCalls++; return { kind: "ok" }; } },
+        maxChars: 12000,
+        withheld: [],
+        revise: async () => undefined,
+      },
+      log: quiet,
+    });
+    await router.unattended(place, "run cron", [], { primary, fallback: [] });
+    expect(cronBgError).toContain("not available in cron tasks");
+    // Only the cron parent itself (if toolCalls > 0, actually cron parent had 0 toolCalls in FakeAgent) or 0 reflect calls: subagent never triggers reflect!
+    expect(reflectCalls).toBe(0);
+  });
+
+  test("detailed progress after parent ends: Discord skips detail lines, TUI keeps receiving them", async () => {
+    const discordOut = recorder();
+    const tuiOut = recorder();
+    const subD = new FakeAgent();
+    subD.script(async (a, _t, events) => {
+      events?.onToolStart?.("bash", { command: "echo hi" });
+      events?.onToolEnd?.("bash", { command: "echo hi" }, "hi", false);
+      a.emit({ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" });
+    });
+    const subT = new FakeAgent();
+    subT.script(async (a, _t, events) => {
+      events?.onToolStart?.("bash", { command: "echo tui" });
+      events?.onToolEnd?.("bash", { command: "echo tui" }, "tui", false);
+      a.emit({ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" });
+    });
+    const { router, store } = setup({
+      runs: { progress: "detailed" },
+      opts: {
+        openSubagent: async (r) => (r.platform === "discord" ? subD : subT),
+        outgoingFor: (k) => (k.startsWith("discord:") ? discordOut : tuiOut),
+      },
+    });
+    const tuiPlace: Place = { platform: "tui", key: "tui", title: "terminal" };
+
+    await router.message(place, discordOut, "hi");
+    await router.whenIdle(place);
+    const dParent = router.sessionState(store.attached("discord:c1")!.id);
+    await router.spawnSubagent(dParent, "bg", "smol", true);
+    await waitFor(() => discordOut.replies.length >= 2);
+    expect(discordOut.detailLines).toEqual([]);
+
+    await router.message(tuiPlace, tuiOut, "hi");
+    await router.whenIdle(tuiPlace);
+    const tParent = router.sessionState(store.attached("tui:tui")!.id);
+    await router.spawnSubagent(tParent, "bg", "smol", true);
+    await waitFor(() => tuiOut.replies.length >= 2);
+    expect(tuiOut.detailLines.length).toBe(1);
+    expect(tuiOut.detailLines[0]).toContain("echo tui");
+  });
+
+  test("subagentSendTool passes id, message, and background", async () => {
+    const calls: unknown[] = [];
+    const tool = subagentSendTool({
+      send: async (id, message, background) => {
+        calls.push({ id, message, background });
+        return "sent";
+      },
+    });
+    const r = await tool.execute("1", { id: "abcd", message: "go", background: true }, undefined, undefined, undefined as never);
+    expect(r.content[0]).toEqual({ type: "text", text: "sent" });
+    expect(calls).toEqual([{ id: "abcd", message: "go", background: true }]);
   });
 });

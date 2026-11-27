@@ -64,6 +64,31 @@ export function subagentExtension(): ExtensionFactory {
   };
 }
 
+export interface LiveSubagentInfo { short: string; running: boolean; task: string }
+
+/** Lists this parent session's live (running or idle/resumable) subagents on demand so compaction never loses their ids. */
+export function liveSubagentsExtension(list: () => LiveSubagentInfo[]): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      const items = list();
+      if (items.length === 0) return;
+      event.systemPromptOptions.sections.subagents =
+        "Active or resumable subagents in this session (address with subagent_send):\n"
+        + items.map((x) => `- ${x.short} [${x.running ? "running" : "idle"}]: ${x.task}`).join("\n");
+    });
+  };
+}
+
+/** Adds SOUL.md as the `soul` section when this session loaded one; pi wraps it in `<soul>` tags. */
+export function soulExtension(section: () => string | undefined): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      const text = section();
+      if (text) event.systemPromptOptions.sections.soul = text;
+    });
+  };
+}
+
 /**
  * Adds the session's memory snapshot to the system prompt on every run, and the nudge when it is due.
  * pi rebuilds the prompt per run, so a refresh() shows up on the next run of the same session.

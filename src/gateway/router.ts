@@ -3,6 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync, rmSync } from "node:fs";
 import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
 import type { Agent, RunMessage } from "../engine/agent.ts";
+import type { LiveSubagentInfo } from "../engine/extensions.ts";
 import { formatMcpReport, type McpStatusSnapshot } from "../mcp/transport.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
@@ -40,6 +41,8 @@ export interface OpenRequest {
   approvalKey: string;
   /** false for cron tasks: an in-memory session. */
   persist: boolean;
+  /** true for the built-in silent memory upkeep run. */
+  upkeep?: boolean;
 }
 
 export interface RouterOptions {
@@ -126,6 +129,14 @@ interface SessionState {
   preGrants: string[] | undefined;
   /** Where a session that is not stored (a cron task) belongs, for the tools its subagents are given. */
   place: Place | undefined;
+  /** Non-undefined for a subagent session: its parent, resolved role, short task label, and run mode flags. */
+  subagent?: {
+    parent: SessionState;
+    role: ResolvedRole;
+    task: string;
+    background: boolean;
+    bgStopped: boolean;
+  };
 }
 
 /** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, or a parent's tool call. */
@@ -146,6 +157,8 @@ interface RunInput {
   onDetail?(line: string): void;
   /** Subagent short id prefix passed through to `detailLine`. */
   subagentShort?: string;
+  /** Skip Reflect for internal runs whose output is not posted to the owner (upkeep, subagents). */
+  skipReflect?: boolean;
 }
 
 interface RunResult {
@@ -161,6 +174,8 @@ interface RunResult {
 const TYPING_MS = 8000;
 /** What the approval run is told when the owner replies to a cron output; the output itself is never shown to it. */
 const CRON_REPLY_NOTE = "(The owner is replying to an earlier cron trigger's output, not shown here.)";
+/** What the approval run is told when a background subagent's report wakes or steers its parent session. */
+const SUBAGENT_WAKE_NOTE = "(Notification from a background subagent, not a direct message from the owner.)";
 const UNTITLED = "(untitled)";
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -229,7 +244,32 @@ export class Router implements Gateway, RouterApi {
 
   /** The subagents of command runs in flight at a place. */
   private commandSubagents(placeKey: string): SessionState[] {
-    return [...this.commandRuns].filter((p) => p.place && placeId(p.place) === placeKey).flatMap((p) => [...p.subagents]);
+    return [...this.commandRuns].filter((p) => p.place && placeId(p.place) === placeKey).flatMap((p) => this.runningSubagents(p));
+  }
+
+  /** Subagents of `s` that are currently executing a run (excludes idle resumable ones). */
+  private runningSubagents(s: SessionState): SessionState[] {
+    return [...s.subagents].filter((sub) => this.isRunning(sub));
+  }
+
+  /** Live (running or idle/resumable) subagents of `sessionId`, for the on-demand prompt section. */
+  subagentInfos(sessionId: string): LiveSubagentInfo[] {
+    const s = this.sessions.get(sessionId);
+    if (!s) return [];
+    return [...s.subagents].map((sub) => ({
+      short: sub.short,
+      running: this.isRunning(sub),
+      task: sub.subagent?.task ?? "",
+    }));
+  }
+
+  private async disposeSubagents(parent: SessionState): Promise<void> {
+    const subs = [...parent.subagents];
+    parent.subagents.clear();
+    for (const sub of subs) {
+      this.sessions.delete(sub.id);
+      await this.closeAgent(sub);
+    }
   }
 
   /** A subagent starting or ending changes its place's status: the attached session's, or the command's place. */
@@ -269,8 +309,9 @@ export class Router implements Gateway, RouterApi {
 
   /** A new id can lengthen the short ids of the sessions it shares a prefix with. */
   private refreshShorts(): void {
-    const shorts = shortIds(this.o.store.ids());
-    for (const s of this.sessions.values()) if (s.persist) s.short = shorts.get(s.id) ?? s.short;
+    const liveSubs = [...this.sessions.values()].filter((s) => !s.persist && s.subagent).map((s) => s.id);
+    const shorts = shortIds([...this.o.store.ids(), ...liveSubs]);
+    for (const s of this.sessions.values()) if (s.persist || s.subagent) s.short = shorts.get(s.id) ?? s.short;
   }
 
   /** Points the session's sink at where it reports, headed; its short and title are read when used. */
@@ -316,8 +357,8 @@ export class Router implements Gateway, RouterApi {
     return r ? (r.attachedPlace ?? r.reportPlace) : s.short;
   }
 
-  private request(s: SessionState, place: () => Place, file: string | undefined, model: ModelRef): OpenRequest {
-    return { sessionId: s.id, platform: s.platform, place, file, model, sink: s.sink, approvalKey: s.id, persist: s.persist };
+  private request(s: SessionState, place: () => Place, file: string | undefined, model: ModelRef, upkeep?: boolean): OpenRequest {
+    return { sessionId: s.id, platform: s.platform, place, file, model, sink: s.sink, approvalKey: s.id, persist: s.persist, ...(upkeep ? { upkeep: true } : {}) };
   }
 
   commandList(): CommandInfo[] {
@@ -340,19 +381,20 @@ export class Router implements Gateway, RouterApi {
    * conversation. Its sink has no mode, so nothing but the returned reply leaves it; `attended: false` applies
    * plan 3's unattended approval rules, plus the entry's pre-grants.
    */
-  async unattended(place: Place, text: string, preGrants: string[], role: ResolvedRole): Promise<string> {
+  async unattended(place: Place, text: string, preGrants: string[], role: ResolvedRole, o?: { upkeep?: boolean }): Promise<string> {
     const id = newSessionId();
     const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, place.platform, false);
     s.place = place;
     this.sessions.set(id, s);
     s.running = true;
     try {
-      s.agent = await this.o.open(this.request(s, () => place, undefined, role.primary));
-      const run = this.runLoop(s, { text, role, attended: false, preGrants, trigger: "cron" });
+      s.agent = await this.o.open(this.request(s, () => place, undefined, role.primary, o?.upkeep));
+      const run = this.runLoop(s, { text, role, attended: false, preGrants, trigger: "cron", ...(o?.upkeep ? { skipReflect: true } : {}) });
       s.chain = run.then(() => {}, () => {});
       return (await run).rendered;
     } finally {
       s.running = false;
+      await this.disposeSubagents(s);
       this.sessions.delete(id);
       await this.closeAgent(s);
     }
@@ -361,24 +403,141 @@ export class Router implements Gateway, RouterApi {
   /**
    * A subagent's run: a session in memory only, on the named role, through the same run loop. Its approvals
    * follow the parent — the parent's sink shows its prompts, and it is attended exactly when the parent's run
-   * is. A stop or limit on the parent stops it: the parent's abort flag is checked while it runs. Its final
-   * reply is the tool call's result; nothing else leaves it.
+   * is. Persisted parent sessions keep their subagents alive until parent idle disposal so `subagent_send` can
+   * continue them; install, command, and cron subagents are disposed when they finish.
    */
   async runSubagent(parent: SessionState, task: string, role: string, o?: SubagentOptions): Promise<string> {
+    const started = await this.launchSubagent(parent, task, role, false, o);
+    return started.done;
+  }
+
+  /** Tool-facing `subagent(task, role?, background?)`: foreground waits and labels with short id; background returns immediately. */
+  async spawnSubagent(parent: SessionState, task: string, role: string, background = false): Promise<string> {
+    if (background && !parent.persist) {
+      throw new Error("Background subagents are not available in cron tasks; run without background: true.");
+    }
+    const started = await this.launchSubagent(parent, task, role, background);
+    if (background) {
+      return `Started background subagent ${started.short} (role: ${role}). Use subagent_send to message it; its report will arrive when it finishes.`;
+    }
+    const reply = await started.done;
+    return `[subagent ${started.short}]\n${reply}`;
+  }
+
+  /** Tool-facing `subagent_send(id, message, background?)`: steers a running subagent or continues an idle one. */
+  async sendToSubagent(parent: SessionState, id: string, message: string, background = false): Promise<string> {
+    const subs = [...parent.subagents];
+    if (subs.length === 0) throw new Error(`No subagent "${id}" in this session.`);
+    const match = resolveId(id, subs.map((x) => x.id));
+    if ("error" in match) throw new Error(match.error.replace(/session/g, "subagent"));
+    const sub = subs.find((x) => x.id === match.id)!;
+    if (!sub.subagent) throw new Error(`Subagent "${id}" is no longer available.`);
+    if (background && !parent.persist) {
+      throw new Error("Background subagents are not available in cron tasks; run without background: true.");
+    }
+
+    if (this.isRunning(sub)) {
+      if (sub.agent && this.steerable(sub, sub.agent) && (await this.trySteer(sub, sub.agent, message))) {
+        this.o.approvals?.noteOwnerMessage(sub.id, message);
+        return `Steered subagent ${sub.short}.`;
+      }
+      const queued = this.enqueueSubagentTurn(parent, sub, message, true);
+      void queued.catch((e) => this.log.error(`queued subagent turn failed: ${errMsg(e)}`, this.ctx(sub)));
+      return `Queued for subagent ${sub.short}.`;
+    }
+
+    const cont = this.enqueueSubagentTurn(parent, sub, message, background);
+    if (background) {
+      void cont.catch((e) => this.log.error(`background subagent continuation failed: ${errMsg(e)}`, this.ctx(sub)));
+      return `Started background continuation for subagent ${sub.short}.`;
+    }
+    const reply = await cont;
+    return `[subagent ${sub.short}]\n${reply}`;
+  }
+
+  private async launchSubagent(
+    parent: SessionState,
+    task: string,
+    role: string,
+    background: boolean,
+    o?: SubagentOptions,
+  ): Promise<{ short: string; done: Promise<string> }> {
     if (!this.o.openSubagent) throw new Error("subagents are not available in this session.");
     const resolved = this.o.roles?.get(role);
     if (!resolved) throw new Error(`No role "${role}".`);
+    if (o?.signal?.aborted) throw new Error("The install was stopped.");
+
     const id = newSessionId();
+    const keepable = parent.persist && !o?.install && !this.commandRuns.has(parent);
+    const liveSubs = [...this.sessions.values()].filter((x) => !x.persist && x.subagent).map((x) => x.id);
+    const short = shortIds([...this.o.store.ids(), ...liveSubs, id]).get(id)!;
     // Its sink follows the parent's mode live, so its prompts go wherever the parent's do, labelled with it.
-    const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, parent.platform, false, () => parent.sink.mode);
+    const s = this.newState(id, short, parent.platform, false, () => parent.sink.mode);
+    if (keepable) {
+      const label = task.replace(/\s+/g, " ").trim();
+      s.subagent = {
+        parent,
+        role: resolved,
+        task: label.length > 80 ? `${label.slice(0, 79)}…` : label,
+        background,
+        bgStopped: false,
+      };
+    }
     this.sessions.set(id, s);
     parent.subagents.add(s);
+    this.refreshShorts();
+
+    const runTurn = async (): Promise<string> => {
+      try {
+        return await this.runSubagentTurn(parent, s, task, resolved, background, o);
+      } finally {
+        if (!keepable) {
+          parent.subagents.delete(s);
+          this.sessions.delete(id);
+          await this.closeAgent(s);
+        }
+      }
+    };
+
+    const done = runTurn();
+    s.chain = done.then(() => {}, () => {});
+    if (background) {
+      void done.catch((e) => this.log.error(`background subagent failed: ${errMsg(e)}`, this.ctx(s)));
+    }
+    return { short: s.short, done };
+  }
+
+  private enqueueSubagentTurn(parent: SessionState, sub: SessionState, message: string, background: boolean): Promise<string> {
+    sub.pending++;
+    const role = sub.subagent!.role;
+    const p = sub.chain
+      .then(() => this.runSubagentTurn(parent, sub, message, role, background))
+      .finally(() => {
+        sub.pending--;
+        this.pushParentStatus(parent);
+      });
+    sub.chain = p.then(() => {}, () => {});
+    return p;
+  }
+
+  private async runSubagentTurn(
+    parent: SessionState,
+    s: SessionState,
+    text: string,
+    resolved: ResolvedRole,
+    background: boolean,
+    o?: SubagentOptions,
+  ): Promise<string> {
+    if (s.subagent) {
+      s.subagent.background = background;
+      s.subagent.bgStopped = false;
+    }
     s.running = true;
     this.pushParentStatus(parent);
-    // The parent's stop must reach the subagent while it runs: its stop flag mirrors the parent's and its
-    // agent is aborted, so a held run settles instead of outliving the parent that asked for the stop.
     const stopWatch = setInterval(() => {
-      if ((parent.abortRequested || parent.stopRequested || o?.signal?.aborted) && !s.abortRequested) {
+      const parentStopped = parent.stopRequested || (!background && parent.abortRequested);
+      if ((parentStopped || o?.signal?.aborted) && !s.abortRequested) {
+        if (background) s.subagent!.bgStopped = true;
         s.stopRequested = true;
         s.abortRequested = true;
         void s.agent?.abort();
@@ -392,34 +551,69 @@ export class Router implements Gateway, RouterApi {
       }
     };
     o?.signal?.addEventListener("abort", onSignalAbort, { once: true });
+    let result: RunResult | undefined;
+    let thrown: unknown;
     try {
       if (o?.signal?.aborted) throw new Error("The install was stopped.");
-      s.agent = await this.o.openSubagent(this.request(s, () => (parent.persist ? this.placeOf(parent.id) : parent.place!), undefined, resolved.primary), parent, o);
-      const run = this.runLoop(s, {
-        text: task,
+      if (!s.agent) {
+        s.agent = await this.o.openSubagent!(
+          this.request(s, () => (parent.persist ? this.placeOf(parent.id) : parent.place!), undefined, resolved.primary),
+          parent,
+          o,
+        );
+      }
+      result = await this.runLoop(s, {
+        text,
         role: resolved,
         attended: parent.attended,
-        preGrants: parent.preGrants,
+        ...(parent.preGrants ? { preGrants: parent.preGrants } : {}),
         trigger: "subagent",
         subagentShort: s.short,
+        skipReflect: true,
         onDetail: (line) => {
           const m = parent.sink.mode;
-          if (m?.kind === "attached") {
-            void m.out.detail?.(line).catch((e) => this.log.warn(`detail progress failed: ${errMsg(e)}`, this.ctx(s)));
-          }
+          if (m?.kind !== "attached") return;
+          // Once a persisted parent's own run ended, Discord has already closed its progress message; TUI keeps appending dim lines.
+          if (parent.persist && !parent.running && parent.platform !== "tui") return;
+          void m.out.detail?.(line).catch((e) => this.log.warn(`detail progress failed: ${errMsg(e)}`, this.ctx(s)));
         },
       });
-      s.chain = run.then(() => {}, () => {});
-      return (await run).rendered;
+      return result.rendered;
+    } catch (e) {
+      thrown = e;
+      throw e;
     } finally {
       o?.signal?.removeEventListener("abort", onSignalAbort);
       clearInterval(stopWatch);
       s.running = false;
-      parent.subagents.delete(s);
       this.pushParentStatus(parent);
-      this.sessions.delete(id);
-      await this.closeAgent(s);
+      if (background && !this.shuttingDown && !s.subagent?.bgStopped) {
+        await this.notifyParentOfSubagent(parent, s, result, thrown);
+      }
     }
+  }
+
+  private async notifyParentOfSubagent(
+    parent: SessionState,
+    sub: SessionState,
+    result: RunResult | undefined,
+    thrown: unknown,
+  ): Promise<void> {
+    if (!parent.persist) return;
+    const msg = thrown !== undefined
+      ? `[Subagent ${sub.short} failed]\n⚠️ ${errMsg(thrown)}`
+      : `[Subagent ${sub.short} finished (${result?.outcome ?? "done"})]\n${result?.rendered ?? ""}`;
+    const note = `${SUBAGENT_WAKE_NOTE}\n\n${msg}`;
+    if (parent.agent && this.steerable(parent, parent.agent)) {
+      if (await this.trySteer(parent, parent.agent, msg)) {
+        this.o.approvals?.noteOwnerMessage(parent.id, note);
+        return;
+      }
+    }
+    const place = this.placeOf(parent.id);
+    const out = this.o.outgoingFor(placeId(place)) ?? parent.sink;
+    parent.lastActive = this.now();
+    this.enqueue(parent, place, out, msg, undefined, "subagent", note);
   }
 
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void> {
@@ -715,7 +909,7 @@ export class Router implements Gateway, RouterApi {
 
       // Reflect: a second model reads the run and may force one revision, before anything is posted.
       let aside: string | undefined;
-      if (reply.kind === "text" && this.o.reflect && !limitNote && !s.stopRequested) {
+      if (reply.kind === "text" && this.o.reflect && !o.skipReflect && !limitNote && !s.stopRequested) {
         const decided = await this.review(ctx, agent, text, reply.text, transcript, turns, this.o.reflect);
         if (decided) {
           aside = decided.aside;
@@ -800,10 +994,11 @@ export class Router implements Gateway, RouterApi {
     if (minutes <= 0) return;
     const closing: Promise<void>[] = [];
     for (const s of this.sessions.values()) {
-      if (!s.agent || s.pending > 0 || s.running) continue;
+      if (!s.persist && s.subagent) continue;
+      if (!s.agent || s.pending > 0 || s.running || this.runningSubagents(s).length > 0) continue;
       if (this.now() - s.lastActive > minutes * 60_000) {
         this.log.info(`closed idle agent (idle over ${minutes} min)`, this.ctx(s));
-        closing.push(this.closeAgent(s));
+        closing.push(this.disposeSubagents(s).then(() => this.closeAgent(s)));
       }
     }
     await Promise.all(closing);
@@ -830,6 +1025,7 @@ export class Router implements Gateway, RouterApi {
       s.sink.reply(this.restartNotice(s)).catch((e) => this.log.warn(`restart notice failed: ${errMsg(e)}`, this.ctx(s)))));
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
+    await Promise.all(states.filter((s) => s.persist).map((s) => this.disposeSubagents(s)));
     await Promise.all(states.map((s) => this.closeAgent(s)));
   }
 
@@ -946,10 +1142,21 @@ export class Router implements Gateway, RouterApi {
       }
       s = this.attachedState(place);
     }
-    if (!s || !(s.running || s.agent?.isStreaming)) return stoppedCommand ? "Stopped." : "Nothing is running.";
-    s.stopRequested = true;
-    s.abortRequested = true;
-    await s.agent?.abort();
+    const runningSubs = s ? this.runningSubagents(s) : [];
+    const targetRunning = Boolean(s && (s.running || s.agent?.isStreaming));
+    if (!targetRunning && runningSubs.length === 0) return stoppedCommand ? "Stopped." : "Nothing is running.";
+    if (s && targetRunning) {
+      if (s.subagent) s.subagent.bgStopped = true;
+      s.stopRequested = true;
+      s.abortRequested = true;
+      await s.agent?.abort();
+    }
+    for (const sub of runningSubs) {
+      if (sub.subagent) sub.subagent.bgStopped = true;
+      sub.stopRequested = true;
+      sub.abortRequested = true;
+      await sub.agent?.abort();
+    }
     return "Stopped.";
   }
 
@@ -1030,7 +1237,7 @@ export class Router implements Gateway, RouterApi {
       runLine = `running (turn ${s!.turns}/${maxTurns}, ${elapsed}${queued})`;
     }
 
-    const subs = [...(s ? s.subagents : []), ...this.commandSubagents(key)];
+    const subs = [...(s ? this.runningSubagents(s) : []), ...this.commandSubagents(key)];
     const subLine = subs.length
       ? `${subs.length} running (${subs.map((sub) => `${sub.short}: turn ${sub.turns}, ${sub.runStartedAt !== undefined ? formatElapsed(now - sub.runStartedAt) : "0s"}`).join("; ")})`
       : "none";
@@ -1193,11 +1400,24 @@ export class Router implements Gateway, RouterApi {
     // the attached sink would; so a post that fails changes nothing, and the prompt stays answerable where it is.
     const shownHere = rec.attachedPlace === null && rec.reportPlace === key;
     if (!shownHere) {
+      const rollbackSink = s.sink;
+      const moved: string[] = [];
       try {
         const line = `↪ Moved to ${place.title}.`;
-        if (approvals?.pending(rec.id)) await approvals.move(rec.id, s.sink.through({ kind: "attached", out: here }), line);
-        for (const sub of s.subagents) await approvals?.move(sub.id, sub.sink.through({ kind: "attached", out: here }), line);
+        if (approvals?.pending(rec.id)) {
+          await approvals.move(rec.id, s.sink.through({ kind: "attached", out: here }), line);
+          moved.push(rec.id);
+        }
+        for (const sub of s.subagents) {
+          if (!approvals?.pending(sub.id)) continue;
+          await approvals.move(sub.id, sub.sink.through({ kind: "attached", out: here }), line);
+          moved.push(sub.id);
+        }
       } catch (e) {
+        for (const mid of moved) {
+          const target = mid === rec.id ? rollbackSink : [...s.subagents].find((x) => x.id === mid)?.sink;
+          if (target) await approvals?.move(mid, target, "Move rolled back.").catch(() => {});
+        }
         return `Could not move the prompt: ${errMsg(e)}`;
       }
     }
@@ -1223,6 +1443,10 @@ export class Router implements Gateway, RouterApi {
     this.pushStatus(key);
     let text = `Loaded ${title} (${s.short}) here.`;
     if (old && this.isRunning(old)) text += ` ${store.get(old.id)?.title ?? UNTITLED} (${old.short}) keeps running in the background.`;
+    if (place.platform === "discord" && !here.history) {
+      const recap = formatResumeRecap(hist);
+      if (recap) text += `\n\n${recap}`;
+    }
     return text;
   }
 
@@ -1308,9 +1532,10 @@ export class Router implements Gateway, RouterApi {
     const whole = (n: number | null) => (n === null ? null : Math.round(n));
     const commandSubs = this.commandSubagents(placeKey).length;
     const sessionRunning = rec ? this.isRunning(s || undefined) : false;
-    // A command's subagent (an /install) is activity at the place even with no session run going.
-    const running = sessionRunning || commandSubs > 0;
-    const subagents = (sessionRunning && s ? s.subagents.size : 0) + commandSubs;
+    const runningSubs = rec && s ? this.runningSubagents(s).length : 0;
+    // A command's subagent (an /install) or a running background subagent is activity at the place even when the parent is idle.
+    const running = sessionRunning || runningSubs > 0 || commandSubs > 0;
+    const subagents = runningSubs + commandSubs;
     return {
       ...(rec ? { session: { short: s?.short ?? shortIds(this.o.store.ids()).get(rec.id) ?? rec.id, title: rec.title ?? UNTITLED } } : {}),
       model,
@@ -1366,8 +1591,9 @@ export class Router implements Gateway, RouterApi {
     const short = s?.short ?? shortIds(store.ids()).get(rec.id) ?? rec.id;
     const title = rec.title ?? UNTITLED;
     if (!confirm) return `Delete ${title} (${short})? This cannot be undone. Send /session delete ${short} confirm to delete it.`;
-    if (this.isRunning(s)) return `${title} (${short}) is running; /stop ${short} first.`;
+    if (this.isRunning(s) || (s && this.runningSubagents(s).length > 0)) return `${title} (${short}) is running; /stop ${short} first.`;
     if (s) {
+      await this.disposeSubagents(s);
       await this.closeAgent(s);
       this.sessions.delete(rec.id);
     }
@@ -1407,4 +1633,32 @@ function formatElapsed(ms: number): string {
   const hr = Math.floor(min / 60);
   const mrem = min % 60;
   return mrem > 0 ? `${hr}h ${mrem}m` : `${hr}h`;
+}
+
+const RESUME_RECAP_EXCHANGES = 5;
+const RESUME_CLIP_CHARS = 180;
+
+/** Formats up to the last 5 owner/rho exchanges from session history, each line clipped for Discord `/resume`. */
+export function formatResumeRecap(hist: readonly HistoryEntry[]): string {
+  const exchanges: { you?: string; rhos: string[] }[] = [];
+  for (const e of hist) {
+    if (e.kind === "you") {
+      exchanges.push({ you: e.text, rhos: [] });
+    } else if (e.kind === "rho") {
+      if (exchanges.length === 0) exchanges.push({ rhos: [] });
+      exchanges[exchanges.length - 1]!.rhos.push(e.text);
+    }
+  }
+  const recent = exchanges.slice(-RESUME_RECAP_EXCHANGES);
+  if (recent.length === 0) return "";
+  const clip = (s: string) => {
+    const clean = s.replace(/\s+/g, " ").trim();
+    return clean.length > RESUME_CLIP_CHARS ? `${clean.slice(0, RESUME_CLIP_CHARS - 1)}…` : clean;
+  };
+  const lines: string[] = [];
+  for (const ex of recent) {
+    if (ex.you !== undefined) lines.push(`> **You:** ${clip(ex.you)}`);
+    for (const r of ex.rhos) lines.push(`**rho:** ${clip(r)}`);
+  }
+  return lines.join("\n");
 }

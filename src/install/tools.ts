@@ -236,7 +236,7 @@ export function parseInstallProposal(text: string): InstallProposal | undefined 
       if (rec.env !== undefined && !isStringRecord(rec.env)) return undefined;
       if (rec.secrets !== undefined && !isStringArray(rec.secrets)) return undefined;
       if (rec.description !== undefined && typeof rec.description !== "string") return undefined;
-      // The subagent does not choose an exposure (servers get the default, direct); the owner can set it in mcp.json.
+      // The subagent does not choose an exposure (servers get the default, deferred); the owner can set direct in mcp.json.
       mcpServers.push({
         name: rec.name,
         ...(rec.command !== undefined ? { command: rec.command } : {}),
@@ -508,7 +508,12 @@ async function attemptInstall(request: string, ctx: InstallContext, signal?: Abo
 
     const proposal = parseInstallProposal(rawReply);
     if (!proposal) {
-      return { text: rawReply.trim() || "Could not determine what to install." };
+      const tail = rawReply.trim().split(/\r?\n/).filter((l) => l.trim() !== "").slice(-5).join("\n");
+      return {
+        text: tail
+          ? `The subagent's reply held no usable install proposal.\n\n${tail}`
+          : "The subagent's reply held no usable install proposal.",
+      };
     }
     if (proposal.outcome === "unclear") {
       const notes = [proposal.summary.trim()];

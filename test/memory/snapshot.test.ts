@@ -55,6 +55,15 @@ describe("the section", () => {
     expect(sec).toContain(p.memory);
     expect(sec).toContain(p.user);
     expect(sec.endsWith("</memory>")).toBe(true);
+    // v4 Plan 1 Task 2 rules: keep, don't keep, dated lines, and correcting disagreeing notes.
+    expect(sec).toContain("preferences");
+    expect(sec).toContain("Do not keep:");
+    expect(sec).toContain("/mcp list");
+    expect(sec).toContain("skill_list");
+    expect(sec).toContain("mcp_list");
+    expect(sec).toContain("memory_recall");
+    expect(sec).toContain("(2026-11-27)");
+    expect(sec).toContain("disagrees with what you see now");
   });
 
   test("an empty file shows (empty)", () => {

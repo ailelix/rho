@@ -175,6 +175,15 @@ describe("review fixes: renderConfig", () => {
     expect(off).not.toContain("api_key_env");
     expect(renderConfig(off, { search: { provider: "off" } })).toBe(off);
   });
+
+  test("renderConfig writes and clears roles.default fallback list", () => {
+    const withFb = renderConfig(undefined, { roles: { default: "a/b" }, defaultFallback: ["c/d"] });
+    expect(withFb).toContain('model = "a/b"');
+    expect(withFb).toContain('fallback = [ "c/d" ]');
+    const cleared = renderConfig(withFb, { roles: { default: "a/b" }, defaultFallback: [] });
+    expect(cleared).toContain('default = "a/b"');
+    expect(cleared).not.toContain("fallback");
+  });
 });
 
 describe("review fixes: renderEnv", () => {

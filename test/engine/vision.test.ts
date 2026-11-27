@@ -35,4 +35,31 @@ describe("makeImageDescriber", () => {
     expect(() => makeImageDescriber(rt, ref)).toThrow(ConfigError);
     expect(() => makeImageDescriber(rt, ref)).toThrow("vision role model openrouter/nvidia/nemotron-3-ultra-550b-a55b:free cannot see images");
   });
+
+  test("retries transient errors and falls back to the role fallback model", async () => {
+    const rt = await runtime();
+    const primary = parseModelRef("anthropic/claude-sonnet-4-5");
+    const fallback = parseModelRef("openai/gpt-4o");
+    const seen: string[] = [];
+    const delays: number[] = [];
+    const describe = makeImageDescriber(
+      rt,
+      { primary, fallback: [fallback] },
+      async (m) => {
+        seen.push(`${m.provider}/${m.id}`);
+        if (m.provider === "anthropic") throw new Error("503 overloaded");
+        return reply("from fallback");
+      },
+      { sleep: async (ms) => { delays.push(ms); } },
+    );
+    expect(await describe([img("a")])).toBe("[Image 1: from fallback]");
+    expect(seen).toEqual([
+      "anthropic/claude-sonnet-4-5",
+      "anthropic/claude-sonnet-4-5",
+      "anthropic/claude-sonnet-4-5",
+      "anthropic/claude-sonnet-4-5",
+      "openai/gpt-4o",
+    ]);
+    expect(delays).toEqual([2000, 4000, 8000]);
+  });
 });

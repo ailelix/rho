@@ -43,6 +43,8 @@ async function fauxAgent(o: {
   install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
   agentFiles?: (agentDir: string) => void;
   mcpWaitMs?: number;
+  soul?: boolean;
+  subagent?: boolean;
 }) {
   const home = mkdtempSync(join(sandbox, "a-"));
   const agentDir = join(home, "agent");
@@ -65,9 +67,56 @@ async function fauxAgent(o: {
     approval: o.approval ?? allowAll, ...(o.customTools ? { customTools: o.customTools } : {}),
     ...(o.install ? { install: o.install } : {}),
     ...(o.mcpWaitMs !== undefined ? { mcpWaitMs: o.mcpWaitMs } : {}),
+    ...(o.soul ? { soul: true } : {}),
+    ...(o.subagent ? { subagent: true } : {}),
   });
-  return { agent, runtime, home };
+  return { agent, runtime, home, agentDir };
 }
+
+describe("SOUL.md in the prompt", () => {
+  const soul = (text: string) => (agentDir: string) => writeFileSync(join(agentDir, "SOUL.md"), text);
+
+  test("a session that loads the soul has it; a subagent, or a session without the flag, does not", async () => {
+    let main = "", sub = "", plain = "";
+    const a = await fauxAgent({ soul: true, agentFiles: soul("Speak like a lighthouse keeper."), reply: (ctx) => { main = JSON.stringify(ctx); return fauxAssistantMessage("ok"); } });
+    await a.agent.prompt("hi");
+    await a.agent.dispose();
+    const b = await fauxAgent({ subagent: true, agentFiles: soul("Speak like a lighthouse keeper."), reply: (ctx) => { sub = JSON.stringify(ctx); return fauxAssistantMessage("ok"); } });
+    await b.agent.prompt("hi");
+    await b.agent.dispose();
+    const c = await fauxAgent({ agentFiles: soul("Speak like a lighthouse keeper."), reply: (ctx) => { plain = JSON.stringify(ctx); return fauxAssistantMessage("ok"); } });
+    await c.agent.prompt("hi");
+    await c.agent.dispose();
+    expect(main).toContain("Speak like a lighthouse keeper.");
+    expect(main).toContain("<soul>");
+    expect(sub).not.toContain("lighthouse");
+    expect(plain).not.toContain("lighthouse");
+  });
+
+  test("an over-cap soul is not loaded at all", async () => {
+    let seen = "";
+    const a = await fauxAgent({ soul: true, agentFiles: soul(`START ${"x".repeat(5000)}`), reply: (ctx) => { seen = JSON.stringify(ctx); return fauxAssistantMessage("ok"); } });
+    await a.agent.prompt("hi");
+    await a.agent.dispose();
+    expect(seen).not.toContain("START");
+    expect(seen).not.toContain("<soul>");
+  });
+
+  test("it is read at the first run: an edit shows after a reload, not mid-session", async () => {
+    const seen: string[] = [];
+    const a = await fauxAgent({ soul: true, agentFiles: soul("FIRST"), reply: (ctx) => { seen.push(JSON.stringify(ctx)); return fauxAssistantMessage("ok"); } });
+    await a.agent.prompt("one");
+    writeFileSync(join(a.agentDir, "SOUL.md"), "SECOND");
+    await a.agent.prompt("two");
+    await a.agent.reload();
+    await a.agent.prompt("three");
+    await a.agent.dispose();
+    expect(seen[0]).toContain("FIRST");
+    expect(seen[1]).toContain("FIRST");
+    expect(seen[1]).not.toContain("SECOND");
+    expect(seen[2]).toContain("SECOND");
+  });
+});
 
 describe("MCP servers on the first turn", () => {
   // A server that never answers stays "connecting".
@@ -396,13 +445,13 @@ export default (pi) => {
     for (const tool of ["bash", "edit", "write", "extra", "mcp__srv__t", "subagent"]) expect((await hook.check({ tool, input: {} }, {})).allow).toBe(false);
   });
 
-  test("offers the model exactly the install subagent tools; a plain session offers pi's own", async () => {
+  test("offers the model exactly the install subagent tools; a plain session offers pi's own plus ls, grep, and find", async () => {
     const inst: string[][] = [];
     await drive([], { install: { stagingDir: stage(), stageTool: fakeStage, searchTools: [fakeFetch] }, customTools: [extra] }, inst);
     expect(inst[0]).toEqual(["find", "grep", "ls", "read", "stage", "web_fetch"]);
     const plain: string[][] = [];
     await drive([], {}, plain);
-    expect(plain[0]).toEqual(["bash", "edit", "read", "write"]);
+    expect(plain[0]).toEqual(["bash", "edit", "find", "grep", "ls", "read", "write"]);
   });
 
   test("ignores the caller's approval hook", async () => {

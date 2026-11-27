@@ -12,6 +12,9 @@ describe("nudgeLine", () => {
     expect(line).toContain("MEMORY.md");
     expect(line).toContain("USER.md");
     expect(line).toContain("condense");
+    expect(line).toContain("2026-11-27");
+    expect(line).toContain("never store rho config/state");
+    expect(line).toContain("fix stale notes");
   });
   test("at the minutes threshold: a line", () => {
     expect(nudgeLine({ turnsSinceLast: 0, minutesSinceLast: 60, settings: { everyTurns: 0, everyMinutes: 60 } })).toBeDefined();

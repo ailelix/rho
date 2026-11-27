@@ -186,6 +186,7 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
             if (res.provider) answers.provider = res.provider;
             if (res.models.length) answers.models = res.models;
             Object.assign(changedRoles, res.roles);
+            if (res.defaultFallback !== undefined) answers.defaultFallback = res.defaultFallback;
             Object.assign(secrets, res.secrets);
             applied++;
           } catch (e) {
@@ -313,16 +314,18 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
     throw e;
   }
 
-  /** Section 1: provider (and its endpoint and login), then the default and smol models, then optionally the other roles. */
+  /** Section 1: provider (and its endpoint and login), then the default and smol models, optional default fallback, then optionally the other roles. */
   async function providerStep(runtime: ModelRuntime): Promise<{
     provider?: SetupAnswers["provider"];
     models: string[];
     roles: Record<string, string>;
+    defaultFallback?: string[];
     secrets: Record<string, string>;
   }> {
     let secProvider: SetupAnswers["provider"];
     const secModels: string[] = [];
     const secRoles: Record<string, string> = {};
+    let secDefaultFallback: string[] | undefined;
     const secSecrets: Record<string, string> = {};
 
     const providers = providerChoices(runtime);
@@ -394,6 +397,44 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
       ? await pickRole(runtime, "Which model should be the default?", list, sameProvider ? curDefault : undefined)
       : await typeModel(`Model id on ${name}, as it names it`, sameProvider ? curRef?.model : undefined);
     if (model !== curDefault) secRoles.default = model;
+
+    // Optional fallback model for `default` from configured providers (including this provider).
+    const curFallbacks = asStrings(asTable(docRoles.default).fallback);
+    const curFallback = curFallbacks[0];
+    const configuredProviders = new Set(providers.filter((p) => p.configured || p.id === id).map((p) => p.id));
+    for (const pid of custom) configuredProviders.add(pid);
+    const fallbackRefs = new Set<string>();
+    for (const pid of configuredProviders) {
+      for (const m of modelChoices(runtime, pid)) if (m !== model) fallbackRefs.add(m);
+    }
+    for (const m of [...Object.keys(asTable(doc.models)), ...secModels]) {
+      if (m !== model) fallbackRefs.add(m);
+    }
+    const fbOptions: { value: string; label: string }[] = [
+      { value: "", label: "None" },
+      ...[...fallbackRefs].map((m) => ({ value: m, label: m })),
+    ];
+    if (curFallback && curFallback !== model && !fallbackRefs.has(curFallback)) {
+      fbOptions.splice(1, 0, { value: curFallback, label: `${curFallback} (current)` });
+    }
+    fbOptions.push({ value: TYPE_REF, label: "Type a model ref..." });
+    let pickedFallback = need(await io.prompts.autocomplete({
+      message: "Optional fallback model for the default role (Enter for None)",
+      options: fbOptions,
+      initial: curFallback && curFallback !== model ? curFallback : "",
+    }));
+    if (pickedFallback === TYPE_REF) {
+      pickedFallback = need(await io.prompts.text({
+        message: "Fallback model for the default role (provider/model, empty for none)",
+        validate: (v) => (!v.trim() || safeRef(v.trim()) ? undefined : "provider/model (or empty for none)"),
+      })).trim();
+    }
+    if (pickedFallback) {
+      if (pickedFallback !== curFallback) secDefaultFallback = [pickedFallback];
+    } else if (curFallbacks.length > 0) {
+      secDefaultFallback = [];
+    }
+
     const smol = list.length
       ? await pickRole(runtime, "Which model for the small jobs (titles, compaction)?", list, curSmol, model)
       : need(await io.prompts.text({ message: "Model for the small jobs (titles, compaction)", initial: curSmol ?? model, validate: (v) => (v.startsWith("@") || safeRef(v) ? undefined : "provider/model, or @default") }));
@@ -413,7 +454,13 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
       }
     }
 
-    return { ...(secProvider ? { provider: secProvider } : {}), models: secModels, roles: secRoles, secrets: secSecrets };
+    return {
+      ...(secProvider ? { provider: secProvider } : {}),
+      models: secModels,
+      roles: secRoles,
+      ...(secDefaultFallback !== undefined ? { defaultFallback: secDefaultFallback } : {}),
+      secrets: secSecrets,
+    };
 
     /** Credentials for a provider that has none: pi's login, then a failure menu; a provider with no login takes an API key. */
     async function credentials(rt: ModelRuntime, provId: string, provName: string): Promise<void> {

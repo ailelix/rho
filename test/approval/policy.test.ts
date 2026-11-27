@@ -507,6 +507,9 @@ describe("v3 simplified approval paths: skills/ and mcp.json ordinary, agentDir 
     }
     expect(evaluate(bash(`echo x > ${agent}/extensions/x.ts`), allowed)).toEqual(once(AGENT_DIR));
     expect(evaluate(bash(`tee ${agent}/settings.json`), allowed)).toEqual(once(AGENT_DIR));
+    // SOUL.md is the owner's: the agent changing it always asks, once only, even with an allow rule.
+    for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: join(agent, "SOUL.md") }), allowed)).toEqual(once(AGENT_DIR));
+    expect(evaluate(bash(`echo x >> ${agent}/SOUL.md`), allowed)).toEqual(once(AGENT_DIR));
     // Memory files keep ordinary treatment.
     for (const f of ["MEMORY.md", "USER.md"]) {
       for (const tool of ["write", "edit"]) expect(evaluate(call(tool, { path: join(agent, f) }), allowed)).toEqual({ kind: "run" });
@@ -550,5 +553,105 @@ describe("the portable layout through evaluate (L4)", () => {
     expect(evaluate(call("write", { path: `${T}/workspace/notes.md` }), p)).toEqual({ kind: "run" });
     expect(evaluate(bash("cat ../.env"), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["reads rho's config (.env)"] });
     expect(evaluate(call("read", { path: `${T}/.env` }), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["reads rho's config (.env)"] });
+  });
+});
+
+describe("v4 Plan 1: memory files need no approval and cron_edit", () => {
+  test("unlinked MEMORY.md and USER.md writes/edits run free without allow rules (absolute, relative, ~)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-mem-pol-"));
+    try {
+      const home = join(dir, "home");
+      const work = join(dir, "ws");
+      const agent = join(dir, "agent");
+      mkdirSync(home);
+      mkdirSync(work);
+      mkdirSync(agent);
+      const mem = join(agent, "MEMORY.md");
+      const usr = join(agent, "USER.md");
+      writeFileSync(mem, "");
+      writeFileSync(usr, "");
+      const p: PolicyContext = {
+        workspace: work,
+        home,
+        protectedFiles: [],
+        rhoPid: 4242,
+        agentDir: agent,
+        agentExempt: [mem, usr],
+        rules: { allow: [], ask: [], deny: [] },
+        grants: [],
+      };
+      for (const tool of ["write", "edit"]) {
+        expect(evaluate(call(tool, { path: mem }), p)).toEqual({ kind: "run" });
+        expect(evaluate(call(tool, { path: usr }), p)).toEqual({ kind: "run" });
+        expect(evaluate(call(tool, { path: "../agent/MEMORY.md" }), p)).toEqual({ kind: "run" });
+        expect(evaluate(call(tool, { path: "../agent/USER.md" }), p)).toEqual({ kind: "run" });
+      }
+      const inHomeAgent = join(home, "agent");
+      mkdirSync(inHomeAgent);
+      writeFileSync(join(inHomeAgent, "MEMORY.md"), "");
+      const pHome: PolicyContext = { ...p, agentDir: inHomeAgent, agentExempt: [join(inHomeAgent, "MEMORY.md")] };
+      expect(evaluate(call("edit", { path: "~/agent/MEMORY.md" }), pHome)).toEqual({ kind: "run" });
+
+      // Symlinked or hard-linked MEMORY.md still asks.
+      rmSync(mem);
+      symlinkSync(join(work, "target.md"), mem);
+      expect(evaluate(call("edit", { path: mem }), p).kind).toBe("approve");
+      rmSync(mem);
+      const other = join(work, "hard.md");
+      writeFileSync(other, "hi");
+      linkSync(other, mem);
+      expect(evaluate(call("edit", { path: mem }), p).kind).toBe("approve");
+      rmSync(mem);
+      writeFileSync(mem, "");
+
+      // Deny rule matching the file still blocks.
+      expect(evaluate(call("edit", { path: mem }), { ...p, rules: { allow: [], ask: [], deny: [parseRule(`Edit(${mem})`)] } }).kind).toBe("block");
+
+      // Bash writes keep today's treatment (ordinary bash rules; non-exempt agentDir paths and ln onto MEMORY.md ask).
+      expect(evaluate(bash(`echo x >> ${mem}`), p)).toEqual({ kind: "run" });
+      expect(evaluate(bash(`echo x >> ${agent}/other.md`), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["writes rho's agent directory"] });
+      expect(evaluate(bash(`ln -sf target.md ${mem}`), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["writes rho's agent directory"] });
+      expect(evaluate(bash(`rm -rf /tmp/x && echo y >> ${mem}`), p).kind).toBe("approve");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cron_edit is write tier, and editing pre_grants or a pre-granted entry's body is onceOnly", () => {
+    expect(tierOf(call("cron_edit"))).toBe("write");
+    expect(evaluate(call("cron_edit", { id: "abc", schedule: "0 4 * * *" }), ctx())).toEqual({
+      kind: "approve", reasons: ["creates or changes a cron entry"], onceOnly: false, alwaysRules: ["cron_edit"],
+    });
+    expect(evaluate(call("cron_edit", { id: "abc", pre_grants: ["Bash(ls*)"] }), ctx({ allow: ["cron_edit"] }))).toMatchObject({
+      kind: "approve", onceOnly: true, alwaysRules: [],
+    });
+    expect(evaluate(call("cron_edit", { id: "abc", body: "new body" }), { ...ctx({ allow: ["cron_edit"] }), cronHasPreGrants: (id) => id === "abc" })).toMatchObject({
+      kind: "approve", onceOnly: true, alwaysRules: [],
+    });
+    // Changing only schedule on an entry that has pre-grants keeps ordinary write approval.
+    expect(evaluate(call("cron_edit", { id: "abc", schedule: "0 5 * * *" }), { ...ctx({ allow: ["cron_edit"] }), cronHasPreGrants: () => true })).toEqual({
+      kind: "run",
+    });
+  });
+
+  test("parse errors require onceOnly approval after hard-limit and deny checks", () => {
+    expect(evaluate(bash("echo 'unclosed"), wsCtx({ allow: ["Bash(*)"] }))).toEqual({
+      kind: "approve",
+      reasons: ["shell command has a syntax parse error"],
+      onceOnly: true,
+      alwaysRules: [],
+    });
+    expect(evaluate(bash("rm -rf / && echo 'unclosed"), wsCtx())).toEqual({
+      kind: "block",
+      why: "rm -rf on / or ~ is never allowed",
+    });
+    expect(evaluate(bash("git push 'unclosed"), wsCtx({ deny: ["Bash(git push*)"] }))).toEqual({
+      kind: "block",
+      why: "it matches the deny rule Bash(git push*)",
+    });
+    expect(evaluate(bash("awk '{ print $1 | \"git push\" }' f"), wsCtx({ deny: ["Bash(git push*)"] }))).toEqual({
+      kind: "block",
+      why: "it matches the deny rule Bash(git push*)",
+    });
   });
 });

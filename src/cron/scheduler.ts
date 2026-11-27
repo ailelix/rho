@@ -8,7 +8,7 @@ import { log as defaultLog } from "../log.ts";
 import type { Place } from "../gateway/platform.ts";
 import { checkScript, resolveScript, runJob } from "./job.ts";
 import { isDue, nextAfter } from "./schedule.ts";
-import type { CronEntry, CronStore, CronTrigger } from "./store.ts";
+import { SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
 
 /** Where a trigger's output goes. The scheduler never posts itself. */
 export interface CronTarget {
@@ -16,10 +16,12 @@ export interface CronTarget {
   post(place: string, text: string, triggerId: string): Promise<string[]>;
 }
 
+export type TaskOutcome = string | { skipped: string };
+
 export interface SchedulerOptions {
   store: CronStore;
-  /** Runs a task's prompt: a fresh session, the cron role, the entry's pre-grants, unattended. Returns its reply. */
-  runTask(entry: CronEntry, trigger: CronTrigger): Promise<string>;
+  /** Runs a task's prompt: a fresh session, the entry's role, the entry's pre-grants, unattended. Returns its reply or a skip note. */
+  runTask(entry: CronEntry, trigger: CronTrigger): Promise<TaskOutcome>;
   target: CronTarget;
   dataDir: string;
   workspace: string;
@@ -134,10 +136,21 @@ export class Scheduler {
   private async execute(entry: CronEntry, trigger: CronTrigger): Promise<void> {
     this.o.store.finish(trigger.id, { status: "running" });
     this.log.info(`cron entry ${entry.id} (${entry.kind}) started`, "cron");
+    const silent = entry.place === SILENT_PLACE;
     try {
       const outcome = entry.kind === "task" ? await this.runTask(entry, trigger) : await this.runJobEntry(entry, trigger);
       if (outcome === undefined) {
         this.o.store.finish(trigger.id, { status: "done" });
+        return;
+      }
+      if (typeof outcome === "object" && "skipped" in outcome) {
+        this.o.store.finish(trigger.id, { status: "skipped", output: outcome.skipped });
+        this.log.info(`cron entry ${entry.id} skipped: ${outcome.skipped}`, "cron");
+        return;
+      }
+      if (silent) {
+        this.o.store.finish(trigger.id, { status: "done", output: outcome, messageIds: [] });
+        this.log.info(`cron entry ${entry.id} (${entry.kind}) finished silently`, "cron");
         return;
       }
       const ids = await this.post(entry.place, outcome, trigger.id);
@@ -146,18 +159,20 @@ export class Scheduler {
       const why = e instanceof Error ? e.message : String(e);
       this.o.store.finish(trigger.id, { status: "failed", output: why });
       this.log.warn(`cron entry ${entry.id} failed: ${why}`, "cron");
-      // A failing entry still tells the owner, unless the failure was that the place is gone.
-      await this.post(entry.place, `⚠️ cron: ${why}`, trigger.id).catch(() => []);
+      if (!silent) {
+        // A failing entry still tells the owner, unless the failure was that the place is gone.
+        await this.post(entry.place, `⚠️ cron: ${why}`, trigger.id).catch(() => []);
+      }
     }
   }
 
   /** A task: the Router runs it and its reply is what gets posted. */
-  private async runTask(entry: CronEntry, trigger: CronTrigger): Promise<string> {
+  private async runTask(entry: CronEntry, trigger: CronTrigger): Promise<TaskOutcome> {
     return this.o.runTask(entry, trigger);
   }
 
   /** A job: silent posts nothing, output posts the text, a failure posts the notice, a timeout says so. */
-  private async runJobEntry(entry: CronEntry, _trigger: CronTrigger): Promise<string | undefined> {
+  private async runJobEntry(entry: CronEntry, _trigger: CronTrigger): Promise<TaskOutcome | undefined> {
     const script = resolveScript(entry.body, this.o.dataDir);
     const problem = checkScript(script);
     if (problem) throw new Error(problem);

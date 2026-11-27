@@ -17,6 +17,8 @@ export interface SetupAnswers {
   models?: string[];
   /** Only the roles the owner set: a role that is a table keeps its other keys (its fallback list). */
   roles?: Record<string, string>;
+  /** Optional fallback list for `roles.default`: non-empty writes `{ model, fallback }`; empty array clears fallback to plain string. */
+  defaultFallback?: string[];
   discord?: { tokenEnv: string; ownerId: string; channels: string[] };
   search?: { provider: SearchProvider; apiKeyEnv?: string; baseUrl?: string };
   timezone?: string;
@@ -65,12 +67,27 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
     for (const ref of a.models) if (models[ref] === undefined) models[ref] = {};
     doc.models = models;
   }
-  if (a.roles) {
+  if (a.roles || a.defaultFallback !== undefined) {
     const roles = table("roles");
-    for (const [name, model] of Object.entries(a.roles)) {
+    for (const [name, model] of Object.entries(a.roles ?? {})) {
       const cur = roles[name];
       // A role written as a table keeps its other keys (the fallback list); only its model changes.
       roles[name] = cur !== null && typeof cur === "object" && !Array.isArray(cur) ? { ...(cur as Table), model } : model;
+    }
+    if (a.defaultFallback !== undefined) {
+      const curDef = roles.default;
+      const curModel = typeof curDef === "string" ? curDef : curDef !== null && typeof curDef === "object" && !Array.isArray(curDef) && typeof (curDef as Table).model === "string" ? (curDef as Table).model as string : undefined;
+      if (curModel !== undefined) {
+        if (a.defaultFallback.length > 0) {
+          const base = curDef !== null && typeof curDef === "object" && !Array.isArray(curDef) ? { ...(curDef as Table) } : {};
+          roles.default = { ...base, model: curModel, fallback: a.defaultFallback };
+        } else if (curDef !== null && typeof curDef === "object" && !Array.isArray(curDef)) {
+          const rest = { ...(curDef as Table) };
+          delete rest.fallback;
+          delete rest.model;
+          roles.default = Object.keys(rest).length > 0 ? { model: curModel, ...rest } : curModel;
+        }
+      }
     }
     doc.roles = roles;
   }

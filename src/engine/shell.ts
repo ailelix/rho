@@ -2,6 +2,7 @@
  * The agent's shell: pi's bash tool, built with a spawn hook that removes secrets from the child's environment.
  * pi itself reads provider keys from process.env, so they stay there; only the shell the agent drives loses them.
  */
+import { delimiter, resolve } from "node:path";
 import { createBashToolDefinition, type BashToolOptions, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { RhoConfig } from "../config/load.ts";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -35,13 +36,21 @@ export function hiddenEnvNames(
 /** The names to hide, or a function read at each spawn (a secret installed mid-session must not leak). */
 export type HiddenEnv = readonly string[] | (() => readonly string[]);
 
-/** pi's bash tool with `hidden` removed from every command's environment. */
-export function agentBashTool(cwd: string, hidden: HiddenEnv, options: BashToolOptions = {}): ToolDefinition {
+/** pi's bash tool with `hidden` removed from every command's environment and `<agentDir>/bin` stripped from `$PATH`. */
+export function agentBashTool(cwd: string, hidden: HiddenEnv, options: BashToolOptions = {}, agentDir?: string): ToolDefinition {
+  const hiddenBin = agentDir ? resolve(agentDir, "bin") : undefined;
   return createBashToolDefinition(cwd, {
     ...options,
     spawnHook: (ctx) => {
       const env = { ...ctx.env };
       for (const name of typeof hidden === "function" ? hidden() : hidden) delete env[name];
+      if (hiddenBin) {
+        const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+        const cur = env[pathKey];
+        if (typeof cur === "string") {
+          env[pathKey] = cur.split(delimiter).filter((p) => p !== "" && resolve(p) !== hiddenBin).join(delimiter);
+        }
+      }
       const next = { ...ctx, env };
       return options.spawnHook ? options.spawnHook(next) : next;
     },

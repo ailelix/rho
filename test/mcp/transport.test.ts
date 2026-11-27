@@ -127,13 +127,13 @@ describe("MCP runtime integration via openAgent", () => {
     });
   }
 
-  test("omitted exposure connects as direct, passes paginated tool count, filters env, and injects .env vars", async () => {
+  test("explicit direct exposure declares tools immediately, passes paginated tool count, filters env, and injects .env vars", async () => {
     const srv = writeMcpScript(home, BASIC_SERVER);
     let seenTools: string[] = [];
     const agent = await openTestAgent({
       mcpJson: {
         mcpServers: {
-          demo: { command: process.execPath, args: [srv], env: { MCP_SECRET: "${MCP_SECRET}", FIXED: "yes" } },
+          demo: { command: process.execPath, args: [srv], exposure: "direct", env: { MCP_SECRET: "${MCP_SECRET}", FIXED: "yes" } },
         },
       },
       envText: "MCP_SECRET=from-dotenv\nSECRET_DISCORD=should-not-leak\n",
@@ -169,13 +169,13 @@ describe("MCP runtime integration via openAgent", () => {
     expect(resolveMcpConfigValue('!test -n "$HOME" && echo ok', "test", { PATH: process.env.PATH ?? "/usr/bin", HOME: "/tmp" })).toBe("ok");
   });
 
-  test("explicit deferred exposure keeps tool_search active", async () => {
+  test("omitted exposure defaults to deferred and keeps tool_search active", async () => {
     const srv = writeMcpScript(home, BASIC_SERVER);
     let seenTools: string[] = [];
     const agent = await openTestAgent({
       mcpJson: {
         mcpServers: {
-          demo: { command: process.execPath, args: [srv], exposure: "deferred" },
+          demo: { command: process.execPath, args: [srv] },
         },
       },
       reply: (ctx) => {

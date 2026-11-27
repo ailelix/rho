@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Scheduler, type CronTarget } from "../../src/cron/scheduler.ts";
-import { CronStore, type CronEntry, type CronTrigger } from "../../src/cron/store.ts";
+import { Scheduler, type CronTarget, type TaskOutcome } from "../../src/cron/scheduler.ts";
+import { CronStore, SILENT_PLACE, type CronEntry, type CronTrigger } from "../../src/cron/store.ts";
 import { openDb } from "../../src/store/db.ts";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
@@ -27,7 +27,7 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
-function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger) => Promise<string> } = {}) {
+function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger) => Promise<TaskOutcome> } = {}) {
   return new Scheduler({
     store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet,
     now: () => o.now ?? NOW,
@@ -272,5 +272,32 @@ describe("a firing whose previous run is still going", () => {
     expect(statuses.some((x) => x.startsWith("skipped:the previous run was still going"))).toBe(true);
     expect(statuses.some((x) => x.includes("missed while rho was not running"))).toBe(false);
     release();
+  });
+});
+
+describe("silent tasks and skipped outcomes", () => {
+  test("a silent task posts nothing on success or failure and stores output in history", async () => {
+    const e1 = entry({ place: SILENT_PLACE, nextAt: NOW, role: "memory", upkeep: true });
+    const s1 = scheduler({ reply: () => "condensed 2 lines" });
+    await s1.tick();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(posts).toEqual([]);
+    expect(store.history({ entryId: e1.id })[0]).toMatchObject({ status: "done", output: "condensed 2 lines", messageIds: [] });
+
+    const e2 = entry({ place: SILENT_PLACE, nextAt: NOW, body: "fail silently" });
+    const s2 = scheduler({ runTask: async () => { throw new Error("boom"); } });
+    await s2.tick();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(posts).toEqual([]);
+    expect(store.history({ entryId: e2.id })[0]).toMatchObject({ status: "failed", output: "boom" });
+  });
+
+  test("runTask returning { skipped } records skipped and posts nothing", async () => {
+    const e = entry({ place: SILENT_PLACE, nextAt: NOW });
+    const s = scheduler({ runTask: async () => ({ skipped: "no new messages" }) });
+    await s.tick();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(posts).toEqual([]);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "skipped", output: "no new messages" });
   });
 });

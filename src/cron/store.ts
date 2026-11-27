@@ -5,13 +5,16 @@
 import type { Database } from "bun:sqlite";
 import { nextAfter, type Schedule } from "./schedule.ts";
 
+/** Place marker for silent cron entries (no output is posted to any platform). */
+export const SILENT_PLACE = "";
+
 export interface CronEntry {
   id: string;
   kind: "task" | "job";
   /** A task's prompt, or a job's script path (absolute, or relative to <data_dir>/cron/scripts). */
   body: string;
   schedule: Schedule;
-  /** The place it fires into, as the Router names it ("discord:dm-123"). */
+  /** The place it fires into, as the Router names it ("discord:dm-123"), or SILENT_PLACE ("") when silent. */
   place: string;
   /** Rules the owner agreed to when the entry was made; they raise what this entry's runs may do. */
   preGrants: string[];
@@ -20,6 +23,10 @@ export interface CronEntry {
   nextAt: Date | undefined;
   timeoutSeconds: number;
   createdAt: Date;
+  /** Optional role override for tasks (defaults to "cron"). */
+  role?: string;
+  /** True for the built-in nightly memory upkeep task (attaches recent conversation material). */
+  upkeep?: boolean;
 }
 
 export type TriggerStatus = "claimed" | "running" | "done" | "failed" | "interrupted" | "skipped";
@@ -36,6 +43,7 @@ export interface CronTrigger {
 interface EntryRow {
   id: string; kind: string; body: string; schedule_kind: string; schedule_value: string; place: string;
   pre_grants: string; paused: number; next_at: number | null; timeout_seconds: number; created_at: number;
+  role: string | null; upkeep: number;
 }
 
 interface TriggerRow {
@@ -55,6 +63,8 @@ const entryOf = (r: EntryRow): CronEntry => ({
   nextAt: r.next_at === null ? undefined : new Date(r.next_at),
   timeoutSeconds: r.timeout_seconds,
   createdAt: new Date(r.created_at),
+  ...(r.role ? { role: r.role } : {}),
+  ...(r.upkeep ? { upkeep: true } : {}),
 });
 
 const triggerOf = (r: TriggerRow): CronTrigger => ({
@@ -84,11 +94,12 @@ export class CronStore {
     const id = e.id ?? crypto.randomUUID();
     const nextAt = nextAfter(e.schedule, e.timeZone, e.now);
     this.db.query(
-      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at, role, upkeep)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id, e.kind, e.body, e.schedule.kind, scheduleValue(e.schedule), e.place, JSON.stringify(e.preGrants),
       e.paused ? 1 : 0, nextAt ? nextAt.getTime() : null, e.timeoutSeconds, e.now.getTime(),
+      e.role ?? null, e.upkeep ? 1 : 0,
     );
     return this.get(id)!;
   }
@@ -99,10 +110,11 @@ export class CronStore {
     const next = { ...cur, ...patch };
     this.db.query(
       `UPDATE cron_entries SET kind = ?, body = ?, schedule_kind = ?, schedule_value = ?, place = ?, pre_grants = ?,
-       paused = ?, next_at = ?, timeout_seconds = ? WHERE id = ?`,
+       paused = ?, next_at = ?, timeout_seconds = ?, role = ?, upkeep = ? WHERE id = ?`,
     ).run(
       next.kind, next.body, next.schedule.kind, scheduleValue(next.schedule), next.place, JSON.stringify(next.preGrants),
-      next.paused ? 1 : 0, next.nextAt ? next.nextAt.getTime() : null, next.timeoutSeconds, id,
+      next.paused ? 1 : 0, next.nextAt ? next.nextAt.getTime() : null, next.timeoutSeconds,
+      next.role ?? null, next.upkeep ? 1 : 0, id,
     );
   }
 
@@ -153,6 +165,12 @@ export class CronStore {
     if (o.since) { where.push("at >= ?"); args.push(o.since.getTime()); }
     const sql = `SELECT * FROM cron_triggers ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC, rowid DESC LIMIT ?`;
     return (this.db.query(sql).all(...args, o.limit ?? 50) as TriggerRow[]).map(triggerOf);
+  }
+
+  /** The trigger time (`at`) of the most recent successful (`done`) firing for an entry, if any. */
+  lastSuccess(entryId: string): Date | undefined {
+    const r = this.db.query("SELECT at FROM cron_triggers WHERE entry_id = ? AND status = 'done' ORDER BY at DESC, rowid DESC LIMIT 1").get(entryId) as { at: number } | null;
+    return r ? new Date(r.at) : undefined;
   }
 
   /** The trigger that posted a message, so a reply to it can quote the output. */

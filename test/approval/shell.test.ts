@@ -947,4 +947,82 @@ describe("quoted text is literal: no glob, no redirection (portable layout)", ()
       `cat ../".env"`, `cat ../.e"n"v`, `cat ..'/'.env`,
     ]) expect([cmd, ask(cmd).length > 0]).toEqual([cmd, true]);
   });
+
+  test("v4 AST gaps: UNQUOTES_GLOBS, awk system()/print|cmd, sed false positives, and parseError", () => {
+    // UNQUOTES_GLOBS: command runners split inner quotes without treating quoted `>` as redirects.
+    expect(ask(`eval "cat '../.e*'"`).length).toBeGreaterThan(0);
+    expect(ask(`git commit -m "a > ../.env"`)).not.toContain("writes rho's config (.env)");
+    expect(ask(`git commit -m "a > foo"`)).toEqual([]);
+
+    // awk system() and print | cmd are extracted into nested, flagged, and trigger hard limits.
+    expect(analyzeCommand(`awk 'BEGIN { system("rm -rf /") }'`, p).never).toContain("rm -rf on / or ~");
+    expect(ask(`awk '{ system("cat ../.env") }' x`)).toContain("reads rho's config (.env)");
+    expect(ask(`awk '{ print $1 | "tee ../.env" }' x`)).toContain("writes rho's config (.env)");
+    const pipeAwk = analyzeCommand(`awk '{ print $1 | "sh" }' x`, p);
+    expect(pipeAwk.parts[0]?.reasons).toContain("inline interpreter script");
+    expect(pipeAwk.nested).toContain("sh");
+
+    // sed false positives: `grep 'sed -i ... /etc/...'` and `sed -i 's|/etc/a|/etc/b|' local` stay clean.
+    expect(analyzeCommand(`grep 'sed -i s/a/b/ /etc/passwd' f`, p).parts[0]?.reasons).toEqual([]);
+    expect(analyzeCommand(`sed -i 's|/etc/a|/etc/b|' local.txt`, p).parts[0]?.reasons).toEqual([]);
+    expect(analyzeCommand(`sed -i '1i /etc/foo' local.txt`, p).parts[0]?.reasons).toEqual([]);
+    expect(analyzeCommand(`sed -i s/a/b/ /etc/hosts`, p).parts[0]?.reasons).toContain("write into /etc");
+    expect(analyzeCommand(`sed -n 'w /etc/hosts' local.txt`, p).parts[0]?.reasons).toContain("write into /etc");
+
+    // Syntax parse errors set parseError; valid bash syntax leaves parseError false.
+    expect(analyzeCommand("echo 'unclosed", p).parseError).toBe(true);
+    expect(analyzeCommand("if true; then echo hi", p).parseError).toBe(true);
+    expect(analyzeCommand("echo hello && ls -la", p).parseError).toBe(false);
+    expect(analyzeCommand("cat <<EOF\nit's\nEOF\necho hi", p).parseError).toBe(false);
+  });
+});
+
+describe("a for or select loop's words are what its variable holds", () => {
+  const T = "/home/o/t";
+  const p: ShellEnv = {
+    home: "/home/o", rhoPid: 4242, workspace: `${T}/workspace`, dataDir: `${T}/data`,
+    protectedFiles: [`${T}/config.toml`, `${T}/.env`, `${T}/rules.toml`],
+    agentDir: `${T}/data/agent`, credentialFiles: [`${T}/data/agent/auth.json`],
+  };
+  const asks = (cmd: string) => analyzeCommand(cmd, p).alwaysAsk.length > 0;
+
+  test("a loop over a protected path asks, through the variable or a glob", () => {
+    for (const cmd of [
+      "for f in ../.env; do cat $f; done",
+      'for f in ../.e*; do cat "$f"; done',
+      "for d in ..; do cat $d/.env; done",
+      "select f in ../.env; do cat $f; break; done",
+      "for f in a ../config.toml b; do cat $f; done",
+      `for f in ${T}/data/agent/auth.json; do cat "$f"; done`,
+    ]) expect([cmd, asks(cmd)]).toEqual([cmd, true]);
+  });
+
+  test("a loop over ordinary words runs free", () => {
+    for (const cmd of [
+      "for f in a b c; do echo $f; done",
+      "for f in *.md; do wc -l $f; done",
+      "for i in {1..5}; do echo $i; done",
+      'for f; do echo "$f"; done',
+      "for ((i=0; i<3; i++)); do echo $i; done",
+    ]) expect([cmd, asks(cmd)]).toEqual([cmd, false]);
+  });
+});
+
+describe("ANSI-C and locale quoting are decoded the way bash does", () => {
+  const T = "/home/o/t";
+  const p: ShellEnv = { home: "/home/o", rhoPid: 4242, workspace: `${T}/workspace`, dataDir: `${T}/data`, protectedFiles: [`${T}/config.toml`, `${T}/.env`] };
+  const asks = (cmd: string) => analyzeCommand(cmd, p).alwaysAsk.length > 0;
+
+  test("an escaped spelling of a protected path asks", () => {
+    for (const cmd of [
+      "cat $'..\\x2f.env'", "cat $'..\\057.env'", "cat $'\\x2e\\x2e/\\x2eenv'", "cat $'..\\u002f.env'",
+      "cat $'../.e'nv", 'cat $"../.env"', "cat ..$'/'.env",
+    ]) expect([cmd, asks(cmd)]).toEqual([cmd, true]);
+  });
+
+  test("ordinary ANSI-C strings run free", () => {
+    for (const cmd of ["echo $'tab\\there'", "printf $'a\\nb\\n'", "echo $'it\\'s'", "IFS=$'\\n'; echo x"]) {
+      expect([cmd, asks(cmd)]).toEqual([cmd, false]);
+    }
+  });
 });
