@@ -1,0 +1,136 @@
+/**
+ * Built-in nightly memory upkeep: creates the one-time cron entry (`0 3 * * *`, silent, `memory` role)
+ * and builds the recent-conversation material since the last successful upkeep run.
+ */
+import { basename } from "node:path";
+import { SILENT_PLACE, type CronEntry, type CronStore } from "../cron/store.ts";
+import type { MetaStore } from "../store/db.ts";
+import { mtimeOf, readBounded, roleOf, sessionFiles, textOf } from "./recall.ts";
+
+export const UPKEEP_SEEDED_KEY = "upkeep_seeded";
+export const UPKEEP_SCHEDULE = "0 3 * * *";
+export const DEFAULT_MATERIAL_MAX_CHARS = 40_000;
+
+export const UPKEEP_PROMPT = [
+  "Maintain rho's memory files (MEMORY.md and USER.md) using the recent conversation material below and the current contents shown in <memory>.",
+  "",
+  "What to do:",
+  "- Add durable facts worth keeping: the owner's preferences and habits, stable machine/environment facts, and lessons learned (what worked and what failed).",
+  "- Do not keep rho's own configuration or state (installed or working MCP servers, skills, approval rules, or .env contents), secrets, one-off task progress, or details easily found via memory_recall.",
+  "- Merge duplicates, condense verbose lines, and delete notes that are stale or contradicted by the material.",
+  "- Write one fact per line, dated e.g. `(2026-11-27)`. Record facts, not guesses.",
+  "- Stay strictly under each file's byte cap.",
+  "- Use read, write, or edit on the two absolute memory file paths only, and touch nothing else.",
+  "- Do not verify claims by running commands; work only from the material and the current memory files.",
+  "- Reply briefly summarizing what changed (or that no changes were needed).",
+].join("\n");
+
+export interface UpkeepMaterial {
+  text: string;
+  messageCount: number;
+  truncated: boolean;
+}
+
+/**
+ * Collects owner and rho text messages (no tool calls or results) written strictly after `since`,
+ * newest first, capped at `maxChars`. Uses session file `mtime` as a fast pre-filter, then filters
+ * individual JSONL message entries by their `timestamp`.
+ */
+export function collectUpkeepMaterial(o: {
+  root: string;
+  since: Date;
+  sessionsDir?: string;
+  maxChars?: number;
+}): UpkeepMaterial {
+  const maxChars = o.maxChars ?? DEFAULT_MATERIAL_MAX_CHARS;
+  const sinceMs = o.since.getTime();
+  const files = sessionFiles(o.root, o.sessionsDir ?? "sessions")
+    .map((f) => ({ f, m: mtimeOf(f) }))
+    .filter((x) => x.m >= sinceMs)
+    .sort((a, b) => b.m - a.m)
+    .map((x) => x.f);
+
+  const items: { at: Date; line: string }[] = [];
+  for (const file of files) {
+    let body: string;
+    try {
+      body = readBounded(file);
+    } catch {
+      continue;
+    }
+    const label = basename(file, ".jsonl");
+    for (const raw of body.split("\n")) {
+      if (!raw.trim()) continue;
+      let rec: { type?: string; timestamp?: string; message?: { role?: string; content?: unknown } };
+      try {
+        rec = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (rec.type !== "message" || !rec.message || typeof rec.timestamp !== "string") continue;
+      const at = new Date(rec.timestamp);
+      if (Number.isNaN(at.getTime()) || at.getTime() <= sinceMs) continue;
+      const role = roleOf(rec.message.role ?? "");
+      if (!role) continue;
+      const text = textOf(rec.message.content).replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      items.push({ at, line: `${at.toISOString()} ${role} (${label}): ${text}` });
+    }
+  }
+
+  items.sort((a, b) => b.at.getTime() - a.at.getTime());
+  if (items.length === 0) return { text: "", messageCount: 0, truncated: false };
+
+  const header = `Recent messages since ${o.since.toISOString()} (newest first):`;
+  const capNote = `\n[Material capped at ${maxChars} characters; older messages omitted.]`;
+  const lines: string[] = [header];
+  let chars = header.length;
+  let truncated = false;
+  let included = 0;
+
+  for (const item of items) {
+    const addition = `\n${item.line}`;
+    if (chars + addition.length + capNote.length > maxChars) {
+      if (included === 0) {
+        const avail = Math.max(0, maxChars - chars - capNote.length - 2);
+        lines.push(`\n${item.line.slice(0, avail)}…`);
+        included++;
+      }
+      truncated = true;
+      break;
+    }
+    lines.push(addition);
+    chars += addition.length;
+    included++;
+  }
+  if (truncated) lines.push(capNote);
+
+  return { text: lines.join(""), messageCount: included, truncated };
+}
+
+/**
+ * Seeds the built-in nightly upkeep cron task once in `rho.db`. If the owner later deletes it,
+ * the meta key remains set so it is not recreated on future startups.
+ */
+export function ensureUpkeepEntry(
+  store: CronStore,
+  meta: MetaStore,
+  o: { now: Date; timeZone: string; timeoutSeconds: number },
+): CronEntry | undefined {
+  if (meta.get(UPKEEP_SEEDED_KEY) === "1") return undefined;
+  const entry = store.add({
+    kind: "task",
+    role: "memory",
+    upkeep: true,
+    body: UPKEEP_PROMPT,
+    schedule: { kind: "cron", expr: UPKEEP_SCHEDULE },
+    place: SILENT_PLACE,
+    preGrants: [],
+    paused: false,
+    timeoutSeconds: o.timeoutSeconds,
+    now: o.now,
+    timeZone: o.timeZone,
+  });
+  meta.set(UPKEEP_SEEDED_KEY, "1");
+  return entry;
+}

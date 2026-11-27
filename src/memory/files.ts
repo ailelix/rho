@@ -14,8 +14,10 @@ export interface MemoryLimits { memoryBytes: number; userBytes: number }
 const FILE: Record<MemoryName, string> = { memory: "MEMORY.md", user: "USER.md" };
 
 const HEADER: Record<MemoryName, string> = {
-  memory: "# rho's notes\n\nWhat rho has learned that is worth keeping. rho maintains this file; you may read and edit it.\n\n",
-  user: "# What rho knows about the owner\n\nFacts about the owner that rho should keep in mind. rho maintains this file.\n\n",
+  memory:
+    "# rho's notes\n\nDurable facts and lessons worth keeping (one dated fact per line, e.g. `(2026-11-27)`). Never store rho config/state, secrets, or one-off task progress; fix or delete stale notes.\n\n",
+  user:
+    "# What rho knows about the owner\n\nDurable preferences, habits, and context about the owner (one dated fact per line, e.g. `(2026-11-27)`). Never store secrets.\n\n",
 };
 
 export function memoryPaths(agentDir: string): MemoryPaths {

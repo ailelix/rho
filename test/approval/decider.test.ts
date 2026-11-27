@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { decisionPrompt, parseDecision, RoleDecider, type DecisionRequest } from "../../src/approval/decider.ts";
+import { parseModelRef } from "../../src/models/ref.ts";
 
 const req: DecisionRequest = {
   ownerMessages: ["清理 build 目录"],
@@ -117,5 +118,34 @@ describe("RoleDecider", () => {
     const r = await new RoleDecider(rt, ref, async () => reply("APPROVE")).decide(req);
     expect(r.verdict).toBe("ESCALATE");
     expect(r.reason).toStartWith("approval model failed:");
+  });
+
+  test("retries transient 429/5xx/overloaded errors with backoff and falls back on exhaustion", async () => {
+    const fb = parseModelRef("openai/gpt-4o-mini");
+    const rt = {
+      getModel: (p: string, m: string) => ({ provider: p, id: m }) as unknown as Model<any>,
+    } as unknown as ModelRuntime;
+    const seenModels: string[] = [];
+    const delays: number[] = [];
+    const d = new RoleDecider(
+      rt,
+      { primary: ref, fallback: [fb] },
+      async (m) => {
+        seenModels.push(`${m.provider}/${m.id}`);
+        if (m.provider === ref.provider) return reply("", "error", "429 rate limit");
+        return reply("APPROVE: fallback succeeded");
+      },
+      60_000,
+      { sleep: async (ms) => { delays.push(ms); } },
+    );
+    expect(await d.decide(req)).toEqual({ verdict: "APPROVE", reason: "fallback succeeded" });
+    expect(seenModels).toEqual([
+      "p/m",
+      "p/m",
+      "p/m",
+      "p/m",
+      "openai/gpt-4o-mini",
+    ]);
+    expect(delays).toEqual([2000, 4000, 8000]);
   });
 });

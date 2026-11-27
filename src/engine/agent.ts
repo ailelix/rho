@@ -8,8 +8,9 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, planExtension, mcpHintExtension, skillsDirExtension, subagentExtension, type ApprovalHook } from "./extensions.ts";
+import { approvalExtension, clockExtension, soulExtension, compactRoleExtension, liveSubagentsExtension, memoryExtension, planExtension, mcpHintExtension, skillsDirExtension, subagentExtension, type ApprovalHook, type LiveSubagentInfo } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
+import { readSoul, soulSection } from "./soul.ts";
 import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
 import { readerTools } from "../install/reader-tools.ts";
@@ -114,6 +115,12 @@ export interface OpenAgentOptions {
   approval: ApprovalHook;
   /** Variable names the agent's shell must not see (secrets from .env, provider keys, the Discord token). */
   hiddenEnv: HiddenEnv;
+  /**
+   * Loads the owner's SOUL.md into the prompt: main, detached and cron sessions do; subagents, installs and upkeep do
+   * not. It is read at the session's first run, after a compaction and on reload, so an edit shows in a new session
+   * or after /refresh.
+   */
+  soul?: boolean;
   /** The session's memory snapshot; refreshed at the session's first run, after a compaction, and after an idle gap. */
   memory?: {
     snap: Snapshots;
@@ -125,6 +132,8 @@ export interface OpenAgentOptions {
   plan?: () => PlanStep[] | undefined;
   /** True for a subagent's session: the prompt says its final message is its report, and no nudge is shown. */
   subagent?: boolean;
+  /** On-demand list of live subagents belonging to a parent session, injected only when non-empty. */
+  liveSubagents?: () => LiveSubagentInfo[];
   /**
    * An install subagent session: its tools are staging-confined `read`, `ls`, `grep`, `find`,
    * plus `stageTool` and `searchTools` (`web_search`, `web_fetch`), with no bash, write, edit, MCP, or memory.
@@ -132,6 +141,8 @@ export interface OpenAgentOptions {
   install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
   /** Disables MCP extension and servers (used for the startup probe). */
   noMcp?: boolean;
+  /** Built-in nightly upkeep session: restricted to read, write, edit, and memory_status only. */
+  upkeep?: boolean;
   /** How long a run's first prompt waits for MCP servers still connecting; default 5000. */
   mcpWaitMs?: number;
   /** Environment base for resolving MCP server env/headers (defaults to `process.env`). */
@@ -228,23 +239,32 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     : undefined;
   const installNames = installCustomTools?.map((t) => t.name) ?? [];
   const mcpWaitMs = o.mcpWaitMs ?? 5000;
-  const mcpTracker = !o.install && !o.noMcp ? new McpStatusTracker({ envFile: o.envFile, env: o.mcpEnv }) : undefined;
+  const mcpTracker = !o.install && !o.upkeep && !o.noMcp ? new McpStatusTracker({ envFile: o.envFile, env: o.mcpEnv }) : undefined;
   const resourceLoader = new DefaultResourceLoader({
     cwd: o.workspace,
     agentDir: o.agentDir,
     settingsManager,
     noContextFiles: true,
-    // An install session loads nothing from the agent dir: no extensions or packages, skills or prompt templates.
-    ...(o.install
+    // Install and upkeep sessions load nothing from the agent dir: no extensions, skills, or prompt templates.
+    ...(o.install || o.upkeep
       ? { noExtensions: true, noSkills: true, noPromptTemplates: true }
       : { skillsOverride: (base) => ownSkills(base, o.agentDir) }),
     systemPromptOverride: () => RHO_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
     extensionFactories: o.install
       ? [clockExtension(o.timezone), approvalExtension(installApproval(installNames))]
+      : o.upkeep
+        ? [
+          clockExtension(o.timezone),
+          ...(o.memory ? [memoryExtension(o.memory.snap)] : []),
+          compactRoleExtension(o.runtime, o.compactModel),
+          approvalExtension(o.approval),
+        ]
       : [
       clockExtension(o.timezone),
       skillsDirExtension(o.agentDir),
+      // Before memory: the owner's own voice comes ahead of rho's notes.
+      ...(o.soul ? [soulExtension(() => soulText)] : []),
       ...(mcpTracker ? [mcpHintExtension(() => mcpTracker.snapshot().servers.length > 0)] : []),
       // A subagent gets the memory section but no nudge: it is not the owner's conversation.
       ...(o.memory
@@ -264,6 +284,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
         : []),
       ...(o.plan ? [planExtension(o.plan)] : []),
       ...(o.subagent ? [subagentExtension()] : []),
+      ...(o.liveSubagents ? [liveSubagentsExtension(o.liveSubagents)] : []),
       compactRoleExtension(o.runtime, o.compactModel),
       ...(mcpTracker
         ? [
@@ -305,12 +326,18 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     // An install subagent's readers replace pi's read, ls, grep and find, plus stage and search tools, with no bash/write/edit.
     ...(installCustomTools
       ? { customTools: installCustomTools, tools: installNames }
-      : {
-        customTools: [
-          agentBashTool(o.workspace, o.hiddenEnv, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }),
-          ...(o.customTools ?? []),
-        ],
-      }),
+      : o.upkeep
+        ? {
+          customTools: o.customTools ?? [],
+          tools: ["read", "write", "edit", ...(o.customTools ?? []).map((t) => t.name)],
+        }
+        : {
+          tools: ["+ls", "+grep", "+find"],
+          customTools: [
+            agentBashTool(o.workspace, o.hiddenEnv, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }, o.agentDir),
+            ...(o.customTools ?? []),
+          ],
+        }),
   });
   // The thinking level follows the ref: its own level, else the one pi gives the model when none is asked for.
   // pi alone would keep the previous level across a model switch (/model x:high, then /model reset).
@@ -323,6 +350,14 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   });
   // The first prompt() takes the memory snapshot; a later one after an idle gap takes it again.
   let firstRun = false;
+  // SOUL.md as this session sees it: read at the first run, after a compaction, and on reload.
+  let soulText: string | undefined;
+  let soulTaken = false;
+  const takeSoul = () => {
+    soulTaken = true;
+    const r = readSoul(o.agentDir);
+    soulText = r.kind === "loaded" ? soulSection(o.agentDir, r.text) : undefined;
+  };
   let lastRunAt = Date.now();
   // The first run, and the first after a reload, waits (bounded) for MCP servers still connecting, so their tools are there on turn 1.
   let mcpWaitDue = true;
@@ -335,6 +370,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     get isStreaming() { return session.isStreaming; },
     get modelRef() { return session.model ? `${session.model.provider}/${session.model.id}` : refString(o.model); },
     async prompt(text, images, events) {
+      if (o.soul && !soulTaken) takeSoul();
       // The memory snapshot is refreshed at the session's first run and after an idle gap, never mid-run.
       if (o.memory) {
         if (!firstRun) { firstRun = true; o.memory.snap.refresh("start"); }
@@ -367,7 +403,11 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
           }
           events?.onToolEnd?.(ev.toolName, args, toolResultText(ev.result), ev.isError);
         }
-        else if (ev.type === "message_end" && ev.message.role === "assistant") assistantMessages.push(ev.message as RunMessage);
+        else if (ev.type === "auto_retry_start") {
+          log.warn(`retrying model call (${ev.attempt}/${ev.maxAttempts}) in ${ev.delayMs}ms: ${ev.errorMessage}`, "agent");
+        } else if (ev.type === "auto_retry_end" && !ev.success) {
+          log.warn(`model auto-retry exhausted (${ev.attempt}): ${ev.finalError ?? "failed"}`, "agent");
+        } else if (ev.type === "message_end" && ev.message.role === "assistant") assistantMessages.push(ev.message as RunMessage);
       });
       try {
         // rho owns the chat commands (ADR 0001): pi's extension commands such as /mcp, prompt templates and skills stay text.
@@ -388,11 +428,13 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     async compact() {
       await session.compact();
       o.memory?.snap.refresh("compact");
+      if (o.soul) takeSoul();
     },
     reload: async () => {
       try {
         mcpTracker?.beginReload();
         mcpWaitDue = true;
+        if (o.soul) takeSoul();
         await session.reload();
       } finally {
         mcpTracker?.endReload();

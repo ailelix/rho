@@ -6,7 +6,7 @@ import { lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { callPath, realish, type ToolCall } from "./call.ts";
 import { matchesCall, matchesPart, matchesPartStrict, type Rule, type RuleSet } from "./rules.ts";
-import { analyzeCommand, type CommandAnalysis } from "./shell.ts";
+import { analyzeCommand, normalizeCommand, stripWrappers, type CommandAnalysis } from "./shell.ts";
 
 export type Tier = "read" | "write" | "exec";
 
@@ -28,6 +28,8 @@ export interface PolicyContext {
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
+  /** Whether a cron entry named by id/prefix currently holds pre-grants (for `cron_edit` body checks). */
+  cronHasPreGrants?: (idOrPrefix: string) => boolean;
 }
 
 export type Verdict =
@@ -44,10 +46,21 @@ export function piCredentialFiles(agentDir: string): string[] {
   return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json")];
 }
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "install", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "update_plan"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "install", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "subagent_send", "update_plan"]);
 
 /** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
-const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control"]);
+const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control", "cron_edit"]);
+
+const atFile = (p: string) => join(realish(dirname(p)), basename(p));
+
+/** Whether `path` (whose realish is `real`) directly names an unlinked file in `exempt` (memory files). */
+export function isUnlinkedMemoryFile(path: string, real: string, exempt: readonly string[]): boolean {
+  const here = atFile(path);
+  return exempt.some((f) => {
+    const target = atFile(f);
+    return here === target && real === target && !linked(target);
+  });
+}
 
 /** From the namespace "mcp__<s>", else from the tool name "mcp__<s>__<tool>". */
 export function mcpServer(call: ToolCall): string | undefined {
@@ -123,8 +136,14 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   const hits = (rules: readonly Rule[]): Rule | undefined =>
     rules.find((r) => (isBash ? parts.some((p) => matchesPart(r, p.text, p.substitution)) : matchesCall(r, call, env)));
   // Deny and ask rules match every part whatever it holds, and the commands nested in substitutions and
-  // `sh -c` bodies as extra parts.
-  const strictTexts = [...parts.map((p) => p.text), ...(analysis?.nested ?? [])];
+  // `sh -c` bodies as extra parts. On a syntax parse error, include the raw command text too so malformed syntax
+  // cannot evade deny rules.
+  const rawCommand = isBash && typeof call.input.command === "string" ? call.input.command : "";
+  const strictTexts = [
+    ...parts.map((p) => p.text),
+    ...(analysis?.nested ?? []),
+    ...(analysis?.parseError && rawCommand ? [stripWrappers(rawCommand), normalizeCommand(rawCommand)] : []),
+  ];
   const strictHits = (rules: readonly Rule[]): Rule | undefined =>
     rules.find((r) => (isBash ? strictTexts.some((t) => matchesPartStrict(r, t)) : matchesCall(r, call, env)));
 
@@ -135,6 +154,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
 
   // 2. Always ask.
   const always: string[] = [...(analysis?.alwaysAsk ?? [])];
+  if (analysis?.parseError) always.push("shell command has a syntax parse error");
   // Reading rho's own config or .env hands the agent every secret in it. The spec's hard limit is about
   // writing, but a read is the same exposure with none of the noise, so it asks too — for a read tool, not
   // for a write, whose reason is already the stronger one.
@@ -145,6 +165,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   }
   // Credentials always ask to be read; writes under the agent dir outside skills/, mcp.json, and unlinked memory
   // files ask once-only (skills/ and mcp.json writes are ordinary outside-workspace writes).
+  const unlinkedMemory = isWrite && path !== undefined && isUnlinkedMemoryFile(path, realish(path), ctx.agentExempt ?? []);
   if (!isBash && path !== undefined) {
     const real = realish(path);
     // pi's credentials: every tool that can show the file's content (a plain write only replaces it, and asks anyway).
@@ -153,14 +174,12 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
       const skillsDir = join(ctx.agentDir, "skills");
       const mcpJson = join(ctx.agentDir, "mcp.json");
       const inside = (root: string) => within(path, resolve(root)) || within(real, realish(root));
-      // Memory files and mcp.json are matched by where their directory really is, never through a link escaping there.
-      const atFile = (p: string) => join(realish(dirname(p)), basename(p));
-      const memoryFile = (ctx.agentExempt ?? []).some((f) => atFile(f) === atFile(path) && real === atFile(f)) && !linked(atFile(path));
+      // mcp.json is matched by where its directory really is, never through a link escaping there.
       const inSkills = within(real, realish(skillsDir))
         && (!within(path, resolve(ctx.agentDir)) || within(path, resolve(skillsDir)))
         && !linked(resolve(skillsDir));
       const unlinkedMcp = atFile(mcpJson) === atFile(path) && real === atFile(path) && !linked(atFile(path));
-      if (inside(ctx.agentDir) && !memoryFile && !inSkills && !unlinkedMcp) always.push("writes rho's agent directory");
+      if (inside(ctx.agentDir) && !unlinkedMemory && !inSkills && !unlinkedMcp) always.push("writes rho's agent directory");
     }
   }
   // A process's environment holds every variable rho was started with, provider keys included.
@@ -195,6 +214,15 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
       always.push(`creates a cron entry with pre-grants: ${list.length > 300 ? `${list.slice(0, 299)}…` : list}`);
     }
   }
+  if (server === undefined && call.tool === "cron_edit") {
+    const grants = call.input.pre_grants;
+    if (Array.isArray(grants) && grants.length > 0) {
+      const list = grants.map((g) => (typeof g === "string" ? g : JSON.stringify(g))).join(", ");
+      always.push(`changes a cron entry with pre-grants: ${list.length > 300 ? `${list.slice(0, 299)}…` : list}`);
+    } else if (call.input.body !== undefined && typeof call.input.id === "string" && ctx.cronHasPreGrants?.(call.input.id)) {
+      always.push("changes the body of a cron entry that has pre-grants");
+    }
+  }
   // A write or edit with no path cannot be placed, so it can be neither allowed by rule nor proven harmless.
   if (isWrite && path === undefined) always.push("a write or edit with no path");
   if (isWrite && path !== undefined) {
@@ -212,7 +240,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
 
   // 4. Built-in reasons.
   const reasons: string[] = [];
-  if (isWrite && path !== undefined && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
+  if (isWrite && path !== undefined && !unlinkedMemory && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
   if (isBash) for (const p of parts) reasons.push(...p.reasons);
   if (server === undefined && CRON_WRITE_TOOLS.has(call.tool)) reasons.push("creates or changes a cron entry");
   if (tierOf(call) === "unknown") reasons.push(`unknown tool ${call.tool}`);

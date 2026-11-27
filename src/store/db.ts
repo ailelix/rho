@@ -24,6 +24,10 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE plans(session_id TEXT PRIMARY KEY, steps TEXT NOT NULL)`,
   // Plan 1 left v1's titles table behind (its drop was in the plan, not the code); it goes now.
   `DROP TABLE titles`,
+  // v4 plan 1: per-entry role & built-in upkeep marker on cron_entries, plus key-value meta for one-time seeding.
+  `ALTER TABLE cron_entries ADD COLUMN role TEXT`,
+  `ALTER TABLE cron_entries ADD COLUMN upkeep INTEGER NOT NULL DEFAULT 0`,
+  `CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 ];
 
 export function openDb(path: string): Database {
@@ -203,5 +207,19 @@ export class PlanStore {
 
   delete(sessionId: string): void {
     this.db.query("DELETE FROM plans WHERE session_id = ?").run(sessionId);
+  }
+}
+
+/** Small key-value store for gateway metadata such as one-time built-in cron seeding. */
+export class MetaStore {
+  constructor(private readonly db: Database) {}
+
+  get(key: string): string | undefined {
+    const r = this.db.query("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | null;
+    return r?.value;
+  }
+
+  set(key: string, value: string): void {
+    this.db.query("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 }

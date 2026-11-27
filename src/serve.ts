@@ -3,7 +3,9 @@ import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-age
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { realish, resolveToolPath } from "./approval/call.ts";
 import { RoleDecider } from "./approval/decider.ts";
+import { isUnlinkedMemoryFile } from "./approval/policy.ts";
 import { RuleFile } from "./approval/rules.ts";
 import { Approvals } from "./approval/service.ts";
 import { ConfigError, findConfigFile, loadConfig, type RhoConfig } from "./config/load.ts";
@@ -25,13 +27,13 @@ import { resolveRoles, type ResolvedRole } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { acquireDataDirLock } from "./store/lock.ts";
-import { GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "./store/db.ts";
+import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "./store/db.ts";
 import { RoleTitler, type Titler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
-import { cronCommand, cronHistoryTool, cronTools } from "./cron/tools.ts";
-import { subagentTool } from "./engine/subagent.ts";
+import { cronCommand, cronHistoryTool, cronTools, findEntry } from "./cron/tools.ts";
+import { subagentSendTool, subagentTool } from "./engine/subagent.ts";
 import { writtenEnvNames } from "./install/tools.ts";
 import { installedMcp } from "./install/inventory.ts";
 import { installWiring } from "./install/wiring.ts";
@@ -40,6 +42,8 @@ import { ensureFiles, memoryPaths } from "./memory/files.ts";
 import { createSnapshots } from "./memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "./memory/tools.ts";
 import { memoryCapDenial } from "./memory/guard.ts";
+import { soulWarning } from "./engine/soul.ts";
+import { collectUpkeepMaterial, ensureUpkeepEntry } from "./memory/upkeep.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -67,9 +71,12 @@ const defaultIo = (): ServeIo => ({
 });
 
 /** The vision role's image describer; a text-only vision model only disables image description (with a warning), it does not block startup. */
-export function visionDescriber(runtime: ModelRuntime, ref: ModelRef): (images: ImageContent[]) => Promise<string> {
+export function visionDescriber(
+  runtime: ModelRuntime,
+  refOrRole: ModelRef | Pick<ResolvedRole, "primary" | "fallback">,
+): (images: ImageContent[]) => Promise<string> {
   try {
-    return makeImageDescriber(runtime, ref);
+    return makeImageDescriber(runtime, refOrRole);
   } catch (e) {
     if (!(e instanceof ConfigError) || !/cannot see images/.test(e.message)) throw e;
     log.warn(`${e.message}; image description disabled`, "serve");
@@ -195,12 +202,44 @@ export function buildRouter(d: RouterDeps): Router {
     checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
     open: (r) => {
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      if (r.upkeep) {
+        const memList = Object.values(memPaths);
+        return openAgent({
+          ...openCommon(),
+          sessionDir: sessionDirFor(r.platform),
+          model: r.model,
+          ephemeral: true,
+          upkeep: true,
+          customTools: snap ? [memoryStatusTool(snap, { paths: memPaths, limits: memLimits })] : [],
+          approval: {
+            check: async (call, o) => {
+              if (call.tool === "write" || call.tool === "edit") {
+                const capDenied = memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home });
+                if (capDenied) return capDenied;
+                const raw = typeof call.input.path === "string" ? call.input.path : "";
+                const resolved = raw ? resolveToolPath(raw, { workspace, home }) : "";
+                if (!resolved || !isUnlinkedMemoryFile(resolved, realish(resolved), memList)) {
+                  return { allow: false, why: "upkeep may only write MEMORY.md or USER.md", endRun: false };
+                }
+                return approvals.check(r.approvalKey, call, o);
+              }
+              if (call.tool === "read" || call.tool === "memory_status") {
+                return approvals.check(r.approvalKey, call, o);
+              }
+              return { allow: false, why: `${call.tool} is not an upkeep tool`, endRun: false };
+            },
+          },
+          ...(snap ? { memory: { snap, idleRefreshMinutes: cfg.memory.idleRefreshMinutes } } : {}),
+        });
+      }
       return openAgent({
         ...openCommon(),
         sessionDir: sessionDirFor(r.platform),
         model: r.model,
         sessionFile: r.file,
         ephemeral: !r.persist,
+        // Main, detached and cron sessions carry the owner's SOUL.md; subagents and upkeep open elsewhere, without it.
+        soul: true,
         customTools: [
           ...toolsFor(r.place(), r.sink),
           ...(cronOn
@@ -213,10 +252,14 @@ export function buildRouter(d: RouterDeps): Router {
           ...searchTools,
           ...d.installToolsFor(r),
           subagentTool({
-            run: (task, role) => router.runSubagent(router.sessionState(r.sessionId), task, role),
+            run: (task, role, background) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background),
             roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
           }),
+          subagentSendTool({
+            send: (id, message, background) => router.sendToSubagent(router.sessionState(r.sessionId), id, message, background),
+          }),
         ],
+        liveSubagents: () => router.subagentInfos(r.sessionId),
         approval: {
           check: async (call, o) => {
             // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
@@ -300,6 +343,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   }
 
   const agentDir = join(dataDir, "agent");
+  // SOUL.md over its cap (or unreadable) is not loaded; say so once, at startup, where the owner looks.
+  const soulProblem = soulWarning(agentDir);
+  if (soulProblem) log.warn(soulProblem, "serve");
   /** Each platform keeps its sessions in its own directory; a place's platform decides which. */
   const sessionDirFor = (platform: string) => {
     const d = join(dataDir, "sessions", platform);
@@ -331,7 +377,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const cronRole = roles.get("cron");
   if (!defaultRole || !compactRole || !visionRole || !cronRole) throw new ConfigError("roles.default is required");
 
-  const describeImages = visionDescriber(runtime, visionRole.primary);
+  const describeImages = visionDescriber(runtime, visionRole);
 
   const envFile = join(cfg.paths.configDir, ".env");
   // Hidden names are computed per open: a secret written by an install after startup joins them at
@@ -351,6 +397,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
 
   const store = new SessionStore(db);
   const plans = new PlanStore(db);
+  const cronStore = new CronStore(db);
+  const metaStore = new MetaStore(db);
   const home = io.env.HOME ?? homedir();
   // The variables that name rho's roots, as the owner set them in rho's own process (an unset one stays unknown).
   const ownerVars: Record<string, string> = {};
@@ -359,12 +407,13 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     config: cfg.approval,
     ruleFile,
     grants: new GrantStore(db),
-    decider: new RoleDecider(runtime, roles.get("approval")!.primary),
+    decider: new RoleDecider(runtime, roles.get("approval")!),
     workspace,
     home,
     protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
     rhoPid: process.pid,
     ownerVars,
+    cronHasPreGrants: (id) => (findEntry(cronStore, id)?.preGrants.length ?? 0) > 0,
     installPaths: { agentDir, dataDir },
   });
   log.info(`approval mode ${cfg.approval.mode}`, "serve");
@@ -391,7 +440,6 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   };
   if (cfg.memory.enabled) ensureFiles(memPaths);
 
-  const cronStore = new CronStore(db);
   const cronScheduler: { current?: Scheduler } = {};
   const cronCtx = {
     store: cronStore,
@@ -478,12 +526,20 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
           return platform.post(place, text);
         },
       },
-      runTask: async (entry) => {
+      runTask: async (entry, trigger) => {
+        if (entry.upkeep) {
+          const since = cronStore.lastSuccess(entry.id) ?? new Date(trigger.at.getTime() - 24 * 60 * 60_000);
+          const mat = collectUpkeepMaterial({ root: dataDir, since });
+          if (mat.messageCount === 0) return { skipped: "no new messages since last upkeep" };
+          const role = (entry.role ? roles.get(entry.role) : undefined) ?? roles.get("memory") ?? cronRole;
+          return router.unattended(TUI_PLACE, `${entry.body}\n\n${mat.text}`, entry.preGrants, role, { upkeep: true });
+        }
         const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
         if (!parsed) throw new Error(`cron entry ${entry.id}: ${entry.place} is not a place`);
         const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
-        // A task trigger runs on the cron role (spec: "The `cron` role serves task triggers"), with its fallback chain.
-        return router.unattended(p, entry.body, entry.preGrants, cronRole);
+        // A task trigger runs on the entry's role (defaulting to `cron`), with its fallback chain.
+        const role = (entry.role ? roles.get(entry.role) : undefined) ?? cronRole;
+        return router.unattended(p, entry.body, entry.preGrants, role);
       },
       dataDir,
       workspace,
@@ -494,6 +550,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     })
     : undefined;
   cronScheduler.current = scheduler;
+  if (cfg.memory.enabled && cronOn) {
+    ensureUpkeepEntry(cronStore, metaStore, { now: new Date(), timeZone: cfg.timezone, timeoutSeconds: cfg.cron.jobTimeoutSeconds });
+  }
   scheduler?.start();
   const sweep = setInterval(() => { router.sweepIdle().catch((e) => log.error(`idle sweep failed: ${e}`, "serve")); }, 60_000);
   log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");

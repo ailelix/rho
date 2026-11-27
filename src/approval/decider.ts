@@ -1,6 +1,9 @@
 import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { log } from "../log.ts";
 import type { ModelRef } from "../models/ref.ts";
+import { retryWithBackoff, roleRefs, type RetryOptions } from "../models/retry.ts";
+import type { ResolvedRole } from "../models/roles.ts";
 import { findModel } from "../models/runtime.ts";
 
 export type DecisionVerdict = "APPROVE" | "DENY" | "ESCALATE";
@@ -82,20 +85,24 @@ export function parseDecision(text: string): Decision {
 
 type Complete = (model: Model<any>, context: Context, signal?: AbortSignal) => Promise<AssistantMessage>;
 
-/** Decides tool calls that need approval with the approval role's model. Never throws: any failure escalates. */
+/** Decides tool calls that need approval with the approval role's model (with retry + fallback). Never throws: any failure escalates. */
 export class RoleDecider implements ApprovalDecider {
+  private readonly refs: ModelRef[];
+
   constructor(
     private readonly runtime: ModelRuntime,
-    private readonly ref: ModelRef,
+    refOrRole: ModelRef | Pick<ResolvedRole, "primary" | "fallback">,
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs = 60_000,
-  ) {}
+    private readonly retryOpts: Pick<RetryOptions, "maxRetries" | "baseDelayMs" | "sleep"> = {},
+  ) {
+    this.refs = roleRefs(refOrRole);
+  }
 
   async decide(req: DecisionRequest, signal?: AbortSignal): Promise<Decision> {
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const model = findModel(this.runtime, this.ref);
       const { systemPrompt, user } = decisionPrompt(req);
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
       const timedOut = new Promise<never>((_, reject) => {
@@ -104,18 +111,45 @@ export class RoleDecider implements ApprovalDecider {
           timeout.abort();
         }, this.timeoutMs);
       });
-      const call = this.complete(
-        model,
-        { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }] },
-        combined,
-      );
+      const tryAll = async (): Promise<Decision> => {
+        let lastErr: unknown;
+        for (const [idx, ref] of this.refs.entries()) {
+          if (combined.aborted) throw new Error("aborted");
+          try {
+            const model = findModel(this.runtime, ref);
+            const msg = await retryWithBackoff(
+              async () => {
+                const res = await this.complete(
+                  model,
+                  { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }] },
+                  combined,
+                );
+                if (res.stopReason === "error" || res.stopReason === "aborted") {
+                  throw new Error(res.errorMessage ?? `model ${res.stopReason}`);
+                }
+                return res;
+              },
+              {
+                ...this.retryOpts,
+                signal: combined,
+                onRetry: (attempt, maxRetries, delayMs, message) => {
+                  log.warn(`retrying approval model ${ref.provider}/${ref.model} (${attempt}/${maxRetries}) in ${delayMs}ms: ${message}`, "approval");
+                },
+              },
+            );
+            const text = msg.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+            return parseDecision(text);
+          } catch (e) {
+            lastErr = e;
+            if (combined.aborted || idx + 1 >= this.refs.length) break;
+            log.warn(`approval model ${ref.provider}/${ref.model} failed (${e instanceof Error ? e.message : String(e)}); trying fallback`, "approval");
+          }
+        }
+        throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "no approval model"));
+      };
+      const call = tryAll();
       call.catch(() => {});
-      const msg = await Promise.race([call, timedOut]);
-      if (msg.stopReason === "error" || msg.stopReason === "aborted") {
-        throw new Error(msg.errorMessage ?? `model ${msg.stopReason}`);
-      }
-      const text = msg.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
-      return parseDecision(text);
+      return await Promise.race([call, timedOut]);
     } catch (e) {
       return { verdict: "ESCALATE", reason: `approval model failed: ${e instanceof Error ? e.message : String(e)}` };
     } finally {

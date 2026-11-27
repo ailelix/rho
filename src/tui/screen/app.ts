@@ -141,6 +141,8 @@ const graphemeCount = (s: string) => [...GRAPHEMES.segment(s)].length;
 class InputEditor extends Editor {
   /** While a secret is being typed, the value draws as bullets, never as itself. */
   masked = false;
+  /** Raw untrimmed input captured before pi-tui's Editor.submitValue() calls `.trim()`, preserving leading/trailing spaces on secrets. */
+  untrimmedSecret: string | undefined;
   /** Whether pi-tui's layout can be read; if not, the mask covers every line after its padding. */
   private readonly layoutReachable: boolean;
   constructor(tui: TUI, private readonly edge: (width: number) => string) {
@@ -156,6 +158,14 @@ class InputEditor extends Editor {
     const r = this as unknown as Recall;
     r.undoStack.clear();
     r.killRing.ring.length = 0;
+  }
+  override handleInput(data: string): void {
+    this.untrimmedSecret = this.masked ? this.getExpandedText() : undefined;
+    try {
+      super.handleInput(data);
+    } finally {
+      this.untrimmedSecret = undefined;
+    }
   }
   /** Opens the completion dropdown cleanly (`explicitTab: true, force: false`), so 1-item `/resume ` still opens the list. */
   openDropdown(): void {
@@ -275,10 +285,13 @@ export function startScreen(o: ScreenOptions): Screen {
   const terminal = o.terminal ?? new ProcessTerminal();
   const now = o.now ?? (() => new Date());
   // Alt+Enter is what Alacritty sends for Shift+Enter (ESC CR).
-  // Transcript search is disabled and unbound in v3; Ctrl+Shift+Up/Down jump between owner messages.
+  // Ctrl+F opens transcript search (Enter / Shift+Enter jump between matches); Ctrl+Shift+Up/Down jump between owner messages.
   setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, {
     "tui.input.newLine": ["shift+enter", "alt+enter", "ctrl+j"],
-    "tui.altScreen.search": [],
+    "tui.editor.cursorRight": "right",
+    "tui.altScreen.search": "ctrl+f",
+    "tui.altScreen.searchNext": ["enter", "ctrl+g"],
+    "tui.altScreen.searchPrevious": ["shift+enter", "ctrl+shift+g"],
     "tui.altScreen.previousPrompt": "ctrl+shift+up",
     "tui.altScreen.nextPrompt": "ctrl+shift+down",
   }));
@@ -624,9 +637,10 @@ export function startScreen(o: ScreenOptions): Screen {
     // and never sent as a message). Empty leaves it unanswered.
     if (pendingSecret) {
       const ask = pendingSecret;
+      const secretValue = editor.untrimmedSecret ?? text;
       endSecret();
-      o.view.answerSecret(ask.id, text === "" ? null : text);
-      add("system", text === "" ? `🔑 ${ask.name}: left empty` : `🔑 ${ask.name}: set`);
+      o.view.answerSecret(ask.id, secretValue === "" ? null : secretValue);
+      add("system", secretValue === "" ? `🔑 ${ask.name}: left empty` : `🔑 ${ask.name}: set`);
       tui.requestRender();
       return;
     }

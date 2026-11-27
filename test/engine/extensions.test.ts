@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { approvalExtension, clockExtension, compactRoleExtension, mcpHintExtension, planExtension, subagentExtension } from "../../src/engine/extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension, liveSubagentsExtension, mcpHintExtension, planExtension, subagentExtension } from "../../src/engine/extensions.ts";
 import type { PlanStep } from "../../src/store/db.ts";
 import { denialMessage } from "../../src/approval/service.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
@@ -181,5 +181,24 @@ describe("mcpHintExtension", () => {
     };
     expect(run(true)).toContain("don't inspect .env, mcp.json");
     expect(run(false)).toBeUndefined();
+  });
+});
+
+describe("liveSubagentsExtension", () => {
+  test("injects subagents section only when live subagents exist", () => {
+    let items: { short: string; running: boolean; task: string }[] = [];
+    const h = capture(liveSubagentsExtension(() => items));
+    const e1 = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    h.before_agent_start!(e1, {});
+    expect(e1.systemPromptOptions.sections.subagents).toBeUndefined();
+
+    items = [
+      { short: "abcd", running: true, task: "scan logs" },
+      { short: "efgh", running: false, task: "check config" },
+    ];
+    const e2 = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    h.before_agent_start!(e2, {});
+    expect(e2.systemPromptOptions.sections.subagents).toContain("abcd [running]: scan logs");
+    expect(e2.systemPromptOptions.sections.subagents).toContain("efgh [idle]: check config");
   });
 });

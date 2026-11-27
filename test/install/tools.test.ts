@@ -268,7 +268,7 @@ describe("v3 install outcomes", () => {
     const malformed = harness({ runInstallSubagent: async () => "Not sure what you meant without a JSON proposal." });
     try {
       const r = await malformed.run("install", { request: "hmm" });
-      expect(malformed.text(r)).toBe("⚠️ Nothing was installed. Not sure what you meant without a JSON proposal.");
+      expect(malformed.text(r)).toBe("⚠️ Nothing was installed. The subagent's reply held no usable install proposal.\n\nNot sure what you meant without a JSON proposal.");
       expect(malformed.asks).toHaveLength(0);
     } finally { rmSync(malformed.root, { recursive: true, force: true }); }
   });
@@ -625,5 +625,19 @@ test("an install that installs nothing says so first, so it does not read as one
   } finally {
     rmSync(unclear.root, { recursive: true, force: true });
     rmSync(failed.root, { recursive: true, force: true });
+  }
+});
+
+test("an unparseable install reply reports the fixed message followed by its last few lines", async () => {
+  const lines = Array.from({ length: 8 }, (_, i) => `prose line ${i + 1}`).join("\n");
+  const h = harness({ runInstallSubagent: async () => lines });
+  try {
+    const text = h.text(await h.run("install", { request: "something" }));
+    expect(text).toStartWith("⚠️ Nothing was installed. The subagent's reply held no usable install proposal.");
+    expect(text).toContain("prose line 4");
+    expect(text).toContain("prose line 8");
+    expect(text).not.toContain("prose line 1");
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
   }
 });

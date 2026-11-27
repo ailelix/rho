@@ -85,4 +85,24 @@ describe("re-fix2 (I-0): rho's agent-dir variables", () => {
       delete process.env.RHO_T_VISIBLE;
     }
   });
+
+  test("PATH omits <agentDir>/bin when agentDir is provided", async () => {
+    const fakeAgentDir = "/tmp/rho-test-agent-dir";
+    const binDir = `${fakeAgentDir}/bin`;
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:/usr/bin:/bin`;
+    try {
+      let seenPath: string | undefined;
+      const tool = agentBashTool("/tmp", [], {
+        operations: { exec: async (_c, _d, o) => { seenPath = o.env?.PATH; return { exitCode: 0 }; } },
+      }, fakeAgentDir);
+      await (tool.execute as (...a: unknown[]) => Promise<unknown>)("id", { command: "true" }, undefined, undefined, undefined);
+      expect(seenPath).toBeDefined();
+      expect(seenPath!.split(":")).not.toContain(binDir);
+      expect(seenPath!.split(":")).toContain("/usr/bin");
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+    }
+  });
 });

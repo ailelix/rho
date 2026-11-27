@@ -10,6 +10,7 @@ import { approvalCommands, CommandRegistry, helpCommand, v1Commands } from "../s
 import type { Place } from "../src/gateway/platform.ts";
 import { sessionCommands } from "../src/gateway/session-commands.ts";
 import { CronStore } from "../src/cron/store.ts";
+import { ensureFiles, memoryPaths } from "../src/memory/files.ts";
 import { buildRouter } from "../src/serve.ts";
 import { GrantStore, openDb } from "../src/store/db.ts";
 import { FakeAgent, memPlans, memSessions, recorder } from "./fakes.ts";
@@ -97,5 +98,61 @@ describe("serve's router and Approvals", () => {
     expect(ran).toEqual([]);
     expect(reasons).toEqual(["the owner denied it"]);
     expect(out.settled).toEqual(["🚫 Denied."]);
+  });
+
+  test("v4 Plan 1: editing MEMORY.md in ask mode reaches neither owner nor decider", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-serve-mem-"));
+    const agentDir = join(dir, "agent");
+    const memPaths = memoryPaths(agentDir);
+    ensureFiles(memPaths);
+    let deciderCalls = 0;
+    const approvals = new Approvals({
+      config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
+      ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
+      grants: new GrantStore(openDb(":memory:")),
+      decider: { decide: async () => { deciderCalls++; throw new Error("never"); } },
+      workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
+      installPaths: { agentDir },
+      after: () => () => {},
+      log: quiet,
+    });
+    const commands = new CommandRegistry();
+    for (const c of v1Commands()) commands.register(c);
+    for (const c of sessionCommands()) commands.register(c);
+    for (const c of approvalCommands()) commands.register(c);
+    commands.register(helpCommand(commands));
+    let allowed = false;
+    const cfg = {
+      runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
+      sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+      memory: { enabled: true, memoryBytes: 8192, userBytes: 4096, nudgeEveryTurns: 20, nudgeEveryMinutes: 0, idleRefreshMinutes: 5 },
+      approval: {},
+    } as unknown as ReturnType<typeof loadConfig>;
+    const router = buildRouter({
+      cfg, runtime: {} as never, envFile: join(dir, ".env"), store: memSessions(), plans: memPlans(), commands,
+      roles: new Map(), defaultRole: { primary: model, fallback: [] }, reflector: undefined, approvals,
+      describeImages: async () => "", common: (() => ({})) as never, sessionDirFor: () => dir,
+      toolsFor: () => [], cronOn: false, cronCtx: {} as never, cronStore: {} as CronStore,
+      memPaths, memLimits: { memoryBytes: 8192, userBytes: 4096 },
+      snapshotFor: () => ({ current: () => ({ memory: "", user: "" }), section: () => "", refresh: () => {}, lastTaken: () => undefined }),
+      dataDir: dir, workspace: join(dir, "ws"), home: "/home/o", installToolsFor: () => [],
+      outgoingFor: () => undefined,
+      openAgent: async (o) => {
+        const agent = new FakeAgent();
+        agent.script(async (a) => {
+          const r = await o.approval.check({ tool: "edit", input: { path: memPaths.memory, oldText: "", newText: "fact (2026-11-27)\n" } }, { sessionFile: "/s/a.jsonl" });
+          allowed = r.allow;
+          a.emit({ role: "assistant", content: [{ type: "text", text: "noted" }], stopReason: "stop" });
+        });
+        return agent as Agent;
+      },
+    });
+    const out = recorder();
+    await router.message(place, out, "remember that");
+    await router.whenIdle(place);
+    expect(allowed).toBe(true);
+    expect(out.approvals).toEqual([]);
+    expect(deciderCalls).toBe(0);
+    expect(out.replies).toEqual(["noted"]);
   });
 });

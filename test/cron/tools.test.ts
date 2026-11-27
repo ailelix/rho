@@ -6,7 +6,7 @@ import { tierOf } from "../../src/approval/policy.ts";
 import { CommandRegistry, v1Commands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import { cronCommand, cronHistoryTool, cronTools, describeEntry, findEntry, scheduleOf } from "../../src/cron/tools.ts";
-import { CronStore, type CronEntry } from "../../src/cron/store.ts";
+import { CronStore, SILENT_PLACE, type CronEntry } from "../../src/cron/store.ts";
 import { openDb } from "../../src/store/db.ts";
 
 const TZ = "UTC";
@@ -44,7 +44,7 @@ describe("tiers", () => {
     // Listing entries and reading their triggers are reads; an unattended run may do both.
     expect(tierOf({ tool: "cron_history", input: {} })).toBe("read");
     expect(tierOf({ tool: "cron_list", input: {} })).toBe("read");
-    for (const tool of ["cron_add", "cron_control"]) {
+    for (const tool of ["cron_add", "cron_control", "cron_edit"]) {
       expect(tierOf({ tool, input: {} })).toBe("write");
     }
   });
@@ -206,6 +206,40 @@ describe("describeEntry and findEntry", () => {
     expect(findEntry(store, e.id)?.id).toBe(e.id);
     expect(findEntry(store, e.id.slice(0, 8))?.id).toBe(e.id);
     expect(findEntry(store, "zzz")).toBeUndefined();
+  });
+  test("silent place renders as (silent) and non-cron role is shown", () => {
+    const e = entry({ place: SILENT_PLACE, role: "memory", upkeep: true });
+    const line = describeEntry(e);
+    expect(line).toContain("(silent)");
+    expect(line).toContain("(memory)");
+  });
+});
+
+describe("cron_edit", () => {
+  const edit = () => cronTools(ctx()).find((t) => t.name === "cron_edit")!;
+
+  test("updates schedule, body, and pre_grants while preserving kind, place, role, and upkeep", async () => {
+    const e = entry({ place: SILENT_PLACE, role: "memory", upkeep: true, body: "old prompt" });
+    const r = (await run(edit(), { id: e.id.slice(0, 8), schedule: "15 4 * * *", body: "new prompt", pre_grants: ["Bash(ls*)"] })) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBeUndefined();
+    expect(r.content[0]!.text).toContain("Updated");
+    expect(nudges).toBe(1);
+    const updated = store.get(e.id)!;
+    expect(updated.schedule).toEqual({ kind: "cron", expr: "15 4 * * *" });
+    expect(updated.body).toBe("new prompt");
+    expect(updated.preGrants).toEqual(["Bash(ls*)"]);
+    expect(updated.place).toBe(SILENT_PLACE);
+    expect(updated.role).toBe("memory");
+    expect(updated.upkeep).toBe(true);
+  });
+
+  test("refuses invalid pre-grants or empty body without modifying the entry", async () => {
+    const e = entry({ body: "keep me" });
+    const badGrant = (await run(edit(), { id: e.id, pre_grants: ["Bash(*)"] })) as { isError?: boolean };
+    expect(badGrant.isError).toBe(true);
+    const emptyBody = (await run(edit(), { id: e.id, body: "   " })) as { isError?: boolean };
+    expect(emptyBody.isError).toBe(true);
+    expect(store.get(e.id)?.body).toBe("keep me");
   });
 });
 

@@ -197,7 +197,7 @@ async function runPrivate(
         const gone = () => emit({ t: "settle", id, outcome: "This approval is no longer pending." });
         // The server tells a client whose prompt settled elsewhere; the private engine does the same, and a
         // failed answer must not leave the popup waiting on a prompt nobody can answer.
-        void gateway!.answerApproval(id, choice).then((ok) => { if (!ok) gone(); }, gone);
+        void gateway!.answerApproval(id, choice).then((ok) => { if (!ok) gone(); }).catch(gone);
       },
       answerSecret: (id, value) => {
         // The private engine asks through its own outgoing; the answer routes back the same way.

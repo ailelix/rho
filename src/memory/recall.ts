@@ -22,7 +22,7 @@ const DEFAULT_MAX_CHARS = 4000;
 const SNIPPET = 260;
 
 /** The text of one message body, whether pi stored it as a string or as content parts. */
-function textOf(content: unknown): string {
+export function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
@@ -32,11 +32,11 @@ function textOf(content: unknown): string {
 }
 
 /** The owner's turn or rho's: a user message is the owner speaking; an assistant message is rho. */
-const roleOf = (r: string): "owner" | "rho" | undefined =>
+export const roleOf = (r: string): "owner" | "rho" | undefined =>
   r === "user" ? "owner" : r === "assistant" ? "rho" : undefined;
 
 /** A file's modification time in ms, or 0 when it cannot be read. */
-function mtimeOf(f: string): number {
+export function mtimeOf(f: string): number {
   try {
     return statSync(f).mtimeMs;
   } catch {
@@ -48,7 +48,7 @@ function mtimeOf(f: string): number {
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 /** Reads at most MAX_FILE_BYTES of a file, so a huge session cannot stall the event loop for long. */
-function readBounded(file: string): string {
+export function readBounded(file: string): string {
   const fd = openSync(file, "r");
   try {
     const size = Math.min(statSync(file).size, MAX_FILE_BYTES);
@@ -60,8 +60,8 @@ function readBounded(file: string): string {
   }
 }
 
-/** Every session file under the root, newest name first (pi names them by timestamp). */
-function sessionFiles(root: string, sessionsDir: string): string[] {
+/** Every session file under the root. */
+export function sessionFiles(root: string, sessionsDir = "sessions"): string[] {
   const dir = join(root, sessionsDir);
   const out: string[] = [];
   const walk = (d: string): void => {

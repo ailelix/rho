@@ -6,7 +6,7 @@
 export interface NudgeSettings { everyTurns: number; everyMinutes: number }
 
 const LINE =
-  "If anything from this conversation is worth keeping, write it into MEMORY.md (rho's notes) or USER.md (about the owner) now; condense a file rather than letting it grow past its cap.";
+  "If this conversation holds durable preferences, environment facts, or lessons learned, write them to MEMORY.md or USER.md as one dated fact per line e.g. (2026-11-27) (never store rho config/state, secrets, one-off progress, or recallable chat; fix stale notes and condense rather than exceeding the cap).";
 
 /** The line, or undefined when it is not time. A threshold of 0 turns that trigger off. */
 export function nudgeLine(o: { turnsSinceLast: number; minutesSinceLast: number; settings: NudgeSettings }): string | undefined {

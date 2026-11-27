@@ -1,6 +1,6 @@
 /**
  * Rho's MCP configuration loader: reads `<agentDir>/mcp.json` (never project configs),
- * validates entries against `@earendil-works/pi-mcp`, and defaults omitted `exposure` to `"direct"`
+ * validates entries against `@earendil-works/pi-mcp`, and defaults omitted `exposure` to `"deferred"`
  * in memory without rewriting `mcp.json`.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -68,11 +68,11 @@ function validateEntry(name: string, raw: unknown): McpServerConfig | string {
   if (err) return `server "${name}": ${err}`;
   return {
     ...(res.config as McpServerConfig),
-    ...((res.config as McpServerConfig).exposure === undefined ? { exposure: "direct" as const } : {}),
+    ...((res.config as McpServerConfig).exposure === undefined ? { exposure: "deferred" as const } : {}),
   };
 }
 
-/** Loads global `<agentDir>/mcp.json`, validating each entry and defaulting omitted `exposure` to `"direct"`. */
+/** Loads global `<agentDir>/mcp.json`, validating each entry and defaulting omitted `exposure` to `"deferred"`. */
 export function loadRhoMcpConfig(agentDir: string): LoadedMcpConfig {
   const path = join(agentDir, "mcp.json");
   const errors: string[] = [];

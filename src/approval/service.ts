@@ -43,6 +43,8 @@ export interface ApprovalsOptions {
   installPaths: { agentDir: string; dataDir?: string };
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
   ownerVars?: Readonly<Record<string, string>>;
+  /** Whether a cron entry named by id/prefix currently has pre-grants (for `cron_edit` body checks). */
+  cronHasPreGrants?: (idOrPrefix: string) => boolean;
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
 }
 
@@ -145,6 +147,7 @@ export class Approvals implements ApprovalControl {
         agentExempt: Object.values(memoryPaths(this.o.installPaths.agentDir)),
         credentialFiles: piCredentialFiles(this.o.installPaths.agentDir),
         ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
+        ...(this.o.cronHasPreGrants ? { cronHasPreGrants: this.o.cronHasPreGrants } : {}),
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],
           ask: [...this.configRules.ask, ...ruleFileRules.ask],

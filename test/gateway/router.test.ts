@@ -2714,4 +2714,44 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     await h.router.whenIdle(place);
     expect(loadOut.statuses.at(-1)?.running).toBeUndefined();
   });
+
+  test("Discord /resume posts a clipped recap of the last 5 exchanges (owner and rho text only)", async () => {
+    const h = setup();
+    const dir = mkdtempSync(join(tmpdir(), "rho-discord-resume-"));
+    try {
+      const sessFile = join(dir, "hist.jsonl");
+      const events: unknown[] = [{ type: "session", version: 3, id: "s", timestamp: "2026-11-27T00:00:00Z", cwd: "/w" }];
+      let parentId: string | null = null;
+      let seq = 1;
+      for (let i = 1; i <= 7; i++) {
+        const uid = String(seq++);
+        events.push({ type: "message", id: uid, parentId, timestamp: "2026-11-27T00:00:00Z", message: { role: "user", content: `Question ${i} ${"q".repeat(220)}` } });
+        parentId = uid;
+        const tid = String(seq++);
+        events.push({ type: "message", id: tid, parentId, timestamp: "2026-11-27T00:00:00Z", message: { role: "assistant", content: [{ type: "toolCall", id: `c${i}`, name: "read", arguments: { path: "secret.ts" } }], stopReason: "toolUse" } });
+        parentId = tid;
+        const rid = String(seq++);
+        events.push({ type: "message", id: rid, parentId, timestamp: "2026-11-27T00:00:00Z", message: { role: "toolResult", toolCallId: `c${i}`, toolName: "read", isError: false, content: [] } });
+        parentId = rid;
+        const aid = String(seq++);
+        events.push({ type: "message", id: aid, parentId, timestamp: "2026-11-27T00:00:00Z", message: { role: "assistant", content: [{ type: "text", text: `Answer ${i} ${"a".repeat(220)}` }], stopReason: "stop" } });
+        parentId = aid;
+      }
+      writeFileSync(sessFile, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+      const rec = h.store.create({ id: "d1f0" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(other), reportTitle: "t1", now: 100 });
+      h.store.setFile(rec.id, sessFile);
+      const out = recorder();
+      await h.router.message(place, out, `/resume ${rec.id.slice(0, 4)}`);
+      const msg = out.replies[0]!;
+      expect(msg).toContain(`Loaded (untitled) (${rec.id.slice(0, 4)}) here.`);
+      expect(msg).not.toContain("Question 1 ");
+      expect(msg).not.toContain("Question 2 ");
+      expect(msg).toContain("Question 3 ");
+      expect(msg).toContain("Answer 7 ");
+      expect(msg).not.toContain("secret.ts");
+      expect(msg).toContain("…");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

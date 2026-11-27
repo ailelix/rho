@@ -794,4 +794,19 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     expect(cfg.discord?.ownerId).toBe("200000000000000007");
     expect(cfg.roles.default?.model).toBe("acme/m1");
   });
+
+  test("provider step offers an optional fallback model for default from configured providers", async () => {
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([
+      [/Which provider/, "acme"],
+      [/default\?/, "acme/m1"],
+      [/Optional fallback model/, "acme/m2"],
+      [/small jobs/, "acme/m2"],
+    ]);
+    const res = await collect(io(s.p, { runtime: rt }), { section: "provider" });
+    expect(res).toBeDefined();
+    const cfg = parsed(res!.config);
+    expect(cfg.roles.default?.model).toBe("acme/m1");
+    expect(cfg.roles.default?.fallback).toEqual(["acme/m2"]);
+  });
 });
