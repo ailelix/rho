@@ -1,0 +1,128 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readSessionHistory } from "../../src/tui/history.ts";
+
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function writeJsonl(entries: unknown[]): string {
+  const dir = mkdtempSync(join(tmpdir(), "rho-hist-"));
+  dirs.push(dir);
+  const file = join(dir, "session.jsonl");
+  writeFileSync(file, entries.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") + "\n");
+  return file;
+}
+
+const msg = (id: string, parentId: string | null, role: string, extra: Record<string, unknown>) => ({
+  type: "message",
+  id,
+  parentId,
+  timestamp: "2026-11-27T00:00:00.000Z",
+  message: { role, ...extra },
+});
+
+test("readSessionHistory replays conversation back to start and hides tools in default mode", () => {
+  const file = writeJsonl([
+    { type: "session", version: 3, id: "s1", timestamp: "2026-11-27T00:00:00.000Z", cwd: "/w" },
+    msg("m1", null, "user", { content: [{ type: "text", text: "Check foo.ts" }] }),
+    msg("m2", "m1", "assistant", {
+      content: [
+        { type: "toolCall", id: "c1", name: "read", arguments: { path: "foo.ts" } },
+        { type: "toolCall", id: "c2", name: "bash", arguments: { command: "false" } },
+      ],
+      stopReason: "toolUse",
+    }),
+    msg("m3", "m2", "toolResult", { toolCallId: "c1", toolName: "read", isError: false, content: [] }),
+    msg("m4", "m3", "toolResult", { toolCallId: "c2", toolName: "bash", isError: true, content: [] }),
+    msg("m5", "m4", "user", { content: "Also check bar.ts" }),
+    msg("m6", "m5", "assistant", { content: [{ type: "text", text: "Checked both." }], stopReason: "stop" }),
+    msg("m7", "m6", "user", { content: "Next run" }),
+    msg("m8", "m7", "assistant", { content: [{ type: "text", text: "Done." }], stopReason: "stop" }),
+  ]);
+
+  expect(readSessionHistory(file, false)).toEqual([
+    { kind: "you", text: "Check foo.ts" },
+    { kind: "you", text: "Also check bar.ts", steer: true },
+    { kind: "rho", text: "Checked both." },
+    { kind: "you", text: "Next run" },
+    { kind: "rho", text: "Done." },
+  ]);
+
+  expect(readSessionHistory(file, true)).toEqual([
+    { kind: "you", text: "Check foo.ts" },
+    { kind: "tool", line: "📖 read: foo.ts" },
+    { kind: "you", text: "Also check bar.ts", steer: true },
+    { kind: "rho", text: "Checked both." },
+    { kind: "you", text: "Next run" },
+    { kind: "rho", text: "Done." },
+  ]);
+});
+
+test("readSessionHistory renders compacted part once and keeps entries from firstKeptEntryId onward", () => {
+  const file = writeJsonl([
+    { type: "session", version: 3, id: "s1", timestamp: "2026-11-27T00:00:00.000Z", cwd: "/w" },
+    msg("m1", null, "user", { content: "Very old question" }),
+    msg("m2", "m1", "assistant", { content: [{ type: "text", text: "Very old answer" }], stopReason: "stop" }),
+    msg("m3", "m2", "user", { content: "Kept question" }),
+    msg("m4", "m3", "assistant", { content: [{ type: "text", text: "Kept answer" }], stopReason: "stop" }),
+    { type: "compaction", id: "cmp1", parentId: "m4", timestamp: "2026-11-27T00:01:00.000Z", summary: "Long summary text", firstKeptEntryId: "m3", tokensBefore: 50000 },
+    msg("m5", "cmp1", "user", { content: "Follow-up" }),
+    msg("m6", "m5", "assistant", { content: [{ type: "text", text: "Follow-up reply" }], stopReason: "stop" }),
+  ]);
+
+  expect(readSessionHistory(file, false)).toEqual([
+    { kind: "compacted" },
+    { kind: "you", text: "Kept question" },
+    { kind: "rho", text: "Kept answer" },
+    { kind: "you", text: "Follow-up" },
+    { kind: "rho", text: "Follow-up reply" },
+  ]);
+});
+
+test("readSessionHistory skips malformed lines, follows active parentId branch, and handles missing files", () => {
+  expect(readSessionHistory("/nonexistent/rho-missing.jsonl", false)).toEqual([]);
+
+  const file = writeJsonl([
+    msg("a1", null, "user", { content: [{ type: "image", data: "x", mimeType: "image/png" }] }),
+    msg("b1", "a1", "assistant", { content: [{ type: "text", text: "abandoned branch" }], stopReason: "stop" }),
+    "{not valid json",
+    msg("a2", "a1", "assistant", { content: [], stopReason: "error", errorMessage: "rate\nlimited" }),
+  ]);
+
+  expect(readSessionHistory(file, false)).toEqual([
+    { kind: "you", text: "[image]" },
+    { kind: "rho", text: "⚠️ Something went wrong: rate↵limited" },
+  ]);
+});
+
+test("readSessionHistory handles multi-compaction, aborted turns, split-turn firstKeptEntryId, and parentId cycles", () => {
+  const multi = writeJsonl([
+    msg("1", null, "user", { content: "Q1" }),
+    msg("2", "1", "assistant", { content: [{ type: "text", text: "A1" }], stopReason: "stop" }),
+    { type: "compaction", id: "c1", parentId: "2", timestamp: "t", summary: "s1", firstKeptEntryId: "1", tokensBefore: 10 },
+    msg("3", "c1", "user", { content: "Q2" }),
+    msg("4", "3", "assistant", { content: [{ type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls" } }], stopReason: "toolUse" }),
+    msg("5", "4", "toolResult", { toolCallId: "tc1", toolName: "bash", isError: false, content: [] }),
+    { type: "compaction", id: "c2", parentId: "5", timestamp: "t", summary: "s2", firstKeptEntryId: "4", tokensBefore: 20 },
+    msg("6", "c2", "assistant", { content: [], stopReason: "aborted" }),
+  ]);
+  expect(readSessionHistory(multi, true)).toEqual([
+    { kind: "compacted" },
+    { kind: "tool", line: "💻 bash: ls" },
+    { kind: "rho", text: "Stopped." },
+  ]);
+
+  // ParentId cycle breaks safely without duplicating entries.
+  const cyc = writeJsonl([
+    msg("a", "b", "user", { content: "loop" }),
+    msg("b", "a", "assistant", { content: [{ type: "text", text: "ok" }], stopReason: "stop" }),
+  ]);
+  expect(readSessionHistory(cyc, false)).toEqual([
+    { kind: "you", text: "loop" },
+    { kind: "rho", text: "ok" },
+  ]);
+});
