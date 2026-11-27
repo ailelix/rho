@@ -27,3 +27,13 @@ export function visible(s: string, keepNewline = false): string {
 export function hasControl(s: string): boolean {
   return /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s);
 }
+
+/** 950, 1k, 12.3k, 200k, 1M, 1.5M: one decimal at most, `.0` dropped. */
+export function compactCount(n: number): string {
+  const one = (v: number, unit: string) => `${String(Math.round(v * 10) / 10)}${unit}`;
+  if (n < 1000) return String(n);
+  const k = Math.round(n / 100) / 10;
+  // 999.95k rounds to 1000k, which reads better as 1M.
+  if (k < 1000) return one(n / 1000, "k");
+  return one(n / 1_000_000, "M");
+}

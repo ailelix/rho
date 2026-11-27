@@ -5,7 +5,7 @@
  */
 import type { ApprovalChoice, ApprovalView, CommandInfo, StatusView } from "../gateway/platform.ts";
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 /** A line longer than this is refused before it is parsed. */
 export const MAX_LINE = 1024 * 1024;
 
@@ -22,6 +22,7 @@ export type ServerFrame =
   | { t: "refused"; why: string }
   | { t: "reply"; text: string }
   | { t: "progress"; line: string }
+  | { t: "detail"; line: string }
   | { t: "finishProgress"; ok: boolean }
   | { t: "ack"; kind: "steered" | "queued" }
   | { t: "approval"; view: ApprovalView }
@@ -127,6 +128,8 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       return str(doc.text) ? { t: "reply", text: doc.text } : err("reply.text must be a string");
     case "progress":
       return str(doc.line) ? { t: "progress", line: doc.line } : err("progress.line must be a string");
+    case "detail":
+      return str(doc.line) ? { t: "detail", line: doc.line } : err("detail.line must be a string");
     case "finishProgress":
       return bool(doc.ok) ? { t: "finishProgress", ok: doc.ok } : err("finishProgress.ok must be a boolean");
     case "ack":

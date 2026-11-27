@@ -8,7 +8,7 @@ import { DiscordPlatform } from "../src/platforms/discord/platform.ts";
 // The platform's discord.js handlers, driven with fake messages, channels and interactions (no connection).
 const OWNER = "1";
 const BOT = "99";
-const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, cleanupProgress: false, busyInput: "steer" as const };
+const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as const, cleanupProgress: false, busyInput: "steer" as const };
 
 function fakeChannel(o: { dm?: boolean; thread?: boolean; starter?: string } = {}) {
   const sent: string[] = [];
@@ -370,4 +370,42 @@ test("re-fix wave (B-M1): a full detail over 5 chunks is one message with instal
   expect(posted.length).toBeGreaterThan(2);
   expect(posted.length).toBeLessThanOrEqual(6);
   for (const m of posted.slice(0, -1)) expect(m.content!.startsWith("```\n")).toBe(true);
+});
+
+test("Plan 4: outgoing().detail, registerCommands (status/resume), and command detail finishProgress", async () => {
+  const { internals } = platform();
+  const ops: string[] = [];
+  const channel = {
+    ...fakeChannel({ dm: true }).channel,
+    send: async (m: { content?: string }) => {
+      ops.push(`send:${m.content ?? ""}`);
+      return { edit: async (x: { content?: string }) => { ops.push(`edit:${x.content ?? ""}`); }, delete: async () => { ops.push("delete"); } };
+    },
+  };
+  let setDefs: { name: string; options: { name: string; autocomplete?: boolean }[] }[] = [];
+  internals.client = {
+    user: { id: BOT },
+    application: { commands: { set: async (d: typeof setDefs) => { setDefs = d; } } },
+    channels: { fetch: async () => channel },
+  };
+  await (internals as unknown as { registerCommands(): Promise<void> }).registerCommands();
+  expect(setDefs.find((d) => d.name === "status")?.options).toEqual([]);
+  expect(setDefs.find((d) => d.name === "resume")?.options[0]?.autocomplete).toBe(true);
+
+  const out = (internals as unknown as { outgoing(p: string): Outgoing | undefined }).outgoing("discord:dm-9")!;
+  await out.detail?.("✓ read: moved.ts");
+  await out.detail?.("✓ read: throttled.ts");
+  await out.finishProgress(false);
+  expect(ops).toEqual(["send:✓ read: moved.ts", "edit:✓ read: moved.ts\n✓ read: throttled.ts"]);
+
+  // Non-run command (e.g., /status or /install) flushes trailing throttled detail lines on completion.
+  ops.length = 0;
+  const cmdPlat = platform(async (r) => {
+    await r.out.detail?.("a3f9 ✓ stage: pkg");
+    await r.out.detail?.("a3f9 ✓ read: SKILL.md");
+    await r.out.reply("Installed.");
+  });
+  cmdPlat.internals.client = internals.client;
+  await cmdPlat.internals.onMessage(message(channel, "/status"));
+  expect(ops).toContain("edit:a3f9 ✓ stage: pkg\na3f9 ✓ read: SKILL.md");
 });

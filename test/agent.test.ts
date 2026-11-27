@@ -368,3 +368,35 @@ export default (pi) => {
     expect(ran[0]!.result).toContain("hello staged");
   });
 });
+
+test("onToolEnd receives exact per-call args across parallel same-name calls and propagates isError", async () => {
+  let turn = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+  const slowTool: ToolDefinition = {
+    name: "echo_tag",
+    label: "echo_tag",
+    description: "echoes a tag",
+    parameters: { type: "object", properties: { command: { type: "string" } } } as never,
+    execute: async (_id, params: { command?: string }) => {
+      if (params.command === "first") {
+        await firstGate;
+        throw new Error("boom");
+      }
+      releaseFirst();
+      return { content: [{ type: "text", text: "second ok" }], details: undefined };
+    },
+  };
+  const { agent } = await fauxAgent({
+    customTools: [slowTool],
+    reply: () => (turn++ === 0
+      ? fauxAssistantMessage([fauxToolCall("echo_tag", { command: "first" }), fauxToolCall("echo_tag", { command: "second" })])
+      : fauxAssistantMessage("done")),
+  });
+  const ended: { tool: string; args: unknown; isError?: boolean }[] = [];
+  await agent.prompt("go", undefined, { onToolEnd: (tool, args, _res, isError) => ended.push({ tool, args, isError }) });
+  await agent.dispose();
+  expect(ended).toHaveLength(2);
+  expect(ended.find((e) => (e.args as { command?: string })?.command === "second")?.isError).toBe(false);
+  expect(ended.find((e) => (e.args as { command?: string })?.command === "first")?.isError).toBe(true);
+});

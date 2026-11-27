@@ -192,6 +192,7 @@ describe("frames drive the gateway", () => {
     await c.send(encode({ t: "message", text: "go" }));
     await until(() => g.out() !== undefined, "an Outgoing");
     const out = g.out()!;
+    await out.detail?.("✓ read: notes.md");
     await out.progress("3/200: bash ls");
     await out.finishProgress(false);
     await out.ack("steered");
@@ -202,8 +203,9 @@ describe("frames drive the gateway", () => {
       session: { short: "a3f9", title: "Tidy" }, attached: true,
     });
     await handle.settle("✅ Allowed once.");
-    await until(() => c.frames.length >= 7, "all the frames");
+    await until(() => c.frames.length >= 8, "all the frames");
     expect(c.frames.slice(2)).toEqual([
+      { t: "detail", line: "✓ read: notes.md" },
       { t: "progress", line: "3/200: bash ls" },
       { t: "finishProgress", ok: false },
       { t: "ack", kind: "steered" },

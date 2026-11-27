@@ -43,6 +43,9 @@ export class SessionSink implements Outgoing {
   async progress(line: string): Promise<void> {
     if (!this.follow && this.current?.kind === "attached") return this.current.out.progress(line);
   }
+  async detail(line: string): Promise<void> {
+    if (!this.follow && this.current?.kind === "attached") return this.current.out.detail?.(line);
+  }
   async finishProgress(ok: boolean): Promise<void> {
     if (!this.follow && this.current?.kind === "attached") return this.current.out.finishProgress(ok);
   }

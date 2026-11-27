@@ -17,9 +17,10 @@ import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
 import { type CommandRegistry, type RouterApi } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
-import { progressLine, type PlanInLine } from "./progress.ts";
+import { detailLine, progressLine, type PlanInLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink, type SinkMode } from "./sink.ts";
+import { compactCount } from "../utils/visible.ts";
 
 /** How a subagent is opened beyond its role: an install run gets only confined readers, stage, and search tools. */
 export interface SubagentOptions {
@@ -64,6 +65,8 @@ export interface RouterOptions {
   roles?: Map<string, ResolvedRole | null>;
   /** The session plans, for the progress line and /session info. */
   plans?: PlanStore;
+  /** Names of MCP servers configured in `<agentDir>/mcp.json`, for `/status` before a session opens. */
+  configuredMcpNames?: () => string[];
   /**
    * Opens a subagent's agent: the parent's tools minus the subagent tool (no nesting) and the platform's
    * message tools. Absent when no session can spawn one (tests that do not exercise it).
@@ -112,6 +115,8 @@ interface SessionState {
   abortRequested: boolean;
   /** Turns taken by the current (or last) run, for /session list and info. */
   turns: number;
+  /** Timestamp when the active run started (`undefined` when idle), for `/status`. */
+  runStartedAt: number | undefined;
   lastActive: number;
   /** The subagents this session's run has going: their prompts follow it, and /approval answers them. */
   subagents: Set<SessionState>;
@@ -136,6 +141,10 @@ interface RunInput {
   trigger: Trigger;
   /** What the approval run is told the owner said; the prompt text when absent. */
   ownerText?: string;
+  /** Emits a succeeded-tool line when `[runs] progress = "detailed"`. */
+  onDetail?(line: string): void;
+  /** Subagent short id prefix passed through to `detailLine`. */
+  subagentShort?: string;
 }
 
 interface RunResult {
@@ -172,7 +181,7 @@ export class Router implements Gateway, RouterApi {
   private newState(id: string, short: string, platform: string, persist: boolean, follow?: () => SinkMode | undefined): SessionState {
     const state: SessionState = {
       id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
-      agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0,
+      agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined,
       lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, place: undefined,
     };
     return state;
@@ -357,7 +366,20 @@ export class Router implements Gateway, RouterApi {
     try {
       if (o?.signal?.aborted) throw new Error("The install was stopped.");
       s.agent = await this.o.openSubagent(this.request(s, () => (parent.persist ? this.placeOf(parent.id) : parent.place!), undefined, resolved.primary), parent, o);
-      const run = this.runLoop(s, { text: task, role: resolved, attended: parent.attended, preGrants: parent.preGrants, trigger: "subagent" });
+      const run = this.runLoop(s, {
+        text: task,
+        role: resolved,
+        attended: parent.attended,
+        preGrants: parent.preGrants,
+        trigger: "subagent",
+        subagentShort: s.short,
+        onDetail: (line) => {
+          const m = parent.sink.mode;
+          if (m?.kind === "attached") {
+            void m.out.detail?.(line).catch((e) => this.log.warn(`detail progress failed: ${errMsg(e)}`, this.ctx(s)));
+          }
+        },
+      });
       s.chain = run.then(() => {}, () => {});
       return (await run).rendered;
     } finally {
@@ -513,6 +535,7 @@ export class Router implements Gateway, RouterApi {
     try {
       const r = await this.runLoop(s, {
         text, role: this.o.defaultRole, attended: true, trigger,
+        onDetail: (line) => { void sink.detail?.(line).catch(sendFailed("detail progress")); },
         ...(images ? { images } : {}), ...(ownerText === undefined ? {} : { ownerText }),
       });
       // A run stopped by /stop (or /new) ends silently: the command itself replies.
@@ -553,6 +576,7 @@ export class Router implements Gateway, RouterApi {
   private async runLoop(s: SessionState, o: RunInput): Promise<RunResult> {
     const ctx = this.ctx(s);
     const started = this.now();
+    s.runStartedAt = started;
     this.log.info(`run start (trigger: ${o.trigger})`, ctx);
     s.stopRequested = false;
     s.abortRequested = false;
@@ -588,11 +612,12 @@ export class Router implements Gateway, RouterApi {
       const transcript: RunItem[] = [];
       const events = {
         onToolStart: (tool: string, args: unknown) => { lastTool = tool; lastArgs = args; transcript.push({ tool, args }); },
-        onToolEnd: (tool: string, args: unknown, result: string) => {
+        onToolEnd: (tool: string, args: unknown, result: string, isError?: boolean) => {
           // The reflect view pairs a call with its result; a call whose result never came stays resultless.
           const last = [...transcript].reverse().find((i) => i.tool === tool && i.result === undefined);
           if (last) last.result = result;
           else transcript.push({ tool, args, result });
+          if (o.onDetail && runs.progress === "detailed" && !isError) o.onDetail(detailLine(tool, args, o.subagentShort));
         },
       };
       let turnBase = 0;
@@ -683,6 +708,7 @@ export class Router implements Gateway, RouterApi {
       outcome = limitNote ? "limit" : reply.kind;
       return { rendered, ok, outcome, prompted: text, ...(ok && reply.kind === "text" ? { replyText: reply.text } : {}) };
     } finally {
+      s.runStartedAt = undefined;
       this.o.approvals?.endRun(s.id);
       cancelLimit?.();
       this.log.info(`run end: ${turns} turns, ${outcome}, ${this.now() - started} ms`, ctx);
@@ -950,6 +976,89 @@ export class Router implements Gateway, RouterApi {
   /** Live MCP server statuses for the place's currently open session, if any. */
   mcpStatusFor(place: Place): McpStatusSnapshot | undefined {
     return this.attachedState(place)?.agent?.mcpStatus;
+  }
+
+  /** `/status`: summary of this place and rho as a whole (omitting approval mode per v3 design). */
+  async statusReport(place: Place): Promise<string> {
+    const key = placeId(place);
+    const { store, runs, approvals } = this.o;
+    const rec = store.attached(key);
+    const s = rec ? this.sessions.get(rec.id) : undefined;
+    const now = this.now();
+    const short = rec ? (s?.short ?? shortIds(store.ids()).get(rec.id) ?? rec.id) : undefined;
+    const sessionLine = rec ? `${rec.title ?? UNTITLED} (${short})` : "none";
+
+    const maxTurns = runs.maxTurns === 0 ? "∞" : String(runs.maxTurns);
+    let runLine = "idle";
+    if (this.isRunning(s)) {
+      const elapsed = s!.runStartedAt !== undefined ? formatElapsed(now - s!.runStartedAt) : "0s";
+      const queued = s!.pending > 1 ? `, ${s!.pending - 1} queued` : "";
+      runLine = `running (turn ${s!.turns}/${maxTurns}, ${elapsed}${queued})`;
+    }
+
+    const subs = s ? [...s.subagents] : [];
+    const subLine = subs.length
+      ? `${subs.length} running (${subs.map((sub) => `${sub.short}: turn ${sub.turns}, ${sub.runStartedAt !== undefined ? formatElapsed(now - sub.runStartedAt) : "0s"}`).join("; ")})`
+      : "none";
+
+    const steps = rec ? this.o.plans?.get(rec.id) : undefined;
+    let planLine = "none";
+    if (steps?.length) {
+      const at = steps.findIndex((st) => st.status === "in_progress");
+      if (at >= 0) planLine = `${at + 1}/${steps.length} ${steps[at]!.text}`;
+      else planLine = `${steps.filter((st) => st.status === "done").length}/${steps.length} done`;
+    }
+
+    const model = this.modelOf(rec, s);
+    const tokens = s?.agent?.contextTokens() ?? null;
+    const window = s?.agent?.contextWindow() ?? this.o.contextWindow?.(model) ?? null;
+    const contextText = tokens === null && window === null
+      ? "unknown"
+      : `${tokens === null ? "?" : compactCount(tokens)} / ${window === null ? "?" : compactCount(window)}`;
+
+    const pendingParts: string[] = [];
+    if (approvals) {
+      if (rec && approvals.pending(rec.id)) pendingParts.push(approvals.pendingTool?.(rec.id) ?? "waiting");
+      for (const sub of subs) {
+        if (approvals.pending(sub.id)) pendingParts.push(`${approvals.pendingTool?.(sub.id) ?? "waiting"} (${sub.short})`);
+      }
+      const pk = this.placeApprovalKey(place);
+      if (approvals.pending(pk)) pendingParts.push(approvals.pendingTool?.(pk) ?? "waiting");
+    }
+    const pendingLine = pendingParts.length ? pendingParts.join(", ") : "none";
+
+    let detachedRunning = 0;
+    for (const st of this.sessions.values()) {
+      if (st.persist && this.isRunning(st) && store.get(st.id)?.attachedPlace === null) detachedRunning++;
+    }
+
+    const snap = this.mcpStatusFor(place);
+    const mcpReport = snap ? formatMcpReport(snap) : undefined;
+    let mcpLines: string[];
+    if (mcpReport) {
+      mcpLines = mcpReport.split("\n");
+    } else if (snap) {
+      mcpLines = ["MCP servers: none configured"];
+    } else {
+      const configured = this.o.configuredMcpNames?.() ?? [];
+      mcpLines = configured.length
+        ? ["MCP servers:", ...configured.map((n) => `  ${n}: not connected yet (no session open)`)]
+        : ["MCP servers: no session open yet"];
+    }
+
+    return [
+      "This place:",
+      `  Session: ${sessionLine}`,
+      `  Run: ${runLine}`,
+      `  Subagents: ${subLine}`,
+      `  Plan: ${planLine}`,
+      `  Model: ${model} (context: ${contextText})`,
+      `  Pending approval: ${pendingLine}`,
+      "",
+      "rho:",
+      `  Detached running: ${detachedRunning}`,
+      ...mcpLines.map((l) => `  ${l}`),
+    ].join("\n");
   }
 
   private async reloadIfWanted(s: SessionState): Promise<void> {
@@ -1232,4 +1341,15 @@ function age(ms: number): string {
   if (m < 60) return `${m}m ago`;
   const h = Math.floor(m / 60);
   return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
+}
+
+function formatElapsed(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (min < 60) return rem > 0 ? `${min}m ${rem}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  const mrem = min % 60;
+  return mrem > 0 ? `${hr}h ${mrem}m` : `${hr}h`;
 }

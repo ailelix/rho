@@ -54,6 +54,8 @@ export interface Outgoing {
   reply(text: string): Promise<void>;
   typing(): Promise<void>;
   progress(line: string): Promise<void>;
+  /** One completed tool-call line emitted when `[runs] progress = "detailed"`. */
+  detail?(line: string): Promise<void>;
   finishProgress(ok: boolean): Promise<void>;
   ack(kind: "steered" | "queued"): Promise<void>;
   attach(path: string, caption?: string): Promise<void>;

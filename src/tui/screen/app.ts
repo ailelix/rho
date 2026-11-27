@@ -142,6 +142,11 @@ class InputEditor extends Editor {
     r.undoStack.clear();
     r.killRing.ring.length = 0;
   }
+  /** Opens the completion dropdown cleanly (`explicitTab: true, force: false`), so 1-item `/resume ` still opens the list. */
+  openDropdown(): void {
+    const e = this as unknown as { tryTriggerAutocomplete?(explicitTab?: boolean): void };
+    e.tryTriggerAutocomplete?.(true);
+  }
   protected override renderTopBorder(width: number): string {
     return this.edge(width);
   }
@@ -295,12 +300,20 @@ export function startScreen(o: ScreenOptions): Screen {
   tui.addChild(editor);
   tui.setFocus(editor);
 
+  let hasDetails = false;
   const add = (role: keyof typeof LABEL, text: string) => {
+    if (hasDetails) { messages.addChild(new Spacer(1)); hasDetails = false; }
     messages.addChild(message(role, text));
     tui.requestRender();
   };
   const addPlain = (role: keyof typeof LABEL, text: string) => {
+    if (hasDetails) { messages.addChild(new Spacer(1)); hasDetails = false; }
     messages.addChild(plainMessage(role, text));
+    tui.requestRender();
+  };
+  const addDetail = (line: string) => {
+    messages.addChild(new Text(gray(visible(line, false)), 1, 0));
+    hasDetails = true;
     tui.requestRender();
   };
   const dumped = new Set<string>();
@@ -384,6 +397,9 @@ export function startScreen(o: ScreenOptions): Screen {
         clearAck();
         drawProgress();
         return;
+      case "detail":
+        addDetail(f.line);
+        return;
       case "finishProgress":
         progress = undefined;
         clearAck();
@@ -451,6 +467,9 @@ export function startScreen(o: ScreenOptions): Screen {
       submitted = draft;
       draft = undefined;
     } else if (draft === undefined) draft = { prompt: seen.id };
+    if (!pendingSecret && text === "/resume " && !editor.capturesViewportInput) {
+      editor.openDropdown();
+    }
   };
 
   // The editor has already cleared itself when this runs.
@@ -468,6 +487,32 @@ export function startScreen(o: ScreenOptions): Screen {
     }
     const typed = text.trim();
     if (!typed) return;
+    // Bare /resume in the TUI opens the session completion dropdown and never loads by itself.
+    if (typed === "/resume") {
+      void o.view.complete("/resume ").then(
+        (items) => {
+          if (stopped || pendingSecret !== undefined) return;
+          if (items.length > 0 && editor.getText() === "") {
+            // setText triggers onChange("/resume "), which opens the dropdown once.
+            editor.setText("/resume ");
+            tui.requestRender();
+          } else if (items.length === 0 && editor.getText() === "") {
+            add("you", "/resume");
+            editor.addToHistory("/resume");
+            o.view.send("/resume");
+            tui.requestRender();
+          }
+        },
+        () => {
+          if (stopped || pendingSecret !== undefined || editor.getText() !== "") return;
+          add("you", "/resume");
+          editor.addToHistory("/resume");
+          o.view.send("/resume");
+          tui.requestRender();
+        },
+      );
+      return;
+    }
     add("you", typed);
     editor.addToHistory(typed);
     // A bare answer goes to the prompt the owner sees, by its id: as text it would answer the attached

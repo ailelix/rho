@@ -1,15 +1,8 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { StatusView } from "../../gateway/platform.ts";
+import { compactCount, visible } from "../../utils/visible.ts";
 
-/** 950, 1k, 12.3k, 200k, 1M, 1.5M: one decimal at most, `.0` dropped. */
-export function compactCount(n: number): string {
-  const one = (v: number, unit: string) => `${String(Math.round(v * 10) / 10)}${unit}`;
-  if (n < 1000) return String(n);
-  const k = Math.round(n / 100) / 10;
-  // 999.95k rounds to 1000k, which reads better as 1M.
-  if (k < 1000) return one(n / 1000, "k");
-  return one(n / 1_000_000, "M");
-}
+export { compactCount, visible };
 
 /**
  * `s` cut to at most `max` columns, ending in "…" when cut. truncateToWidth brackets the ellipsis in SGR
@@ -18,10 +11,6 @@ export function compactCount(n: number): string {
 export function plainCut(s: string, max: number): string {
   return truncateToWidth(s, max, "…").replaceAll("\x1b[0m", "");
 }
-
-import { visible } from "../../utils/visible.ts";
-
-export { visible };
 
 export interface StatusStyle {
   rule(s: string): string;

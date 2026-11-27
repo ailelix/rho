@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { stripTerminalSequences, type Terminal, visibleWidth } from "@earendil-works/pi-tui";
+import { getTerminalColorMode, parseColor, stripTerminalSequences, styleText, type Terminal, visibleWidth } from "@earendil-works/pi-tui";
 import type { ApprovalView, StatusView } from "../src/gateway/platform.ts";
 import { log } from "../src/log.ts";
 import type { ServerFrame } from "../src/tui/protocol.ts";
@@ -60,7 +60,7 @@ const commands: CommandInfo[] = [
   { name: "session", description: "Manage sessions", usage: "<load|list>" },
 ];
 
-function setup(frames: ServerFrame[] = [], o: { commands?: CommandInfo[] } = {}) {
+function setup(frames: ServerFrame[] = [], o: { commands?: CommandInfo[]; complete?: TuiView["complete"] } = {}) {
   const term = new FakeTerminal();
   const clock = { t: 0 };
   const sent: string[] = [];
@@ -75,7 +75,7 @@ function setup(frames: ServerFrame[] = [], o: { commands?: CommandInfo[] } = {})
     quit: () => { quits++; },
     get commands() { return o.commands ?? []; },
     subscribe: (fn) => { listener = fn; },
-    complete: async () => [],
+    complete: o.complete ?? (async () => []),
   };
   const screen = startScreen({ view, frames, terminal: term, now: () => new Date(clock.t) });
   screens.push(screen);
@@ -808,4 +808,65 @@ test("re-fix wave (A-M7): a draft stashed for a secret keeps its paste", () => {
   expect(s.secrets).toEqual([["s1", "tok"]]);
   s.term.input("\r");
   expect(s.sent).toEqual([`note ${paste}`]);
+});
+
+test("detailed progress lines render dim in the transcript and stay after finishProgress", () => {
+  const s = setup();
+  s.feed({ t: "detail", line: "✓ read: src/a.ts" });
+  s.feed({ t: "progress", line: "1/200: read src/a.ts" });
+  const styled = styleText("✓ read: src/a.ts", { fg: parseColor("#888888") }, getTerminalColorMode());
+  expect(s.screen.render(80).some((l) => l.includes(styled) && stripTerminalSequences(l).includes("✓ read: src/a.ts"))).toBe(true);
+  s.feed({ t: "finishProgress", ok: true });
+  s.feed({ t: "reply", text: "Done." });
+  const drawn = s.lines().join("\n");
+  expect(drawn).toContain("✓ read: src/a.ts");
+  expect(drawn).toContain("Done.");
+});
+
+test("bare /resume in TUI opens the session completion dropdown and never loads by itself", async () => {
+  const s = setup([], {
+    commands: [...commands, { name: "resume", description: "Resume a session, or list sessions", usage: "[id]" }],
+    complete: async (text) => (text === "/resume " ? [{ value: "a3f2", label: "a3f2  Fix TUI" }] : []),
+  });
+  s.type("/resume\r");
+  await settle();
+  expect(s.sent).toEqual([]);
+  const drawn = s.lines().join("\n");
+  expect(drawn).toContain("a3f2  Fix TUI");
+  // Pressing Enter picks the session into the editor without submitting it automatically.
+  s.term.input("\r");
+  expect(s.sent).toEqual([]);
+  expect(s.lines().join("\n")).toContain("/resume a3f2");
+});
+
+test("typing '/resume ' opens the dropdown even for 1 session, empty /resume sends, and secret interrupts pending /resume", async () => {
+  const resumeCommands = [...commands, { name: "resume", description: "Resume a session, or list sessions", usage: "[id]" }];
+  const one = setup([], {
+    commands: resumeCommands,
+    complete: async (text) => (text === "/resume " ? [{ value: "a3f2", label: "a3f2  Fix TUI" }] : []),
+  });
+  one.type("/resume ");
+  await settle();
+  expect(one.lines().join("\n")).toContain("a3f2  Fix TUI");
+
+  const none = setup([], {
+    commands: resumeCommands,
+    complete: async () => [],
+  });
+  none.type("/resume\r");
+  await settle();
+  expect(none.sent).toEqual(["/resume"]);
+
+  let resolveComplete!: (items: { value: string; label: string }[]) => void;
+  const race = setup([], {
+    commands: resumeCommands,
+    complete: () => new Promise((r) => { resolveComplete = r; }),
+  });
+  race.type("/resume\r");
+  race.feed({ t: "secret", id: "s1", name: "TOKEN" });
+  resolveComplete([{ value: "a3f2", label: "a3f2  Fix TUI" }]);
+  await settle();
+  race.type("tok\r");
+  expect(race.secrets).toEqual([["s1", "tok"]]);
+  expect(race.sent).toEqual([]);
 });

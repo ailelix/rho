@@ -25,6 +25,7 @@ const serverFrames: ServerFrame[] = [
   { t: "refused", why: "another client is connected" },
   { t: "reply", text: "done\n```\ncode\n```" },
   { t: "progress", line: "3/200: bash ls" },
+  { t: "detail", line: "✓ read: a.ts" },
   { t: "finishProgress", ok: false },
   { t: "ack", kind: "steered" },
   { t: "approval", view },
@@ -84,7 +85,7 @@ describe("client frames are validated", () => {
 });
 
 test("a v2 hello is refused", () => {
-  expect(PROTOCOL_VERSION).toBe(4);
+  expect(PROTOCOL_VERSION).toBe(5);
   expect(parseClientFrame('{"t":"complete","id":"q","text":"/s"}')).toEqual({ t: "complete", id: "q", text: "/s" });
   expect(parseServerFrame('{"t":"completions","id":"q","items":[{"value":"v","label":"l"}]}')).toEqual({ t: "completions", id: "q", items: [{ value: "v", label: "l" }] });
   expect(isFrameError(parseServerFrame('{"t":"completions","id":"q","items":[{"value":1}]}'))).toBe(true);
@@ -121,6 +122,7 @@ describe("server frames are validated", () => {
   });
   test("wrong types", () => {
     expect(isFrameError(parseServerFrame('{"t":"finishProgress","ok":"yes"}'))).toBe(true);
+    expect(isFrameError(parseServerFrame('{"t":"detail","line":42}'))).toBe(true);
     expect(isFrameError(parseServerFrame('{"t":"ack","kind":"later"}'))).toBe(true);
     expect(isFrameError(parseServerFrame('{"t":"settle","id":"x"}'))).toBe(true);
     expect(isFrameError(parseServerFrame('{"t":"attach","path":1}'))).toBe(true);
@@ -133,7 +135,7 @@ test("the hello carries the gateway's commands", () => {
   expect(parseServerFrame(good)).toEqual({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "new", description: "d", usage: "" }] });
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, ok: true })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "x" }] })))).toBe(true);
-  expect(PROTOCOL_VERSION).toBe(4);
+  expect(PROTOCOL_VERSION).toBe(5);
 });
 
 test("a status view with a plan parses; a bad step is refused", () => {

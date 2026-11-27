@@ -22,8 +22,8 @@ import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
 export interface RunEvents {
   onTurnEnd?(turn: number): void;
   onToolStart?(tool: string, args: unknown): void;
-  /** The tool's result as text, for a caller that needs to see what the run actually did (reflect). */
-  onToolEnd?(tool: string, args: unknown, result: string): void;
+  /** The tool's result as text and error flag, for reflect and detailed progress. */
+  onToolEnd?(tool: string, args: unknown, result: string, isError?: boolean): void;
 }
 
 /** What the gateway reads from a message: its role, its content, and how an assistant message ended. */
@@ -342,9 +342,18 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
         if (ev.type === "turn_end") { events?.onTurnEnd?.(++turn); turnsSinceNudge++; }
         else if (ev.type === "tool_execution_start") {
           events?.onToolStart?.(ev.toolName, ev.args);
-          toolArgs.set(ev.toolName, ev.args);
+          toolArgs.set(ev.toolCallId ?? ev.toolName, ev.args);
         } else if (ev.type === "tool_execution_end") {
-          events?.onToolEnd?.(ev.toolName, toolArgs.get(ev.toolName), toolResultText(ev.result));
+          const key = ev.toolCallId ?? ev.toolName;
+          let args: unknown;
+          if (toolArgs.has(key)) {
+            args = toolArgs.get(key);
+            toolArgs.delete(key);
+          } else if (toolArgs.has(ev.toolName)) {
+            args = toolArgs.get(ev.toolName);
+            toolArgs.delete(ev.toolName);
+          }
+          events?.onToolEnd?.(ev.toolName, args, toolResultText(ev.result), ev.isError);
         }
         else if (ev.type === "message_end" && ev.message.role === "assistant") assistantMessages.push(ev.message as RunMessage);
       });

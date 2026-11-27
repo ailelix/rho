@@ -53,6 +53,8 @@ The `[general]` section holds:
 
 `~` expands to your home directory; relative paths resolve against the config file's directory. rho creates the data and work directories itself.
 
+The `[runs]` section controls limits and progress display: `progress = "default"` (the turn counter) or `"detailed"` (shows every succeeded tool call; in the terminal dim lines stay in the transcript, on Discord they grow in one message up to the last 15 lines with `… N earlier` above and honour `cleanup_progress`).
+
 ### Providers and models
 
 - `[providers.<id>]` with an id pi knows (for example `openrouter`) changes that provider, such as its `base_url`. `[models."<provider>/<model>"]` then only overrides catalog metadata (`context_window`, `vision`).
@@ -99,7 +101,7 @@ The socket is owner-only (mode 0600) and takes one client at a time; a second `r
 The screen is drawn in the terminal's own window, so scrollback, selection and copying are the terminal's, and quitting leaves the screen as it is. From the top:
 
 - the messages: `you`, `rho` and system lines, with replies drawn as markdown;
-- while a run works, a progress line with a spinner and the latest step (`⏳ Queued.` or `↪️ Steered.` for a moment after a message is queued or steers the run);
+- while a run works, a progress line with a spinner and the latest step (`⏳ Queued.` or `↪️ Steered.` for a moment after a message is queued or steers the run; with `[runs] progress = "detailed"`, succeeded tool calls appear dim in the transcript);
 - the status line, the only divider: on the left the attached session as `<short>:<title>` (`new session` when there is none), on the right the model, the context used out of the model's window (`12.3k/200k`, `?` when unknown) and the clock;
 - the editor, with no border.
 
@@ -254,6 +256,8 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 | Command | What it does |
 | --- | --- |
 | `/new` | Detach this session; the next message starts a fresh one |
+| `/resume [id]` | Load session `<id>`, or list recent sessions (opens session picker in the TUI) |
+| `/status` | Show this place's session/run/model/plan/prompt and rho's detached runs & MCP servers |
 | `/bg <text>` | Run this in a background session that reports here |
 | `/session list \| info <id> \| load <id> \| offload \| redirect <id> \| delete <id>` | Manage sessions (see "Sessions") |
 | `/stop [id]` | Stop the current run, or session `<id>`'s |

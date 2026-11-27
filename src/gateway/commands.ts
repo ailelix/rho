@@ -28,6 +28,8 @@ export interface RouterApi {
   sessionInfo(place: Place, id: string): Promise<string>;
   /** Reloads skills and reconnects MCP servers in the place's attached session; waits for the run to end. */
   refresh(place: Place): Promise<string>;
+  /** Status summary for this place and rho as a whole, as `/status` shows it. */
+  statusReport(place: Place): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
 }
