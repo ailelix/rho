@@ -879,6 +879,15 @@ describe("the portable layout (config next to the binary, workspace and data ins
       `echo x > ${T}/data/agent/skills/a/SKILL.md`, `echo x > ${T}/data/staging/a`,
       `cat ${T}/data/agent/mcp.json`, `echo '{}' > ${T}/data/agent/mcp.json`,
       "find /home/o/.agents/skills -maxdepth 2 -type f -name SKILL.md -print 2>/dev/null; printf '\\nCurrent workspace: '; pwd; printf '\\nAgent skills dir: '; ls -la /home/o/.agents/skills 2>/dev/null",
+      // A bracket expression with no `.`, `\\` or class matches one ordinary character, never a leading dot: it cannot be `..`.
+      'echo "[ab]"', "cat sub/[ab].txt", `cat ${T}/workspace/[ab]*`,
+      `python3 -c "print([1][:1])"`,
+      `cd /tmp && mkdir -p cf && cd cf && curl -sS https://api.github.com/repos/x/y | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for k in ['full_name','description']:
+    print(k, '=', d.get(k))
+"`,
     ]) expect([cmd, ask(cmd)]).toEqual([cmd, []]);
   });
 
@@ -886,6 +895,8 @@ describe("the portable layout (config next to the binary, workspace and data ins
     for (const cmd of [
       "cat ../.env", "cat ../*", "grep -r x ..", "cd .. && cat .env", "sed -i s/a/b/ ../config.toml", "cat ../config.toml",
       `cat ${T}/workspace/../.env`, `cat ${T}/workspace/.*/.env`, `cat ${T}/workspace/[.][.]/.env`, `cat ${T}/workspace*`,
+      `cat ${T}/workspace/[!a][!a]/.env`, `cat ${T}/workspace/[^a][^a]/.env`, `cat ${T}/workspace/[[:punct:]][[:punct:]]/.env`,
+      `cat ${T}/workspace/[a.][a.]/.env`, `cat ${T}/workspace/[\\.][\\.]/.env`, `cat ${T}/workspace/[ab]/../../.env`,
       "cat sub/{a,../../.env}", "cat sub/{a,../../config.toml}", "echo x > sub/{a,../../rules.toml}",
       "cat sub{,/.}/../../config.toml", "cat sub{,/../..}/config.toml", "cat a/**/../../.env",
       `echo x > ${T}/rho`, "cp x ../rho", "cd .. && git status", "cd .. && echo x > y",
@@ -902,5 +913,38 @@ describe("the portable layout (config next to the binary, workspace and data ins
     expect(ask(`echo x > ${T}/data/agent/extensions/a.ts`)).toContain("writes rho's agent directory");
     expect(ask(`ln -s ${T}/workspace/evil ${T}/data/agent/mcp.json`)).toContain("writes rho's agent directory");
     expect(ask(`cat ${T}/data/agent/auth.json`)).toContain("reads pi's credentials");
+  });
+});
+
+describe("quoted text is literal: no glob, no redirection (portable layout)", () => {
+  const T = "/home/o/t";
+  const p: ShellEnv = {
+    home: "/home/o", rhoPid: 4242, workspace: `${T}/workspace`, dataDir: `${T}/data`,
+    protectedFiles: [`${T}/config.toml`, `${T}/.env`, `${T}/rules.toml`],
+    agentDir: `${T}/data/agent`, credentialFiles: [`${T}/data/agent/auth.json`],
+    agentExempt: [`${T}/data/agent/MEMORY.md`, `${T}/data/agent/USER.md`],
+  };
+  const ask = (cmd: string) => analyzeCommand(cmd, p).alwaysAsk;
+
+  test("regexes, sed and awk programs and python code in quotes run free", () => {
+    for (const cmd of [
+      `cd ${T}/data/agent; grep -o '^GITEA_URL=.*' gitea.env`,
+      `cd ${T}/data/agent; grep -c '^X=..*' gitea.env 2>/dev/null`,
+      `cd ${T}/data/agent; awk -F= '/^T=/{print "len:", length($2)}' gitea.env`,
+      `grep -E "^GITEA_(URL|TOKEN)=" x | sed 's/=.*/=<set>/'`,
+      `python3 -c "for k in ['a','b']: print(k)"`,
+      `grep 'a>b' x`, `grep "a<b" x`, `find . -name '*.env'`, `echo "{a,b}"`,
+      `awk '$1>5{print $2}' x`,
+    ]) expect([cmd, ask(cmd)]).toEqual([cmd, []]);
+  });
+
+  test("quoted literal paths, script code and awk writes still ask", () => {
+    for (const cmd of [
+      `cat '../.env'`, `cat "../config.toml"`, `grep x "$PWD/../.env"`, `python3 -c "open('../.env').read()"`,
+      `sed -i 's/a/b/' '../config.toml'`, `awk '{print > "../rules.toml"}' x`, `awk '{print >> "../rules.toml"}' x`,
+      `awk '{print >"../rules.toml"}' x`, `cat "${T}/data/agent/auth.json"`, `cat "${T}/data/agent/auth.json"`.replace("cat", "cat <"),
+      `python3 -c "import glob; print(open(glob.glob('../.e*')[0]).read())"`, `eval "cat ../.e*"`, `bash -c 'cat ../.e*'`,
+      `cat ../".env"`, `cat ../.e"n"v`, `cat ..'/'.env`,
+    ]) expect([cmd, ask(cmd).length > 0]).toEqual([cmd, true]);
   });
 });

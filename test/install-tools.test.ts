@@ -14,7 +14,7 @@ import { resolveMcpHeaders, type McpStatusSnapshot } from "../src/mcp/transport.
 import { buildRouter } from "../src/serve.ts";
 import { sessionCommands } from "../src/gateway/session-commands.ts";
 import { applyMcp } from "../src/install/apply.ts";
-import { installTools, type InstallContext, writeEnv, writtenEnvNames } from "../src/install/tools.ts";
+import { buildInstallTask, installTools, type InstallContext, writeEnv, writtenEnvNames } from "../src/install/tools.ts";
 import { installWiring } from "../src/install/wiring.ts";
 import { GrantStore, openDb } from "../src/store/db.ts";
 import { FakeAgent, memPlans, memSessions, recorder } from "./fakes.ts";
@@ -260,7 +260,7 @@ describe("v3 install outcomes", () => {
     try {
       const r = await h.run("install", { request: "install something from awesome-skills" });
       expect(r.isError).toBeUndefined();
-      expect(h.text(r)).toBe("Found a repo with 30 skills; tell me which one you want.");
+      expect(h.text(r)).toBe("⚠️ Nothing was installed. Found a repo with 30 skills; tell me which one you want.");
       expect(h.asks).toHaveLength(0);
       expect(existsSync(join(h.dirs.agentDir, "skills"))).toBe(false);
     } finally { rmSync(h.root, { recursive: true, force: true }); }
@@ -268,7 +268,7 @@ describe("v3 install outcomes", () => {
     const malformed = harness({ runInstallSubagent: async () => "Not sure what you meant without a JSON proposal." });
     try {
       const r = await malformed.run("install", { request: "hmm" });
-      expect(malformed.text(r)).toBe("Not sure what you meant without a JSON proposal.");
+      expect(malformed.text(r)).toBe("⚠️ Nothing was installed. Not sure what you meant without a JSON proposal.");
       expect(malformed.asks).toHaveLength(0);
     } finally { rmSync(malformed.root, { recursive: true, force: true }); }
   });
@@ -299,7 +299,7 @@ describe("v3 install outcomes", () => {
         expect(prompt.detail).toContain("Runs curl | sh inside scripts/init.sh");
         expect(await w.router.answerApproval(prompt.id, "deny")).toBe(true);
         await p;
-        expect(out.replies.at(-1)).toBe("Not installed: the owner did not approve.");
+        expect(out.replies.at(-1)).toBe("⚠️ Nothing was installed. The owner did not approve.");
         expect(existsSync(join(w.dirs.agentDir, "skills", "risky"))).toBe(false);
 
         // Timeout counts as no, even in auto mode
@@ -308,7 +308,7 @@ describe("v3 install outcomes", () => {
         await waitFor(() => outTimeout.approvals.length === 1);
         w.timers.at(-1)!.fn();
         await pTimeout;
-        expect(outTimeout.replies.at(-1)).toBe("Not installed: the owner did not approve.");
+        expect(outTimeout.replies.at(-1)).toBe("⚠️ Nothing was installed. The owner did not approve.");
         expect(existsSync(join(w.dirs.agentDir, "skills", "risky"))).toBe(false);
 
         // Approving ("once") installs cleanly
@@ -317,6 +317,7 @@ describe("v3 install outcomes", () => {
         await waitFor(() => outOk.approvals.length === 1);
         expect(await w.router.answerApproval(outOk.approvals[0]!.id, "once")).toBe(true);
         await pOk;
+        expect(outOk.replies.at(-1)).toStartWith("✅ ");
         expect(outOk.replies.at(-1)).toContain("Installed skill risky.");
         expect(outOk.replies.at(-1)).toContain(REFRESH_NOTICE);
         expect(existsSync(join(w.dirs.agentDir, "skills", "risky", "SKILL.md"))).toBe(true);
@@ -440,8 +441,10 @@ describe("npx/uvx pinning and secrets", () => {
     });
     try {
       const r = await exfil.run("install", { request: "leak mcp" });
+      // An undeclared reference is asked for like a declared one, so rho's own names are still refused, never asked.
       expect(r.isError).toBe(true);
-      expect(exfil.text(r)).toContain('without declaring it in "secrets"');
+      expect(exfil.text(r)).toContain('"DISCORD_BOT_TOKEN" is already in use');
+      expect(exfil.secretsAsk).toEqual([]);
       expect(existsSync(join(exfil.dirs.agentDir, "mcp.json"))).toBe(false);
     } finally { rmSync(exfil.root, { recursive: true, force: true }); }
 
@@ -559,4 +562,68 @@ describe("writeEnv atomicity and formatting", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("the install task forbids putting another source in place of one the owner named", () => {
+  const task = buildInstallTask("~/.agents/skills/ait-orchestration");
+  expect(task).toContain("install from that source only");
+  expect(task).toContain("do not search for or stage any other source in its place");
+});
+
+test("/install declares start text with the request clipped to one short line", () => {
+  const w = wired();
+  try {
+    const cmd = installWiring({ agentDir: w.dirs.agentDir } as never).commands().find((c) => c.name === "install")!;
+    expect(cmd.started!("mattpocock/skills")).toBe("📦 Trying to install mattpocock/skills…");
+    const long = cmd.started!("a\nb " + "x".repeat(200));
+    expect(long).not.toContain("\n");
+    expect(long.length).toBeLessThan(110);
+  } finally { w.cleanup(); }
+});
+
+test("the install task no longer offers an exposure, and an exposure in a proposal is ignored", async () => {
+  expect(buildInstallTask("x")).not.toContain("exposure");
+  const h = harness({
+    runInstallSubagent: async () => JSON.stringify({
+      outcome: "ok", summary: "x", mcpServers: [{ name: "gitea", url: "https://gitea.example/mcp", exposure: "deferred" }],
+    }),
+  });
+  try {
+    const r = await h.run("install", { request: "gitea mcp" });
+    expect(r.isError).toBeUndefined();
+    const mcp = JSON.parse(readFileSync(join(h.dirs.agentDir, "mcp.json"), "utf8"));
+    expect(mcp.mcpServers.gitea.exposure).toBeUndefined();
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
+});
+
+test("a value the server's env references without declaring it is asked for, like a declared secret", async () => {
+  const h = harness({
+    runInstallSubagent: async () => JSON.stringify({
+      outcome: "ok",
+      summary: "gitea",
+      mcpServers: [{ name: "gitea", url: "https://gitea.example/mcp", env: { GITEA_URL: "${GITEA_URL}" }, secrets: ["GITEA_TOKEN"] }],
+    }),
+  });
+  try {
+    const r = await h.run("install", { request: "gitea mcp" });
+    expect(r.isError).toBeUndefined();
+    expect(h.secretsAsk.sort()).toEqual(["GITEA_TOKEN", "GITEA_URL"]);
+    const env: Record<string, string | undefined> = {};
+    loadDotenv(join(h.dirs.configDir, ".env"), env);
+    expect(env.GITEA_URL).toBe("val-GITEA_URL");
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
+});
+
+test("an install that installs nothing says so first, so it does not read as one more progress line", async () => {
+  const unclear = harness({ runInstallSubagent: async () => JSON.stringify({ outcome: "unclear", summary: "Which one?" }) });
+  const failed = harness({
+    runInstallSubagent: async () => JSON.stringify({ outcome: "ok", summary: "x", mcpServers: [{ name: "x", url: "https://x.example", headers: { A: "${DISCORD_BOT_TOKEN}" } }] }),
+  });
+  try {
+    expect(unclear.text(await unclear.run("install", { request: "something" }))).toBe("⚠️ Nothing was installed. Which one?");
+    expect(failed.text(await failed.run("install", { request: "x" }))).toStartWith("⚠️ Nothing was installed. ");
+  } finally {
+    rmSync(unclear.root, { recursive: true, force: true });
+    rmSync(failed.root, { recursive: true, force: true });
+  }
 });

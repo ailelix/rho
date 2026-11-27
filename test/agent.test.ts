@@ -42,6 +42,7 @@ async function fauxAgent(o: {
   customTools?: ToolDefinition[];
   install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
   agentFiles?: (agentDir: string) => void;
+  mcpWaitMs?: number;
 }) {
   const home = mkdtempSync(join(sandbox, "a-"));
   const agentDir = join(home, "agent");
@@ -63,9 +64,51 @@ async function fauxAgent(o: {
     runtime, model, compactModel: model, ephemeral: true, hiddenEnv: o.hiddenEnv ?? [],
     approval: o.approval ?? allowAll, ...(o.customTools ? { customTools: o.customTools } : {}),
     ...(o.install ? { install: o.install } : {}),
+    ...(o.mcpWaitMs !== undefined ? { mcpWaitMs: o.mcpWaitMs } : {}),
   });
   return { agent, runtime, home };
 }
+
+describe("MCP servers on the first turn", () => {
+  // A server that never answers stays "connecting".
+  const hang = (agentDir: string) =>
+    writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { slow: { command: "sleep", args: ["30"] } } }));
+
+  test("the first run waits, bounded, for a server still connecting; a later run does not", async () => {
+    const { agent } = await fauxAgent({ agentFiles: hang, mcpWaitMs: 400, reply: () => fauxAssistantMessage("ok") });
+    const t0 = Date.now();
+    await agent.prompt("one");
+    const first = Date.now() - t0;
+    const t1 = Date.now();
+    await agent.prompt("two");
+    const second = Date.now() - t1;
+    await agent.dispose();
+    expect(first).toBeGreaterThanOrEqual(350);
+    expect(first).toBeLessThan(3000);
+    expect(second).toBeLessThan(first);
+  });
+
+  test("nothing to wait for without servers", async () => {
+    const { agent } = await fauxAgent({ mcpWaitMs: 5000, reply: () => fauxAssistantMessage("ok") });
+    const t0 = Date.now();
+    await agent.prompt("one");
+    await agent.dispose();
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  test("the prompt carries the MCP hint only when servers are configured", async () => {
+    let withMcp = "";
+    let without = "";
+    const a = await fauxAgent({ agentFiles: hang, mcpWaitMs: 0, reply: (ctx) => { withMcp = JSON.stringify(ctx); return fauxAssistantMessage("ok"); } });
+    await a.agent.prompt("hi");
+    await a.agent.dispose();
+    const b = await fauxAgent({ reply: (ctx) => { without = JSON.stringify(ctx); return fauxAssistantMessage("ok"); } });
+    await b.agent.prompt("hi");
+    await b.agent.dispose();
+    expect(withMcp).toContain("don't inspect");
+    expect(without).not.toContain("don't inspect");
+  });
+});
 
 describe("rho loads only its own skills (L8)", () => {
   const skill = (dir: string, name: string) => {

@@ -14,7 +14,7 @@ import type { Reflector } from "../reflect/reflect.ts";
 import { shouldReflect } from "../reflect/reflect.ts";
 import { asideLine, type Verdict } from "../reflect/verdict.ts";
 import { buildView, type RunItem, type RunView } from "../reflect/view.ts";
-import { type CommandRegistry, type RouterApi } from "./commands.ts";
+import { type CommandRegistry, type RouterApi, withIcon } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { detailLine, progressLine, type PlanInLine } from "./progress.ts";
@@ -165,8 +165,13 @@ const UNTITLED = "(untitled)";
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** /refresh with nothing loaded: the next message opens the agent, which loads skills and MCP servers then. */
+const NOTHING_LOADED = "No session is open here yet; your next message loads the current skills and MCP servers.";
+
 export class Router implements Gateway, RouterApi {
   private readonly sessions = new Map<string, SessionState>();
+  /** The throwaway parents of in-flight command subagents (an /install): what /status and the status line count at their place. */
+  private readonly commandRuns = new Set<SessionState>();
   private readonly commandAborts = new Map<string, Set<AbortController>>();
   private readonly now: () => number;
   private readonly after: (fn: () => void, ms: number) => () => void;
@@ -208,7 +213,29 @@ export class Router implements Gateway, RouterApi {
     const id = newSessionId();
     const parent = this.newState(id, id.slice(0, 8), place.platform, false, () => ({ kind: "attached", out }));
     parent.place = place;
-    return this.runSubagent(parent, task, role, o);
+    this.commandRuns.add(parent);
+    // The parent's sink follows a mode and so never types; the command's own out keeps the place showing the run is alive.
+    const typing = () => {
+      try { out.typing().catch((e) => this.log.debug(`typing failed: ${errMsg(e)}`, this.ctx(parent))); } catch { /* best effort */ }
+    };
+    typing();
+    const typingTimer = setInterval(typing, TYPING_MS);
+    return this.runSubagent(parent, task, role, o).finally(() => {
+      clearInterval(typingTimer);
+      this.commandRuns.delete(parent);
+      this.pushStatus(placeId(place));
+    });
+  }
+
+  /** The subagents of command runs in flight at a place. */
+  private commandSubagents(placeKey: string): SessionState[] {
+    return [...this.commandRuns].filter((p) => p.place && placeId(p.place) === placeKey).flatMap((p) => [...p.subagents]);
+  }
+
+  /** A subagent starting or ending changes its place's status: the attached session's, or the command's place. */
+  private pushParentStatus(parent: SessionState): void {
+    if (parent.persist) this.pushSessionStatus(parent);
+    else if (this.commandRuns.has(parent) && parent.place) this.pushStatus(placeId(parent.place));
   }
 
   private stateOf(id: string, platform: string): SessionState {
@@ -347,7 +374,7 @@ export class Router implements Gateway, RouterApi {
     this.sessions.set(id, s);
     parent.subagents.add(s);
     s.running = true;
-    if (parent.persist) this.pushSessionStatus(parent);
+    this.pushParentStatus(parent);
     // The parent's stop must reach the subagent while it runs: its stop flag mirrors the parent's and its
     // agent is aborted, so a held run settles instead of outliving the parent that asked for the stop.
     const stopWatch = setInterval(() => {
@@ -389,7 +416,7 @@ export class Router implements Gateway, RouterApi {
       clearInterval(stopWatch);
       s.running = false;
       parent.subagents.delete(s);
-      if (parent.persist) this.pushSessionStatus(parent);
+      this.pushParentStatus(parent);
       this.sessions.delete(id);
       await this.closeAgent(s);
     }
@@ -409,7 +436,7 @@ export class Router implements Gateway, RouterApi {
       }
       try {
         const r = await m.command.run({ place, out, args: m.args, router: this, ...(ctrl ? { signal: ctrl.signal } : {}) });
-        if (r) await out.reply(r);
+        if (r) await out.reply(withIcon(m.command.icon, r));
       } catch (e) {
         await out.reply(renderReply({ kind: "error", message: errMsg(e) }));
       } finally {
@@ -958,7 +985,7 @@ export class Router implements Gateway, RouterApi {
    */
   async refresh(place: Place): Promise<string> {
     const s = this.attachedState(place);
-    if (!s) return "Nothing is running here; open a session first.";
+    if (!s) return NOTHING_LOADED;
     const busy = s.running || s.pending > 0;
     if (busy) {
       s.pending++;
@@ -968,7 +995,7 @@ export class Router implements Gateway, RouterApi {
       return "Will refresh when this run ends.";
     }
     try {
-      if (!s.agent) return "Nothing to refresh yet.";
+      if (!s.agent) return NOTHING_LOADED;
       await s.agent.reload();
       if (s.agent.waitForMcp) {
         const report = formatMcpReport(await s.agent.waitForMcp(10_000));
@@ -1003,7 +1030,7 @@ export class Router implements Gateway, RouterApi {
       runLine = `running (turn ${s!.turns}/${maxTurns}, ${elapsed}${queued})`;
     }
 
-    const subs = s ? [...s.subagents] : [];
+    const subs = [...(s ? s.subagents : []), ...this.commandSubagents(key)];
     const subLine = subs.length
       ? `${subs.length} running (${subs.map((sub) => `${sub.short}: turn ${sub.turns}, ${sub.runStartedAt !== undefined ? formatElapsed(now - sub.runStartedAt) : "0s"}`).join("; ")})`
       : "none";
@@ -1279,8 +1306,11 @@ export class Router implements Gateway, RouterApi {
     const window = s?.agent?.contextWindow() ?? this.o.contextWindow?.(model) ?? null;
     // Whole numbers: the TUI's v3 parser refuses a fractional count and would drop the connection.
     const whole = (n: number | null) => (n === null ? null : Math.round(n));
-    const running = rec ? this.isRunning(s || undefined) : false;
-    const subagents = running && s ? s.subagents.size : 0;
+    const commandSubs = this.commandSubagents(placeKey).length;
+    const sessionRunning = rec ? this.isRunning(s || undefined) : false;
+    // A command's subagent (an /install) is activity at the place even with no session run going.
+    const running = sessionRunning || commandSubs > 0;
+    const subagents = (sessionRunning && s ? s.subagents.size : 0) + commandSubs;
     return {
       ...(rec ? { session: { short: s?.short ?? shortIds(this.o.store.ids()).get(rec.id) ?? rec.id, title: rec.title ?? UNTITLED } } : {}),
       model,

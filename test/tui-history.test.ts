@@ -54,7 +54,7 @@ test("readSessionHistory replays conversation back to start and hides tools in d
 
   expect(readSessionHistory(file, true)).toEqual([
     { kind: "you", text: "Check foo.ts" },
-    { kind: "tool", line: "✓ read: foo.ts" },
+    { kind: "tool", line: "📖 read: foo.ts" },
     { kind: "you", text: "Also check bar.ts", steer: true },
     { kind: "rho", text: "Checked both." },
     { kind: "you", text: "Next run" },
@@ -112,7 +112,7 @@ test("readSessionHistory handles multi-compaction, aborted turns, split-turn fir
   ]);
   expect(readSessionHistory(multi, true)).toEqual([
     { kind: "compacted" },
-    { kind: "tool", line: "✓ bash: ls" },
+    { kind: "tool", line: "💻 bash: ls" },
     { kind: "rho", text: "Stopped." },
   ]);
 

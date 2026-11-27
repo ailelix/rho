@@ -8,7 +8,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, planExtension, skillsDirExtension, subagentExtension, type ApprovalHook } from "./extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension, memoryExtension, planExtension, mcpHintExtension, skillsDirExtension, subagentExtension, type ApprovalHook } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
 import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
@@ -132,6 +132,8 @@ export interface OpenAgentOptions {
   install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
   /** Disables MCP extension and servers (used for the startup probe). */
   noMcp?: boolean;
+  /** How long a run's first prompt waits for MCP servers still connecting; default 5000. */
+  mcpWaitMs?: number;
   /** Environment base for resolving MCP server env/headers (defaults to `process.env`). */
   mcpEnv?: Record<string, string | undefined>;
 }
@@ -225,6 +227,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     ]
     : undefined;
   const installNames = installCustomTools?.map((t) => t.name) ?? [];
+  const mcpWaitMs = o.mcpWaitMs ?? 5000;
   const mcpTracker = !o.install && !o.noMcp ? new McpStatusTracker({ envFile: o.envFile, env: o.mcpEnv }) : undefined;
   const resourceLoader = new DefaultResourceLoader({
     cwd: o.workspace,
@@ -242,6 +245,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       : [
       clockExtension(o.timezone),
       skillsDirExtension(o.agentDir),
+      ...(mcpTracker ? [mcpHintExtension(() => mcpTracker.snapshot().servers.length > 0)] : []),
       // A subagent gets the memory section but no nudge: it is not the owner's conversation.
       ...(o.memory
         ? [memoryExtension(o.memory.snap, !o.subagent && o.memory.nudge
@@ -266,6 +270,8 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
           createCodemodeExtension(),
           createToolSearchExtension(),
           createMcpExtension({
+            // rho waits for the servers itself (below); pi's own wait is just slack for tool registration.
+            startupWaitMs: Math.min(mcpWaitMs, 1000),
             loadConfig: () => {
               const loaded = loadRhoMcpConfig(o.agentDir);
               mcpTracker.beginSession(loaded);
@@ -318,6 +324,8 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   // The first prompt() takes the memory snapshot; a later one after an idle gap takes it again.
   let firstRun = false;
   let lastRunAt = Date.now();
+  // The first run, and the first after a reload, waits (bounded) for MCP servers still connecting, so their tools are there on turn 1.
+  let mcpWaitDue = true;
   // The nudge's own state: how many turns and how long since it was last shown.
   let turnsSinceNudge = 0;
   let nudgedAt = Date.now();
@@ -334,6 +342,10 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
           o.memory.snap.refresh("idle");
         }
         lastRunAt = Date.now();
+      }
+      if (mcpWaitDue && mcpTracker) {
+        mcpWaitDue = false;
+        await mcpTracker.waitForSettled(mcpWaitMs);
       }
       let turn = 0;
       const assistantMessages: RunMessage[] = [];
@@ -380,6 +392,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     reload: async () => {
       try {
         mcpTracker?.beginReload();
+        mcpWaitDue = true;
         await session.reload();
       } finally {
         mcpTracker?.endReload();

@@ -44,6 +44,17 @@ export function skillsDirExtension(agentDir: string): ExtensionFactory {
   };
 }
 
+/** Tells the model that rho owns MCP servers' connections and secrets, so it calls their tools instead of digging through config. */
+export function mcpHintExtension(configured: () => boolean): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      if (!configured()) return;
+      event.systemPromptOptions.sections.mcphint =
+        "rho connects the MCP servers and supplies their secrets: call their tools directly (through tool_search for deferred ones) and don't inspect .env, mcp.json or process environments to use or debug them; /mcp list shows their state.";
+    });
+  };
+}
+
 /** Marks the session as a subagent's: its final message is its report, not a reply to the owner. */
 export function subagentExtension(): ExtensionFactory {
   return (pi) => {

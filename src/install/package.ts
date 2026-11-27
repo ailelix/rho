@@ -14,9 +14,9 @@ export const ARCHIVE_LIMIT = 50 * MiB;
 export const FETCH_SECONDS = 60;
 const MAX_ENTRIES = 10_000;
 
-export const TOO_BIG = "The source is larger than 50 MiB; nothing was installed.";
-export const TOO_SLOW = `The fetch took longer than ${FETCH_SECONDS} seconds; nothing was installed.`;
-export const TOO_MANY = "The archive has more than 10,000 entries; nothing was installed.";
+export const TOO_BIG = "The source is larger than 50 MiB.";
+export const TOO_SLOW = `The fetch took longer than ${FETCH_SECONDS} seconds.`;
+export const TOO_MANY = "The archive has more than 10,000 entries.";
 
 /** Reads a response body with a hard cap so oversized responses abort while streaming. */
 export async function readBodyCapped(res: FetchResponseLike & { arrayBuffer?(): Promise<ArrayBuffer> }, max: number): Promise<Buffer> {

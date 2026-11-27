@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionCommands } from "../src/gateway/session-commands.ts";
-import { approvalCommands, CommandRegistry, helpCommand, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
+import { approvalCommands, CommandRegistry, withIcon, helpCommand, v1Commands, type CommandContext, type RouterApi } from "../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../src/gateway/platform.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -221,5 +221,23 @@ describe("session commands", () => {
     const resume = registry().match("/resume")!.command;
     expect(resume.complete!("", api.router)).toEqual([{ value: "a3f9", label: "a3f9  Work" }]);
     expect(resume.complete!("a3f9 ", api.router)).toEqual([]);
+  });
+});
+
+describe("withIcon", () => {
+  test("leads a reply with the icon, but not one that starts with an emoji", () => {
+    expect(withIcon("📊", "Session: x")).toBe("📊 Session: x");
+    expect(withIcon("🧩", "⚠️ failed")).toBe("⚠️ failed");
+    expect(withIcon(undefined, "plain")).toBe("plain");
+  });
+
+  test("the chat commands carry their icons", () => {
+    const registry = new CommandRegistry();
+    for (const c of [...v1Commands(), ...sessionCommands()]) registry.register(c);
+    registry.register(helpCommand(registry));
+    const icons = Object.fromEntries(registry.list().map((c) => [c.name, c.icon]));
+    expect(icons).toMatchObject({ status: "📊", refresh: "🔄", new: "🆕", model: "🤖", compact: "🗜️", help: "❓", stop: "⏹️" });
+    // Listing commands read as plain lists: no icon.
+    expect([icons.session, icons.resume]).toEqual([undefined, undefined]);
   });
 });

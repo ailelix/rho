@@ -115,6 +115,12 @@ test("a plan with no in-progress step shows only the counts; a long step is cut"
   expect(long.length).toBeLessThanOrEqual(70);
 });
 
+test("a command's subagent shows activity at a place with no session", () => {
+  const { session: _s, ...bare } = view;
+  const line = statusLine({ ...bare, running: true, subagents: 1 }, 70, at, undefined, "⠼");
+  expect(line).toContain("new session ⠼ +1 sub ");
+});
+
 test("Plan 5: spinner and +N sub appear only while attached session is running", () => {
   const idle = statusLine({ ...view, running: false, subagents: 2 }, 70, at);
   expect(idle).toContain("a3f2:Fix TUI ");

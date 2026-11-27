@@ -176,12 +176,20 @@ export interface CronCommandContext {
 export function cronCommand(c: CronCommandContext): Command {
   return {
     name: "cron",
+    icon: "⏰",
     aliases: [],
-    usage: "[add <when> <text> | pause <id> | resume <id> | delete <id>]",
+    usage: "[list | add <when> <text> | pause <id> | resume <id> | delete <id>]",
     description: "List or change cron entries",
+    subcommands: [
+      { name: "list", description: "List cron entries" },
+      { name: "add", description: "Add a task: a cron expression or \"YYYY-MM-DD HH:MM\", then what to do", arg: "<when> <text>" },
+      { name: "pause", description: "Pause an entry", arg: "<id>" },
+      { name: "resume", description: "Resume an entry", arg: "<id>" },
+      { name: "delete", description: "Delete an entry", arg: "<id>" },
+    ],
     async run(ctx: CommandContext): Promise<string> {
       const args = ctx.args.trim();
-      if (!args) {
+      if (!args || args === "list") {
         const entries = c.store.list();
         return entries.length ? entries.map(describeEntry).join("\n") : "No cron entries.";
       }
@@ -197,7 +205,7 @@ export function cronCommand(c: CronCommandContext): Command {
         if (verb === "resume") c.scheduler.nudge();
         return `${verb === "delete" ? "Deleted" : verb === "pause" ? "Paused" : "Resumed"} ${entry.id.slice(0, 8)}.`;
       }
-      return "Usage: /cron [add <when> <text> | pause <id> | resume <id> | delete <id>]";
+      return "Usage: /cron [list | add <when> <text> | pause <id> | resume <id> | delete <id>]";
     },
   };
 }

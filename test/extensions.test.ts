@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { approvalExtension, clockExtension, compactRoleExtension, planExtension, subagentExtension } from "../src/engine/extensions.ts";
+import { approvalExtension, clockExtension, compactRoleExtension, mcpHintExtension, planExtension, subagentExtension } from "../src/engine/extensions.ts";
 import type { PlanStep } from "../src/store/db.ts";
 import { denialMessage } from "../src/approval/service.ts";
 import { parseModelRef } from "../src/models/ref.ts";
@@ -168,5 +168,18 @@ describe("subagentExtension", () => {
     const e = { systemPromptOptions: { sections: {} as Record<string, string> } };
     h.before_agent_start!(e, {});
     expect(e.systemPromptOptions.sections.subagent).toContain("Your final message is your report to the parent agent");
+  });
+});
+
+describe("mcpHintExtension", () => {
+  test("adds the hint only when servers are configured", () => {
+    const run = (on: boolean) => {
+      const h = capture(mcpHintExtension(() => on));
+      const e = { systemPromptOptions: { sections: {} as Record<string, string> } };
+      h.before_agent_start!(e, {});
+      return e.systemPromptOptions.sections.mcphint;
+    };
+    expect(run(true)).toContain("don't inspect .env, mcp.json");
+    expect(run(false)).toBeUndefined();
   });
 });

@@ -40,8 +40,27 @@ export interface Command {
   usage: string;
   description: string;
   run(c: CommandContext): Promise<string | void>;
+  /** Leads the command's reply, so replies are easy to tell apart in a channel; skipped when the reply starts with an emoji. */
+  icon?: string;
+  /**
+   * For a command that takes a while: text shown at once while it runs (Discord's deferred reply). The result
+   * still follows; it goes below when other output was posted meanwhile.
+   */
+  started?(args: string): string;
   /** Autocomplete: `value` is the full argument text the command would receive. */
   complete?(args: string, router: RouterApi): { value: string; label: string }[];
+  /**
+   * The first argument words the command takes, for platforms with native subcommands (Discord): each becomes a
+   * subcommand, and the rest of the arguments is one plain text field, required unless its `arg` is in brackets.
+   */
+  subcommands?: Subcommand[];
+}
+
+export interface Subcommand {
+  name: string;
+  description: string;
+  /** What follows the subcommand, like `<id>` or `[id]`; absent when it takes nothing. */
+  arg?: string;
 }
 
 export class CommandRegistry {
@@ -74,6 +93,13 @@ export class CommandRegistry {
   }
 }
 
+const STARTS_WITH_EMOJI = /^\p{Extended_Pictographic}/u;
+
+/** A command's reply with its icon in front, unless the reply already starts with an emoji. */
+export function withIcon(icon: string | undefined, text: string): string {
+  return icon && !STARTS_WITH_EMOJI.test(text) ? `${icon} ${text}` : text;
+}
+
 function textCommand(name: string, aliases: string[], description: string, call: (c: CommandContext, text: string) => Promise<void>): Command {
   return {
     name, aliases, usage: "<text>", description,
@@ -87,18 +113,18 @@ function textCommand(name: string, aliases: string[], description: string, call:
 export function v1Commands(): Command[] {
   const commands: Command[] = [
     {
-      name: "stop", aliases: [], usage: "[id]", description: "Stop the current run",
+      name: "stop", icon: "⏹️", aliases: [], usage: "[id]", description: "Stop the current run",
       run: (c) => c.router.stop(c.place, c.args || undefined),
       complete: (args, router) => router.sessionChoices(args.trim()),
     },
     textCommand("steer", [], "Redirect the current run", (c, t) => c.router.steer(c.place, c.out, t)),
     textCommand("queue", ["q"], "Run this after the current run finishes", (c, t) => c.router.queue(c.place, c.out, t)),
     {
-      name: "compact", aliases: [], usage: "", description: "Compact the session context",
+      name: "compact", icon: "🗜️", aliases: [], usage: "", description: "Compact the session context",
       async run(c) { return (await c.router.compact(c.place)) === "compacted" ? "Compacted." : "Nothing to compact yet."; },
     },
     {
-      name: "model", aliases: [], usage: "[model]", description: "Show or switch the model",
+      name: "model", icon: "🤖", aliases: [], usage: "[model]", description: "Show or switch the model",
       run: (c) => c.router.model(c.place, c.args),
     },
   ];
@@ -140,7 +166,7 @@ export function approvalCommands(): Command[] {
 /** Lists the registry's commands at call time, so commands registered after it still show. */
 export function helpCommand(registry: CommandRegistry): Command {
   return {
-    name: "help", aliases: [], usage: "", description: "List commands",
+    name: "help", icon: "❓", aliases: [], usage: "", description: "List commands",
     async run() {
       return registry.list().map((c) => {
         const head = c.aliases.length ? `/${c.name} (${c.aliases.map((a) => `/${a}`).join(", ")})` : `/${c.name}`;

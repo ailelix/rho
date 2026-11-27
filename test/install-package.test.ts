@@ -348,7 +348,7 @@ describe("fetchPackage", () => {
       await Promise.resolve();
       expect(timers.map((t) => t.ms)).toEqual([60_000]);
       timers[0]!.fn();
-      await expect(slow).rejects.toThrow("The fetch took longer than 60 seconds; nothing was installed.");
+      await expect(slow).rejects.toThrow("The fetch took longer than 60 seconds.");
 
       const tarball = npmTarball({ "index.js": "1" });
       const res = await fetchPackage({

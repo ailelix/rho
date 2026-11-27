@@ -53,7 +53,7 @@ The `[general]` section holds:
 
 `~` expands to your home directory; relative paths resolve against the config file's directory. rho creates the data and work directories itself.
 
-The `[runs]` section controls limits and progress display: `progress = "default"` (the turn counter) or `"detailed"` (shows every succeeded tool call; in the terminal dim lines stay in the transcript, on Discord they grow in one message up to the last 15 lines with `… N earlier` above and honour `cleanup_progress`).
+The `[runs]` section controls limits and progress display: `progress = "default"` (the turn counter) or `"detailed"` (shows every succeeded tool call, led by an emoji for the kind of tool, such as 📖 read, 💻 bash, 🔌 MCP tools, 🔧 anything else, which the default turn line shows too; in the terminal dim lines stay in the transcript, on Discord they grow in one message up to the last 15 lines with `… N earlier` above and honour `cleanup_progress`).
 
 ### Providers and models
 
@@ -102,7 +102,7 @@ The screen runs in full-window alternate-screen mode (`TuiAltScreen`): the trans
 
 - the messages: bold `you` and `rho`, system lines, and thin full-width rules between completed runs (no rule on steering), with replies drawn as markdown;
 - while a run works, a progress line with a spinner and the latest step (`⏳ Queued.` or `↪️ Steered.` for a moment after a message is queued or steers the run; with `[runs] progress = "detailed"`, succeeded tool calls appear dim in the transcript);
-- the status line, the only divider: on the left the attached session as `<short>:<title>` (`new session` when there is none), followed while running by a spinner and `+N sub` when subagents are active (nothing extra when idle; detached sessions are not shown — use `/status`), on the right the model, the context used out of the model's window (`12.3k/200k`, `?` when unknown) and the clock;
+- the status line, the only divider: on the left the attached session as `<short>:<title>` (`new session` when there is none), followed while running (including an `/install` at this place) by a spinner and `+N sub` when subagents are active (nothing extra when idle; detached sessions are not shown — use `/status`), on the right the model, the context used out of the model's window (`12.3k/200k`, `?` when unknown) and the clock;
 - the editor, with no border.
 
 In the editor, Enter sends; Shift+Enter, Alt+Enter or Ctrl+J starts a new line; ↑/↓ on the first or last line walk back through what you sent since `rho tui` started; Ctrl+C quits. Typing `/` opens a dropdown of the commands and what they do; after a command and a space it lists completions for the argument, such as session ids and titles. Tab or Enter takes the highlighted item.
@@ -225,7 +225,7 @@ tick_seconds        = 30
 
 Talk to rho about it, or use the command:
 
-- `/cron` lists entries with their next time;
+- `/cron` (or `/cron list`) lists entries with their next time;
 - `/cron add 0 9 * * 1-5 summarise what changed in the repo` creates a task at 09:00 on weekdays;
 - `/cron add 2026-11-20 09:00 remember the milk` creates a one-off reminder;
 - `/cron pause <id>`, `/cron resume <id>` and `/cron delete <id>` change an entry; the id can be given by its first 8 characters.
@@ -242,6 +242,8 @@ The agent has the same power through tools: `cron_add` and `cron_control` (which
 
 ## Sessions
 
+Command replies lead with an emoji so they stand apart in a channel (📊 `/status`, ⏰ `/cron`, 🔄 `/refresh`, 🆕 `/new`, 🤖 `/model`, 🗜️ `/compact`, ❓ `/help`, ⏹️ `/stop`, ✅ a successful `/install`).
+
 A session is a conversation with its history; a place (a Discord DM or channel, the terminal) only shows one. A place has at most one *attached* session, the one its messages go to. A session with no place is *detached*: it keeps running, and its reply is posted to its *report place* with a `**<title>** (<short>)` header. Each session has an id; any prefix of at least 4 characters that is unique works wherever an id is asked for.
 
 - `/new` (same as `/session offload`) detaches the current session, running or not, and the next message starts a fresh one.
@@ -257,7 +259,7 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 | --- | --- |
 | `/new` | Detach this session; the next message starts a fresh one |
 | `/resume [id]` | Load session `<id>`, or list recent sessions (opens session picker in the TUI) |
-| `/status` | Show this place's session/run/model/plan/prompt and rho's detached runs & MCP servers |
+| `/status` | Show this place's session/run/subagents (including a running `/install`)/model/plan/prompt and rho's detached runs & MCP servers |
 | `/bg <text>` | Run this in a background session that reports here |
 | `/session list \| info <id> \| load <id> \| offload \| redirect <id> \| delete <id>` | Manage sessions (see "Sessions") |
 | `/stop [id]` | Stop the current run, or session `<id>`'s |
@@ -266,14 +268,16 @@ A session is a conversation with its history; a place (a Discord DM or channel, 
 | `/compact` | Compact the session |
 | `/model <provider/model>` | Override the model for a place; `/model reset` reverts |
 | `/approval [scope] [id]`, `/deny [id]` | Answer an approval prompt |
-| `/cron` | Manage scheduled entries |
+| `/cron [list \| add <when> <text> \| pause <id> \| resume <id> \| delete <id>]` | Manage scheduled entries |
 | `/refresh` | Reload skills and reconnect MCP servers in this session |
-| `/install <request>` | Search, stage, vet and install a skill or MCP server |
+| `/install <request>` | Search, stage, vet and install a skill or MCP server; on Discord the deferred reply reads `📦 Trying to install …` while it runs, and the result (`✅ …`, or `⚠️ Nothing was installed.`) follows |
 | `/skill list \| remove <name>` | List or remove installed skills |
 | `/mcp list \| remove <name>` | Show MCP servers and connection status, or remove one |
 | `/help` | List the commands |
 
 Run `/help` for the exact list.
+
+On Discord, `/session`, `/skill`, `/mcp` and `/cron` are registered with native subcommands (`/skill remove`, `/cron add`, …): Discord offers the subcommand, and what follows it is one plain text field with no autocomplete.
 
 ## Subagents and plans
 
@@ -292,12 +296,12 @@ One entry point — `/install <anything>` for you, or `install(request)` for the
   - When the subagent finds no risks (`ok`), the skill(s) copy to `<data_dir>/agent/skills/<name>` and/or the MCP server entry writes cleanly to `<data_dir>/agent/mcp.json` immediately without an extra install confirmation.
   - When it cannot tell what to install (`unclear`), it reports back and asks before changing anything.
   - When it finds risks (`risks`), rho prompts **Allow once** / **Deny** (even in `auto` mode, with no rule/grant bypass) listing the concrete risks found; unattended runs are refused before anything is fetched.
-- **Secrets and prerequisites:** required API keys are checked for collisions against OS allowlist vars, `.env` and live env before prompting through your platform's masked secret input, then stored atomically in `.env` (mode `0600`) and referenced as `${VAR}` in `mcp.json`. External prerequisites (like `docker` or system binaries) are reported rather than installed.
+- **Secrets and prerequisites:** every `${VAR}` a server's `env` or `headers` uses is a value you are asked for (API keys, and settings such as a server URL), declared or not. Each name is checked for collisions against OS allowlist vars, `.env` and live env before prompting through your platform's masked secret input, with `approval.timeout_seconds` to answer, then stored atomically in `.env` (mode `0600`) and referenced as `${VAR}` in `mcp.json`. External prerequisites (like `docker` or system binaries) are reported rather than installed.
 - **Direct commands:** `/skill list | remove <name>` and `/mcp list | remove <name>` inspect and remove installed entries directly without waking an agent; `/refresh` reloads skills and reconnects MCP servers in the current session.
 
 ## MCP servers
 
-MCP servers configured in `<data_dir>/agent/mcp.json` default to `exposure = "direct"` in memory (explicit `deferred`, `codemode`, `hidden`, and `toolExposure` settings stay intact). Stdio servers run with `inheritEnv: false`: rho passes only the OS allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `TMPDIR`, `TZ`) plus variables declared in that server's `env` block, resolving `${VAR}`/`$VAR` against `.env` and host env. Server connection status and tool counts are shown on session startup, after `/refresh`, and in `/mcp list`.
+MCP servers configured in `<data_dir>/agent/mcp.json` default to `exposure = "direct"` in memory (explicit `deferred`, `codemode`, `hidden`, and `toolExposure` settings stay intact). Stdio servers run with `inheritEnv: false`: rho passes only the OS allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `TMPDIR`, `TZ`) plus variables declared in that server's `env` block, resolving `${VAR}`/`$VAR` against `.env` and host env. The install subagent does not choose an exposure, so an installed server is `direct`; set `exposure` in `mcp.json` yourself to change that. A run's first message waits up to 5 s for servers still connecting so their tools are there on its first turn, and the agent is told that rho connects the servers and supplies their secrets, so it calls their tools without reading `.env` or `mcp.json`. Server connection status and tool counts are shown on session startup, after `/refresh`, and in `/mcp list`.
 
 ## Security
 

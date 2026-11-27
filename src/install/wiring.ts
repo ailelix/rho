@@ -2,6 +2,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Approvals } from "../approval/service.ts";
 import type { Command, CommandContext } from "../gateway/commands.ts";
+import { argPreview as clipRequest } from "../gateway/progress.ts";
 import type { Outgoing } from "../gateway/platform.ts";
 import type { OpenRequest, Router } from "../gateway/router.ts";
 import { formatMcpLines } from "../mcp/transport.ts";
@@ -93,10 +94,12 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
         aliases: [],
         usage: "<request>",
         description: "Install a skill or MCP server (vetted by a subagent)",
+        started: (args) => `📦 Trying to install ${clipRequest(args)}…`,
         async run(c) {
           if (!c.args.trim()) return "Usage: /install <name, URL, or description>";
           const res = await runInstall(c.args, forCommand(c), c.signal);
-          return res.text;
+          // Failures already start with ⚠️; only a success needs its ✅.
+          return res.installed ? `✅ ${res.text}` : res.text;
         },
       },
       {
@@ -104,6 +107,10 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
         aliases: [],
         usage: "list | remove <name>",
         description: "List or remove installed skills",
+        subcommands: [
+          { name: "list", description: "List installed skills" },
+          { name: "remove", description: "Remove an installed skill", arg: "<name>" },
+        ],
         complete: (args) => subComplete(args, () => installedSkills(o.agentDir).map((s) => s.name)),
         async run(c) {
           const parts = c.args.trim().split(/\s+/).filter(Boolean);
@@ -124,6 +131,10 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
         aliases: [],
         usage: "list | remove <name>",
         description: "List or remove configured MCP servers",
+        subcommands: [
+          { name: "list", description: "List MCP servers and their connection state" },
+          { name: "remove", description: "Remove an MCP server", arg: "<name>" },
+        ],
         complete: (args) => subComplete(args, () => installedMcp(o.agentDir).map((s) => s.name)),
         async run(c) {
           const parts = c.args.trim().split(/\s+/).filter(Boolean);

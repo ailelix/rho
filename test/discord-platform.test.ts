@@ -1,6 +1,6 @@
 import { sessionCommands } from "../src/gateway/session-commands.ts";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
+import { type Command, CommandRegistry, helpCommand, v1Commands } from "../src/gateway/commands.ts";
 import type { Gateway, Outgoing, Place } from "../src/gateway/platform.ts";
 import { log } from "../src/log.ts";
 import { DiscordPlatform } from "../src/platforms/discord/platform.ts";
@@ -35,8 +35,10 @@ function platform(
   onMessage: (r: Received) => Promise<void> = async () => {},
   isNewPlace = () => true,
   cron?: { byMessageId(id: string): { output: string } | undefined },
+  extra: Command[] = [],
 ) {
   const commands = new CommandRegistry();
+  for (const c of extra) commands.register(c);
   for (const c of v1Commands()) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
   commands.register(helpCommand(commands));
@@ -62,7 +64,7 @@ const message = (channel: unknown, content: string) => ({
   react: async () => {},
 });
 
-function interaction(channel: unknown, commandName: string, arg?: string) {
+function interaction(channel: unknown, commandName: string, arg?: string, sub?: string) {
   const calls: string[] = [];
   let deleted = false;
   const i = {
@@ -70,7 +72,7 @@ function interaction(channel: unknown, commandName: string, arg?: string) {
     channel,
     channelId: "10",
     commandName,
-    options: { getString: () => arg ?? null },
+    options: { getString: () => arg ?? null, getSubcommand: () => sub ?? null },
     reply: async () => { calls.push("reply"); },
     deferReply: async () => { calls.push("defer"); },
     editReply: async (m: { content: string }) => {
@@ -150,6 +152,51 @@ describe("slash commands", () => {
     const h = interaction(fakeChannel({ dm: true }).channel, "help");
     await silent.internals.onInteraction(h.i);
     expect(h.calls).toEqual(["defer", "delete"]);
+  });
+
+  test("a native subcommand and its text arrive as one command line", async () => {
+    const { internals, received } = platform();
+    const { channel } = fakeChannel({ dm: true });
+    await internals.onInteraction(interaction(channel, "session", "abc confirm", "delete").i);
+    await internals.onInteraction(interaction(channel, "session", undefined, "list").i);
+    expect(received.map((r) => r.text)).toEqual(["/session delete abc confirm", "/session list"]);
+  });
+
+  test("a command that posted progress below its deferred reply sends its result at the bottom, not above", async () => {
+    const p = platform(async (r) => {
+      await r.out.detail?.("729f ✓ read: 1/SKILL.md");
+      await r.out.reply("⚠️ Something went wrong: overloaded");
+    });
+    const { channel, sent } = fakeChannel({ dm: true });
+    const n = interaction(channel, "install", "mattpocock/skills");
+    await p.internals.onInteraction(n.i);
+    expect(n.calls).toEqual(["defer", "edit:↓ The result is below."]);
+    expect(sent.at(-1)).toBe("⚠️ Something went wrong: overloaded");
+    expect(warnings).toEqual([]);
+  });
+
+  const slow: Command = {
+    name: "slow", aliases: [], usage: "<x>", description: "slow", run: async () => undefined,
+    started: (a) => `⏳ Working on ${a}…`,
+  };
+
+  test("a command with start text fills the deferred reply at once; the result goes below when progress was posted", async () => {
+    const p = platform(async (r) => {
+      await r.out.detail?.("📖 read: a");
+      await r.out.reply("✅ Done");
+    }, () => true, undefined, [slow]);
+    const { channel, sent } = fakeChannel({ dm: true });
+    const n = interaction(channel, "slow", "thing");
+    await p.internals.onInteraction(n.i);
+    expect(n.calls).toEqual(["defer", "edit:⏳ Working on thing…"]);
+    expect(sent.at(-1)).toBe("✅ Done");
+  });
+
+  test("with nothing posted below, the result replaces the start text", async () => {
+    const p = platform(async (r) => { await r.out.reply("✅ Done"); }, () => true, undefined, [slow]);
+    const n = interaction(fakeChannel({ dm: true }).channel, "slow", "thing");
+    await p.internals.onInteraction(n.i);
+    expect(n.calls).toEqual(["defer", "edit:⏳ Working on thing…", "edit:✅ Done"]);
   });
 });
 
@@ -391,6 +438,11 @@ test("Plan 4: outgoing().detail, registerCommands (status/resume), and command d
   await (internals as unknown as { registerCommands(): Promise<void> }).registerCommands();
   expect(setDefs.find((d) => d.name === "status")?.options).toEqual([]);
   expect(setDefs.find((d) => d.name === "resume")?.options[0]?.autocomplete).toBe(true);
+  // A command with subcommands registers them, and what follows one is plain text: required when named, never completed.
+  expect(setDefs.find((d) => d.name === "session")?.options).toEqual(expect.arrayContaining([
+    { name: "list", description: "List sessions", type: 1, options: [] },
+    { name: "delete", description: "Delete a session", type: 1, options: [{ name: "text", description: "<id> [confirm]", type: 3, required: true }] },
+  ]));
 
   const out = (internals as unknown as { outgoing(p: string): Outgoing | undefined }).outgoing("discord:dm-9")!;
   await out.detail?.("✓ read: moved.ts");
