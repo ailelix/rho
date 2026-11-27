@@ -4,8 +4,8 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gateway, Outgoing, Place, StatusView } from "../src/gateway/platform.ts";
-import { encode, parseServerFrame, PROTOCOL_VERSION, type ServerFrame } from "../src/tui/protocol.ts";
-import { listenTui, type TuiServer } from "../src/tui/server.ts";
+import { encode, MAX_LINE, parseServerFrame, PROTOCOL_VERSION, type ServerFrame } from "../src/tui/protocol.ts";
+import { chunkHistory, listenTui, type TuiServer } from "../src/tui/server.ts";
 
 const place: Place = { platform: "tui", key: "tui", title: "tui" };
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
@@ -458,4 +458,60 @@ test("a secret ask over outgoing resolves with the client's answer; a disconnect
   const hanging = out.secret!("OTHER");
   (await c.ready).end();
   expect(await hanging).toBeUndefined();
+});
+
+test("Plan 5: handshake sends history when present, and outgoing.history forwards history frames", async () => {
+  const g = fakeGateway();
+  const entries = [{ kind: "you" as const, text: "hi" }, { kind: "rho" as const, text: "hello" }];
+  g.gw.history = () => entries;
+  server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+  const c = client(sock);
+  await c.hello();
+  await until(() => c.frames.length >= 3, "hello, status, history");
+  expect(c.frames[2]).toEqual({ t: "history", entries });
+
+  const out = server.outgoing();
+  out.history?.([{ kind: "compacted" }]);
+  await until(() => c.frames.length >= 4, "live history frame");
+  expect(c.frames[3]).toEqual({ t: "history", entries: [{ kind: "compacted" }] });
+});
+
+test("Plan 5: reconnect skips held frames already in replayed history, keeps post() & detached replies, and chunks oversized history", async () => {
+  const g = fakeGateway();
+  const entries = [
+    { kind: "you" as const, text: "work" },
+    { kind: "tool" as const, line: "✓ read: a.ts" },
+    { kind: "rho" as const, text: "same text" },
+  ];
+  g.gw.history = () => entries;
+  server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+
+  const out = server.outgoing();
+  await out.progress("1/2: read a.ts");
+  await out.detail?.("✓ read: a.ts");
+  await out.reply("same text");               // duplicate of replayed attached reply -> skipped
+  await out.reply("**bg** (b1e2)\n\nbg done"); // detached reply -> kept
+  await out.finishProgress(true);
+  server.post("same text");                    // cron post even with identical text -> kept
+
+  const c = client(sock);
+  await c.hello();
+  await until(() => c.frames.filter((f) => f.t === "reply").length === 2, "deduped reconnect");
+  expect(c.frames.slice(2)).toEqual([
+    { t: "history", entries },
+    { t: "reply", text: "**bg** (b1e2)\n\nbg done" },
+    { t: "reply", text: "same text" },
+  ]);
+
+  // Oversized history (> 1 MiB total or huge single reply) chunks cleanly below MAX_LINE.
+  const huge = Array.from({ length: 12 }, (_, i) => ({ kind: "rho" as const, text: `${i}:${"x".repeat(120_000)}` }));
+  const frames = chunkHistory(huge);
+  expect(frames.length).toBeGreaterThan(1);
+  expect(frames[0]!.append).toBeUndefined();
+  expect(frames[1]!.append).toBe(true);
+  for (const f of frames) expect(encode(f).length).toBeLessThanOrEqual(MAX_LINE);
+
+  const singleGiant = chunkHistory([{ kind: "rho", text: "y".repeat(2_000_000) }]);
+  expect(encode(singleGiant[0]!).length).toBeLessThanOrEqual(MAX_LINE);
+  expect((singleGiant[0]!.entries[0] as { text: string }).text).toContain("… (truncated)");
 });

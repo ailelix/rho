@@ -18,6 +18,7 @@ import { type CommandRegistry, type RouterApi } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type ApprovalChoice, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { detailLine, progressLine, type PlanInLine } from "./progress.ts";
+import { readSessionHistory, type HistoryEntry } from "../tui/history.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink, type SinkMode } from "./sink.ts";
 import { compactCount } from "../utils/visible.ts";
@@ -346,6 +347,7 @@ export class Router implements Gateway, RouterApi {
     this.sessions.set(id, s);
     parent.subagents.add(s);
     s.running = true;
+    if (parent.persist) this.pushSessionStatus(parent);
     // The parent's stop must reach the subagent while it runs: its stop flag mirrors the parent's and its
     // agent is aborted, so a held run settles instead of outliving the parent that asked for the stop.
     const stopWatch = setInterval(() => {
@@ -387,6 +389,7 @@ export class Router implements Gateway, RouterApi {
       clearInterval(stopWatch);
       s.running = false;
       parent.subagents.delete(s);
+      if (parent.persist) this.pushSessionStatus(parent);
       this.sessions.delete(id);
       await this.closeAgent(s);
     }
@@ -495,7 +498,10 @@ export class Router implements Gateway, RouterApi {
     s.chain = s.chain
       .then(async () => { await this.reloadIfWanted(s); await this.run(s, placeId(place), out, text, images, trigger, ownerText); })
       .catch((e) => this.log.error(`run crashed: ${errMsg(e)}`, this.ctx(s)))
-      .finally(() => { s.pending--; });
+      .finally(() => {
+        s.pending--;
+        this.pushSessionStatus(s);
+      });
   }
 
   async whenIdle(place: Place): Promise<void> {
@@ -598,6 +604,7 @@ export class Router implements Gateway, RouterApi {
         const file = rec?.file && existsSync(rec.file) ? rec.file : undefined;
         const model = rec?.modelOverride ? parseModelRef(rec.modelOverride) : o.role.primary;
         s.agent = await this.o.open(this.request(s, () => this.placeOf(s.id), file, model));
+        if (s.persist && s.agent.sessionFile) this.o.store.setFile(s.id, s.agent.sessionFile);
         if (s.persist && s.agent.waitForMcp) {
           const report = formatMcpReport(await s.agent.waitForMcp(10_000));
           if (report) await sink.reply(report).catch(sendFailed("mcp status report"));
@@ -957,7 +964,7 @@ export class Router implements Gateway, RouterApi {
       s.pending++;
       // The reload happens before the next queued message starts: whichever step of the chain comes first does it.
       s.reloadWanted = true;
-      s.chain = s.chain.then(() => this.reloadIfWanted(s)).finally(() => { s.pending--; });
+      s.chain = s.chain.then(() => this.reloadIfWanted(s)).finally(() => { s.pending--; this.pushSessionStatus(s); });
       return "Will refresh when this run ends.";
     }
     try {
@@ -1080,8 +1087,8 @@ export class Router implements Gateway, RouterApi {
     if (!s) return "nothing";
     // Always on the session's queue: pi's compact() aborts a running prompt, and pi refuses a prompt during compaction.
     s.pending++;
-    const done = s.chain.then(() => this.compactNow(s));
-    s.chain = done.then(() => {}, () => {}).finally(() => { s.pending--; });
+    const done = s.chain.then(() => this.compactNow(s)).finally(() => { s.pending--; this.pushSessionStatus(s); });
+    s.chain = done.then(() => {}, () => {});
     return done;
   }
 
@@ -1178,11 +1185,13 @@ export class Router implements Gateway, RouterApi {
       await oldOut?.reply(`↪ ${title} (${s.short}) moved to ${place.title}.`)
         .catch((e) => this.log.warn(`move notice failed: ${errMsg(e)}`, rec.attachedPlace!));
     }
+    const hist = this.sessionHistory(rec.id) ?? [];
     if (s.agent && s.platform !== place.platform) {
       if (this.isRunning(s)) s.reopenAfterRun = true;
       else await this.closeAgent(s);
     }
     s.platform = place.platform;
+    here.history?.(hist);
     if (rec.attachedPlace) this.pushStatus(rec.attachedPlace);
     this.pushStatus(key);
     let text = `Loaded ${title} (${s.short}) here.`;
@@ -1270,13 +1279,29 @@ export class Router implements Gateway, RouterApi {
     const window = s?.agent?.contextWindow() ?? this.o.contextWindow?.(model) ?? null;
     // Whole numbers: the TUI's v3 parser refuses a fractional count and would drop the connection.
     const whole = (n: number | null) => (n === null ? null : Math.round(n));
+    const running = rec ? this.isRunning(s || undefined) : false;
+    const subagents = running && s ? s.subagents.size : 0;
     return {
       ...(rec ? { session: { short: s?.short ?? shortIds(this.o.store.ids()).get(rec.id) ?? rec.id, title: rec.title ?? UNTITLED } } : {}),
       model,
       contextTokens: whole(s?.agent?.contextTokens() ?? null),
       contextWindow: whole(window),
       ...(rec && this.o.plans?.get(rec.id)?.length ? { plan: this.o.plans!.get(rec.id)! } : {}),
+      ...(running ? { running: true } : {}),
+      ...(subagents > 0 ? { subagents } : {}),
     };
+  }
+
+  /** Persisted transcript entries for the session attached to `placeKey`, if any. */
+  history(placeKey: string): HistoryEntry[] | undefined {
+    const rec = this.o.store.attached(placeKey);
+    return rec ? (this.sessionHistory(rec.id) ?? []) : undefined;
+  }
+
+  private sessionHistory(sessionId: string): HistoryEntry[] | undefined {
+    const file = this.sessions.get(sessionId)?.agent?.sessionFile ?? this.o.store.get(sessionId)?.file;
+    if (!file) return undefined;
+    return readSessionHistory(file, this.o.runs.progress === "detailed");
   }
 
   /** Best effort: a status that cannot be built or sent is logged, and never breaks a run or a command. */

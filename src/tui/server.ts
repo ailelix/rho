@@ -8,12 +8,49 @@ import type { Socket } from "bun";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Gateway, Outgoing, Place } from "../gateway/platform.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
+import type { HistoryEntry } from "./history.ts";
 import { encode, isFrameError, MAX_LINE, parseClientFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
 
 const HANDSHAKE_MS = 5000;
 const MAX_QUEUED = 256;
 /** Frames produced while no client is connected, kept for the next handshake; the oldest go first. */
 const MAX_HELD = 256;
+/** Leave generous headroom under MAX_LINE so JSON-encoded history batches never abort the socket. */
+const MAX_HISTORY_FRAME_CHARS = 768 * 1024;
+const MAX_ENTRY_TEXT_CHARS = 256 * 1024;
+
+function capHistoryEntry(entry: HistoryEntry): HistoryEntry {
+  if (entry.kind === "compacted") return entry;
+  if (entry.kind === "tool") {
+    return entry.line.length > MAX_ENTRY_TEXT_CHARS ? { kind: "tool", line: `${entry.line.slice(0, MAX_ENTRY_TEXT_CHARS - 1)}…` } : entry;
+  }
+  if (entry.text.length > MAX_ENTRY_TEXT_CHARS) {
+    return { ...entry, text: `${entry.text.slice(0, MAX_ENTRY_TEXT_CHARS)}\n… (truncated)` };
+  }
+  return entry;
+}
+
+/** Splits history entries across `history` frames so every line stays strictly under `MAX_LINE`. */
+export function chunkHistory(entries: HistoryEntry[]): Extract<ServerFrame, { t: "history" }>[] {
+  if (entries.length === 0) return [{ t: "history", entries: [] }];
+  const frames: Extract<ServerFrame, { t: "history" }>[] = [];
+  let batch: HistoryEntry[] = [];
+  const make = (chunk: HistoryEntry[], append: boolean): Extract<ServerFrame, { t: "history" }> =>
+    append ? { t: "history", entries: chunk, append: true } : { t: "history", entries: chunk };
+  for (const raw of entries) {
+    const entry = capHistoryEntry(raw);
+    const append = frames.length > 0;
+    const candidate = [...batch, entry];
+    if (batch.length > 0 && encode(make(candidate, append)).length > MAX_HISTORY_FRAME_CHARS) {
+      frames.push(make(batch, append));
+      batch = [entry];
+    } else {
+      batch = candidate;
+    }
+  }
+  if (batch.length > 0) frames.push(make(batch, frames.length > 0));
+  return frames;
+}
 /**
  * Bytes sent to one client that `drain` has not cleared. Bun's unix-socket `write` accepts everything into its
  * own buffer and does not report back-pressure, so a frame count cannot bound anything: bytes in flight is what
@@ -73,6 +110,7 @@ export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: num
     return { settle: async (outcome) => send({ t: "settle", id: view.id, outcome }) };
   },
   status: (view) => send({ t: "status", view }),
+  history: (entries) => { for (const f of chunkHistory(entries)) send(f); },
   secret: (name, signal) => {
     if (signal?.aborted) return Promise.resolve(undefined);
     const id = crypto.randomUUID();
@@ -129,7 +167,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
   const after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
   const ctx = `${o.place.platform}:${o.place.key}`;
   let peer: Peer | undefined;
-  const held: ServerFrame[] = [];
+  const held: { frame: ServerFrame; fromPost: boolean }[] = [];
   let overflowWarned = false;
   /** Prompts sent and not yet settled: a client that reconnects is shown them again rather than left waiting. */
   const pending = new Map<string, ServerFrame>();
@@ -192,7 +230,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
   }
 
   /** Sent when a client is ready; otherwise held (256 at most, oldest out first, one warning per overflow). */
-  function sendOrHold(frame: ServerFrame): void {
+  function sendOrHold(frame: ServerFrame, fromPost = false): void {
     // A status is a snapshot, not history: the handshake sends the current one, so none is held for later.
     if (frame.t === "status" && !(peer?.ready && !peer.closed)) return;
     // A secret ask nobody can answer resolves undefined at once; holding it would hang the install
@@ -208,7 +246,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
       send(peer, frame);
       return;
     }
-    held.push(frame);
+    held.push({ frame, fromPost });
     if (held.length > MAX_HELD) {
       held.shift();
       if (!overflowWarned) {
@@ -218,7 +256,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     }
   }
 
-  const outgoing = (): Outgoing => outgoingOver(sendOrHold, o.secretTimeoutMs);
+  const outgoing = (): Outgoing => outgoingOver((f) => sendOrHold(f, false), o.secretTimeoutMs);
 
   async function handle(p: Peer, frame: ClientFrame): Promise<void> {
     switch (frame.t) {
@@ -230,10 +268,28 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
         p.ready = true;
         send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true, commands: o.gateway.commandList() });
         send(p, { t: "status", view: o.gateway.status(ctx) });
+        const hist = o.gateway.history?.(ctx);
+        if (hist !== undefined) for (const f of chunkHistory(hist)) send(p, f);
         overflowWarned = false;
         const flushed = held.splice(0);
-        for (const f of pending.values()) if (!flushed.includes(f)) send(p, f);
-        for (const f of flushed) send(p, f);
+        const sentPending = new Set<ServerFrame>();
+        for (const f of pending.values()) {
+          if (!flushed.some((h) => h.frame === f)) { send(p, f); sentPending.add(f); }
+        }
+        // When session history already replayed the persisted run from disk, skip duplicate attached
+        // progress/detail/reply frames in `held`, while keeping cron post() and detached/system outputs.
+        const histTools = hist ? new Set(hist.filter((e) => e.kind === "tool").map((e) => e.line)) : undefined;
+        const histReplies = hist ? new Set(hist.filter((e) => e.kind === "rho").map((e) => e.text)) : undefined;
+        for (const item of flushed) {
+          const f = item.frame;
+          if (sentPending.has(f)) continue;
+          if (hist && !item.fromPost) {
+            if (f.t === "progress" || f.t === "finishProgress" || f.t === "ack") continue;
+            if (f.t === "detail" && histTools!.has(f.line)) continue;
+            if (f.t === "reply" && histReplies!.has(f.text)) continue;
+          }
+          send(p, f);
+        }
         return;
       case "complete":
         if (p.ready) send(p, { t: "completions", id: frame.id, items: o.gateway.complete(frame.text) });
@@ -332,7 +388,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
     path: o.path,
     connected: () => peer?.ready === true,
     post(text) {
-      sendOrHold({ t: "reply", text });
+      sendOrHold({ t: "reply", text }, true);
       return [crypto.randomUUID()];
     },
     outgoing,

@@ -159,16 +159,26 @@ test("Ctrl+C quits", async () => {
   expect(s.quits()).toBe(1);
 });
 
-test("quitting leaves what was drawn in place and the cursor below it", async () => {
-  const s = setup([{ t: "reply", text: "Hello from rho" }]);
-  // Wait for the first frame to reach the terminal.
+test("quitting restores the terminal without dumping the transcript and prints the resume line", async () => {
+  const s = setup([{ t: "status", view: status }, { t: "reply", text: "Hello from rho" }]);
   while (!s.term.writes.join("").includes("Hello from rho")) await Bun.sleep(5);
   const before = s.term.writes.length;
   s.term.input("\x03");
   await s.screen.done;
   const after = s.term.writes.slice(before).join("");
-  expect(after).not.toMatch(/\x1b\[[23]?J/);
-  expect(after.endsWith("\r\n")).toBe(true);
+  const exitAt = after.indexOf("\x1b[?1049l");
+  expect(exitAt).toBeGreaterThanOrEqual(0);
+  expect(after.slice(exitAt)).toContain("\x1b[?25h");
+  expect(after.slice(exitAt)).not.toContain("Hello from rho");
+  expect(after.slice(exitAt)).toContain("rho: session a3f2 · /resume a3f2\n");
+
+  // No attached session on exit prints no resume line.
+  const bare = setup([{ t: "reply", text: "Hi" }]);
+  while (!bare.term.writes.join("").includes("Hi")) await Bun.sleep(5);
+  const bareBefore = bare.term.writes.length;
+  bare.term.input("\x03");
+  await bare.screen.done;
+  expect(bare.term.writes.slice(bareBefore).join("")).not.toContain("rho: session");
 });
 
 test("a prompt too narrow to draw never takes a key", () => {
@@ -596,7 +606,7 @@ test("the TUI masks the secret while typing (dots, never the value)", () => {
   const statusLine = raw.find((l) => l.includes("a3f2:Fix TUI"))!;
   expect(statusLine).not.toContain("•");
   const editorLine = raw.find((l) => l.includes("•"))!;
-  expect(editorLine).toContain("\x1b_pi:");
+  expect(editorLine).toContain("\x1b[7m");
   // A space inside the value is masked too, so word lengths do not show.
   s.term.input(" ");
   s.type("x y");
@@ -753,12 +763,18 @@ test("D1: fullDetail and over-long prompts dump to scrollback once and show (ful
     },
   });
   const drawn = s.lines().join("\n");
-  expect(drawn).toContain("lib/file-0.js (100)");
   expect(drawn).toContain("lib/file-29.js (100)");
   expect(drawn).toContain("(full list above)");
-  // Re-rendering does not duplicate the scrollback dump.
-  const firstCount = s.lines().filter((l) => l.includes("lib/file-0.js")).length;
-  expect(s.lines().filter((l) => l.includes("lib/file-0.js")).length).toBe(firstCount);
+  // PgUp scrolls back to the start of the full detail list; re-rendering does not duplicate it.
+  s.term.input("\x1b[5~");
+  s.term.input("\x1b[5~");
+  s.term.input("\x1b[5~");
+  expect(s.lines().join("\n")).toContain("lib/file-0.js (100)");
+  s.term.input("\x1b[6~");
+  s.term.input("\x1b[6~");
+  s.term.input("\x1b[6~");
+  const firstCount = s.lines().filter((l) => l.includes("lib/file-29.js")).length;
+  expect(s.lines().filter((l) => l.includes("lib/file-29.js")).length).toBe(firstCount);
 });
 
 test("re-fix wave (A-I2): the secret mask never draws a grapheme of a value that wraps over several lines", async () => {
@@ -869,4 +885,177 @@ test("typing '/resume ' opens the dropdown even for 1 session, empty /resume sen
   race.type("tok\r");
   expect(race.secrets).toEqual([["s1", "tok"]]);
   expect(race.sent).toEqual([]);
+});
+
+test("Plan 5: bold labels, inter-run full-width rules (none for steering), and live status spinner + +N sub", async () => {
+  const s = setup([{ t: "status", view: { ...status, running: false } }]);
+  s.type("first\r");
+  s.feed({ t: "status", view: { ...status, running: true, subagents: 2 } });
+  // While running, steering gets NO rule between runs; status line shows spinner and +2 sub.
+  s.type("steer this\r");
+  const activeBar = s.lines().find((l) => l.includes("a3f2:Fix TUI"))!;
+  expect(activeBar).toMatch(/a3f2:Fix TUI [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \+2 sub/);
+  await Bun.sleep(100);
+  const tickedBar = s.lines().find((l) => l.includes("a3f2:Fix TUI"))!;
+  expect(tickedBar).toMatch(/a3f2:Fix TUI [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \+2 sub/);
+
+  s.feed({ t: "reply", text: "Answer 1" });
+  s.feed({ t: "status", view: { ...status, running: false } });
+  const idleBar = s.lines().find((l) => l.includes("a3f2:Fix TUI"))!;
+  expect(idleBar).not.toContain("+2 sub");
+  expect(idleBar).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
+
+  // Next message after a run's reply starts a new run and gets a full-width thin rule above it.
+  s.type("second\r");
+  const plain = s.lines(60);
+  const fullRules = plain.filter((l) => /^─{60}$/.test(l));
+  expect(fullRules).toHaveLength(1);
+  expect(plain.indexOf(fullRules[0]!)).toBeGreaterThan(plain.findIndex((l) => l.includes("Answer 1")));
+  expect(plain.indexOf(fullRules[0]!)).toBeLessThan(plain.findIndex((l) => l.includes("second")));
+
+  // Labels `you` and `rho` are bold in today's colours.
+  const rawJoined = s.screen.render(80).join("\n");
+  const mode = getTerminalColorMode();
+  expect(rawJoined).toContain(styleText("you", { fg: parseColor("#61afef"), bold: true }, mode));
+  expect(rawJoined).toContain(styleText("rho", { fg: parseColor("#e5c07b"), bold: true }, mode));
+});
+
+test("Plan 5: PgUp/PgDn, mouse wheel, OSC 52 drag copy, Ctrl+Shift+Up/Down owner jumps, unbound Ctrl+Shift+F, and history replay", () => {
+  const s = setup([
+    { t: "status", view: status },
+    {
+      t: "history",
+      entries: [
+        { kind: "compacted" },
+        { kind: "you", text: "ALPHA_OWNER_MSG" },
+        { kind: "tool", line: "✓ read: src/a.ts" },
+        { kind: "you", text: "STEERED_MSG", steer: true },
+        { kind: "rho", text: Array.from({ length: 18 }, (_, i) => `rho-line-${i}`).join("\n\n") },
+        { kind: "you", text: "OMEGA_OWNER_MSG" },
+        { kind: "rho", text: Array.from({ length: 12 }, (_, i) => `tail-line-${i}`).join("\n\n") },
+      ],
+    },
+  ]);
+
+  // Initial follow-end viewport shows latest tail while bottom status + editor remain fixed.
+  const initial = s.lines();
+  expect(initial).toHaveLength(24);
+  expect(initial[22]).toContain("a3f2:Fix TUI");
+  expect(initial.join("\n")).toContain("tail-line-11");
+  expect(initial.join("\n")).not.toContain("ALPHA_OWNER_MSG");
+
+  // Replaced transcript has compacted line, tool call, inter-run rule after Answer 1, and NO rule for steer.
+  // Ctrl+Shift+Up jumps to previous owner prompt (OMEGA then STEERED then ALPHA).
+  s.term.input("\x1b[1;6A"); // Ctrl+Shift+Up -> OMEGA_OWNER_MSG or STEERED_MSG
+  expect(s.lines().join("\n")).toContain("OMEGA_OWNER_MSG");
+  s.term.input("\x1b[1;6A");
+  s.term.input("\x1b[1;6A");
+  s.term.input("\x1b[1;6A");
+  s.term.input("\x1b[1;6A");
+  const topView = s.lines().join("\n");
+  expect(topView).toContain("ALPHA_OWNER_MSG");
+  expect(topView).toContain("✓ read: src/a.ts");
+  expect(topView).toContain("STEERED_MSG");
+
+  // Ctrl+Shift+Down jumps back forward to later owner prompts.
+  s.term.input("\x1b[1;6B");
+  s.term.input("\x1b[1;6B");
+  expect(s.lines().join("\n")).toContain("OMEGA_OWNER_MSG");
+
+  // PgUp + mouse wheel up reach earlier messages including compacted marker; PgDn + wheel down scroll back to inter-run rule & tail.
+  for (let i = 0; i < 6; i++) s.term.input("\x1b[5~");
+  expect(s.lines().join("\n")).toContain("earlier messages compacted");
+  expect(s.lines().join("\n")).not.toContain("tail-line-11");
+
+  // Ctrl+Shift+Down jumps through ALPHA -> STEER -> OMEGA; wheeling up slightly reveals the thin full-width inter-run rule above it.
+  s.term.input("\x1b[1;6B");
+  s.term.input("\x1b[1;6B");
+  s.term.input("\x1b[1;6B");
+  for (let i = 0; i < 4; i++) s.term.input("\x1b[<64;5;5M");
+  const mid = s.lines();
+  const midRules = mid.filter((l) => /^─{79}[─│┃]$/.test(l));
+  expect(midRules).toHaveLength(1);
+  expect(mid.indexOf(midRules[0]!)).toBeGreaterThan(mid.findIndex((l) => l.includes("rho-line-17")));
+  expect(mid.indexOf(midRules[0]!)).toBeLessThan(mid.findIndex((l) => l.includes("OMEGA_OWNER_MSG")));
+
+  for (let i = 0; i < 6; i++) s.term.input("\x1b[6~");
+  s.term.input("\x1b[<64;5;5M"); // wheel up 1 notch
+  s.term.input("\x1b[<65;5;5M"); // wheel down 1 notch
+
+  // Dragging in the transcript selects and copies via OSC 52 on mouse release.
+  const writesBefore = s.term.writes.length;
+  s.term.input("\x1b[<0;2;1M");  // left press at col 1, row 0 (0-based)
+  s.term.input("\x1b[<32;15;1M"); // drag to col 14, row 0
+  s.term.input("\x1b[<0;15;1m");  // release
+  const copiedSeq = s.term.writes.slice(writesBefore).join("");
+  expect(copiedSeq).toMatch(/\x1b\]52;c;[A-Za-z0-9+/=]+\x07/);
+
+  // Transcript search key Ctrl+Shift+F is unbound and opens no search bar.
+  s.term.input("\x1b[70;6u");
+  expect(s.lines().join("\n")).not.toContain("Search");
+
+  // Live history replacement (e.g. /session load) and append chunks work cleanly.
+  s.feed({ t: "history", entries: [{ kind: "you", text: "NEW_SESSION_ONLY" }] });
+  s.feed({ t: "history", entries: [{ kind: "rho", text: "CHUNKED_TAIL" }], append: true });
+  const replaced = s.lines().join("\n");
+  expect(replaced).toContain("NEW_SESSION_ONLY");
+  expect(replaced).toContain("CHUNKED_TAIL");
+  expect(replaced).not.toContain("OMEGA_OWNER_MSG");
+});
+
+test("Plan 5 review fixes: mid-run /status & local /deny rules, dropdown keeps PgUp/PgDn, prompt jump skips non-you lines, and secretTimer cleans on stop", async () => {
+  // 1. Mid-run /status does not split the active run with a rule; idle /steer gets a rule; idle failed /deny preserves rule.
+  const s = setup([{ t: "status", view: { ...status, running: false } }]);
+  s.type("run1\r");
+  s.feed({ t: "reply", text: "Reply 1" });
+  s.type("/deny\r"); // Nothing is waiting -> local notice; must keep pending rule for next run!
+  expect(s.lines().join("\n")).toContain("Nothing is waiting for approval.");
+  s.type("/steer idle start\r");
+  const afterSteer = s.lines(60);
+  expect(afterSteer.filter((l) => /^─{60}$/.test(l))).toHaveLength(1);
+  s.feed({ t: "status", view: { ...status, running: true } });
+  s.type("/status\r");
+  s.feed({ t: "reply", text: "This place:\n  Session: Fix TUI" });
+  s.feed({ t: "detail", line: "✓ read: mid.ts" });
+  s.feed({ t: "reply", text: "Reply 2" });
+  s.feed({ t: "status", view: { ...status, running: false } });
+  const rulesMidRun = s.lines(60).filter((l) => /^─{60}$/.test(l));
+  expect(rulesMidRun).toHaveLength(1); // Only the one before idle /steer, zero inside run2!
+
+  // 2. Open autocomplete dropdown retains PgUp/PgDn without scrolling the transcript above it.
+  const longCmds: CommandInfo[] = Array.from({ length: 12 }, (_, i) => ({ name: `cmd${String(i).padStart(2, "0")}`, description: `desc ${i}`, usage: "" }));
+  const ac = setup([{ t: "reply", text: Array.from({ length: 40 }, (_, i) => `top-msg-${i}`).join("\n\n") }], { commands: longCmds });
+  const beforeScroll = ac.lines().join("\n");
+  expect(beforeScroll).toContain("top-msg-39");
+  ac.type("/");
+  await settle();
+  ac.term.input("\x1b[5~"); // PgUp while dropdown open moves selection, does not scroll transcript to top-msg-0!
+  expect(ac.lines().join("\n")).not.toContain("top-msg-0");
+
+  // 3. Ctrl+Shift+Up never lands on rho/system lines.
+  const jmp = setup();
+  jmp.type("OWNER_ONE\r");
+  jmp.feed({ t: "reply", text: Array.from({ length: 20 }, (_, i) => `rho-body-${i}`).join("\n\n") });
+  jmp.type("OWNER_TWO\r");
+  jmp.feed({ t: "reply", text: Array.from({ length: 15 }, (_, i) => `rho-tail-${i}`).join("\n\n") });
+  jmp.lines();
+  jmp.term.input("\x1b[1;6A");
+  expect(jmp.lines()[0]).toContain("you");
+  expect(jmp.lines()[1]).toContain("OWNER_TWO");
+  jmp.term.input("\x1b[1;6A");
+  expect(jmp.lines()[0]).toContain("you");
+  expect(jmp.lines()[1]).toContain("OWNER_ONE");
+
+  // 4. secretTimer cleared cleanly on stop() does not throw or leave timer alive.
+  const sec = setup();
+  sec.feed({ t: "secret", id: "s1", name: "KEY", timeoutMs: 25 });
+  sec.screen.stop();
+  await Bun.sleep(35);
+
+  // 5. progressSlot height counts toward fits(width).
+  const fit = setup();
+  fit.term.rows = 12;
+  fit.feed({ t: "progress", line: "1/200: bash ls" }); // 1 row progress + 2 rows editor + 10 rows popup = 13 > 12!
+  fit.feed({ t: "approval", view: { ...prompt, detail: "a\nb\nc\nd\ne\nf", reasons: ["x"] } });
+  expect(fit.index("too small")).toBeGreaterThanOrEqual(0);
 });

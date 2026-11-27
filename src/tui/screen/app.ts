@@ -1,7 +1,7 @@
 /**
- * The terminal screen, on pi-tui's main-screen renderer so the terminal's own scrollback, selection and copying
- * work. Top to bottom: the messages, a progress line, the approval popup, the status line, and the editor; the
- * status line is the editor's top edge and the only divider. Only `rho tui` loads this module.
+ * The terminal screen, on pi-tui's alternate-screen renderer (`TuiAltScreen`): a scrollable transcript
+ * following the end, a fixed status line and editor at the bottom, and the approval popup above them.
+ * Only `rho tui` loads this module.
  */
 import {
   type Component,
@@ -17,6 +17,7 @@ import {
   matchesKey,
   parseColor,
   ProcessTerminal,
+  ScrollView,
   setKeybindings,
   Spacer,
   styleText,
@@ -25,11 +26,13 @@ import {
   type TextStyle,
   TUI_KEYBINDINGS,
   type TUI,
-  TuiMainScreen,
+  TuiAltScreen,
   visibleWidth,
+  VStack,
 } from "@earendil-works/pi-tui";
 import type { ApprovalChoice, StatusView } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
+import type { HistoryEntry } from "../history.ts";
 import type { ServerFrame } from "../protocol.ts";
 import type { TuiView } from "../run.ts";
 import { commandProvider } from "./commands.ts";
@@ -67,8 +70,20 @@ const GRAY = parseColor("#888888");
 const RULE = parseColor("#5c6370");
 const gray = paint({ fg: GRAY });
 
-const LABEL = { you: paint({ fg: BLUE }), rho: paint({ fg: YELLOW }), system: gray };
-const STATUS: StatusStyle = { rule: paint({ fg: RULE }), session: paint({ fg: BLUE }), dim: gray };
+const LABEL = {
+  you: paint({ fg: BLUE, bold: true }),
+  rho: paint({ fg: YELLOW, bold: true }),
+  system: gray,
+};
+const STATUS: StatusStyle = {
+  rule: paint({ fg: RULE }),
+  session: paint({ fg: BLUE }),
+  dim: gray,
+  spinner: paint({ fg: YELLOW }),
+};
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_MS = 80;
+const PROMPT_MARK = "\x1b]133;A\x07";
 const POPUP: PopupStyle = {
   border: paint({ fg: YELLOW }),
   title: paint({ bold: true }),
@@ -218,13 +233,33 @@ class ProgressLine extends Loader {
 /** Model-written text must not drive the terminal: control characters are drawn, line breaks kept. */
 const clean = (s: string) => visible(s.replace(/\r\n?/g, "\n"), true);
 
+/** Marks line 0 of an owner message with OSC 133;A so Ctrl+Shift+Up/Down jumps to it cleanly. */
+function promptMarked(c: Component): Component {
+  return {
+    render: (width) => {
+      const lines = c.render(width);
+      if (lines.length > 0) lines[0] = `${PROMPT_MARK}${lines[0]}`;
+      return lines;
+    },
+    invalidate: () => c.invalidate(),
+  };
+}
+
+/** Thin full-width horizontal rule placed between completed runs (and never before steering). */
+function runRule(): Component {
+  return {
+    render: (width) => [STATUS.rule("─".repeat(Math.max(1, width))), ""],
+    invalidate() {},
+  };
+}
+
 /** One message: its role, its text as markdown, and a blank line. */
 function message(role: keyof typeof LABEL, text: string): Component {
   const c = new Container();
   c.addChild(new Text(LABEL[role](role), 1, 0));
   c.addChild(new Markdown(clean(text), 1, 0, MARKDOWN));
   c.addChild(new Spacer(1));
-  return c;
+  return role === "you" ? promptMarked(c) : c;
 }
 
 /** Plain text message (no markdown reformatting), used for full prompt details in scrollback. */
@@ -233,19 +268,41 @@ function plainMessage(role: keyof typeof LABEL, text: string): Component {
   c.addChild(new Text(LABEL[role](role), 1, 0));
   c.addChild(new Text(clean(text), 1, 0));
   c.addChild(new Spacer(1));
-  return c;
+  return role === "you" ? promptMarked(c) : c;
 }
 
 export function startScreen(o: ScreenOptions): Screen {
   const terminal = o.terminal ?? new ProcessTerminal();
   const now = o.now ?? (() => new Date());
   // Alt+Enter is what Alacritty sends for Shift+Enter (ESC CR).
-  setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, { "tui.input.newLine": ["shift+enter", "alt+enter", "ctrl+j"] }));
+  // Transcript search is disabled and unbound in v3; Ctrl+Shift+Up/Down jump between owner messages.
+  setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, {
+    "tui.input.newLine": ["shift+enter", "alt+enter", "ctrl+j"],
+    "tui.altScreen.search": [],
+    "tui.altScreen.previousPrompt": "ctrl+shift+up",
+    "tui.altScreen.nextPrompt": "ctrl+shift+down",
+  }));
 
-  const tui = new TuiMainScreen(terminal);
+  const tui = new TuiAltScreen(terminal, undefined, undefined, { mouse: true, copyOnSelect: true });
   const model = new PopupModel(() => now().getTime());
   let status: StatusView | undefined;
-  const editor = new InputEditor(tui, (width) => statusLine(status, width, now(), STATUS));
+  let spinnerIdx = 0;
+  let spinnerTimer: ReturnType<typeof setInterval> | undefined;
+  const syncSpinner = () => {
+    const active = Boolean(status?.session && status?.running) && !stopped;
+    if (active && !spinnerTimer) {
+      spinnerTimer = setInterval(() => {
+        spinnerIdx = (spinnerIdx + 1) % SPINNER_FRAMES.length;
+        tui.requestRender();
+      }, SPINNER_MS);
+    } else if (!active && spinnerTimer) {
+      clearInterval(spinnerTimer);
+      spinnerTimer = undefined;
+    }
+  };
+  const editor = new InputEditor(tui, (width) =>
+    statusLine(status, width, now(), STATUS, status?.running ? SPINNER_FRAMES[spinnerIdx] : undefined),
+  );
   editor.setAutocompleteProvider(commandProvider(() => o.view.commands, (text) => o.view.complete(text), () => model.shown?.session?.short, () => pendingSecret !== undefined));
   // A draft the Router would run as a command (it trims the text) counts as one, so Tab stays the editor's there.
   // While a secret is asked the editor's Enter is the secret's (an empty one skips it): the popup is reachable
@@ -267,7 +324,7 @@ export function startScreen(o: ScreenOptions): Screen {
    */
   const fits = (width: number): boolean => {
     const lines = popupLines(model, width, editorCtx()).length;
-    return lines > 0 && lines + editor.render(width).length <= terminal.rows;
+    return lines > 0 && progressSlot.render(width).length + lines + editor.render(width).length <= terminal.rows;
   };
   // Enter waits again whenever the gate turns from off to on: a popup the owner could not reach comes back (a
   // resize, a shorter draft) at an unknown moment, and a key already in flight must not answer it. Sampled wherever
@@ -286,6 +343,7 @@ export function startScreen(o: ScreenOptions): Screen {
   };
 
   const messages = new Container();
+  const transcript = new ScrollView(messages, { follow: "end", primary: true, scrollbar: "auto" });
   const progressSlot = new Container();
   const popup: Component = {
     render: (width) => {
@@ -294,26 +352,105 @@ export function startScreen(o: ScreenOptions): Screen {
     },
     invalidate() {},
   };
-  tui.addChild(messages);
-  tui.addChild(progressSlot);
-  tui.addChild(popup);
-  tui.addChild(editor);
+  const bottom = new Container();
+  bottom.addChild(progressSlot);
+  bottom.addChild(popup);
+  bottom.addChild(editor);
+  const root = new VStack([
+    { component: transcript, basis: "auto", grow: 1, shrink: 1, minSize: 0 },
+    { component: bottom, basis: "auto", grow: 0, shrink: 0 },
+  ]);
+  tui.setLayoutRoot(root);
   tui.setFocus(editor);
 
   let hasDetails = false;
-  const add = (role: keyof typeof LABEL, text: string) => {
+  let needRule = false;
+  let inActiveRun = false;
+  let justLoadedHistory = false;
+  let pendingMidRunCmd = 0;
+  const flushDetails = () => {
     if (hasDetails) { messages.addChild(new Spacer(1)); hasDetails = false; }
+  };
+  const add = (role: keyof typeof LABEL, text: string, opts?: { steer?: boolean; midRunReply?: boolean; localOnly?: boolean }) => {
+    flushDetails();
+    if (role === "you") {
+      if (!opts?.localOnly) {
+        if (needRule && !opts?.steer) messages.addChild(runRule());
+        needRule = false;
+        inActiveRun = true;
+        justLoadedHistory = false;
+      }
+    } else if (role === "rho") {
+      if (!opts?.midRunReply) {
+        if (needRule && !inActiveRun && !justLoadedHistory) messages.addChild(runRule());
+        inActiveRun = false;
+        needRule = true;
+        justLoadedHistory = false;
+      }
+    }
     messages.addChild(message(role, text));
     tui.requestRender();
   };
   const addPlain = (role: keyof typeof LABEL, text: string) => {
-    if (hasDetails) { messages.addChild(new Spacer(1)); hasDetails = false; }
+    flushDetails();
     messages.addChild(plainMessage(role, text));
     tui.requestRender();
   };
   const addDetail = (line: string) => {
+    if (needRule && !inActiveRun) {
+      messages.addChild(runRule());
+      needRule = false;
+    }
+    inActiveRun = true;
+    justLoadedHistory = false;
     messages.addChild(new Text(gray(visible(line, false)), 1, 0));
     hasDetails = true;
+    tui.requestRender();
+  };
+  const applyHistory = (entries: HistoryEntry[], append = false) => {
+    if (!append) {
+      tui.resetTextSelection();
+      messages.clear();
+      hasDetails = false;
+      needRule = false;
+      inActiveRun = false;
+      pendingMidRunCmd = 0;
+      justLoadedHistory = entries.length > 0;
+    } else if (entries.length > 0) {
+      justLoadedHistory = true;
+    }
+    for (const entry of entries) {
+      switch (entry.kind) {
+        case "compacted":
+          flushDetails();
+          messages.addChild(new Text(gray("earlier messages compacted"), 1, 0));
+          messages.addChild(new Spacer(1));
+          needRule = false;
+          inActiveRun = false;
+          break;
+        case "you":
+          flushDetails();
+          if (needRule && !entry.steer) messages.addChild(runRule());
+          messages.addChild(message("you", entry.text));
+          needRule = false;
+          inActiveRun = true;
+          break;
+        case "tool":
+          messages.addChild(new Text(gray(visible(entry.line, false)), 1, 0));
+          hasDetails = true;
+          needRule = false;
+          inActiveRun = true;
+          break;
+        case "rho":
+          flushDetails();
+          messages.addChild(message("rho", entry.text));
+          needRule = true;
+          inActiveRun = false;
+          break;
+      }
+    }
+    flushDetails();
+    transcript.scrollToEnd();
     tui.requestRender();
   };
   const dumped = new Set<string>();
@@ -389,9 +526,12 @@ export function startScreen(o: ScreenOptions): Screen {
     // A frame after the screen stopped must not start a spinner that keeps the process alive.
     if (stopped) return;
     switch (f.t) {
-      case "reply":
-        add("rho", f.text);
+      case "reply": {
+        const midRunReply = Boolean(status?.running) && pendingMidRunCmd > 0;
+        if (midRunReply) pendingMidRunCmd--;
+        add("rho", f.text, { midRunReply });
         return;
+      }
       case "progress":
         progress = clean(f.line);
         clearAck();
@@ -439,7 +579,7 @@ export function startScreen(o: ScreenOptions): Screen {
         // The server stops waiting at its own timeout; the field must stop asking too, or the next
         // message would be swallowed as an answer to an ask nobody holds.
         secretTimer = f.timeoutMs === undefined ? undefined : setTimeout(() => {
-          if (pendingSecret?.id !== f.id) return;
+          if (stopped || pendingSecret?.id !== f.id) return;
           // The half-typed value dies with the ask; unmasking it would draw it on screen.
           endSecret();
           add("system", `A secret for ${f.name} was not entered in time; nothing was written.`);
@@ -450,7 +590,12 @@ export function startScreen(o: ScreenOptions): Screen {
         return;
       case "status":
         status = f.view;
+        if (!status.running) pendingMidRunCmd = 0;
+        syncSpinner();
         tui.requestRender();
+        return;
+      case "history":
+        applyHistory(f.entries, f.append);
         return;
       case "hello":
       case "completions":
@@ -497,7 +642,7 @@ export function startScreen(o: ScreenOptions): Screen {
             editor.setText("/resume ");
             tui.requestRender();
           } else if (items.length === 0 && editor.getText() === "") {
-            add("you", "/resume");
+            add("you", "/resume", { steer: Boolean(status?.running) });
             editor.addToHistory("/resume");
             o.view.send("/resume");
             tui.requestRender();
@@ -505,7 +650,7 @@ export function startScreen(o: ScreenOptions): Screen {
         },
         () => {
           if (stopped || pendingSecret !== undefined || editor.getText() !== "") return;
-          add("you", "/resume");
+          add("you", "/resume", { steer: Boolean(status?.running) });
           editor.addToHistory("/resume");
           o.view.send("/resume");
           tui.requestRender();
@@ -513,29 +658,35 @@ export function startScreen(o: ScreenOptions): Screen {
       );
       return;
     }
-    add("you", typed);
-    editor.addToHistory(typed);
-    // A bare answer goes to the prompt the owner sees, by its id: as text it would answer the attached
-    // session's prompt, which may be another one. It has an arm of its own: the prompt must be the one on screen
-    // when the draft began, on screen for ARM_MS, so a prompt that appears or changes while it is typed is never
-    // the one it answers.
     const bare = BARE_ANSWER.exec(typed);
     if (bare) {
       const shown = model.shown;
       const began = submitted;
       submitted = undefined;
+      const word = bare[1] ?? bare[2] ?? "once";
+      const choice = word.toLowerCase() as ApprovalChoice;
+      const valid = Boolean(shown)
+        && terminal.columns >= MIN_WIDTH
+        && began?.prompt === shown!.id
+        && seen.id === shown!.id
+        && now().getTime() - seen.since >= ARM_MS
+        && shown!.choices.includes(choice);
+      add("you", typed, { steer: Boolean(status?.running), localOnly: !valid });
+      editor.addToHistory(typed);
       if (!shown) add("system", NOTHING_WAITING);
       else if (terminal.columns < MIN_WIDTH) add("system", NOT_SHOWN);
       else if (began?.prompt !== shown.id || seen.id !== shown.id || now().getTime() - seen.since < ARM_MS) add("system", CHANGED);
-      else {
-        const word = bare[1] ?? bare[2] ?? "once";
-        const choice = word.toLowerCase() as ApprovalChoice;
-        if (shown.choices.includes(choice)) o.view.answer(shown.id, choice);
-        else add("system", `${word} is not offered for this prompt.`);
-      }
+      else if (shown.choices.includes(choice)) o.view.answer(shown.id, choice);
+      else add("system", `${word} is not offered for this prompt.`);
       tui.requestRender();
       return;
     }
+    const steering = Boolean(status?.running);
+    if (steering && /^\/(?:status|help|model|bg|compact|refresh|cron|skill|mcp)(?:\s|$)/i.test(typed)) {
+      pendingMidRunCmd++;
+    }
+    add("you", typed, { steer: steering });
+    editor.addToHistory(typed);
     o.view.send(typed);
   };
 
@@ -554,13 +705,23 @@ export function startScreen(o: ScreenOptions): Screen {
     if (stopped) return;
     stopped = true;
     clearTimeout(clockTimer);
+    clearTimeout(secretTimer);
+    secretTimer = undefined;
+    clearInterval(spinnerTimer);
+    spinnerTimer = undefined;
     clearAck();
     loader?.stop();
-    // Main-screen mode leaves every line drawn where it is and puts the shell's prompt below them. A terminal
-    // that fails to stop must not keep rho tui from ending.
+    // Alt-screen restores the terminal without dumping the transcript, then prints the session resume line.
+    // A terminal that fails to stop must not keep rho tui from ending.
+    let stoppedOk = false;
     try {
-      tui.stop();
+      tui.stop({ preserveScreen: true });
+      stoppedOk = true;
     } finally {
+      if (stoppedOk && status?.session?.short) {
+        const short = visible(status.session.short, false);
+        terminal.write(`rho: session ${short} · /resume ${short}\n`);
+      }
       done.resolve();
     }
   };
@@ -598,8 +759,23 @@ export function startScreen(o: ScreenOptions): Screen {
   o.view.subscribe(onFrame);
   tui.start();
   tick();
+  syncSpinner();
 
-  return { done: done.promise, render: (width) => tui.render(width), stop };
+  const renderAt = (width: number) => {
+    const orig = terminal.columns;
+    const desc = Object.getOwnPropertyDescriptor(terminal, "columns");
+    const writable = width !== orig && (!desc || desc.writable || Boolean(desc.set));
+    if (writable) (terminal as { columns: number }).columns = width;
+    try {
+      if (stopped) return root.render(width);
+      tui.renderNow();
+      return tui.getScreenLines();
+    } finally {
+      if (writable) (terminal as { columns: number }).columns = orig;
+    }
+  };
+
+  return { done: done.promise, render: renderAt, stop };
 }
 
 /** Draws until the owner quits; the frames already received are drawn first, so a late start misses nothing. */

@@ -1,6 +1,6 @@
 import { sessionCommands } from "../src/gateway/session-commands.ts";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RuleFile } from "../src/approval/rules.ts";
@@ -2112,7 +2112,8 @@ describe("a place's status", () => {
     await h.router.message(place, r, "hi");
     await h.router.whenIdle(place);
     const short = shortIds(h.store.ids()).get(h.sid())!;
-    expect(r.statuses[0]).toEqual({ session: { short, title: "(untitled)" }, model: "p/a", contextTokens: null, contextWindow: null });
+    expect(r.statuses[0]).toEqual({ session: { short, title: "(untitled)" }, model: "p/a", contextTokens: null, contextWindow: null, running: true });
+    expect(r.statuses.at(-1)).toEqual({ session: { short, title: "(untitled)" }, model: "fake/model", contextTokens: null, contextWindow: null });
   });
 
   test("each turn of an attached run updates the context count", async () => {
@@ -2633,5 +2634,84 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     gate.release("done");
     h.next().script((a) => a.emit({ role: "assistant", content: [{ type: "text", text: "second" }], stopReason: "stop" }));
     await h.router.whenIdle(place);
+  });
+
+  test("Plan 5: status tracks subagent count live, and history replays session JSONL on attach and /session load", async () => {
+    let releaseSub!: () => void;
+    const subGate = new Promise<void>((r) => { releaseSub = r; });
+    const h = setup({
+      runs: { progress: "detailed" },
+      opts: {
+        roles: new Map([["default", { primary, fallback: [] }], ["smol", { primary, fallback: [] }]]),
+        openSubagent: async () => {
+          const sa = new FakeAgent();
+          sa.script(async () => { await subGate; sa.emit({ role: "assistant", content: [{ type: "text", text: "sub ok" }], stopReason: "stop" }); });
+          return sa;
+        },
+      },
+    });
+    const out = recorder();
+    h.outs.set(storeKey(place), out);
+    const a = h.next();
+    a.script(async () => {
+      const s = h.router.sessionState(h.sid());
+      await h.router.runSubagent(s, "sub", "smol");
+      a.emit({ role: "assistant", content: [{ type: "text", text: "parent done" }], stopReason: "stop" });
+    });
+    const run = h.router.message(place, out, "go");
+    await waitFor(() => out.statuses.some((st) => st.running && st.subagents === 1));
+    releaseSub();
+    await run;
+    await h.router.whenIdle(place);
+    expect(out.statuses.at(-1)?.running).toBeUndefined();
+    expect(out.statuses.at(-1)?.subagents).toBeUndefined();
+
+    // Load a session with a JSONL file: pushed history replaces the place's transcript.
+    const dir = mkdtempSync(join(tmpdir(), "rho-load-hist-"));
+    const file = join(dir, "hist.jsonl");
+    writeFileSync(file, [
+      JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-11-27T00:00:00Z", cwd: "/w" }),
+      JSON.stringify({ type: "message", id: "1", parentId: null, timestamp: "2026-11-27T00:00:00Z", message: { role: "user", content: "Old Q" } }),
+      JSON.stringify({ type: "message", id: "2", parentId: "1", timestamp: "2026-11-27T00:00:00Z", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "f.ts" } }], stopReason: "toolUse" } }),
+      JSON.stringify({ type: "message", id: "3", parentId: "2", timestamp: "2026-11-27T00:00:00Z", message: { role: "toolResult", toolCallId: "c1", toolName: "read", isError: false, content: [] } }),
+      JSON.stringify({ type: "message", id: "4", parentId: "3", timestamp: "2026-11-27T00:00:00Z", message: { role: "assistant", content: [{ type: "text", text: "Old A" }], stopReason: "stop" } }),
+    ].join("\n") + "\n");
+    const rec = h.store.create({ id: "b1e2" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(other), reportTitle: "t2", now: 100 });
+    h.store.setFile(rec.id, file);
+    const pushed: unknown[] = [];
+    const loadOut = recorder();
+    loadOut.history = (entries) => { pushed.push(entries); };
+    h.outs.set(storeKey(place), loadOut);
+    await h.router.message(place, loadOut, "/resume b1e2");
+    expect(pushed).toEqual([[
+      { kind: "you", text: "Old Q" },
+      { kind: "tool", line: "✓ read: f.ts" },
+      { kind: "rho", text: "Old A" },
+    ]]);
+    expect(h.router.history(storeKey(place))).toEqual([
+      { kind: "you", text: "Old Q" },
+      { kind: "tool", line: "✓ read: f.ts" },
+      { kind: "rho", text: "Old A" },
+    ]);
+    rmSync(dir, { recursive: true, force: true });
+
+    // Loading a session without a file yet replaces the previous transcript with [].
+    const noFileRec = h.store.create({ id: "c2f4" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(other), reportTitle: "t2", now: 200 });
+    pushed.length = 0;
+    await h.router.message(place, loadOut, `/resume ${noFileRec.id.slice(0, 4)}`);
+    expect(pushed).toEqual([[]]);
+
+    // Queued /compact and /refresh clear running: true cleanly once finished.
+    const a2 = h.next();
+    const hold = a2.hold();
+    await h.router.message(place, loadOut, "work");
+    await waitFor(() => a2.isStreaming);
+    const queuedCompact = h.router.message(place, loadOut, "/compact");
+    const queuedRefresh = h.router.message(place, loadOut, "/refresh");
+    hold.release("done");
+    await queuedCompact;
+    await queuedRefresh;
+    await h.router.whenIdle(place);
+    expect(loadOut.statuses.at(-1)?.running).toBeUndefined();
   });
 });

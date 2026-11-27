@@ -1,4 +1,5 @@
-import type { ApprovalHandle, ApprovalView, Outgoing } from "./platform";
+import type { HistoryEntry } from "../tui/history";
+import type { ApprovalHandle, ApprovalView, Outgoing, StatusView } from "./platform";
 
 export type SinkMode =
   | { kind: "attached"; out: Outgoing }
@@ -65,5 +66,11 @@ export class SessionSink implements Outgoing {
     const m = this.mode;
     if (!m) return undefined;
     return m.out.secret?.(name);
+  }
+  status(view: StatusView): void {
+    if (!this.follow && this.current?.kind === "attached") this.current.out.status?.(view);
+  }
+  history(entries: HistoryEntry[]): void {
+    if (!this.follow && this.current?.kind === "attached") this.current.out.history?.(entries);
   }
 }
