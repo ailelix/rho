@@ -206,6 +206,7 @@ describe("v3 install outcomes", () => {
     symlinkSync("/etc/passwd", join(src, "alpha", "bad-link"));
 
     const h = harness({
+      localRoots: [rootSandbox],
       runInstallSubagent: async (_task, sub) => {
         const exec = (sub.stageTool as unknown as { execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }).execute;
         const stagedOut = await exec("1", { source: src });

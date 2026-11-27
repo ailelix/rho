@@ -43,7 +43,7 @@ describe("createStagingSession & createStageTool", () => {
     symlinkSync("/etc/passwd", join(src, "secret-link"));
 
     const stagingDir = join(root, "staging");
-    const session = createStagingSession({ stagingDir });
+    const session = createStagingSession({ stagingDir, localRoots: [root] });
     const tool = createStageTool(session);
     const out = await tool.execute("1", { source: src } as never, undefined, undefined, undefined as never) as { content: { text: string }[] };
     const text = out.content.map((c) => c.text).join("\n");
@@ -53,6 +53,31 @@ describe("createStagingSession & createStageTool", () => {
     expect(existsSync(join(stagingDir, "1", ".git"))).toBe(false);
     expect(existsSync(join(stagingDir, "1", "secret-link"))).toBe(false);
     expect(session.skippedSymlinks()).toEqual(["1/secret-link"]);
+  });
+
+  test("refuses local sources outside the local roots, including via .. and symlinked parents", async () => {
+    const workspace = join(root, "workspace");
+    const outside = join(root, "outside");
+    mkdirSync(join(workspace, "skill"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(workspace, "skill", "SKILL.md"), "---\nname: skill\n---\n");
+    writeFileSync(join(outside, ".env"), "SECRET=1");
+    symlinkSync(outside, join(workspace, "escape"));
+
+    const stage = (localRoots: string[] | undefined, source: string) =>
+      createStagingSession({ stagingDir: join(root, "staging"), ...(localRoots ? { localRoots } : {}) }).stage(source);
+
+    await expect(stage(undefined, join(workspace, "skill"))).rejects.toThrow("Local paths cannot be staged here");
+    await expect(stage([workspace], join(outside, ".env"))).rejects.toThrow("Local paths must be inside");
+    await expect(stage([workspace], join(workspace, "..", "outside", ".env"))).rejects.toThrow("Local paths must be inside");
+    await expect(stage([workspace], join(workspace, "escape", ".env"))).rejects.toThrow("Local paths must be inside");
+    await expect(stage([workspace], join(workspace, "escape"))).rejects.toThrow("symbolic link");
+    await expect(stage([workspace + "-twin"], join(workspace, "skill"))).rejects.toThrow("Local paths must be inside");
+    await expect(stage([workspace], "~/.ssh")).rejects.toThrow("Local paths must be inside");
+    expect(existsSync(join(root, "staging", "1"))).toBe(false);
+
+    const ok = await stage([workspace], join(workspace, "skill"));
+    expect(existsSync(join(ok.dir, "SKILL.md"))).toBe(true);
   });
 
   test("stages git repo (including GitHub web /tree URLs), strips .git and symlinks, enforces commit & subpath", async () => {

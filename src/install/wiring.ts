@@ -13,6 +13,8 @@ export interface InstallWiringOptions {
   agentDir: string;
   dataDir: string;
   configDir: string;
+  /** Directories local install sources may come from. */
+  localRoots?: readonly string[];
   searchTools?: ToolDefinition[];
   approvals: Approvals;
   reservedEnv?: () => string[];
@@ -34,6 +36,7 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
     agentDir: o.agentDir,
     dataDir: o.dataDir,
     configDir: o.configDir,
+    localRoots: o.localRoots ?? [],
     searchTools: o.searchTools ?? [],
     runInstallSubagent,
     ask: (detail, signal) =>

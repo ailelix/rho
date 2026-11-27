@@ -58,6 +58,8 @@ export interface InstallContext {
   agentDir: string;
   dataDir: string;
   configDir: string;
+  /** Directories `stage` may copy local sources from (the workspace); none means local paths are refused. */
+  localRoots?: readonly string[];
   searchTools: ToolDefinition[];
   runInstallSubagent(task: string, o: { stagingDir: string; stageTool: ToolDefinition; searchTools: ToolDefinition[]; signal?: AbortSignal }): Promise<string>;
   ask(detail: string, signal?: AbortSignal): Promise<boolean>;
@@ -491,6 +493,7 @@ export async function runInstall(request: string, ctx: InstallContext, signal?: 
     ...(ctx.spawn ? { spawn: ctx.spawn } : {}),
     ...(signal ? { signal } : {}),
     ...(ctx.clock ? { clock: ctx.clock } : {}),
+    localRoots: ctx.localRoots ?? [],
   });
   const stageTool = createStageTool(session);
 
