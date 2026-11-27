@@ -96,13 +96,13 @@ rho tui
 - with a serve running, it attaches to `<data_dir>/rho.sock` and shares that gateway: same commands, same approvals, its own session;
 - with none running, it starts a private engine in-process for this terminal and says so. It binds no socket and runs no cron triggers (`/cron` is not registered and the scheduler never starts; entries fire under `rho serve` only). A lock file keeps a `rho serve` out while it runs (see "Sessions").
 
-The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, and shows one session at a time; `/session load` brings another here. Output produced while no terminal is connected is held (up to 256 frames) and shown when it reconnects.
+The socket is owner-only (mode 0600) and takes one client at a time; a second `rho tui` is told so and closes. The terminal has one place, `tui`, and shows one session at a time; `/session load` or `/resume` brings another here (replacing the transcript from its session file, with compacted parts shown as `earlier messages compacted` and tool calls shown only when `progress = "detailed"`). Output produced while no terminal is connected is held (up to 256 frames) and shown when it reconnects.
 
-The screen is drawn in the terminal's own window, so scrollback, selection and copying are the terminal's, and quitting leaves the screen as it is. From the top:
+The screen runs in full-window alternate-screen mode (`TuiAltScreen`): the transcript scrolls and follows the end (scroll with `PgUp`/`PgDn` or the mouse wheel; drag to select and copy via OSC 52; `Ctrl+Shift+↑`/`↓` jump between your messages; transcript search is unbound), while the status line and editor stay fixed at the bottom. On quit (`Ctrl+C`), the terminal restores without dumping the transcript and prints `rho: session <short> · /resume <short>`. From the top:
 
-- the messages: `you`, `rho` and system lines, with replies drawn as markdown;
+- the messages: bold `you` and `rho`, system lines, and thin full-width rules between completed runs (no rule on steering), with replies drawn as markdown;
 - while a run works, a progress line with a spinner and the latest step (`⏳ Queued.` or `↪️ Steered.` for a moment after a message is queued or steers the run; with `[runs] progress = "detailed"`, succeeded tool calls appear dim in the transcript);
-- the status line, the only divider: on the left the attached session as `<short>:<title>` (`new session` when there is none), on the right the model, the context used out of the model's window (`12.3k/200k`, `?` when unknown) and the clock;
+- the status line, the only divider: on the left the attached session as `<short>:<title>` (`new session` when there is none), followed while running by a spinner and `+N sub` when subagents are active (nothing extra when idle; detached sessions are not shown — use `/status`), on the right the model, the context used out of the model's window (`12.3k/200k`, `?` when unknown) and the clock;
 - the editor, with no border.
 
 In the editor, Enter sends; Shift+Enter, Alt+Enter or Ctrl+J starts a new line; ↑/↓ on the first or last line walk back through what you sent since `rho tui` started; Ctrl+C quits. Typing `/` opens a dropdown of the commands and what they do; after a command and a space it lists completions for the argument, such as session ids and titles. Tab or Enter takes the highlighted item.

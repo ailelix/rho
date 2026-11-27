@@ -4,8 +4,9 @@
  * never a coercion — because the other end of a socket is untrusted input.
  */
 import type { ApprovalChoice, ApprovalView, CommandInfo, StatusView } from "../gateway/platform.ts";
+import type { HistoryEntry } from "./history.ts";
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 /** A line longer than this is refused before it is parsed. */
 export const MAX_LINE = 1024 * 1024;
 
@@ -28,6 +29,7 @@ export type ServerFrame =
   | { t: "approval"; view: ApprovalView }
   | { t: "settle"; id: string; outcome: string }
   | { t: "status"; view: StatusView }
+  | { t: "history"; entries: HistoryEntry[]; append?: boolean }
   | { t: "completions"; id: string; items: { value: string; label: string }[] }
   | { t: "attach"; path: string; caption?: string }
   | { t: "secret"; id: string; name: string; timeoutMs?: number };
@@ -71,7 +73,22 @@ function isStatus(v: unknown): v is StatusView {
   if (!isObject(v) || !str(v.model)) return false;
   if (v.session !== undefined && !isSession(v.session)) return false;
   if (v.plan !== undefined && !(Array.isArray(v.plan) && v.plan.every(isStep))) return false;
+  if (v.running !== undefined && !bool(v.running)) return false;
+  if (v.subagents !== undefined && (typeof v.subagents !== "number" || !Number.isInteger(v.subagents) || v.subagents < 0)) return false;
   return count(v.contextTokens) && count(v.contextWindow);
+}
+
+function parseHistoryEntry(v: unknown): HistoryEntry | undefined {
+  if (!isObject(v) || !str(v.kind)) return undefined;
+  switch (v.kind) {
+    case "compacted": return { kind: "compacted" };
+    case "you":
+      if (!str(v.text) || (v.steer !== undefined && !bool(v.steer))) return undefined;
+      return v.steer === undefined ? { kind: "you", text: v.text } : { kind: "you", text: v.text, steer: v.steer };
+    case "tool": return str(v.line) ? { kind: "tool", line: v.line } : undefined;
+    case "rho": return str(v.text) ? { kind: "rho", text: v.text } : undefined;
+    default: return undefined;
+  }
 }
 
 const decode = (line: string): unknown | FrameError => {
@@ -140,6 +157,17 @@ export function parseServerFrame(line: string): ServerFrame | FrameError {
       return str(doc.id) && str(doc.outcome) ? { t: "settle", id: doc.id, outcome: doc.outcome } : err("settle needs an id and an outcome");
     case "status":
       return isStatus(doc.view) ? { t: "status", view: doc.view } : err("status.view is not a valid status");
+    case "history": {
+      if (!Array.isArray(doc.entries)) return err("history.entries is not valid");
+      if (doc.append !== undefined && !bool(doc.append)) return err("history.append must be a boolean");
+      const entries: HistoryEntry[] = [];
+      for (const item of doc.entries) {
+        const parsed = parseHistoryEntry(item);
+        if (!parsed) return err("history.entries is not valid");
+        entries.push(parsed);
+      }
+      return doc.append === undefined ? { t: "history", entries } : { t: "history", entries, append: doc.append };
+    }
     case "completions":
       if (!str(doc.id)) return err("completions.id must be a string");
       if (!Array.isArray(doc.items) || !doc.items.every((i) => isObject(i) && str(i.value) && str(i.label))) {

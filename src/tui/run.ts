@@ -92,10 +92,16 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
   const frames: ServerFrame[] = [];
   // The gateway's commands arrive with the hello, after the screen may already exist.
   let commands: CommandInfo[] = [];
+  let subscribed = false;
   const listeners = new Set<(f: ServerFrame) => void>();
   const emit = (f: ServerFrame) => {
-    frames.push(f);
+    if (!subscribed) frames.push(f);
     for (const l of listeners) l(f);
+  };
+  const subscribe = (fn: (f: ServerFrame) => void) => {
+    subscribed = true;
+    frames.length = 0;
+    listeners.add(fn);
   };
   // A completions answer belongs to the request that asked; it is not part of the screen's history.
   const onFrame = (f: ServerFrame) => {
@@ -122,7 +128,7 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
         answerSecret: (id, value) => client.send({ t: "secret", id, value }),
         quit: () => { void client.close(); },
         get commands() { return commands; },
-        subscribe: (fn) => listeners.add(fn),
+        subscribe,
         complete: (text) => {
           const id = crypto.randomUUID();
           const done = Promise.withResolvers<{ value: string; label: string }[]>();
@@ -150,12 +156,12 @@ async function runWithSink(o: RunTuiOptions): Promise<void> {
     stderr(`rho tui: no serve running (${why}); starting a private engine`);
   }
 
-  await runPrivate(o, frames, emit, listeners);
+  await runPrivate(o, frames, emit, subscribe);
 }
 
 /** In-process: one gateway, one place, rendered straight from the Router's Outgoing. */
 async function runPrivate(
-  o: RunTuiOptions, frames: ServerFrame[], emit: (f: ServerFrame) => void, listeners: Set<(f: ServerFrame) => void>,
+  o: RunTuiOptions, frames: ServerFrame[], emit: (f: ServerFrame) => void, subscribe: (fn: (f: ServerFrame) => void) => void,
 ): Promise<void> {
   const env = o.env ?? process.env;
   const cfg = loadConfig(findConfigFile(env, process.execPath), env);
@@ -199,11 +205,13 @@ async function runPrivate(
       },
       quit: () => {},
       commands: gateway.commandList(),
-      subscribe: (fn) => listeners.add(fn),
+      subscribe,
       complete: async (text) => gateway!.complete(text),
     };
-    // No handshake here, so the screen is given the current status the way a socket client is.
+    // No handshake here, so the screen is given the current status and history the way a socket client is.
     emit({ t: "status", view: gateway.status(placeId(TUI_PLACE)) });
+    const hist = gateway.history?.(placeId(TUI_PLACE));
+    if (hist !== undefined) emit({ t: "history", entries: hist });
     await o.render(view, frames);
   } finally {
     await stop();

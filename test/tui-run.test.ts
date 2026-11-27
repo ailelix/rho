@@ -71,7 +71,8 @@ describe("rho tui", () => {
   test("the private engine shows the current status at start", async () => {
     const { env } = config();
     const known = { session: { short: "a3f9", title: "Tidy" }, model: "p/a", contextTokens: 5, contextWindow: 100 };
-    let first: unknown;
+    const hist = [{ kind: "you" as const, text: "earlier" }, { kind: "rho" as const, text: "reply" }];
+    let initialFrames: ServerFrame[] = [];
     await runTui({
       env, stderr() {},
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
@@ -82,12 +83,16 @@ describe("rho tui", () => {
         await platform.start({
           message: async () => {}, answerApproval: async () => true, complete: () => [], commandList: () => [],
           status: (key: string) => (key === "tui:tui" ? known : { model: "other", contextTokens: null, contextWindow: null }),
+          history: (key: string) => (key === "tui:tui" ? hist : undefined),
         });
         return async () => {};
       },
-      render: async (_v: TuiView, frames: ServerFrame[]) => { first = frames[0]; },
+      render: async (_v: TuiView, frames: ServerFrame[]) => { initialFrames = [...frames]; },
     });
-    expect(first).toEqual({ t: "status", view: known });
+    expect(initialFrames).toEqual([
+      { t: "status", view: known },
+      { t: "history", entries: hist },
+    ]);
   });
 
   test("the private engine settles a prompt whose answer returns false", async () => {

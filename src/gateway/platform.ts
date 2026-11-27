@@ -1,6 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PlanStep } from "../store/db.ts";
+import type { HistoryEntry } from "../tui/history.ts";
 
 export interface Place {
   /** The platform's name, e.g. "discord". */
@@ -48,6 +49,10 @@ export interface StatusView {
   contextWindow: number | null;
   /** The attached session's plan, when it has one. */
   plan?: PlanStep[];
+  /** True while the attached session has an active or queued run. */
+  running?: boolean;
+  /** Number of running subagents in the attached session (omitted when 0). */
+  subagents?: number;
 }
 
 export interface Outgoing {
@@ -61,6 +66,8 @@ export interface Outgoing {
   attach(path: string, caption?: string): Promise<void>;
   /** The place's status line, whenever it may have changed; platforms that do not show one ignore it. */
   status?(view: StatusView): void;
+  /** Replaces the place's TUI transcript with an attached session's history when loaded/resumed. */
+  history?(entries: HistoryEntry[]): void;
   /**
    * Asks the owner for a secret an MCP server needs (a masked field in the TUI, a modal on Discord).
    * Resolves undefined when it is not entered or the platform cannot ask; the value never enters a model's context.
@@ -98,4 +105,6 @@ export interface Gateway {
   commandList(): CommandInfo[];
   /** A place's status line, by Router id ("tui:tui"). */
   status(placeKey: string): StatusView;
+  /** The attached session's persisted transcript history, for TUI startup or reconnect. */
+  history?(placeKey: string): HistoryEntry[] | undefined;
 }

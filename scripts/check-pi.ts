@@ -45,5 +45,23 @@ try { version = JSON.parse(read("package.json")).version; } catch {}
 check(`pi-coding-agent version is 1.5.2 (found ${version || "none"})`, version === "1.5.2");
 const tuiEditor = join(root, "..", "pi-tui", "dist", "components", "editor.js");
 check("pi-tui Editor exposes tryTriggerAutocomplete", existsSync(tuiEditor) && readFileSync(tuiEditor, "utf8").includes("tryTriggerAutocomplete("));
+const tuiAlt = join(root, "..", "pi-tui", "dist", "tui-alt-screen.js");
+check("pi-tui TuiAltScreen supports preserveScreen stop and OSC 133 prompt navigation",
+  existsSync(tuiAlt) && readFileSync(tuiAlt, "utf8").includes("options.preserveScreen") && readFileSync(tuiAlt, "utf8").includes("OSC133_PROMPT_START"),
+);
+const tuiIndex = join(root, "..", "pi-tui", "dist", "index.js");
+check("pi-tui exports TuiAltScreen, VStack, and ScrollView",
+  existsSync(tuiIndex)
+  && readFileSync(tuiIndex, "utf8").includes("TuiAltScreen")
+  && readFileSync(tuiIndex, "utf8").includes("VStack")
+  && readFileSync(tuiIndex, "utf8").includes("ScrollView"),
+);
+const tuiKb = join(root, "..", "pi-tui", "dist", "keybindings.js");
+check("pi-tui defines tui.altScreen.search, previousPrompt, and nextPrompt keybindings",
+  existsSync(tuiKb)
+  && readFileSync(tuiKb, "utf8").includes('"tui.altScreen.search"')
+  && readFileSync(tuiKb, "utf8").includes('"tui.altScreen.previousPrompt"')
+  && readFileSync(tuiKb, "utf8").includes('"tui.altScreen.nextPrompt"'),
+);
 
 process.exit(failed ? 1 : 0);

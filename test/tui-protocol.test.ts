@@ -85,7 +85,7 @@ describe("client frames are validated", () => {
 });
 
 test("a v2 hello is refused", () => {
-  expect(PROTOCOL_VERSION).toBe(5);
+  expect(PROTOCOL_VERSION).toBe(6);
   expect(parseClientFrame('{"t":"complete","id":"q","text":"/s"}')).toEqual({ t: "complete", id: "q", text: "/s" });
   expect(parseServerFrame('{"t":"completions","id":"q","items":[{"value":"v","label":"l"}]}')).toEqual({ t: "completions", id: "q", items: [{ value: "v", label: "l" }] });
   expect(isFrameError(parseServerFrame('{"t":"completions","id":"q","items":[{"value":1}]}'))).toBe(true);
@@ -135,7 +135,7 @@ test("the hello carries the gateway's commands", () => {
   expect(parseServerFrame(good)).toEqual({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "new", description: "d", usage: "" }] });
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, ok: true })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, ok: true, commands: [{ name: "x" }] })))).toBe(true);
-  expect(PROTOCOL_VERSION).toBe(5);
+  expect(PROTOCOL_VERSION).toBe(6);
 });
 
 test("a status view with a plan parses; a bad step is refused", () => {
@@ -156,4 +156,28 @@ test("secret frames parse both ways; a bad one is refused", () => {
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN", timeoutMs: -1 })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1", name: "TOKEN", timeoutMs: "5" })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "secret", id: "s1" })))).toBe(true);
+});
+
+test("Plan 5: status running/subagents and history frames round-trip and reject invalid payloads", () => {
+  const running = { session: { short: "a3f2", title: "Run" }, model: "p/a", contextTokens: 100, contextWindow: 1000, running: true, subagents: 2 };
+  expect(parseServerFrame(encode({ t: "status", view: running }).trim())).toEqual({ t: "status", view: running });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: { ...running, running: "yes" } })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: { ...running, subagents: -1 } })))).toBe(true);
+
+  const hist = {
+    t: "history" as const,
+    entries: [
+      { kind: "compacted" as const },
+      { kind: "you" as const, text: "hi" },
+      { kind: "tool" as const, line: "✓ read: a.ts" },
+      { kind: "you" as const, text: "steer", steer: true },
+      { kind: "rho" as const, text: "done" },
+    ],
+  };
+  expect(parseServerFrame(encode(hist).trim())).toEqual(hist);
+  expect(parseServerFrame(encode({ ...hist, append: true }).trim())).toEqual({ ...hist, append: true });
+  expect(parseServerFrame(JSON.stringify({ t: "history", entries: [{ kind: "you", text: "hi", extra: 99 }] }))).toEqual({ t: "history", entries: [{ kind: "you", text: "hi" }] });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "history", entries: [], append: "yes" })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "history", entries: [{ kind: "bad" }] })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "history", entries: [{ kind: "you", text: "x", steer: "yes" }] })))).toBe(true);
 });

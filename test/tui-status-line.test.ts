@@ -114,3 +114,24 @@ test("a plan with no in-progress step shows only the counts; a long step is cut"
   expect(long).toContain("…");
   expect(long.length).toBeLessThanOrEqual(70);
 });
+
+test("Plan 5: spinner and +N sub appear only while attached session is running", () => {
+  const idle = statusLine({ ...view, running: false, subagents: 2 }, 70, at);
+  expect(idle).toContain("a3f2:Fix TUI ");
+  expect(idle).not.toContain("+2 sub");
+  expect(idle).not.toContain("⠙");
+
+  const active = statusLine({ ...view, running: true }, 70, at, undefined, "⠹");
+  expect(active).toContain("a3f2:Fix TUI ⠹ ");
+  expect(active).not.toContain("sub");
+  expect(visibleWidth(active)).toBe(70);
+
+  const subs = statusLine({ ...view, running: true, subagents: 2 }, 70, at, undefined, "⠼");
+  expect(subs).toContain("a3f2:Fix TUI ⠼ +2 sub ");
+  expect(visibleWidth(subs)).toBe(70);
+
+  // Narrow + escape codes in short id/title are visible, never obeyed, keeping exact width.
+  const narrow = statusLine({ session: { short: "a3f2\x1b[31m", title: "修复很长很长的标题" }, model: "openai/gpt-5.5", contextTokens: 100, contextWindow: 1000, running: true, subagents: 1 }, 45, at, undefined, "⠋");
+  expect(narrow).not.toContain("\x1b[31m");
+  expect(visibleWidth(narrow)).toBe(45);
+});
