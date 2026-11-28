@@ -32,6 +32,7 @@ import { recordUsageEvent, type UsageSink } from "./store/usage.ts";
 import { validateWebStartup } from "./web/auth.ts";
 import { WebPlatform } from "./web/platform.ts";
 import { WebServer } from "./web/server.ts";
+import { createSettingsHandler } from "./web/settings.ts";
 import { handleUsageApi } from "./web/stats.ts";
 import { RoleTitler, type Titler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
@@ -528,13 +529,39 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   });
   for (const c of install.commands()) commands.register(c);
 
+  let stopAll: (() => Promise<void>) | undefined;
+  const settingsHandler = webPlatform
+    ? createSettingsHandler({
+        configFile: cfg.paths.configFile,
+        envFile,
+        agentDir,
+        runtime,
+        env: io.env,
+        onRestart: async () => {
+          log.info("restarting rho serve by WebUI request", "serve");
+          await stopAll?.();
+          const args = process.argv[1]?.startsWith("/$bunfs/") ? process.argv.slice(2) : process.argv.slice(1);
+          const child = Bun.spawn([process.execPath, ...args], {
+            stdin: "ignore",
+            stdout: "inherit",
+            stderr: "inherit",
+            detached: true,
+          });
+          child.unref();
+          io.exit(0);
+        },
+      })
+    : undefined;
+
   const webServer = webPlatform
     ? new WebServer({
         web: cfg.web,
         sessions: webSessions,
         ws: webPlatform.wsHandlers,
         onApi: async (ctx) =>
-          (await webPlatform.handleApi(ctx)) ?? handleUsageApi(ctx, db, cfg.timezone),
+          (await webPlatform.handleApi(ctx)) ??
+          handleUsageApi(ctx, db, cfg.timezone) ??
+          (await settingsHandler?.(ctx)),
       })
     : undefined;
 
@@ -612,7 +639,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const sweep = setInterval(() => { router.sweepIdle().catch((e) => log.error(`idle sweep failed: ${e}`, "serve")); }, 60_000);
   log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");
 
-  return async () => {
+  stopAll = async () => {
     clearInterval(sweep);
     await scheduler?.stop();
     await router.shutdown();
@@ -624,6 +651,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     // An OAuth refresh may already have spent its single-use refresh token; exiting before the new one is saved loses the login.
     await runtime.settleCredentialWrites();
   };
+  return stopAll;
 }
 
 export async function serve(opts: { logLevel?: string }, io: ServeIo = defaultIo()): Promise<void> {

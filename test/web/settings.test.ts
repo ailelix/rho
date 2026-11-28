@@ -1,0 +1,355 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { loadDotenv, parseConfig, type WebConfig } from "../../src/config/load.ts";
+import { openDb, WebSessionStore } from "../../src/store/db.ts";
+import { WebServer } from "../../src/web/server.ts";
+import { createSettingsHandler } from "../../src/web/settings.ts";
+
+function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime {
+  const models = [
+    { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true, input: ["text", "image"] },
+    { provider: "openai", id: "gpt-4o", name: "GPT-4o", reasoning: false, input: ["text", "image"] },
+  ];
+  return {
+    listModels: () => models,
+    getModels: (p: string) => models.filter((m) => m.provider === p),
+    getProviders: () => [
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        auth: { oauth: { name: "OAuth" }, apiKey: { name: "API key", envVar: "ANTHROPIC_API_KEY" } },
+      },
+      {
+        id: "openai",
+        name: "OpenAI",
+        auth: { apiKey: { name: "API key", envVar: "OPENAI_API_KEY" } },
+      },
+    ],
+    getProvider: (id: string) => {
+      if (id === "anthropic") {
+        return {
+          id: "anthropic",
+          name: "Anthropic",
+          auth: {
+            oauth: { name: "OAuth", login: async () => ({}) },
+            apiKey: { name: "API key", envVar: "ANTHROPIC_API_KEY" },
+          },
+        };
+      }
+      if (id === "openai") {
+        return { id: "openai", name: "OpenAI", auth: { apiKey: { name: "API key", envVar: "OPENAI_API_KEY" } } };
+      }
+      return undefined;
+    },
+    getProviderAuthStatus: (id: string) => ({ configured: id === "anthropic" }),
+    hasAuth: (id: string) => id === "anthropic",
+    getModelLevels: () => ["low", "medium", "high"],
+    login: async (provider: string, _type: string, interaction: {
+      notify(e: { type: string; url?: string; instructions?: string }): void;
+      prompt(p: { type: string; message: string }): Promise<string>;
+    }) => {
+      interaction.notify({
+        type: "auth_url",
+        url: `https://auth.example.com/${provider}`,
+        instructions: "Paste the code shown after authorizing.",
+      });
+      if (opts.oauthPrompt) {
+        const code = await interaction.prompt({ type: "manual_code", message: "Authorization code" });
+        if (code !== "good-code") throw new Error("Unexpected code");
+      }
+      return { kind: "oauth", access: "tok" } as never;
+    },
+  } as unknown as ModelRuntime;
+}
+
+describe("web settings I API", () => {
+  const cleanups: (() => Promise<void> | void)[] = [];
+
+  afterEach(async () => {
+    while (cleanups.length) {
+      await cleanups.pop()!();
+    }
+  });
+
+  function setupHarness(runtimeOpts: { oauthPrompt?: boolean } = {}) {
+    const root = mkdtempSync(join(tmpdir(), "rho-web-settings1-"));
+    const agentDir = join(root, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const configFile = join(root, "config.toml");
+    const envFile = join(root, ".env");
+
+    writeFileSync(
+      configFile,
+      [
+        "[general]",
+        'timezone = "UTC"',
+        "",
+        "[web]",
+        "enabled = true",
+        'listen = "127.0.0.1:0"',
+        "",
+        "[roles]",
+        'default = "anthropic/claude-sonnet-4-5"',
+        'smol = "@default"',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      envFile,
+      [
+        "ANTHROPIC_API_KEY=sk-ant-super-secret",
+        "RHO_WEB_USER=alice",
+        "RHO_WEB_PASSWORD=very-secret-pass",
+        "BRAVE_API_KEY=brave-secret-123",
+      ].join("\n") + "\n",
+    );
+
+    const db = openDb(join(root, "rho.db"));
+    const sessions = new WebSessionStore(db);
+    let restarted = 0;
+
+    const handler = createSettingsHandler({
+      configFile,
+      envFile,
+      agentDir,
+      runtime: fakeRuntime(runtimeOpts),
+      env: {
+        HOME: root,
+        ANTHROPIC_API_KEY: "sk-ant-super-secret",
+        RHO_WEB_USER: "alice",
+        RHO_WEB_PASSWORD: "very-secret-pass",
+        BRAVE_API_KEY: "brave-secret-123",
+      },
+      onRestart: async () => {
+        restarted++;
+      },
+    });
+
+    const webCfg: WebConfig = {
+      enabled: true,
+      listen: "127.0.0.1:0",
+      hostname: "127.0.0.1",
+      port: 0,
+      trustedProxies: [],
+      trustedLan: [],
+      hosts: [],
+    };
+    const server = new WebServer({
+      web: webCfg,
+      sessions,
+      onApi: (ctx) => handler(ctx),
+    });
+    server.start();
+
+    cleanups.push(async () => {
+      await server.stop();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    return {
+      root,
+      configFile,
+      envFile,
+      agentDir,
+      server,
+      getRestarted: () => restarted,
+    };
+  }
+
+  test("GET /api/settings exposes config structure and booleans without leaking secrets", async () => {
+    const h = setupHarness();
+    const res = await fetch(`${h.server.url}/api/settings`);
+    expect(res.status).toBe(200);
+    const bodyText = await res.text();
+    expect(bodyText).not.toContain("sk-ant-super-secret");
+    expect(bodyText).not.toContain("very-secret-pass");
+    expect(bodyText).not.toContain("brave-secret-123");
+
+    const data = JSON.parse(bodyText) as {
+      restartRequired: boolean;
+      web: { hasCredentials: boolean; listen: string };
+      general: { timezone: string };
+      roles: { entries: { name: string }[] };
+    };
+    expect(data.restartRequired).toBe(false);
+    expect(data.web.hasCredentials).toBe(true);
+    expect(data.general.timezone).toBe("UTC");
+    expect(data.roles.entries.some((r) => r.name === "default")).toBe(true);
+  });
+
+  test("PUT endpoints persist general, roles, providers/models, write-only .env secrets, and mark restartRequired", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    // General + write-only search secret
+    const genRes = await fetch(`${h.server.url}/api/settings/general`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        timezone: "Asia/Shanghai",
+        runs: { maxTurns: 50, maxMinutes: 15, progressEvery: 5, progressMode: "detailed", cleanupProgress: true, busyInput: "queue" },
+        sessions: { idleDisposeMinutes: 45, compactAtTokens: 80000 },
+        search: { provider: "brave", apiKeyEnv: "BRAVE_API_KEY", apiKeyValue: "new-brave-key" },
+      }),
+    });
+    expect(genRes.status).toBe(200);
+    expect(((await genRes.json()) as { restartRequired: boolean }).restartRequired).toBe(true);
+
+    // Roles + validation rejection on cycle
+    const badRole = await fetch(`${h.server.url}/api/settings/roles`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        roles: { default: "@smol", smol: "@default" },
+      }),
+    });
+    expect(badRole.status).toBe(400);
+
+    const goodRole = await fetch(`${h.server.url}/api/settings/roles`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        roles: {
+          default: { model: "openai/gpt-4o", fallback: ["anthropic/claude-sonnet-4-5"] },
+          smol: "@default",
+          reflect: { model: "anthropic/claude-sonnet-4-5:high", fallback: ["@default"] },
+        },
+      }),
+    });
+    expect(goodRole.status).toBe(200);
+
+    // Custom provider + model override + write-only API key
+    const provRes = await fetch(`${h.server.url}/api/settings/providers`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        providers: {
+          myllm: { baseUrl: "https://llm.example.com/v1", api: "openai-completions", apiKeyEnv: "MYLLM_KEY" },
+        },
+        models: {
+          "myllm/qwen3": { contextWindow: 32768, vision: false },
+        },
+        secrets: {
+          MYLLM_KEY: "myllm-secret-value",
+        },
+      }),
+    });
+    expect(provRes.status).toBe(200);
+
+    const envAfter: Record<string, string | undefined> = {};
+    loadDotenv(h.envFile, envAfter);
+    const parsed = parseConfig(readFileSync(h.configFile, "utf8"), envAfter, h.configFile);
+    expect(parsed.timezone).toBe("Asia/Shanghai");
+    expect(parsed.runs.maxTurns).toBe(50);
+    expect(parsed.runs.busyInput).toBe("queue");
+    expect(parsed.sessions.compactAtTokens).toBe(80000);
+    expect(parsed.search?.provider).toBe("brave");
+    expect(parsed.providers.myllm?.baseUrl).toBe("https://llm.example.com/v1");
+    expect(parsed.models["myllm/qwen3"]?.contextWindow).toBe(32768);
+    expect(readFileSync(h.envFile, "utf8")).toContain("BRAVE_API_KEY=new-brave-key");
+    expect(readFileSync(h.envFile, "utf8")).toContain("MYLLM_KEY=myllm-secret-value");
+  });
+
+  test("PUT /api/settings/web prevents lockout and validates CIDRs/IPs", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    // Reject non-loopback listen when credentials would be cleared
+    const lockoutRes = await fetch(`${h.server.url}/api/settings/web`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        enabled: true,
+        listen: "0.0.0.0:7300",
+        trustedLan: ["192.168.1.0/24"],
+        trustedProxies: [],
+        hosts: [],
+        clearCredentials: true,
+      }),
+    });
+    expect(lockoutRes.status).toBe(400);
+
+    // Reject invalid CIDR
+    const badCidr = await fetch(`${h.server.url}/api/settings/web`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        enabled: true,
+        listen: "127.0.0.1:7300",
+        trustedLan: ["not-a-cidr"],
+        trustedProxies: [],
+        hosts: [],
+      }),
+    });
+    expect(badCidr.status).toBe(400);
+
+    // Accept non-loopback with valid credentials already present + valid trustedLan
+    const okRes = await fetch(`${h.server.url}/api/settings/web`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        enabled: true,
+        listen: "0.0.0.0:7300",
+        trustedLan: ["192.168.1.0/24"],
+        trustedProxies: ["127.0.0.1"],
+        hosts: ["rho.local:7300"],
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    const reloadedEnv: Record<string, string | undefined> = {};
+    loadDotenv(h.envFile, reloadedEnv);
+    const reloaded = parseConfig(readFileSync(h.configFile, "utf8"), reloadedEnv, h.configFile);
+    expect(reloaded.web.listen).toBe("0.0.0.0:7300");
+    expect(reloaded.web.trustedLan).toEqual(["192.168.1.0/24"]);
+    expect(reloaded.web.hosts).toEqual(["rho.local:7300"]);
+  });
+
+  test("OAuth start/poll/answer flow drives loginProvider and restart invokes callback", async () => {
+    const h = setupHarness({ oauthPrompt: true });
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const startRes = await fetch(`${h.server.url}/api/settings/oauth/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "anthropic" }),
+    });
+    expect(startRes.status).toBe(200);
+    const { id } = (await startRes.json()) as { id: string };
+
+    // Wait briefly for loginProvider prompt (since only oauth has login(), it jumps straight to manual_code)
+    let state: {
+      status: string;
+      events: { text: string }[];
+      pendingPrompt?: { promptId: string; kind: string; options?: { value: string }[] };
+    } = { status: "running", events: [] };
+    for (let i = 0; i < 30; i++) {
+      state = (await (await fetch(`${h.server.url}/api/settings/oauth/${id}`)).json()) as typeof state;
+      if (state.pendingPrompt?.kind === "text") break;
+      await Bun.sleep(10);
+    }
+    expect(state.events.some((e) => e.text.includes("https://auth.example.com/anthropic"))).toBe(true);
+    expect(state.pendingPrompt?.kind).toBe("text");
+
+    await fetch(`${h.server.url}/api/settings/oauth/${id}/answer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ promptId: state.pendingPrompt!.promptId, value: "good-code" }),
+    });
+
+    for (let i = 0; i < 30; i++) {
+      state = (await (await fetch(`${h.server.url}/api/settings/oauth/${id}`)).json()) as typeof state;
+      if (state.status === "done" || state.status === "error") break;
+      await Bun.sleep(10);
+    }
+    expect(state.status).toBe("done");
+
+    const restartRes = await fetch(`${h.server.url}/api/system/restart`, { method: "POST", headers });
+    expect(restartRes.status).toBe(200);
+    for (let i = 0; i < 20 && h.getRestarted() === 0; i++) await Bun.sleep(10);
+    expect(h.getRestarted()).toBe(1);
+  });
+});

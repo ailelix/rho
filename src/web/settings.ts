@@ -1,0 +1,587 @@
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
+import { providerChoices, modelChoices } from "../setup/steps.ts";
+import { readConfigText, renderEnv, validateConfig, writeSetup } from "../setup/write.ts";
+import { KNOWN_ROLES } from "../models/roles.ts";
+import { writeModelsJson } from "../models/runtime.ts";
+import { validateWebStartup } from "./auth.ts";
+import { OAuthCoordinator } from "./oauth.ts";
+import { json, type WebRequestContext } from "./server.ts";
+
+export const BUILTIN_ROLE_NAMES = KNOWN_ROLES;
+
+export interface BuiltinProviderView {
+  id: string;
+  name: string;
+  auth: "api_key" | "oauth";
+  configured: boolean;
+  apiKeyEnv?: string;
+  hasSecret: boolean;
+  models: string[];
+  override?: { baseUrl?: string; apiKeyEnv?: string };
+}
+
+export interface CustomProviderView {
+  id: string;
+  baseUrl: string;
+  api: string;
+  apiKeyEnv?: string;
+  hasSecret: boolean;
+}
+
+export interface ModelOverrideView {
+  ref: string;
+  contextWindow?: number;
+  vision?: boolean;
+}
+
+export interface RoleEntryView {
+  name: string;
+  model: string;
+  fallback: string[];
+}
+
+export interface SettingsSnapshot {
+  restartRequired: boolean;
+  providers: {
+    builtins: BuiltinProviderView[];
+    custom: CustomProviderView[];
+    models: ModelOverrideView[];
+  };
+  roles: {
+    entries: RoleEntryView[];
+    builtinNames: string[];
+    availableModels: string[];
+  };
+  general: {
+    timezone: string;
+    runs: RhoConfig["runs"];
+    sessions: RhoConfig["sessions"];
+    search: {
+      provider: string;
+      baseUrl: string;
+      apiKeyEnv: string;
+      hasSecret: boolean;
+    };
+    discord: {
+      ownerId: string;
+      channels: string[];
+      tokenEnv: string;
+      hasToken: boolean;
+    } | null;
+  };
+  web: {
+    enabled: boolean;
+    listen: string;
+    trustedLan: string[];
+    trustedProxies: string[];
+    hosts: string[];
+    hasCredentials: boolean;
+  };
+  approval: {
+    mode: "ask" | "auto";
+    policy: string;
+  };
+  memory: RhoConfig["memory"];
+}
+
+export interface SettingsHandlerDeps {
+  configFile: string;
+  envFile: string;
+  agentDir: string;
+  runtime: ModelRuntime;
+  env: Record<string, string | undefined>;
+  onRestart?: () => Promise<void>;
+}
+
+type TomlObj = Record<string, unknown>;
+
+function ensureTable(root: TomlObj, key: string): TomlObj {
+  const cur = root[key];
+  if (cur && typeof cur === "object" && !Array.isArray(cur)) return cur as TomlObj;
+  const fresh: TomlObj = {};
+  root[key] = fresh;
+  return fresh;
+}
+
+function effectiveEnv(deps: SettingsHandlerDeps): Record<string, string | undefined> {
+  const fromFile: Record<string, string | undefined> = {};
+  loadDotenv(deps.envFile, fromFile);
+  return { ...deps.env, ...fromFile };
+}
+
+function readRawRoles(toml: TomlObj): RoleEntryView[] {
+  const raw = toml.roles;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const entries: RoleEntryView[] = [];
+  for (const [name, val] of Object.entries(raw as TomlObj)) {
+    if (typeof val === "string") {
+      entries.push({ name, model: val, fallback: [] });
+    } else if (val && typeof val === "object" && !Array.isArray(val)) {
+      const t = val as TomlObj;
+      const model = typeof t.model === "string" ? t.model : "";
+      const fallback = Array.isArray(t.fallback) ? t.fallback.filter((x): x is string => typeof x === "string") : [];
+      entries.push({ name, model, fallback });
+    }
+  }
+  return entries;
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Creates the WebUI Settings I REST handler (`/api/settings/*` and `/api/system/restart`). */
+export function createSettingsHandler(deps: SettingsHandlerDeps) {
+  let restartRequired = false;
+  const oauth = new OAuthCoordinator();
+
+  function buildSnapshot(): SettingsSnapshot {
+    const configText = readConfigText(deps.configFile) ?? "";
+    const env = effectiveEnv(deps);
+    const toml = (configText.trim() ? parseToml(configText) : {}) as TomlObj;
+    const cfg = parseConfig(configText, env, deps.configFile);
+
+    const choices = providerChoices(deps.runtime);
+    const builtinIds = new Set(choices.map((c) => c.id));
+    const runtimeProvidersById = new Map(deps.runtime.getProviders().map((p) => [p.id, p]));
+
+    const builtins: BuiltinProviderView[] = choices.map((c) => {
+      const rp = runtimeProvidersById.get(c.id);
+      const override = cfg.providers[c.id];
+      const defaultEnvVar = (rp?.auth as { apiKey?: { envVar?: string } } | undefined)?.apiKey?.envVar;
+      const apiKeyEnv = override?.apiKeyEnv ?? defaultEnvVar;
+      return {
+        id: c.id,
+        name: c.name,
+        auth: c.auth,
+        configured: c.configured || Boolean(apiKeyEnv && env[apiKeyEnv]),
+        ...(apiKeyEnv ? { apiKeyEnv } : {}),
+        hasSecret: Boolean(apiKeyEnv && env[apiKeyEnv]),
+        models: modelChoices(deps.runtime, c.id),
+        ...(override ? { override: { baseUrl: override.baseUrl, apiKeyEnv: override.apiKeyEnv } } : {}),
+      };
+    });
+
+    const custom: CustomProviderView[] = [];
+    for (const [id, p] of Object.entries(cfg.providers)) {
+      if (builtinIds.has(id)) continue;
+      custom.push({
+        id,
+        baseUrl: p.baseUrl ?? "",
+        api: p.api ?? "openai-completions",
+        ...(p.apiKeyEnv ? { apiKeyEnv: p.apiKeyEnv } : {}),
+        hasSecret: Boolean(p.apiKeyEnv && env[p.apiKeyEnv]),
+      });
+    }
+
+    const models: ModelOverrideView[] = Object.entries(cfg.models).map(([ref, m]) => ({
+      ref,
+      ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
+      ...(m.vision !== undefined ? { vision: m.vision } : {}),
+    }));
+
+    const availableModels = Array.from(
+      new Set([
+        ...builtins.flatMap((b) => b.models),
+        ...models.map((m) => m.ref),
+      ]),
+    );
+
+    const rawSearch = (toml.search && typeof toml.search === "object" ? toml.search : {}) as TomlObj;
+    const searchApiKeyEnv =
+      cfg.search?.apiKeyEnv ??
+      (typeof rawSearch.api_key_env === "string" ? rawSearch.api_key_env : "");
+
+    const rawDiscord = (toml.discord && typeof toml.discord === "object" ? toml.discord : null) as TomlObj | null;
+    const discordTokenEnv =
+      cfg.discord?.tokenEnv ??
+      (rawDiscord && typeof rawDiscord.token_env === "string" ? rawDiscord.token_env : "DISCORD_BOT_TOKEN");
+
+    return {
+      restartRequired,
+      providers: { builtins, custom, models },
+      roles: {
+        entries: readRawRoles(toml),
+        builtinNames: [...BUILTIN_ROLE_NAMES],
+        availableModels,
+      },
+      general: {
+        timezone: cfg.timezone,
+        runs: cfg.runs,
+        sessions: cfg.sessions,
+        search: {
+          provider: cfg.search?.provider ?? (rawSearch.provider === "off" ? "off" : "off"),
+          baseUrl: cfg.search?.baseUrl ?? (typeof rawSearch.base_url === "string" ? rawSearch.base_url : ""),
+          apiKeyEnv: searchApiKeyEnv,
+          hasSecret: Boolean(searchApiKeyEnv && env[searchApiKeyEnv]),
+        },
+        discord: rawDiscord
+          ? {
+              ownerId: cfg.discord?.ownerId ?? (typeof rawDiscord.owner_id === "string" ? rawDiscord.owner_id : ""),
+              channels: cfg.discord?.channels ?? [],
+              tokenEnv: discordTokenEnv,
+              hasToken: Boolean(env[discordTokenEnv]),
+            }
+          : null,
+      },
+      web: {
+        enabled: cfg.web.enabled,
+        listen: cfg.web.listen,
+        trustedLan: cfg.web.trustedLan,
+        trustedProxies: cfg.web.trustedProxies,
+        hosts: cfg.web.hosts,
+        hasCredentials: Boolean(cfg.web.credentials),
+      },
+      approval: {
+        mode: cfg.approval.mode,
+        policy: cfg.approval.policy,
+      },
+      memory: cfg.memory,
+    };
+  }
+
+  async function applyUpdate(
+    mutate: (toml: TomlObj, secrets: Record<string, string | undefined>, curEnv: Record<string, string | undefined>) => void | string,
+    opts: { syncModelsJson?: boolean } = {},
+  ): Promise<{ ok: true; snapshot: SettingsSnapshot } | { ok: false; error: string }> {
+    const existingConfig = readConfigText(deps.configFile);
+    let toml: TomlObj;
+    try {
+      toml = (existingConfig?.trim() ? parseToml(existingConfig) : {}) as TomlObj;
+    } catch (e) {
+      return { ok: false, error: `Existing config is not valid TOML: ${errMsg(e)}` };
+    }
+
+    const curEnv = effectiveEnv(deps);
+    const secrets: Record<string, string | undefined> = {};
+    const earlyErr = mutate(toml, secrets, curEnv);
+    if (typeof earlyErr === "string") return { ok: false, error: earlyErr };
+
+    const nextEnvMap = { ...curEnv };
+    for (const [k, v] of Object.entries(secrets)) {
+      if (v === undefined) delete nextEnvMap[k];
+      else nextEnvMap[k] = v;
+    }
+
+    const nextConfig = `${stringifyToml(toml).trimEnd()}\n`;
+    let validated: RhoConfig;
+    try {
+      validated = validateConfig(nextConfig, nextEnvMap, deps.configFile);
+      validateWebStartup(validated.web);
+    } catch (e) {
+      return { ok: false, error: errMsg(e) };
+    }
+
+    const existingEnv = readConfigText(deps.envFile) ?? "";
+    const hasEnvChanges = Object.keys(secrets).length > 0;
+    const nextEnvText = hasEnvChanges ? renderEnv(existingEnv, secrets) : existingEnv;
+
+    writeSetup({
+      configFile: deps.configFile,
+      envFile: deps.envFile,
+      config: nextConfig,
+      env: nextEnvText,
+    });
+
+    for (const [k, v] of Object.entries(secrets)) {
+      if (v === undefined) delete deps.env[k];
+      else deps.env[k] = v;
+    }
+
+    if (opts.syncModelsJson) {
+      await writeModelsJson(deps.agentDir, validated.providers, validated.models);
+    }
+
+    restartRequired = true;
+    return { ok: true, snapshot: buildSnapshot() };
+  }
+
+  return async function handleSettingsApi(ctx: WebRequestContext): Promise<Response | undefined> {
+    const { req, url } = ctx;
+
+    if (url.pathname === "/api/settings" && req.method === "GET") {
+      try {
+        return json(buildSnapshot());
+      } catch (e) {
+        return json({ error: errMsg(e) }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/settings/general" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as {
+        timezone?: unknown;
+        runs?: Record<string, unknown>;
+        sessions?: Record<string, unknown>;
+        search?: { provider?: unknown; baseUrl?: unknown; apiKeyEnv?: unknown; apiKeyValue?: unknown };
+        discord?: { ownerId?: unknown; channels?: unknown; tokenEnv?: unknown; tokenValue?: unknown } | null;
+      } | null;
+      if (!body) return json({ error: "Invalid JSON" }, 400);
+
+      const res = await applyUpdate((toml, secrets) => {
+        if (typeof body.timezone === "string" && body.timezone.trim()) {
+          const gen = ensureTable(toml, "general");
+          gen.timezone = body.timezone.trim();
+        }
+        if (body.runs) {
+          const runs = ensureTable(toml, "runs");
+          if (typeof body.runs.maxTurns === "number") runs.max_turns = body.runs.maxTurns;
+          if (typeof body.runs.maxMinutes === "number") runs.max_minutes = body.runs.maxMinutes;
+          if (typeof body.runs.progressEvery === "number") runs.progress_every = body.runs.progressEvery;
+          if (typeof body.runs.progressMode === "string") runs.progress = body.runs.progressMode;
+          if (typeof body.runs.cleanupProgress === "boolean") runs.cleanup_progress = body.runs.cleanupProgress;
+          if (typeof body.runs.busyInput === "string") runs.busy_input = body.runs.busyInput;
+        }
+        if (body.sessions) {
+          const sess = ensureTable(toml, "sessions");
+          if (typeof body.sessions.idleDisposeMinutes === "number") {
+            sess.idle_dispose_minutes = body.sessions.idleDisposeMinutes;
+          }
+          if (typeof body.sessions.compactAtTokens === "number") {
+            sess.compact_at_tokens = body.sessions.compactAtTokens;
+          }
+        }
+        if (body.search) {
+          const prov = typeof body.search.provider === "string" ? body.search.provider.trim() : "off";
+          if (prov === "off" || prov === "") {
+            delete toml.search;
+          } else {
+            const search = ensureTable(toml, "search");
+            search.provider = prov;
+            if (typeof body.search.baseUrl === "string" && body.search.baseUrl.trim()) {
+              search.base_url = body.search.baseUrl.trim();
+            } else {
+              delete search.base_url;
+            }
+            const keyEnv = typeof body.search.apiKeyEnv === "string" ? body.search.apiKeyEnv.trim() : "";
+            if (keyEnv) {
+              search.api_key_env = keyEnv;
+              if (typeof body.search.apiKeyValue === "string" && body.search.apiKeyValue !== "") {
+                secrets[keyEnv] = body.search.apiKeyValue;
+              }
+            } else {
+              delete search.api_key_env;
+            }
+          }
+        }
+        if (body.discord === null) {
+          delete toml.discord;
+        } else if (body.discord) {
+          const dc = ensureTable(toml, "discord");
+          if (typeof body.discord.ownerId === "string") dc.owner_id = body.discord.ownerId.trim();
+          if (Array.isArray(body.discord.channels)) {
+            dc.channels = body.discord.channels.map((c) => String(c).trim()).filter(Boolean);
+          }
+          const tokenEnv =
+            typeof body.discord.tokenEnv === "string" && body.discord.tokenEnv.trim()
+              ? body.discord.tokenEnv.trim()
+              : "DISCORD_BOT_TOKEN";
+          dc.token_env = tokenEnv;
+          if (typeof body.discord.tokenValue === "string" && body.discord.tokenValue !== "") {
+            secrets[tokenEnv] = body.discord.tokenValue;
+          }
+        }
+      });
+
+      if (!res.ok) return json({ error: res.error }, 400);
+      return json(res.snapshot);
+    }
+
+    if (url.pathname === "/api/settings/roles" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as {
+        roles?: Record<string, string | { model: string; fallback?: string[] }>;
+      } | null;
+      if (!body || !body.roles || typeof body.roles !== "object") {
+        return json({ error: "roles map is required" }, 400);
+      }
+      const nextRoles: TomlObj = {};
+      for (const [name, entry] of Object.entries(body.roles)) {
+        const cleanName = name.trim();
+        if (!cleanName) continue;
+        if (typeof entry === "string") {
+          const m = entry.trim();
+          if (m) nextRoles[cleanName] = m;
+        } else if (entry && typeof entry === "object") {
+          const m = typeof entry.model === "string" ? entry.model.trim() : "";
+          const fb = Array.isArray(entry.fallback)
+            ? entry.fallback.map((x) => String(x).trim()).filter(Boolean)
+            : [];
+          if (!m) return json({ error: `Role "${cleanName}" requires a model` }, 400);
+          nextRoles[cleanName] = fb.length ? { model: m, fallback: fb } : m;
+        }
+      }
+
+      const res = await applyUpdate((toml) => {
+        toml.roles = nextRoles;
+      });
+      if (!res.ok) return json({ error: res.error }, 400);
+      return json(res.snapshot);
+    }
+
+    if (url.pathname === "/api/settings/providers" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as {
+        providers?: Record<string, { baseUrl?: string; api?: string; apiKeyEnv?: string }>;
+        models?: Record<string, { contextWindow?: number; vision?: boolean }>;
+        secrets?: Record<string, string>;
+      } | null;
+      if (!body) return json({ error: "Invalid JSON" }, 400);
+
+      const res = await applyUpdate(
+        (toml, secrets) => {
+          if (body.providers !== undefined) {
+            const nextProviders: TomlObj = {};
+            for (const [id, p] of Object.entries(body.providers)) {
+              const cleanId = id.trim();
+              if (!cleanId) continue;
+              const entry: TomlObj = {};
+              if (p.baseUrl?.trim()) entry.base_url = p.baseUrl.trim();
+              if (p.api?.trim()) entry.api = p.api.trim();
+              if (p.apiKeyEnv?.trim()) entry.api_key_env = p.apiKeyEnv.trim();
+              if (Object.keys(entry).length > 0) nextProviders[cleanId] = entry;
+            }
+            if (Object.keys(nextProviders).length > 0) toml.providers = nextProviders;
+            else delete toml.providers;
+          }
+
+          if (body.models !== undefined) {
+            const nextModels: TomlObj = {};
+            for (const [ref, m] of Object.entries(body.models)) {
+              const cleanRef = ref.trim();
+              if (!cleanRef) continue;
+              const entry: TomlObj = {};
+              if (typeof m.contextWindow === "number" && m.contextWindow > 0) {
+                entry.context_window = m.contextWindow;
+              }
+              if (typeof m.vision === "boolean") {
+                entry.vision = m.vision;
+              }
+              nextModels[cleanRef] = entry;
+            }
+            if (Object.keys(nextModels).length > 0) toml.models = nextModels;
+            else delete toml.models;
+          }
+
+          if (body.secrets) {
+            for (const [envName, val] of Object.entries(body.secrets)) {
+              const key = envName.trim();
+              if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+                return `Invalid environment variable name "${key}"`;
+              }
+              if (typeof val === "string" && val !== "") {
+                secrets[key] = val;
+              }
+            }
+          }
+        },
+        { syncModelsJson: true },
+      );
+
+      if (!res.ok) return json({ error: res.error }, 400);
+      return json(res.snapshot);
+    }
+
+    if (url.pathname === "/api/settings/web" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as {
+        enabled?: unknown;
+        listen?: unknown;
+        trustedLan?: unknown;
+        trustedProxies?: unknown;
+        hosts?: unknown;
+        username?: unknown;
+        password?: unknown;
+        clearCredentials?: unknown;
+      } | null;
+      if (!body) return json({ error: "Invalid JSON" }, 400);
+
+      const res = await applyUpdate((toml, secrets, curEnv) => {
+        const web = ensureTable(toml, "web");
+        if (typeof body.enabled === "boolean") web.enabled = body.enabled;
+        if (typeof body.listen === "string" && body.listen.trim()) web.listen = body.listen.trim();
+        if (Array.isArray(body.trustedLan)) {
+          web.trusted_lan = body.trustedLan.map((x) => String(x).trim()).filter(Boolean);
+        }
+        if (Array.isArray(body.trustedProxies)) {
+          web.trusted_proxies = body.trustedProxies.map((x) => String(x).trim()).filter(Boolean);
+        }
+        if (Array.isArray(body.hosts)) {
+          web.hosts = body.hosts.map((x) => String(x).trim()).filter(Boolean);
+        }
+
+        if (body.clearCredentials === true) {
+          secrets.RHO_WEB_USER = undefined;
+          secrets.RHO_WEB_PASSWORD = undefined;
+        } else {
+          const u = typeof body.username === "string" ? body.username : "";
+          const p = typeof body.password === "string" ? body.password : "";
+          if (u && p) {
+            secrets.RHO_WEB_USER = u;
+            secrets.RHO_WEB_PASSWORD = p;
+          } else if (u && !p) {
+            if (!curEnv.RHO_WEB_PASSWORD) return "Password is required when setting RHO_WEB_USER";
+            secrets.RHO_WEB_USER = u;
+          } else if (!u && p) {
+            if (!curEnv.RHO_WEB_USER) return "Username is required when setting RHO_WEB_PASSWORD";
+            secrets.RHO_WEB_PASSWORD = p;
+          }
+        }
+      });
+
+      if (!res.ok) return json({ error: res.error }, 400);
+      return json(res.snapshot);
+    }
+
+    if (url.pathname === "/api/settings/oauth/start" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as { provider?: unknown } | null;
+      if (!body || typeof body.provider !== "string" || !body.provider.trim()) {
+        return json({ error: "provider is required" }, 400);
+      }
+      const started = oauth.start(deps.runtime, body.provider.trim());
+      if ("error" in started) return json(started, 400);
+      return json(started);
+    }
+
+    if (url.pathname.startsWith("/api/settings/oauth/") && req.method === "GET") {
+      const id = decodeURIComponent(url.pathname.slice("/api/settings/oauth/".length));
+      const state = oauth.get(id);
+      if (!state) return json({ error: "OAuth session not found" }, 404);
+      return json(state);
+    }
+
+    if (
+      url.pathname.startsWith("/api/settings/oauth/") &&
+      url.pathname.endsWith("/answer") &&
+      req.method === "POST"
+    ) {
+      const id = decodeURIComponent(
+        url.pathname.slice("/api/settings/oauth/".length, -"/answer".length),
+      );
+      const body = (await req.json().catch(() => null)) as {
+        promptId?: unknown;
+        value?: unknown;
+        cancel?: unknown;
+      } | null;
+      if (!body || typeof body.promptId !== "string") {
+        return json({ error: "promptId is required" }, 400);
+      }
+      const accepted = oauth.answer(id, body.promptId, {
+        value: body.value,
+        cancel: body.cancel === true,
+      });
+      if (!accepted) return json({ error: "Prompt is no longer active" }, 409);
+      return json({ ok: true, state: oauth.get(id) });
+    }
+
+    if (url.pathname === "/api/system/restart" && req.method === "POST") {
+      if (deps.onRestart) {
+        const trigger = deps.onRestart;
+        setTimeout(() => {
+          void trigger();
+        }, 25);
+      }
+      return json({ ok: true });
+    }
+
+    return undefined;
+  };
+}

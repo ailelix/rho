@@ -1,13 +1,1207 @@
 <script lang="ts">
+  import { onDestroy, onMount } from "svelte";
+  import Icon from "../components/Icon.svelte";
+  import { apiGet, apiPost, apiPut } from "../lib/api.ts";
+  import { initFonts } from "../lib/fonts.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
+  import { theme, type ThemeMode } from "../lib/theme.svelte.ts";
+  import type { Language } from "../../../src/i18n/index.ts";
+  import type { OAuthSessionState } from "../../../src/web/oauth.ts";
+  import type { SettingsSnapshot } from "../../../src/web/settings.ts";
+
+  type TabId = "providers" | "roles" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval";
+
+  const TABS: TabId[] = ["providers", "roles", "general", "web", "mcp", "skills", "cron", "memory", "approval"];
+
+  let tab = $state<TabId>("providers");
+  let loading = $state(true);
+  let saving = $state(false);
+  let restarting = $state(false);
+  let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+  let snapshot = $state<SettingsSnapshot | null>(null);
+
+  // Providers & models drafts
+  let keyEdits = $state<Record<string, string>>({});
+  let openSecretKeyFor = $state<string | null>(null);
+  let customProvidersDraft = $state<{ id: string; baseUrl: string; api: string; apiKeyEnv: string; secret: string }[]>([]);
+  let modelsDraft = $state<{ ref: string; contextWindow: string; vision: boolean }[]>([]);
+  let newProvider = $state({ id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" });
+  let newModel = $state({ ref: "", contextWindow: "128000", vision: false });
+
+  // OAuth modal state
+  let oauthState = $state<OAuthSessionState | null>(null);
+  let oauthInput = $state("");
+  let oauthTimer: ReturnType<typeof setInterval> | undefined;
+
+  // Roles draft
+  let rolesDraft = $state<{ name: string; model: string; fallback: string }[]>([]);
+
+  // General draft
+  let genTimezone = $state("");
+  let genRuns = $state({
+    maxTurns: 200,
+    maxMinutes: 20,
+    progressEvery: 10,
+    progressMode: "default" as "default" | "detailed",
+    cleanupProgress: false,
+    busyInput: "steer" as "steer" | "queue",
+  });
+  let genSessions = $state({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
+  let genSearch = $state({ provider: "off", apiKeyEnv: "", apiKeyValue: "", baseUrl: "" });
+  let genDiscord = $state<{ ownerId: string; channels: string; tokenEnv: string; tokenValue: string } | null>(null);
+
+  // Web draft
+  let webDraft = $state({
+    enabled: true,
+    listen: "127.0.0.1:7300",
+    trustedLanText: "",
+    trustedProxiesText: "",
+    hostsText: "",
+    username: "",
+    password: "",
+  });
+
+  function syncDrafts(s: SettingsSnapshot): void {
+    snapshot = s;
+    customProvidersDraft = s.providers.custom.map((c) => ({
+      id: c.id,
+      baseUrl: c.baseUrl,
+      api: c.api,
+      apiKeyEnv: c.apiKeyEnv ?? "",
+      secret: "",
+    }));
+    modelsDraft = s.providers.models.map((m) => ({
+      ref: m.ref,
+      contextWindow: m.contextWindow !== undefined ? String(m.contextWindow) : "",
+      vision: Boolean(m.vision),
+    }));
+
+    const existingRoles = new Map(s.roles.entries.map((r) => [r.name, r]));
+    const seen = new Set<string>();
+    const list: { name: string; model: string; fallback: string }[] = [];
+    for (const name of s.roles.builtinNames) {
+      seen.add(name);
+      const r = existingRoles.get(name);
+      list.push({ name, model: r?.model ?? "", fallback: r?.fallback.join(", ") ?? "" });
+    }
+    for (const r of s.roles.entries) {
+      if (!seen.has(r.name)) {
+        list.push({ name: r.name, model: r.model, fallback: r.fallback.join(", ") });
+      }
+    }
+    rolesDraft = list;
+
+    genTimezone = s.general.timezone;
+    genRuns = { ...s.general.runs };
+    genSessions = { ...s.general.sessions };
+    genSearch = {
+      provider: s.general.search.provider || "off",
+      apiKeyEnv: s.general.search.apiKeyEnv,
+      apiKeyValue: "",
+      baseUrl: s.general.search.baseUrl,
+    };
+    genDiscord = s.general.discord
+      ? {
+          ownerId: s.general.discord.ownerId,
+          channels: s.general.discord.channels.join(", "),
+          tokenEnv: s.general.discord.tokenEnv,
+          tokenValue: "",
+        }
+      : null;
+
+    webDraft = {
+      enabled: s.web.enabled,
+      listen: s.web.listen,
+      trustedLanText: s.web.trustedLan.join("\n"),
+      trustedProxiesText: s.web.trustedProxies.join("\n"),
+      hostsText: s.web.hosts.join("\n"),
+      username: "",
+      password: "",
+    };
+  }
+
+  async function load(): Promise<void> {
+    loading = true;
+    error = null;
+    try {
+      const s = await apiGet<SettingsSnapshot>("/api/settings");
+      syncDrafts(s);
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      loading = false;
+    }
+  }
+
+  function showSaved(): void {
+    notice = i18n.t("app.common.saved");
+    setTimeout(() => {
+      if (notice === i18n.t("app.common.saved")) notice = null;
+    }, 2200);
+  }
+
+  function setLanguage(lang: Language): void {
+    i18n.setLang(lang);
+    initFonts(lang);
+  }
+
+  async function saveProviderSecret(envName: string): Promise<void> {
+    const val = keyEdits[envName]?.trim();
+    if (!envName || !val) return;
+    await saveProvidersPayload({ secrets: { [envName]: val } });
+    keyEdits[envName] = "";
+    openSecretKeyFor = null;
+  }
+
+  async function saveProvidersPayload(extra: { secrets?: Record<string, string> } = {}): Promise<void> {
+    if (!snapshot) return;
+    saving = true;
+    error = null;
+    try {
+      const providers: Record<string, { baseUrl?: string; api?: string; apiKeyEnv?: string }> = {};
+      for (const b of snapshot.providers.builtins) {
+        if (b.override?.baseUrl || b.override?.apiKeyEnv) {
+          providers[b.id] = {
+            ...(b.override.baseUrl ? { baseUrl: b.override.baseUrl } : {}),
+            ...(b.override.apiKeyEnv ? { apiKeyEnv: b.override.apiKeyEnv } : {}),
+          };
+        }
+      }
+      const secrets: Record<string, string> = { ...(extra.secrets ?? {}) };
+      for (const c of customProvidersDraft) {
+        if (!c.id.trim()) continue;
+        providers[c.id.trim()] = {
+          baseUrl: c.baseUrl.trim(),
+          api: c.api.trim() || "openai-completions",
+          ...(c.apiKeyEnv.trim() ? { apiKeyEnv: c.apiKeyEnv.trim() } : {}),
+        };
+        if (c.apiKeyEnv.trim() && c.secret) secrets[c.apiKeyEnv.trim()] = c.secret;
+      }
+
+      const models: Record<string, { contextWindow?: number; vision?: boolean }> = {};
+      for (const m of modelsDraft) {
+        if (!m.ref.trim()) continue;
+        const cw = Number(m.contextWindow);
+        models[m.ref.trim()] = {
+          ...(Number.isFinite(cw) && cw > 0 ? { contextWindow: cw } : {}),
+          vision: m.vision,
+        };
+      }
+
+      const next = await apiPut<SettingsSnapshot>("/api/settings/providers", { providers, models, secrets });
+      syncDrafts(next);
+      showSaved();
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  function addCustomProvider(): void {
+    if (!newProvider.id.trim() || !newProvider.baseUrl.trim()) return;
+    customProvidersDraft = [
+      ...customProvidersDraft,
+      {
+        id: newProvider.id.trim(),
+        baseUrl: newProvider.baseUrl.trim(),
+        api: newProvider.api.trim() || "openai-completions",
+        apiKeyEnv: newProvider.apiKeyEnv.trim(),
+        secret: newProvider.secret,
+      },
+    ];
+    newProvider = { id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" };
+    void saveProvidersPayload();
+  }
+
+  function addModelOverride(): void {
+    if (!newModel.ref.trim()) return;
+    modelsDraft = [...modelsDraft, { ...newModel, ref: newModel.ref.trim() }];
+    newModel = { ref: "", contextWindow: "128000", vision: false };
+    void saveProvidersPayload();
+  }
+
+  async function saveRoles(): Promise<void> {
+    saving = true;
+    error = null;
+    try {
+      const roles: Record<string, { model: string; fallback: string[] } | string> = {};
+      for (const r of rolesDraft) {
+        const m = r.model.trim();
+        if (!m) continue;
+        const fb = r.fallback.split(",").map((x) => x.trim()).filter(Boolean);
+        roles[r.name] = fb.length ? { model: m, fallback: fb } : m;
+      }
+      const next = await apiPut<SettingsSnapshot>("/api/settings/roles", { roles });
+      syncDrafts(next);
+      showSaved();
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function saveGeneral(): Promise<void> {
+    saving = true;
+    error = null;
+    try {
+      const next = await apiPut<SettingsSnapshot>("/api/settings/general", {
+        timezone: genTimezone.trim(),
+        runs: genRuns,
+        sessions: genSessions,
+        search: genSearch,
+        discord: genDiscord
+          ? {
+              ownerId: genDiscord.ownerId.trim(),
+              channels: genDiscord.channels.split(",").map((x) => x.trim()).filter(Boolean),
+              tokenEnv: genDiscord.tokenEnv.trim(),
+              ...(genDiscord.tokenValue ? { tokenValue: genDiscord.tokenValue } : {}),
+            }
+          : null,
+      });
+      syncDrafts(next);
+      showSaved();
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function saveWeb(clearCredentials = false): Promise<void> {
+    saving = true;
+    error = null;
+    try {
+      const splitLines = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const next = await apiPut<SettingsSnapshot>("/api/settings/web", {
+        enabled: webDraft.enabled,
+        listen: webDraft.listen.trim(),
+        trustedLan: splitLines(webDraft.trustedLanText),
+        trustedProxies: splitLines(webDraft.trustedProxiesText),
+        hosts: splitLines(webDraft.hostsText),
+        ...(clearCredentials
+          ? { clearCredentials: true }
+          : {
+              ...(webDraft.username ? { username: webDraft.username } : {}),
+              ...(webDraft.password ? { password: webDraft.password } : {}),
+            }),
+      });
+      syncDrafts(next);
+      showSaved();
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function startOAuth(provider: string): Promise<void> {
+    error = null;
+    oauthInput = "";
+    try {
+      oauthState = await apiPost<OAuthSessionState>("/api/settings/oauth/start", { provider });
+      if (oauthTimer) clearInterval(oauthTimer);
+      oauthTimer = setInterval(() => {
+        if (!oauthState) return;
+        void apiGet<OAuthSessionState>(`/api/settings/oauth/${encodeURIComponent(oauthState.id)}`).then((s) => {
+          oauthState = s;
+          if (s.status === "done" || s.status === "error" || s.status === "cancelled") {
+            if (oauthTimer) clearInterval(oauthTimer);
+            oauthTimer = undefined;
+            if (s.status === "done") void load();
+          }
+        });
+      }, 450);
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    }
+  }
+
+  async function answerOAuth(value: unknown, cancel = false): Promise<void> {
+    if (!oauthState?.pendingPrompt) return;
+    const promptId = oauthState.pendingPrompt.promptId;
+    const id = oauthState.id;
+    oauthInput = "";
+    const res = await apiPost<{ state: OAuthSessionState }>(`/api/settings/oauth/${encodeURIComponent(id)}/answer`, {
+      promptId,
+      value,
+      cancel,
+    });
+    oauthState = res.state;
+  }
+
+  function closeOAuth(): void {
+    if (oauthTimer) {
+      clearInterval(oauthTimer);
+      oauthTimer = undefined;
+    }
+    oauthState = null;
+  }
+
+  function extractUrl(text: string): string | null {
+    return /https?:\/\/[^\s)]+/.exec(text)?.[0] ?? null;
+  }
+
+  async function restartServe(): Promise<void> {
+    restarting = true;
+    error = null;
+    try {
+      await apiPost("/api/system/restart");
+      // Poll until the newly spawned rho serve process answers.
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 750));
+        try {
+          const s = await apiGet<SettingsSnapshot>("/api/settings");
+          syncDrafts(s);
+          restarting = false;
+          return;
+        } catch {
+          // still restarting
+        }
+      }
+      restarting = false;
+    } catch (e) {
+      restarting = false;
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    }
+  }
+
+  onMount(() => {
+    void load();
+  });
+
+  onDestroy(() => {
+    if (oauthTimer) clearInterval(oauthTimer);
+  });
 </script>
 
-<div class="page-pad">
-  <div class="card">{i18n.t("settings.title")}</div>
+<div class="settings-page">
+  <header class="page-head">
+    <h1>{i18n.t("app.settings.title")}</h1>
+    {#if notice}
+      <span class="saved-pill">{notice}</span>
+    {/if}
+  </header>
+
+  {#if restarting || snapshot?.restartRequired}
+    <div class="restart-banner card">
+      <span>{restarting ? i18n.t("app.settings.restarting") : i18n.t("app.settings.restartNeeded")}</span>
+      <button type="button" class="btn btn-primary" disabled={restarting} onclick={restartServe}>
+        <Icon name="refresh" size={16} />
+        <span>{i18n.t("app.settings.restartNow")}</span>
+      </button>
+    </div>
+  {/if}
+
+  {#if error}
+    <div class="alert alert-error">{error}</div>
+  {/if}
+
+  <section class="card section-card appearance-bar">
+    <h2>{i18n.t("app.settings.appearance.title")}</h2>
+    <div class="appearance-controls">
+      <div class="control-group">
+        <span class="field-label">{i18n.t("app.settings.appearance.theme")}</span>
+        <div class="seg-group">
+          {#each [["system", "themeSystem"], ["dark", "themeDark"], ["light", "themeLight"]] as [mode, labelKey]}
+            <button
+              type="button"
+              class="seg-btn"
+              class:active={theme.mode === mode}
+              onclick={() => theme.setMode(mode as ThemeMode)}
+            >
+              {i18n.t(`app.settings.appearance.${labelKey}`)}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="control-group">
+        <span class="field-label">{i18n.t("app.settings.appearance.language")}</span>
+        <div class="seg-group">
+          <button type="button" class="seg-btn" class:active={i18n.lang === "en"} onclick={() => setLanguage("en")}>
+            English
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            class:active={i18n.lang === "zh-CN"}
+            onclick={() => setLanguage("zh-CN")}
+          >
+            简体中文
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <nav class="tab-bar" aria-label={i18n.t("app.settings.title")}>
+    {#each TABS as tId}
+      <button
+        type="button"
+        class="tab-btn"
+        class:active={tab === tId}
+        onclick={() => (tab = tId)}
+      >
+        {i18n.t(`app.settings.tabs.${tId}`)}
+      </button>
+    {/each}
+  </nav>
+
+  {#if loading && !snapshot}
+    <p class="muted">{i18n.t("app.common.loading")}</p>
+  {:else if snapshot}
+    {#if tab === "providers"}
+      <section class="card section-card">
+        <div class="prov-grid">
+          {#each snapshot.providers.builtins as p (p.id)}
+            <div class="prov-item">
+              <div class="prov-head">
+                <div>
+                  <div class="prov-name">{p.name}</div>
+                  <div class="muted mono prov-id">{p.id}</div>
+                </div>
+                <span class="status-pill" class:ok={p.configured}>
+                  {p.configured ? i18n.t("app.settings.providers.configured") : i18n.t("app.settings.providers.notConfigured")}
+                </span>
+              </div>
+
+              <div class="prov-actions">
+                {#if p.auth === "oauth"}
+                  <button type="button" class="btn btn-sm" onclick={() => startOAuth(p.id)}>
+                    <Icon name="key" size={15} />
+                    <span>{i18n.t("app.settings.providers.oauthLogin")}</span>
+                  </button>
+                {/if}
+                {#if p.apiKeyEnv}
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => (openSecretKeyFor = openSecretKeyFor === p.apiKeyEnv ? null : (p.apiKeyEnv ?? null))}
+                  >
+                    {p.hasSecret
+                      ? i18n.t("app.settings.providers.replaceSecret")
+                      : i18n.t("app.settings.providers.setApiKey")}
+                  </button>
+                {/if}
+              </div>
+
+              {#if openSecretKeyFor && openSecretKeyFor === p.apiKeyEnv}
+                <form
+                  class="inline-secret"
+                  onsubmit={(e) => {
+                    e.preventDefault();
+                    if (p.apiKeyEnv) void saveProviderSecret(p.apiKeyEnv);
+                  }}
+                >
+                  <input
+                    type="password"
+                    class="input mono"
+                    placeholder={p.apiKeyEnv}
+                    bind:value={keyEdits[p.apiKeyEnv]}
+                    autocomplete="off"
+                  />
+                  <button type="submit" class="btn btn-primary btn-sm" disabled={saving}>
+                    {i18n.t("app.common.save")}
+                  </button>
+                </form>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </section>
+
+      <section class="card section-card">
+        <h2>{i18n.t("app.settings.providers.customTitle")}</h2>
+
+        {#if customProvidersDraft.length > 0}
+          <div class="sublist">
+            {#each customProvidersDraft as cp, i (cp.id)}
+              <div class="sublist-row">
+                <div>
+                  <strong class="mono">{cp.id}</strong>
+                  <span class="muted mono"> · {cp.api} · {cp.baseUrl}</span>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={() => {
+                    customProvidersDraft = customProvidersDraft.filter((_, idx) => idx !== i);
+                    void saveProvidersPayload();
+                  }}
+                >
+                  {i18n.t("app.common.delete")}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="np-id">{i18n.t("app.settings.providers.providerId")}</label>
+            <input id="np-id" class="input mono" bind:value={newProvider.id} placeholder="myllm" />
+          </div>
+          <div class="field">
+            <label for="np-api">{i18n.t("app.settings.providers.apiFormat")}</label>
+            <select id="np-api" class="input mono" bind:value={newProvider.api}>
+              <option value="openai-completions">openai-completions</option>
+              <option value="openai-responses">openai-responses</option>
+              <option value="anthropic-messages">anthropic-messages</option>
+              <option value="google-generative-ai">google-generative-ai</option>
+            </select>
+          </div>
+          <div class="field span-2">
+            <label for="np-url">{i18n.t("app.settings.providers.baseUrl")}</label>
+            <input id="np-url" class="input mono" bind:value={newProvider.baseUrl} placeholder="https://llm.example.com/v1" />
+          </div>
+          <div class="field">
+            <label for="np-env">{i18n.t("app.settings.providers.apiKeyEnv")}</label>
+            <input id="np-env" class="input mono" bind:value={newProvider.apiKeyEnv} placeholder="MYLLM_API_KEY" />
+          </div>
+          <div class="field">
+            <label for="np-sec">{i18n.t("app.settings.providers.setApiKey")}</label>
+            <input id="np-sec" type="password" class="input mono" bind:value={newProvider.secret} autocomplete="off" />
+          </div>
+        </div>
+        <div>
+          <button type="button" class="btn btn-primary" disabled={saving} onclick={addCustomProvider}>
+            <Icon name="add" size={16} />
+            <span>{i18n.t("app.settings.providers.addProvider")}</span>
+          </button>
+        </div>
+
+        <hr class="sep" />
+
+        {#if modelsDraft.length > 0}
+          <div class="sublist">
+            {#each modelsDraft as m, i (m.ref)}
+              <div class="sublist-row">
+                <div class="mono">
+                  <strong>{m.ref}</strong>
+                  {#if m.contextWindow}<span class="muted"> · {m.contextWindow}</span>{/if}
+                  {#if m.vision}<span class="muted"> · vision</span>{/if}
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={() => {
+                    modelsDraft = modelsDraft.filter((_, idx) => idx !== i);
+                    void saveProvidersPayload();
+                  }}
+                >
+                  {i18n.t("app.common.delete")}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="nm-ref">{i18n.t("app.settings.providers.modelRef")}</label>
+            <input id="nm-ref" class="input mono" bind:value={newModel.ref} placeholder="myllm/qwen3:32b" />
+          </div>
+          <div class="field">
+            <label for="nm-cw">{i18n.t("app.settings.providers.contextWindow")}</label>
+            <input id="nm-cw" class="input mono" bind:value={newModel.contextWindow} />
+          </div>
+          <label class="check-row">
+            <input type="checkbox" bind:checked={newModel.vision} />
+            <span>{i18n.t("app.settings.providers.vision")}</span>
+          </label>
+        </div>
+        <div>
+          <button type="button" class="btn" disabled={saving} onclick={addModelOverride}>
+            <Icon name="add" size={16} />
+            <span>{i18n.t("app.settings.providers.addModel")}</span>
+          </button>
+        </div>
+      </section>
+    {:else if tab === "roles"}
+      <section class="card section-card">
+        <h2>{i18n.t("app.settings.roles.title")}</h2>
+        <datalist id="rho-models-list">
+          {#each snapshot.roles.availableModels as ref}
+            <option value={ref}></option>
+          {/each}
+          <option value="@default"></option>
+          <option value="@smol"></option>
+        </datalist>
+
+        <div class="roles-list">
+          {#each rolesDraft as r (r.name)}
+            <div class="role-row">
+              <div class="role-name mono">{r.name}</div>
+              <input
+                class="input mono"
+                list="rho-models-list"
+                placeholder={i18n.t("app.settings.roles.model")}
+                bind:value={r.model}
+              />
+              <input
+                class="input mono"
+                placeholder={i18n.t("app.settings.roles.fallback")}
+                bind:value={r.fallback}
+              />
+            </div>
+          {/each}
+        </div>
+
+        <div>
+          <button type="button" class="btn btn-primary" disabled={saving} onclick={saveRoles}>
+            {i18n.t("app.common.save")}
+          </button>
+        </div>
+      </section>
+    {:else if tab === "general"}
+      <section class="card section-card">
+        <div class="form-grid">
+          <div class="field">
+            <label for="gen-tz">{i18n.t("app.settings.general.timezone")}</label>
+            <input id="gen-tz" class="input mono" bind:value={genTimezone} />
+          </div>
+        </div>
+
+        <h3>{i18n.t("app.settings.general.runs")}</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="r-turns">{i18n.t("app.settings.general.maxTurns")}</label>
+            <input id="r-turns" type="number" class="input mono" bind:value={genRuns.maxTurns} />
+          </div>
+          <div class="field">
+            <label for="r-mins">{i18n.t("app.settings.general.maxMinutes")}</label>
+            <input id="r-mins" type="number" class="input mono" bind:value={genRuns.maxMinutes} />
+          </div>
+          <div class="field">
+            <label for="r-pevery">{i18n.t("app.settings.general.progressEvery")}</label>
+            <input id="r-pevery" type="number" class="input mono" bind:value={genRuns.progressEvery} />
+          </div>
+          <div class="field">
+            <label for="r-pmode">{i18n.t("app.settings.general.progressMode")}</label>
+            <select id="r-pmode" class="input" bind:value={genRuns.progressMode}>
+              <option value="default">default</option>
+              <option value="detailed">detailed</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="r-busy">{i18n.t("app.settings.general.busyInput")}</label>
+            <select id="r-busy" class="input" bind:value={genRuns.busyInput}>
+              <option value="steer">steer</option>
+              <option value="queue">queue</option>
+            </select>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" bind:checked={genRuns.cleanupProgress} />
+            <span>{i18n.t("app.settings.general.cleanupProgress")}</span>
+          </label>
+        </div>
+
+        <h3>{i18n.t("app.settings.general.sessions")}</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="s-idle">{i18n.t("app.settings.general.idleDisposeMinutes")}</label>
+            <input id="s-idle" type="number" class="input mono" bind:value={genSessions.idleDisposeMinutes} />
+          </div>
+          <div class="field">
+            <label for="s-comp">{i18n.t("app.settings.general.compactAtTokens")}</label>
+            <input id="s-comp" type="number" class="input mono" bind:value={genSessions.compactAtTokens} />
+          </div>
+        </div>
+
+        <h3>{i18n.t("app.settings.general.search")}</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="sr-prov">{i18n.t("app.settings.general.searchProvider")}</label>
+            <select id="sr-prov" class="input mono" bind:value={genSearch.provider}>
+              <option value="off">off</option>
+              <option value="duckduckgo">duckduckgo</option>
+              <option value="brave">brave</option>
+              <option value="searxng">searxng</option>
+              <option value="tavily">tavily</option>
+              <option value="exa">exa</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sr-env">{i18n.t("app.settings.general.searchApiKeyEnv")}</label>
+            <input id="sr-env" class="input mono" bind:value={genSearch.apiKeyEnv} placeholder="BRAVE_API_KEY" />
+          </div>
+          <div class="field">
+            <label for="sr-sec">{i18n.t("app.settings.general.searchSecret")}</label>
+            <input
+              id="sr-sec"
+              type="password"
+              class="input mono"
+              bind:value={genSearch.apiKeyValue}
+              placeholder={snapshot.general.search.hasSecret ? i18n.t("app.common.set") : ""}
+              autocomplete="off"
+            />
+          </div>
+          <div class="field">
+            <label for="sr-url">{i18n.t("app.settings.general.searchBaseUrl")}</label>
+            <input id="sr-url" class="input mono" bind:value={genSearch.baseUrl} placeholder="http://localhost:8080" />
+          </div>
+        </div>
+
+        {#if genDiscord}
+          <h3>Discord</h3>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dc-owner">owner_id</label>
+              <input id="dc-owner" class="input mono" bind:value={genDiscord.ownerId} />
+            </div>
+            <div class="field">
+              <label for="dc-ch">channels</label>
+              <input id="dc-ch" class="input mono" bind:value={genDiscord.channels} />
+            </div>
+            <div class="field">
+              <label for="dc-env">token_env</label>
+              <input id="dc-env" class="input mono" bind:value={genDiscord.tokenEnv} />
+            </div>
+            <div class="field">
+              <label for="dc-tok">token (write-only)</label>
+              <input
+                id="dc-tok"
+                type="password"
+                class="input mono"
+                bind:value={genDiscord.tokenValue}
+                placeholder={snapshot.general.discord?.hasToken ? i18n.t("app.common.set") : i18n.t("app.common.notSet")}
+                autocomplete="off"
+              />
+            </div>
+          </div>
+        {/if}
+
+        <div>
+          <button type="button" class="btn btn-primary" disabled={saving} onclick={saveGeneral}>
+            {i18n.t("app.common.save")}
+          </button>
+        </div>
+      </section>
+    {:else if tab === "web"}
+      <section class="card section-card">
+        <label class="check-row">
+          <input type="checkbox" bind:checked={webDraft.enabled} />
+          <span>{i18n.t("app.settings.web.enabled")}</span>
+        </label>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="w-listen">{i18n.t("app.settings.web.listen")}</label>
+            <input id="w-listen" class="input mono" bind:value={webDraft.listen} />
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="w-lan">{i18n.t("app.settings.web.trustedLan")}</label>
+            <textarea id="w-lan" rows={3} class="input mono" bind:value={webDraft.trustedLanText}></textarea>
+          </div>
+          <div class="field">
+            <label for="w-prx">{i18n.t("app.settings.web.trustedProxies")}</label>
+            <textarea id="w-prx" rows={3} class="input mono" bind:value={webDraft.trustedProxiesText}></textarea>
+          </div>
+          <div class="field">
+            <label for="w-hosts">{i18n.t("app.settings.web.hosts")}</label>
+            <textarea id="w-hosts" rows={3} class="input mono" bind:value={webDraft.hostsText}></textarea>
+          </div>
+        </div>
+
+        <h3>
+          {i18n.t("app.settings.web.credentialsTitle")}
+          <span class="status-pill" class:ok={snapshot.web.hasCredentials}>
+            {snapshot.web.hasCredentials ? i18n.t("app.common.set") : i18n.t("app.common.notSet")}
+          </span>
+        </h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="w-user">{i18n.t("app.settings.web.username")}</label>
+            <input id="w-user" class="input mono" bind:value={webDraft.username} autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="w-pass">{i18n.t("app.settings.web.password")}</label>
+            <input id="w-pass" type="password" class="input mono" bind:value={webDraft.password} autocomplete="new-password" />
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" disabled={saving} onclick={() => saveWeb(false)}>
+            {i18n.t("app.common.save")}
+          </button>
+          {#if snapshot.web.hasCredentials}
+            <button type="button" class="btn" disabled={saving} onclick={() => saveWeb(true)}>
+              {i18n.t("app.settings.web.clearCredentials")}
+            </button>
+          {/if}
+        </div>
+      </section>
+    {:else}
+      <section class="card section-card">
+        <p class="muted">{i18n.t(`app.settings.tabs.${tab}`)}</p>
+      </section>
+    {/if}
+  {/if}
 </div>
 
+{#if oauthState}
+  <div class="modal-backdrop">
+    <div class="modal-card card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <strong>{i18n.t("app.settings.providers.oauth.title", { provider: oauthState.provider })}</strong>
+        <button type="button" class="btn btn-sm" onclick={closeOAuth}>{i18n.t("app.common.close")}</button>
+      </div>
+
+      <div class="oauth-events">
+        {#each oauthState.events as ev}
+          {@const href = extractUrl(ev.text)}
+          <div class="oauth-ev">
+            <div>{ev.text}</div>
+            {#if href}
+              <a class="btn btn-sm" href={href} target="_blank" rel="noopener noreferrer">
+                {i18n.t("app.settings.providers.oauth.openLink")}
+              </a>
+            {/if}
+          </div>
+        {/each}
+      </div>
+
+      {#if oauthState.status === "done"}
+        <div class="alert alert-ok">{i18n.t("app.settings.providers.oauth.success")}</div>
+      {:else if oauthState.status === "error"}
+        <div class="alert alert-error">{oauthState.error || i18n.t("app.settings.providers.oauth.failed")}</div>
+      {:else if oauthState.pendingPrompt}
+        {@const prompt = oauthState.pendingPrompt}
+        <div class="oauth-prompt">
+          <div class="prompt-msg">{prompt.message}</div>
+          {#if prompt.kind === "select" && prompt.options}
+            <div class="btn-row">
+              {#each prompt.options as opt}
+                <button type="button" class="btn btn-sm" onclick={() => answerOAuth(opt.value)}>
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
+          {:else if prompt.kind === "confirm"}
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary btn-sm" onclick={() => answerOAuth(true)}>
+                {i18n.t("app.common.confirm")}
+              </button>
+              <button type="button" class="btn btn-sm" onclick={() => answerOAuth(false)}>
+                {i18n.t("app.common.cancel")}
+              </button>
+            </div>
+          {:else}
+            <form
+              class="inline-secret"
+              onsubmit={(e) => {
+                e.preventDefault();
+                void answerOAuth(oauthInput);
+              }}
+            >
+              <input
+                type={prompt.kind === "secret" ? "password" : "text"}
+                class="input mono"
+                placeholder={i18n.t("app.settings.providers.oauth.pasteUrl")}
+                bind:value={oauthInput}
+                autocomplete="off"
+              />
+              <button type="submit" class="btn btn-primary btn-sm">
+                {i18n.t("app.settings.providers.oauth.submit")}
+              </button>
+              <button type="button" class="btn btn-sm" onclick={() => answerOAuth(undefined, true)}>
+                {i18n.t("app.common.cancel")}
+              </button>
+            </form>
+          {/if}
+        </div>
+      {:else}
+        <p class="muted">{i18n.t("app.common.loading")}</p>
+      {/if}
+    </div>
+  </div>
+{/if}
+
 <style>
-  .page-pad {
+  .settings-page {
     padding: var(--space-5);
+    max-width: 1080px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  .page-head h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .saved-pill {
+    font-size: 12px;
+    padding: 4px 12px;
+    border-radius: var(--radius-pill);
+    background: var(--success-bg);
+    color: var(--success);
+    font-weight: 500;
+  }
+  .restart-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-color: var(--primary);
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    flex-wrap: wrap;
+  }
+  .section-card {
+    padding: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .section-card h2,
+  .section-card h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .appearance-controls {
+    display: flex;
+    gap: var(--space-5);
+    flex-wrap: wrap;
+  }
+  .control-group {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .field-label {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .seg-group {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    padding: 4px 11px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .seg-btn.active {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    font-weight: 500;
+  }
+  .tab-bar {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: var(--space-2);
+  }
+  .tab-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    padding: 6px 14px;
+    border-radius: var(--radius-pill);
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+  .tab-btn:hover {
+    background: var(--surface-1);
+    color: var(--text);
+  }
+  .tab-btn.active {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+  }
+  .prov-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: var(--space-3);
+  }
+  .prov-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .prov-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+  .prov-name {
+    font-weight: 600;
+  }
+  .prov-id {
+    font-size: 12px;
+  }
+  .status-pill {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+    color: var(--text-muted);
+  }
+  .status-pill.ok {
+    background: var(--success-bg);
+    color: var(--success);
+  }
+  .prov-actions,
+  .btn-row {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+  .inline-secret {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .inline-secret .input {
+    flex: 1;
+    min-width: 0;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--space-3);
+  }
+  .span-2 {
+    grid-column: span 2;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .field label {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .sublist {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sublist-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-1);
+  }
+  .roles-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .role-row {
+    display: grid;
+    grid-template-columns: 110px 1fr 1fr;
+    gap: var(--space-2);
+    align-items: center;
+  }
+  .role-name {
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .sep {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: var(--space-2) 0;
+  }
+  .btn-sm {
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-4);
+    z-index: 50;
+  }
+  .modal-card {
+    width: 100%;
+    max-width: 480px;
+    padding: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .oauth-events {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 200px;
+    overflow-y: auto;
+  }
+  .oauth-ev {
+    font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-start;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .prompt-msg {
+    font-weight: 500;
+    margin-bottom: 6px;
+  }
+  .alert-ok {
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--success-bg);
+    color: var(--success);
+  }
+
+  @media (max-width: 720px) {
+    .span-2 {
+      grid-column: span 1;
+    }
+    .role-row {
+      grid-template-columns: 1fr;
+    }
   }
 </style>
