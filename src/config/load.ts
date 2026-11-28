@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { parseRule } from "../approval/rules.ts";
+import { isValidCidr, isValidIp, parseListenAddress } from "../web/net.ts";
 import { ConfigError } from "./error.ts";
 
 export { ConfigError };
@@ -19,12 +20,23 @@ export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export type RoleSpec = { model: string; fallback: string[] };
 export interface ProviderConfig { baseUrl?: string; apiKeyEnv?: string; api?: string; headers?: Record<string, string> }
 export interface ModelOverride { contextWindow?: number; vision?: boolean }
+export interface WebConfig {
+  enabled: boolean;
+  listen: string;
+  hostname: string;
+  port: number;
+  trustedLan: string[];
+  trustedProxies: string[];
+  hosts: string[];
+  credentials?: { user: string; password: string };
+}
 export interface RhoPaths { configFile: string; configDir: string; dataDir: string; workDir: string }
 export interface RhoConfig {
   paths: RhoPaths;
   timezone: string;
   /** `token` is absent when its variable is unset: only `rho serve`, which starts Discord, refuses then. */
   discord?: { tokenEnv: string; token?: string; ownerId: string; channels: string[] };
+  web: WebConfig;
   search: SearchConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue" };
   sessions: { idleDisposeMinutes: number; compactAtTokens: number };
@@ -251,6 +263,36 @@ function parseCronSection(raw: unknown): RhoConfig["cron"] {
   return { enabled, jobTimeoutSeconds: jobTimeout, tickSeconds: tick };
 }
 
+function parseWebSection(raw: unknown, env: Env): WebConfig {
+  const w = table(raw, "web");
+  const enabled = bool(w.enabled, "web.enabled", true);
+  const listen = str(w.listen, "web.listen") ?? "127.0.0.1:7300";
+  const parsedListen = parseListenAddress(listen);
+  if (!parsedListen) throw new ConfigError(`web.listen "${listen}" must be host:port (or [ipv6]:port)`);
+  const trustedLan = strList(w.trusted_lan, "web.trusted_lan");
+  trustedLan.forEach((c, i) => {
+    if (!isValidCidr(c)) throw new ConfigError(`web.trusted_lan[${i}]: "${c}" is not a valid CIDR`);
+  });
+  const trustedProxies = strList(w.trusted_proxies, "web.trusted_proxies");
+  trustedProxies.forEach((ip, i) => {
+    if (!isValidIp(ip)) throw new ConfigError(`web.trusted_proxies[${i}]: "${ip}" is not a valid IP address`);
+  });
+  const hosts = strList(w.hosts, "web.hosts").map((h) => h.trim()).filter(Boolean);
+  const user = env.RHO_WEB_USER;
+  const password = env.RHO_WEB_PASSWORD;
+  const credentials = user && password ? { user, password } : undefined;
+  return {
+    enabled,
+    listen,
+    hostname: parsedListen.hostname,
+    port: parsedListen.port,
+    trustedLan,
+    trustedProxies,
+    hosts,
+    ...(credentials ? { credentials } : {}),
+  };
+}
+
 function parseApproval(raw: unknown): RhoConfig["approval"] {
   const a = table(raw, "approval");
   if (a.trusted_mcp !== undefined) {
@@ -303,6 +345,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     paths,
     timezone: parseTimezone(general.timezone),
     discord: parseDiscord(doc.discord, env),
+    web: parseWebSection(doc.web, env),
     search: parseSearch(doc.search, env),
     runs: {
       maxTurns: count(runs.max_turns, "runs.max_turns", 200),

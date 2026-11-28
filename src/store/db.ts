@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { Database } from "bun:sqlite";
 
 /** Ordered migrations; index + 1 is the PRAGMA user_version after applying. Append only. */
@@ -47,6 +48,8 @@ const MIGRATIONS: string[] = [
   `CREATE INDEX usage_at ON usage(at)`,
   `CREATE INDEX usage_provider_model ON usage(provider, model)`,
   `CREATE INDEX usage_source ON usage(source)`,
+  // v5 plan 2: hashed browser session tokens (30-day sliding TTL).
+  `CREATE TABLE web_sessions(token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)`,
 ];
 
 export function openDb(path: string): Database {
@@ -240,5 +243,42 @@ export class MetaStore {
 
   set(key: string, value: string): void {
     this.db.query("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+}
+
+export const WEB_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
+
+const hashWebToken = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
+
+/** Hashed browser session tokens for the WebUI (`rho_session` cookie). */
+export class WebSessionStore {
+  constructor(private readonly db: Database) {}
+
+  create(now = Date.now()): string {
+    const token = randomBytes(32).toString("base64url");
+    this.db
+      .query("INSERT INTO web_sessions(token_hash, created_at, last_seen) VALUES(?, ?, ?)")
+      .run(hashWebToken(token), now, now);
+    return token;
+  }
+
+  verify(token: string, now = Date.now()): boolean {
+    const hash = hashWebToken(token);
+    const row = this.db.query("SELECT last_seen FROM web_sessions WHERE token_hash = ?").get(hash) as { last_seen: number } | null;
+    if (!row) return false;
+    if (now - row.last_seen > WEB_SESSION_TTL_MS) {
+      this.db.query("DELETE FROM web_sessions WHERE token_hash = ?").run(hash);
+      return false;
+    }
+    this.db.query("UPDATE web_sessions SET last_seen = ? WHERE token_hash = ?").run(now, hash);
+    return true;
+  }
+
+  delete(token: string): void {
+    this.db.query("DELETE FROM web_sessions WHERE token_hash = ?").run(hashWebToken(token));
+  }
+
+  prune(now = Date.now()): void {
+    this.db.query("DELETE FROM web_sessions WHERE last_seen < ?").run(now - WEB_SESSION_TTL_MS);
   }
 }

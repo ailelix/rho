@@ -1,6 +1,9 @@
 import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildWeb } from "./scripts/build-web.ts";
+
+buildWeb();
 
 type CompileOptions = NonNullable<Parameters<typeof Bun.build>[0]>["compile"];
 

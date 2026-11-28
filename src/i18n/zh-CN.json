@@ -1,0 +1,284 @@
+{
+  "app": {
+    "name": "rho",
+    "nav": {
+      "chat": "对话",
+      "stats": "用量统计",
+      "settings": "设置",
+      "logout": "退出登录",
+      "menu": "会话列表"
+    },
+    "common": {
+      "save": "保存",
+      "cancel": "取消",
+      "delete": "删除",
+      "edit": "编辑",
+      "add": "添加",
+      "close": "关闭",
+      "confirm": "确认",
+      "loading": "加载中…",
+      "refresh": "刷新",
+      "retry": "重试",
+      "saved": "已保存",
+      "copy": "复制",
+      "copied": "已复制",
+      "set": "已设置",
+      "notSet": "未设置",
+      "enabled": "已启用",
+      "disabled": "已禁用",
+      "none": "无",
+      "unknown": "未知",
+      "error": "错误"
+    },
+    "auth": {
+      "title": "登录 rho",
+      "subtitle": "请输入 Web 登录凭据以继续。",
+      "username": "用户名",
+      "password": "密码",
+      "signIn": "登录",
+      "invalidCredentials": "用户名或密码错误。",
+      "failed": "登录失败。"
+    },
+    "chat": {
+      "sessions": "会话",
+      "newSession": "新建会话",
+      "noSessions": "暂无会话。",
+      "untitled": "(未命名)",
+      "attachedHere": "当前",
+      "detached": "后台分离",
+      "running": "运行中",
+      "idle": "空闲",
+      "placeholder": "向 rho 发送消息，或输入 / 使用命令…",
+      "send": "发送",
+      "attachFile": "附加文件或图片",
+      "dropHint": "拖拽图片或文件到此处",
+      "compacted": "更早的消息已压缩",
+      "mermaidFallback": "Mermaid 图表渲染失败，已显示源码。",
+      "downloadFile": "下载",
+      "steered": "已引导当前运行",
+      "queued": "已加入队列等待执行",
+      "approval": {
+        "title": "需要审批",
+        "escalated": "审批模型已升级交由你决定",
+        "once": "仅本次允许",
+        "session": "本会话允许",
+        "always": "始终允许",
+        "deny": "拒绝",
+        "tool": "工具",
+        "reasons": "原因",
+        "rule": "将保存规则"
+      },
+      "secret": {
+        "title": "需要输入密钥",
+        "prompt": "请输入 {name} 的值。该值仅保存在 .env 中，不会进入模型上下文。",
+        "placeholder": "粘贴密钥值…",
+        "submit": "提交",
+        "skip": "取消"
+      },
+      "disconnected": "连接已断开，正在重连…"
+    },
+    "stats": {
+      "title": "用量统计",
+      "ranges": {
+        "24h": "24 小时",
+        "7d": "7 天",
+        "30d": "30 天",
+        "all": "全部"
+      },
+      "cards": {
+        "totalTokens": "总 Token 数",
+        "cost": "费用",
+        "calls": "调用次数",
+        "cacheRate": "缓存命中率"
+      },
+      "chart": {
+        "title": "每日用量",
+        "byProvider": "按提供商",
+        "byModel": "按模型",
+        "empty": "该时间范围内暂无模型调用记录。"
+      },
+      "tables": {
+        "modelsTitle": "按提供商与模型",
+        "sourcesTitle": "按来源",
+        "provider": "提供商",
+        "model": "模型",
+        "source": "来源",
+        "input": "输入",
+        "output": "输出",
+        "cacheRead": "缓存读取",
+        "cacheWrite": "缓存写入",
+        "cacheRate": "缓存率",
+        "cost": "费用",
+        "calls": "调用次数",
+        "tokens": "Token"
+      },
+      "sources": {
+        "attached": "当前会话",
+        "detached": "后台会话",
+        "subagent": "子代理",
+        "cron": "定时任务",
+        "upkeep": "记忆维护",
+        "install": "安装审查",
+        "approval": "审批角色",
+        "title": "标题角色",
+        "reflect": "审查角色",
+        "vision": "视觉角色",
+        "compaction": "上下文压缩"
+      }
+    },
+    "settings": {
+      "title": "设置",
+      "restartNeeded": "部分更改需要重启 rho serve 后才会生效。",
+      "restartNow": "重启 serve",
+      "restarting": "正在等待运行中任务结束并重启…",
+      "tabs": {
+        "providers": "提供商与模型",
+        "roles": "角色",
+        "general": "通用",
+        "web": "Web 与安全",
+        "mcp": "MCP",
+        "skills": "技能",
+        "cron": "定时任务",
+        "memory": "记忆",
+        "approval": "审批"
+      },
+      "appearance": {
+        "title": "外观与语言",
+        "theme": "主题",
+        "themeSystem": "跟随系统",
+        "themeDark": "深色",
+        "themeLight": "浅色",
+        "language": "语言"
+      },
+      "providers": {
+        "configured": "已配置",
+        "notConfigured": "未配置",
+        "oauthLogin": "浏览器登录 (OAuth)",
+        "setApiKey": "设置 API Key",
+        "replaceSecret": "替换密钥（仅写不读）",
+        "customTitle": "自定义提供商与模型覆盖",
+        "addProvider": "添加自定义提供商",
+        "providerId": "提供商 ID",
+        "baseUrl": "Base URL",
+        "apiFormat": "API 格式",
+        "apiKeyEnv": "API Key 环境变量名",
+        "addModel": "添加模型",
+        "modelRef": "模型引用 (provider/model)",
+        "contextWindow": "上下文窗口",
+        "vision": "支持图片",
+        "oauth": {
+          "title": "OAuth 登录：{provider}",
+          "openLink": "打开授权链接",
+          "deviceCode": "请输入设备码 {code}：",
+          "pasteUrl": "粘贴回调 URL 或授权码",
+          "submit": "继续",
+          "success": "登录成功。",
+          "failed": "登录失败。"
+        }
+      },
+      "roles": {
+        "title": "角色",
+        "model": "模型",
+        "fallback": "回退链（逗号分隔）",
+        "addRole": "添加自定义角色"
+      },
+      "general": {
+        "timezone": "时区",
+        "runs": "运行限制",
+        "maxTurns": "最大轮数（0 = 无限制）",
+        "maxMinutes": "最长分钟数（0 = 无限制）",
+        "progressEvery": "每隔 N 轮汇报进度",
+        "progressMode": "进度模式",
+        "cleanupProgress": "成功后清理进度消息",
+        "busyInput": "运行中收到新消息",
+        "sessions": "会话管理",
+        "idleDisposeMinutes": "空闲释放（分钟）",
+        "compactAtTokens": "自动压缩阈值（Token）",
+        "search": "网络搜索",
+        "searchProvider": "搜索提供商",
+        "searchApiKeyEnv": "API Key 环境变量名",
+        "searchSecret": "API Key 值（仅写不读）",
+        "searchBaseUrl": "Base URL"
+      },
+      "web": {
+        "enabled": "启用 WebUI",
+        "listen": "监听地址",
+        "trustedLan": "可信局域网 CIDR（每行一个）",
+        "trustedProxies": "可信反向代理 IP（每行一个）",
+        "hosts": "允许的 Host 头（每行一个）",
+        "credentialsTitle": "Web 登录凭据（仅写不读）",
+        "username": "新用户名 (RHO_WEB_USER)",
+        "password": "新密码 (RHO_WEB_PASSWORD)",
+        "clearCredentials": "清除 Web 登录凭据"
+      },
+      "install": {
+        "title": "从 URL、仓库、包名或描述安装",
+        "placeholder": "例如 @modelcontextprotocol/server-filesystem 或 GitHub URL…",
+        "run": "安装",
+        "running": "正在审查并安装…",
+        "confirmRisks": "检测到风险，是否继续安装？",
+        "confirmYes": "继续安装",
+        "confirmNo": "取消"
+      },
+      "mcp": {
+        "title": "MCP 服务器",
+        "manualTitle": "手动添加或编辑 MCP 服务器",
+        "name": "服务器名称",
+        "transport": "传输方式",
+        "stdio": "命令 (stdio)",
+        "http": "URL (HTTP)",
+        "command": "命令",
+        "args": "参数（空格分隔）",
+        "url": "服务器 URL",
+        "exposure": "暴露模式",
+        "envVars": "环境变量（每行 KEY=value；引用密钥写 ${VAR}）",
+        "headers": "HTTP 请求头（每行 Name: value）",
+        "secretsTitle": "写入 .env 的密钥值（仅写不读）",
+        "applyLive": "立即生效 (/refresh)"
+      },
+      "skills": {
+        "title": "已安装技能",
+        "empty": "暂无已安装技能。",
+        "applyLive": "立即生效 (/refresh)"
+      },
+      "cron": {
+        "title": "定时条目",
+        "newEntry": "新建条目",
+        "kind": "类型",
+        "task": "Task（代理提示词）",
+        "job": "Job（脚本）",
+        "scheduleKind": "调度类型",
+        "cronExpr": "Cron 表达式（5 段）",
+        "onceAt": "单次时间（YYYY-MM-DD HH:MM 或 ISO）",
+        "place": "输出目标（留空为静默）",
+        "role": "角色",
+        "body": "提示词或脚本路径",
+        "preGrants": "预授权规则（每行一条）",
+        "pause": "暂停",
+        "resume": "恢复",
+        "runNow": "立即执行一次",
+        "history": "触发历史",
+        "upkeepBadge": "内置维护"
+      },
+      "memory": {
+        "title": "记忆与 Soul",
+        "bytesUsed": "{used} / {max} 字节",
+        "upkeepTitle": "夜间记忆维护",
+        "upkeepOff": "夜间维护已关闭（条目已删除）。",
+        "reEnableUpkeep": "重新启用夜间维护",
+        "runUpkeepNow": "立即执行维护",
+        "runningUpkeep": "正在运行维护…",
+        "lastRun": "上次维护",
+        "neverRan": "暂无维护运行记录。"
+      },
+      "approval": {
+        "mode": "审批模式",
+        "modeAsk": "询问主人",
+        "modeAuto": "自动（由审批角色决定）",
+        "policy": "审批策略",
+        "savedRulesTitle": "已保存的允许规则 (rules.toml)",
+        "noSavedRules": "暂无已保存的允许规则。"
+      }
+    }
+  }
+}

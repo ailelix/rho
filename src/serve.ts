@@ -27,8 +27,10 @@ import { resolveRoles, type ResolvedRole } from "./models/roles.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { acquireDataDirLock } from "./store/lock.ts";
-import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "./store/db.ts";
+import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "./store/db.ts";
 import { recordUsageEvent, type UsageSink } from "./store/usage.ts";
+import { validateWebStartup } from "./web/auth.ts";
+import { WebServer } from "./web/server.ts";
 import { RoleTitler, type Titler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
@@ -60,6 +62,8 @@ export interface ServeIo {
   noPlatforms?: boolean;
   /** Skip the tui socket: the private engine talks to its renderer in-process. */
   noTuiSocket?: boolean;
+  /** Skip starting the WebUI HTTP server (used by tests when needed). */
+  noWeb?: boolean;
   /** Skip the signal handlers (tests). */
   signals?: boolean;
 }
@@ -89,11 +93,13 @@ export function visionDescriber(
 /** Builds and starts the gateway; throws ConfigError / NoModelError on startup problems. Returns a stop function. */
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
-  // serve is the gateway for Discord; the private `rho tui` engine supplies its own platform instead.
-  if (!cfg.discord && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
+  const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
+  // serve is the gateway for Discord or WebUI; the private `rho tui` engine supplies its own platform instead.
+  if (!cfg.discord && !webOn && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
   // Discord starts only when no platform is supplied (the private `rho tui` engine supplies its own), so only then
   // is its token needed.
   if (cfg.discord && !cfg.discord.token && !io.createPlatform) throw new ConfigError(`${cfg.discord.tokenEnv} is not set (discord.token_env)`);
+  if (webOn) validateWebStartup(cfg.web, log);
   // One engine per data dir: the lock is taken before anything else touches it and released on every way out.
   mkdirSync(cfg.paths.dataDir, { recursive: true });
   const release = acquireDataDirLock(cfg.paths.dataDir, io.noPlatforms ? "tui" : "serve");
@@ -409,6 +415,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const plans = new PlanStore(db);
   const cronStore = new CronStore(db);
   const metaStore = new MetaStore(db);
+  const webSessions = new WebSessionStore(db);
+  webSessions.prune();
   const home = io.env.HOME ?? homedir();
   // The variables that name rho's roots, as the owner set them in rho's own process (an unset one stays unknown).
   const ownerVars: Record<string, string> = {};
@@ -506,12 +514,17 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   });
   for (const c of install.commands()) commands.register(c);
 
+  const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
+  const webServer = webOn ? new WebServer({ web: cfg.web, sessions: webSessions }) : undefined;
+
   // The TUI is bound first and only warns: a terminal that cannot be reached must not stop Discord.
   await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
   try {
+    webServer?.start();
     await discord?.start(router);
   } catch (e) {
     await router.shutdown().catch(() => {});
+    await webServer?.stop().catch(() => {});
     await discord?.stop().catch(() => {});
     await tui?.stop().catch(() => {});
     db.close();
@@ -579,6 +592,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     clearInterval(sweep);
     await scheduler?.stop();
     await router.shutdown();
+    await webServer?.stop().catch(() => {});
     await discord?.stop();
     await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
     db.close();

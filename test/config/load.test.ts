@@ -15,6 +15,15 @@ describe("config", () => {
     expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" });
     expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
     expect(c.discord).toBeUndefined();
+    expect(c.web).toEqual({
+      enabled: true,
+      listen: "127.0.0.1:7300",
+      hostname: "127.0.0.1",
+      port: 7300,
+      trustedLan: [],
+      trustedProxies: [],
+      hosts: [],
+    });
     expect(c.roles.default).toEqual({ model: "a/b", fallback: [] });
   });
 
@@ -186,5 +195,29 @@ describe("config", () => {
     expect(() => parse(`${base}[search]\nprovider = "brave"\napi_key_env = "BAD KEY"\n`)).toThrow(/search\.api_key_env/);
     expect(() => parse(`${base}[search]\nprovider = "searxng"\n`)).toThrow(/search\.base_url is required/);
     expect(() => parse(`${base}[search]\nprovider = "searxng"\nbase_url = "ftp://bad"\n`)).toThrow(/search\.base_url must be a valid http/);
+  });
+
+  test("reads [web] settings, credentials (both-or-none), and validates CIDRs/IPs", () => {
+    const w = parse(`${base}[web]\nenabled = true\nlisten = "[::1]:8443"\ntrusted_lan = ["192.168.1.0/24", "fd00::/8"]\ntrusted_proxies = ["127.0.0.1"]\nhosts = ["rho.example.com"]\n`, {
+      RHO_WEB_USER: "alice",
+      RHO_WEB_PASSWORD: "secret",
+    });
+    expect(w.web).toEqual({
+      enabled: true,
+      listen: "[::1]:8443",
+      hostname: "::1",
+      port: 8443,
+      trustedLan: ["192.168.1.0/24", "fd00::/8"],
+      trustedProxies: ["127.0.0.1"],
+      hosts: ["rho.example.com"],
+      credentials: { user: "alice", password: "secret" },
+    });
+    // Having only one credential is the same as having none.
+    expect(parse(base, { RHO_WEB_USER: "alice" }).web.credentials).toBeUndefined();
+    expect(parse(base, { RHO_WEB_PASSWORD: "secret" }).web.credentials).toBeUndefined();
+    // Invalid listen / CIDR / proxy IP.
+    expect(() => parse(`${base}[web]\nlisten = "not-a-port"\n`)).toThrow(/web\.listen/);
+    expect(() => parse(`${base}[web]\ntrusted_lan = ["192.168.1.1"]\n`)).toThrow(/web\.trusted_lan/);
+    expect(() => parse(`${base}[web]\ntrusted_proxies = ["192.168.1.0/24"]\n`)).toThrow(/web\.trusted_proxies/);
   });
 });

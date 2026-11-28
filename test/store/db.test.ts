@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "../../src/store/db";
+import { GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../../src/store/db";
 
 let dir: string;
 let path: string;
@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 19 });
   db.close();
 });
 
@@ -26,7 +26,7 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 19 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
 });
@@ -136,4 +136,31 @@ describe("PlanStore", () => {
 test("migrations drop v1's leftover titles table", () => {
   const db = openDb(":memory:");
   expect(db.query("SELECT name FROM sqlite_master WHERE name = 'titles'").get()).toBeNull();
+});
+
+describe("WebSessionStore", () => {
+  test("creates hashed tokens, slides 30-day TTL, expires, and deletes", () => {
+    const db = openDb(":memory:");
+    const ws = new WebSessionStore(db);
+    const t0 = 1_000_000;
+    const token = ws.create(t0);
+    const stored = db.query("SELECT token_hash, created_at, last_seen FROM web_sessions").get() as { token_hash: string; created_at: number; last_seen: number };
+    expect(stored.token_hash).not.toBe(token);
+    expect(stored.token_hash).toHaveLength(64);
+
+    // Within 30 days -> slides last_seen.
+    const t1 = t0 + 20 * 24 * 60 * 60_000;
+    expect(ws.verify(token, t1)).toBe(true);
+    const t2 = t1 + 20 * 24 * 60 * 60_000;
+    expect(ws.verify(token, t2)).toBe(true);
+
+    // Beyond 30 days idle -> expired and purged.
+    const t3 = t2 + 30 * 24 * 60 * 60_000 + 1;
+    expect(ws.verify(token, t3)).toBe(false);
+    expect(db.query("SELECT COUNT(*) AS n FROM web_sessions").get()).toEqual({ n: 0 });
+
+    const token2 = ws.create(t3);
+    ws.delete(token2);
+    expect(ws.verify(token2, t3 + 1)).toBe(false);
+  });
 });

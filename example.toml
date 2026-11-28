@@ -8,6 +8,13 @@ token_env = "DISCORD_BOT_TOKEN"
 owner_id  = "123456789012345678"
 channels  = []                 # guild channels answered without an @mention
 
+[web]
+enabled         = true
+listen          = "127.0.0.1:7300"
+trusted_lan     = []           # CIDRs allowed without login when RHO_WEB_USER/RHO_WEB_PASSWORD are set
+trusted_proxies = []           # reverse-proxy IPs whose X-Forwarded-For / X-Forwarded-Proto are honoured
+hosts           = []           # extra allowed Host headers (e.g. a reverse proxy domain)
+
 # [search]
 # provider    = "duckduckgo"   # brave | searxng | tavily | exa | duckduckgo | off (absent = off)
 # api_key_env = "BRAVE_API_KEY"          # for brave, tavily, exa

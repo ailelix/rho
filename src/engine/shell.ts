@@ -25,7 +25,7 @@ export function hiddenEnvNames(
   cfg: Pick<RhoConfig, "dotenvNames" | "providers" | "discord"> & { search?: RhoConfig["search"] },
   runtime: ModelRuntime,
 ): string[] {
-  const names = new Set<string>([...cfg.dotenvNames, ...RHO_PROCESS_ENV]);
+  const names = new Set<string>([...cfg.dotenvNames, ...RHO_PROCESS_ENV, "RHO_WEB_USER", "RHO_WEB_PASSWORD"]);
   for (const p of Object.values(cfg.providers)) if (p.apiKeyEnv) names.add(p.apiKeyEnv);
   if (cfg.discord) names.add(cfg.discord.tokenEnv);
   if (cfg.search?.apiKeyEnv) names.add(cfg.search.apiKeyEnv);

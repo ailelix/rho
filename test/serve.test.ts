@@ -79,14 +79,20 @@ test("serve refuses to start Discord without its token, naming the variable, bef
   expect(existsSync(join(home, ".local/share/rho/data/rho.lock"))).toBe(false);
 });
 
-test("a missing [discord] section exits 1 with 'rho: no platform configured'", async () => {
-  const r = await run(`[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
+test("missing [discord] with [web] disabled exits 1 with 'rho: no platform configured'", async () => {
+  const r = await run(`[web]\nenabled = false\n[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
   expect(r.code).toBe(1);
   expect(r.err).toEqual(["rho: no platform configured"]);
 });
 
+test("[web] non-loopback without credentials exits 1 even when trusted_lan is set", async () => {
+  const r = await run(`[web]\nlisten = "0.0.0.0:7300"\ntrusted_lan = ["192.168.1.0/24"]\n[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
+  expect(r.code).toBe(1);
+  expect(r.err[0]).toContain("RHO_WEB_USER and RHO_WEB_PASSWORD");
+});
+
 const TEXT_ONLY = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free";
-const base = (roles: string) => `[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[roles]\n${roles}\n`;
+const base = (roles: string) => `[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[web]\nlisten = "127.0.0.1:0"\n[roles]\n${roles}\n`;
 
 test("an unknown model in a non-default role names the role", async () => {
   process.env.OPENROUTER_API_KEY = "k";

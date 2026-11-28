@@ -1,0 +1,284 @@
+{
+  "app": {
+    "name": "rho",
+    "nav": {
+      "chat": "Chat",
+      "stats": "Stats",
+      "settings": "Settings",
+      "logout": "Log out",
+      "menu": "Sessions"
+    },
+    "common": {
+      "save": "Save",
+      "cancel": "Cancel",
+      "delete": "Delete",
+      "edit": "Edit",
+      "add": "Add",
+      "close": "Close",
+      "confirm": "Confirm",
+      "loading": "Loading…",
+      "refresh": "Refresh",
+      "retry": "Retry",
+      "saved": "Saved",
+      "copy": "Copy",
+      "copied": "Copied",
+      "set": "Set",
+      "notSet": "Not set",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "none": "None",
+      "unknown": "Unknown",
+      "error": "Error"
+    },
+    "auth": {
+      "title": "Sign in to rho",
+      "subtitle": "Enter your web credentials to continue.",
+      "username": "Username",
+      "password": "Password",
+      "signIn": "Sign in",
+      "invalidCredentials": "Invalid username or password.",
+      "failed": "Sign in failed."
+    },
+    "chat": {
+      "sessions": "Sessions",
+      "newSession": "New session",
+      "noSessions": "No sessions yet.",
+      "untitled": "(untitled)",
+      "attachedHere": "here",
+      "detached": "detached",
+      "running": "running",
+      "idle": "idle",
+      "placeholder": "Message rho, or type / for commands…",
+      "send": "Send",
+      "attachFile": "Attach file or image",
+      "dropHint": "Drop images or files here",
+      "compacted": "Earlier messages compacted",
+      "mermaidFallback": "Mermaid diagram could not be rendered; showing source.",
+      "downloadFile": "Download",
+      "steered": "Steered into current run",
+      "queued": "Queued for next run",
+      "approval": {
+        "title": "Approval needed",
+        "escalated": "Escalated by approval model",
+        "once": "Allow once",
+        "session": "Allow for session",
+        "always": "Always allow",
+        "deny": "Deny",
+        "tool": "Tool",
+        "reasons": "Reasons",
+        "rule": "Will save rule"
+      },
+      "secret": {
+        "title": "Secret requested",
+        "prompt": "Enter a value for {name}. It is stored in .env and never shown to the model.",
+        "placeholder": "Paste secret value…",
+        "submit": "Submit",
+        "skip": "Cancel"
+      },
+      "disconnected": "Disconnected — reconnecting…"
+    },
+    "stats": {
+      "title": "Usage Statistics",
+      "ranges": {
+        "24h": "24 h",
+        "7d": "7 d",
+        "30d": "30 d",
+        "all": "All"
+      },
+      "cards": {
+        "totalTokens": "Total tokens",
+        "cost": "Cost",
+        "calls": "Calls",
+        "cacheRate": "Cache rate"
+      },
+      "chart": {
+        "title": "Daily usage",
+        "byProvider": "By provider",
+        "byModel": "By model",
+        "empty": "No model calls recorded in this range."
+      },
+      "tables": {
+        "modelsTitle": "By provider & model",
+        "sourcesTitle": "By source",
+        "provider": "Provider",
+        "model": "Model",
+        "source": "Source",
+        "input": "Input",
+        "output": "Output",
+        "cacheRead": "Cache read",
+        "cacheWrite": "Cache write",
+        "cacheRate": "Cache rate",
+        "cost": "Cost",
+        "calls": "Calls",
+        "tokens": "Tokens"
+      },
+      "sources": {
+        "attached": "Attached session",
+        "detached": "Detached session",
+        "subagent": "Subagent",
+        "cron": "Cron task",
+        "upkeep": "Memory upkeep",
+        "install": "Install vetting",
+        "approval": "Approval role",
+        "title": "Title role",
+        "reflect": "Reflect role",
+        "vision": "Vision role",
+        "compaction": "Compaction"
+      }
+    },
+    "settings": {
+      "title": "Settings",
+      "restartNeeded": "Some changes require restarting rho serve to take effect.",
+      "restartNow": "Restart serve",
+      "restarting": "Waiting for active runs and restarting…",
+      "tabs": {
+        "providers": "Providers & Models",
+        "roles": "Roles",
+        "general": "General",
+        "web": "Web & Security",
+        "mcp": "MCP",
+        "skills": "Skills",
+        "cron": "Cron",
+        "memory": "Memory",
+        "approval": "Approval"
+      },
+      "appearance": {
+        "title": "Appearance & Language",
+        "theme": "Theme",
+        "themeSystem": "System",
+        "themeDark": "Dark",
+        "themeLight": "Light",
+        "language": "Language"
+      },
+      "providers": {
+        "configured": "Configured",
+        "notConfigured": "Not configured",
+        "oauthLogin": "Sign in (OAuth)",
+        "setApiKey": "Set API key",
+        "replaceSecret": "Replace secret (write-only)",
+        "customTitle": "Custom providers & model overrides",
+        "addProvider": "Add custom provider",
+        "providerId": "Provider ID",
+        "baseUrl": "Base URL",
+        "apiFormat": "API format",
+        "apiKeyEnv": "API key env var",
+        "addModel": "Add model",
+        "modelRef": "Model ref (provider/model)",
+        "contextWindow": "Context window",
+        "vision": "Supports images",
+        "oauth": {
+          "title": "OAuth login: {provider}",
+          "openLink": "Open authorization link",
+          "deviceCode": "Enter code {code} at",
+          "pasteUrl": "Paste redirect URL or code",
+          "submit": "Continue",
+          "success": "Login succeeded.",
+          "failed": "Login failed."
+        }
+      },
+      "roles": {
+        "title": "Roles",
+        "model": "Model",
+        "fallback": "Fallback chain (comma-separated)",
+        "addRole": "Add custom role"
+      },
+      "general": {
+        "timezone": "Time zone",
+        "runs": "Runs",
+        "maxTurns": "Max turns (0 = unlimited)",
+        "maxMinutes": "Max minutes (0 = unlimited)",
+        "progressEvery": "Progress every N turns",
+        "progressMode": "Progress mode",
+        "cleanupProgress": "Clean up progress message on success",
+        "busyInput": "Input while running",
+        "sessions": "Sessions",
+        "idleDisposeMinutes": "Idle dispose (minutes)",
+        "compactAtTokens": "Auto-compact threshold (tokens)",
+        "search": "Web search",
+        "searchProvider": "Provider",
+        "searchApiKeyEnv": "API key env var",
+        "searchSecret": "API key value (write-only)",
+        "searchBaseUrl": "Base URL"
+      },
+      "web": {
+        "enabled": "Enable WebUI",
+        "listen": "Listen address",
+        "trustedLan": "Trusted LAN CIDRs (one per line)",
+        "trustedProxies": "Trusted proxy IPs (one per line)",
+        "hosts": "Allowed Host headers (one per line)",
+        "credentialsTitle": "Web login credentials (write-only)",
+        "username": "New username (RHO_WEB_USER)",
+        "password": "New password (RHO_WEB_PASSWORD)",
+        "clearCredentials": "Clear web credentials"
+      },
+      "install": {
+        "title": "Install from URL, repo, package, or description",
+        "placeholder": "e.g. @modelcontextprotocol/server-filesystem or GitHub URL…",
+        "run": "Install",
+        "running": "Vetting & installing…",
+        "confirmRisks": "Risks detected — continue installing?",
+        "confirmYes": "Continue installing",
+        "confirmNo": "Cancel"
+      },
+      "mcp": {
+        "title": "MCP Servers",
+        "manualTitle": "Add or edit MCP server manually",
+        "name": "Server name",
+        "transport": "Transport",
+        "stdio": "Command (stdio)",
+        "http": "URL (HTTP)",
+        "command": "Command",
+        "args": "Arguments (space-separated)",
+        "url": "Server URL",
+        "exposure": "Exposure",
+        "envVars": "Environment variables (KEY=value per line; write-only secrets use ${VAR})",
+        "headers": "HTTP headers (Name: value per line)",
+        "secretsTitle": "Secret values to write to .env (write-only)",
+        "applyLive": "Apply live (/refresh)"
+      },
+      "skills": {
+        "title": "Installed Skills",
+        "empty": "No skills installed.",
+        "applyLive": "Apply live (/refresh)"
+      },
+      "cron": {
+        "title": "Scheduled Entries",
+        "newEntry": "New entry",
+        "kind": "Kind",
+        "task": "Task (agent prompt)",
+        "job": "Job (script)",
+        "scheduleKind": "Schedule type",
+        "cronExpr": "Cron expression (5 fields)",
+        "onceAt": "One-off time (YYYY-MM-DD HH:MM or ISO)",
+        "place": "Target place (blank = silent)",
+        "role": "Role",
+        "body": "Prompt or script path",
+        "preGrants": "Pre-grants (one per line)",
+        "pause": "Pause",
+        "resume": "Resume",
+        "runNow": "Run once now",
+        "history": "Trigger history",
+        "upkeepBadge": "Built-in upkeep"
+      },
+      "memory": {
+        "title": "Memory & Soul",
+        "bytesUsed": "{used} / {max} bytes",
+        "upkeepTitle": "Nightly memory upkeep",
+        "upkeepOff": "Nightly upkeep is off (entry deleted).",
+        "reEnableUpkeep": "Re-enable nightly upkeep",
+        "runUpkeepNow": "Run upkeep now",
+        "runningUpkeep": "Running upkeep…",
+        "lastRun": "Last upkeep",
+        "neverRan": "No upkeep run recorded yet."
+      },
+      "approval": {
+        "mode": "Approval mode",
+        "modeAsk": "Ask owner",
+        "modeAuto": "Auto (approval role decides)",
+        "policy": "Approval policy",
+        "savedRulesTitle": "Saved allow rules (rules.toml)",
+        "noSavedRules": "No saved allow rules."
+      }
+    }
+  }
+}
