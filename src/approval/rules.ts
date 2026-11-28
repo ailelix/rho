@@ -178,24 +178,54 @@ export class RuleFile {
     return this.set;
   }
 
-  /** Adds new rules to allow (deduped); writes the whole file via temp file + rename. */
-  append(allow: string[]): void {
+  /** Raw TOML rule strings for UI inspection/removal. */
+  rawRules(): Raw {
+    return {
+      allow: [...this.raw.allow],
+      ask: [...this.raw.ask],
+      deny: [...this.raw.deny],
+    };
+  }
+
+  private mutateDisk(transform: (disk: Raw) => Raw, beforeAnnounce?: () => void): void {
     let disk: Raw;
     try {
       disk = this.parse().raw; // the file on disk, never the last good set: a broken hand edit must not be overwritten
     } catch (e) {
       throw new ConfigError(`rules.toml has errors; fix it before rho can save rules: ${(e as Error).message}`);
     }
-    const next: Raw = { ...disk, allow: [...disk.allow] };
-    for (const s of allow) if (!next.allow.includes(s)) next.allow.push(s);
+    const next = transform(disk);
     const set = parseFile(stringifyToml(next)).set; // reject unparseable rules before writing
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, HEADER + stringifyToml(next) + "\n");
     renameSync(tmp, this.path);
-    this.saved?.add(allow);
+    beforeAnnounce?.();
     this.raw = next;
     this.set = set;
     this.announceStrangers(); // the file just read also took in any hand edit made since startup
+  }
+
+  /** Adds new rules to allow (deduped); writes the whole file via temp file + rename. */
+  append(allow: string[]): void {
+    this.mutateDisk(
+      (disk) => {
+        const next: Raw = { ...disk, allow: [...disk.allow] };
+        for (const s of allow) if (!next.allow.includes(s)) next.allow.push(s);
+        return next;
+      },
+      () => this.saved?.add(allow),
+    );
+  }
+
+  /** Removes one allow rule by index from disk and live memory. */
+  removeAllowAt(index: number): boolean {
+    let removed = false;
+    this.mutateDisk((disk) => {
+      if (index < 0 || index >= disk.allow.length) return disk;
+      removed = true;
+      return { ...disk, allow: disk.allow.filter((_, i) => i !== index) };
+    });
+    return removed;
   }
 }

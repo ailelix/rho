@@ -179,6 +179,7 @@ export class WebServer {
         return new Response("Not Found", { status: 404 });
       },
       websocket: {
+        maxPayloadLength: 64 * 1024 * 1024,
         open: (ws) => this.o.ws?.open?.(ws),
         message: (ws, message) => this.o.ws?.message?.(ws, message),
         close: (ws) => this.o.ws?.close?.(ws),

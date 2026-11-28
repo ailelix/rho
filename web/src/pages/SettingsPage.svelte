@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import Icon from "../components/Icon.svelte";
+  import SettingsTwoTabs from "../components/SettingsTwoTabs.svelte";
   import { apiGet, apiPost, apiPut } from "../lib/api.ts";
   import { initFonts } from "../lib/fonts.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
@@ -25,7 +26,7 @@
   let keyEdits = $state<Record<string, string>>({});
   let openSecretKeyFor = $state<string | null>(null);
   let customProvidersDraft = $state<{ id: string; baseUrl: string; api: string; apiKeyEnv: string; secret: string }[]>([]);
-  let modelsDraft = $state<{ ref: string; contextWindow: string; vision: boolean }[]>([]);
+  let modelsDraft = $state<{ ref: string; contextWindow: string; vision?: boolean }[]>([]);
   let newProvider = $state({ id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" });
   let newModel = $state({ ref: "", contextWindow: "128000", vision: false });
 
@@ -74,7 +75,7 @@
     modelsDraft = s.providers.models.map((m) => ({
       ref: m.ref,
       contextWindow: m.contextWindow !== undefined ? String(m.contextWindow) : "",
-      vision: Boolean(m.vision),
+      ...(m.vision !== undefined ? { vision: m.vision } : {}),
     }));
 
     const existingRoles = new Map(s.roles.entries.map((r) => [r.name, r]));
@@ -185,7 +186,7 @@
         const cw = Number(m.contextWindow);
         models[m.ref.trim()] = {
           ...(Number.isFinite(cw) && cw > 0 ? { contextWindow: cw } : {}),
-          vision: m.vision,
+          ...(m.vision !== undefined ? { vision: m.vision } : {}),
         };
       }
 
@@ -377,6 +378,7 @@
   });
 </script>
 
+<div class="page-scroll">
 <div class="settings-page">
   <header class="page-head">
     <h1>{i18n.t("app.settings.title")}</h1>
@@ -838,11 +840,25 @@
         </div>
       </section>
     {:else}
-      <section class="card section-card">
-        <p class="muted">{i18n.t(`app.settings.tabs.${tab}`)}</p>
-      </section>
+      <SettingsTwoTabs
+        {tab}
+        {snapshot}
+        onReload={load}
+        onSaved={(msg) => {
+          if (msg) {
+            notice = msg;
+            setTimeout(() => {
+              if (notice === msg) notice = null;
+            }, 3000);
+          } else {
+            showSaved();
+          }
+        }}
+        onError={(msg) => (error = msg || null)}
+      />
     {/if}
   {/if}
+</div>
 </div>
 
 {#if oauthState}
@@ -869,6 +885,8 @@
 
       {#if oauthState.status === "done"}
         <div class="alert alert-ok">{i18n.t("app.settings.providers.oauth.success")}</div>
+      {:else if oauthState.status === "cancelled"}
+        <div class="alert">{i18n.t("app.common.cancel")}</div>
       {:else if oauthState.status === "error"}
         <div class="alert alert-error">{oauthState.error || i18n.t("app.settings.providers.oauth.failed")}</div>
       {:else if oauthState.pendingPrompt}
@@ -924,9 +942,16 @@
 {/if}
 
 <style>
+  .page-scroll {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    overflow-y: auto;
+  }
   .settings-page {
     padding: var(--space-5);
     max-width: 1080px;
+    width: 100%;
     margin: 0 auto;
     display: flex;
     flex-direction: column;

@@ -1095,6 +1095,13 @@ export class Router implements Gateway, RouterApi {
     return `rho is restarting; this run was interrupted (${this.o.store.get(s.id)?.title ?? UNTITLED}, ${s.short}).`;
   }
 
+  /** Stops accepting new runs and waits for all in-flight runs to finish naturally before shutdown. */
+  async drain(): Promise<void> {
+    this.shuttingDown = true;
+    const states = [...this.sessions.values()];
+    await Promise.all(states.map((s) => s.chain.catch(() => {})));
+  }
+
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     for (const set of this.commandAborts.values()) for (const c of [...set]) c.abort();

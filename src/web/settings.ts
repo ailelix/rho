@@ -7,6 +7,7 @@ import { KNOWN_ROLES } from "../models/roles.ts";
 import { writeModelsJson } from "../models/runtime.ts";
 import { validateWebStartup } from "./auth.ts";
 import { OAuthCoordinator } from "./oauth.ts";
+import { createSettings2Handler, type Settings2Options } from "./settings2.ts";
 import { json, type WebRequestContext } from "./server.ts";
 
 export const BUILTIN_ROLE_NAMES = KNOWN_ROLES;
@@ -82,6 +83,8 @@ export interface SettingsSnapshot {
   approval: {
     mode: "ask" | "auto";
     policy: string;
+    savedRules?: { allow: string[]; ask: string[]; deny: string[] };
+    rulesPath?: string;
   };
   memory: RhoConfig["memory"];
 }
@@ -93,6 +96,7 @@ export interface SettingsHandlerDeps {
   runtime: ModelRuntime;
   env: Record<string, string | undefined>;
   onRestart?: () => Promise<void>;
+  settings2?: Settings2Options;
 }
 
 type TomlObj = Record<string, unknown>;
@@ -237,6 +241,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       approval: {
         mode: cfg.approval.mode,
         policy: cfg.approval.policy,
+        ...(deps.settings2?.ruleFile ? { savedRules: deps.settings2.ruleFile.rawRules() } : {}),
+        ...(deps.settings2?.rulesPath ? { rulesPath: deps.settings2.rulesPath } : {}),
       },
       memory: cfg.memory,
     };
@@ -298,8 +304,31 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
     return { ok: true, snapshot: buildSnapshot() };
   }
 
+  const handleSettings2 = deps.settings2
+    ? createSettings2Handler({
+        ...deps.settings2,
+        agentDir: deps.agentDir,
+        configFile: deps.configFile,
+        envFile: deps.envFile,
+        env: deps.env,
+        updateApprovalConfig: async (mode, policy) => {
+          const res = await applyUpdate((toml) => {
+            const ap = ensureTable(toml, "approval");
+            ap.mode = mode;
+            ap.policy = policy;
+          });
+          return res.ok ? { ok: true, data: res.snapshot } : res;
+        },
+      })
+    : undefined;
+
   return async function handleSettingsApi(ctx: WebRequestContext): Promise<Response | undefined> {
     const { req, url } = ctx;
+
+    if (handleSettings2) {
+      const s2 = await handleSettings2(ctx);
+      if (s2) return s2;
+    }
 
     if (url.pathname === "/api/settings" && req.method === "GET") {
       try {
@@ -430,14 +459,29 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       const res = await applyUpdate(
         (toml, secrets) => {
           if (body.providers !== undefined) {
+            const existingProviders =
+              toml.providers && typeof toml.providers === "object" && !Array.isArray(toml.providers)
+                ? (toml.providers as Record<string, unknown>)
+                : {};
             const nextProviders: TomlObj = {};
             for (const [id, p] of Object.entries(body.providers)) {
               const cleanId = id.trim();
               if (!cleanId) continue;
-              const entry: TomlObj = {};
-              if (p.baseUrl?.trim()) entry.base_url = p.baseUrl.trim();
-              if (p.api?.trim()) entry.api = p.api.trim();
-              if (p.apiKeyEnv?.trim()) entry.api_key_env = p.apiKeyEnv.trim();
+              const prev = existingProviders[cleanId];
+              const entry: TomlObj =
+                prev && typeof prev === "object" && !Array.isArray(prev) ? { ...(prev as TomlObj) } : {};
+              if (p.baseUrl !== undefined) {
+                if (p.baseUrl.trim()) entry.base_url = p.baseUrl.trim();
+                else delete entry.base_url;
+              }
+              if (p.api !== undefined) {
+                if (p.api.trim()) entry.api = p.api.trim();
+                else delete entry.api;
+              }
+              if (p.apiKeyEnv !== undefined) {
+                if (p.apiKeyEnv.trim()) entry.api_key_env = p.apiKeyEnv.trim();
+                else delete entry.api_key_env;
+              }
               if (Object.keys(entry).length > 0) nextProviders[cleanId] = entry;
             }
             if (Object.keys(nextProviders).length > 0) toml.providers = nextProviders;

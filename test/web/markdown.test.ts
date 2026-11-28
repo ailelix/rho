@@ -27,6 +27,13 @@ describe("rich-text rules", () => {
     expect(out.markdown).toContain("const x = `$a$` + '$$b$$';");
   });
 
+  test("handles multi-backtick inline code spans per CommonMark without premature match", () => {
+    const src = "Code ``a `inside` $x^2$ b`` and math $y^2$.";
+    const out = extractMathAndMermaid(src, "MULTI");
+    expect(out.math.map((m) => m.tex)).toEqual(["y^2"]);
+    expect(out.markdown).toContain("``a `inside` $x^2$ b``");
+  });
+
   test("extracts multi-line $$ block math and mermaid fences", () => {
     const src = [
       "$$",

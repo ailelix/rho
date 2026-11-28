@@ -1,0 +1,369 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { RuleFile } from "../../src/approval/rules.ts";
+import type { WebConfig } from "../../src/config/load.ts";
+import { Scheduler } from "../../src/cron/scheduler.ts";
+import { CronStore } from "../../src/cron/store.ts";
+import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
+import { UPKEEP_SEEDED_KEY } from "../../src/memory/upkeep.ts";
+import { MetaStore, openDb, WebSessionStore } from "../../src/store/db.ts";
+import { WebServer } from "../../src/web/server.ts";
+import { createSettingsHandler } from "../../src/web/settings.ts";
+
+function minimalRuntime(): ModelRuntime {
+  return {
+    listModels: () => [],
+    getModels: () => [],
+    getProviders: () => [],
+    getProvider: () => undefined,
+    getProviderAuthStatus: () => ({ configured: false }),
+    getModelLevels: () => [],
+    login: async () => ({}) as never,
+  } as unknown as ModelRuntime;
+}
+
+describe("web settings II APIs", () => {
+  const cleanups: (() => Promise<void> | void)[] = [];
+
+  afterEach(async () => {
+    while (cleanups.length) {
+      await cleanups.pop()!();
+    }
+  });
+
+  function setupHarness() {
+    const root = mkdtempSync(join(tmpdir(), "rho-web-settings2-"));
+    const agentDir = join(root, "agent");
+    const dataDir = join(root, "data");
+    const workspace = join(root, "workspace");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+
+    const configFile = join(root, "config.toml");
+    const envFile = join(root, ".env");
+    const rulesFile = join(root, "rules.toml");
+
+    writeFileSync(
+      configFile,
+      [
+        "[general]",
+        'timezone = "UTC"',
+        "[roles]",
+        'default = "openai/gpt-4o"',
+        "[approval]",
+        'mode = "ask"',
+        'policy = ""',
+      ].join("\n") + "\n",
+    );
+    writeFileSync(envFile, "EXISTING_SECRET=supersecret999\n");
+
+    const memPaths = memoryPaths(agentDir);
+    const memLimits = { memoryBytes: 100, userBytes: 80 };
+    ensureFiles(memPaths);
+
+    const ruleFile = new RuleFile(rulesFile);
+    ruleFile.append(["bash(ls *)", "read(*)"]);
+    ruleFile.load();
+
+    const db = openDb(join(dataDir, "rho.db"));
+    const sessions = new WebSessionStore(db);
+    const cronStore = new CronStore(db);
+    const metaStore = new MetaStore(db);
+    const ranEntries: string[] = [];
+    let upkeepRuns = 0;
+    let refreshes = 0;
+
+    const scheduler = new Scheduler({
+      store: cronStore,
+      target: { post: async () => [] },
+      runTask: async (entry) => {
+        ranEntries.push(entry.id);
+        return `Ran ${entry.body}`;
+      },
+      dataDir,
+      workspace,
+      timeZone: "UTC",
+      hiddenEnv: [],
+    });
+
+    // Put a local source directory for skill installation test
+    const localSkillSrc = join(workspace, "my-skill");
+    mkdirSync(localSkillSrc, { recursive: true });
+    writeFileSync(join(localSkillSrc, "SKILL.md"), "---\nname: demo-skill\ndescription: Demo\n---\nHello.\n");
+
+    const handler = createSettingsHandler({
+      configFile,
+      envFile,
+      agentDir,
+      runtime: minimalRuntime(),
+      env: { HOME: root, EXISTING_SECRET: "supersecret999" },
+      settings2: {
+        dataDir,
+        workspace,
+        cronStore,
+        metaStore,
+        scheduler,
+        timeZone: "UTC",
+        cronTimeoutSeconds: 60,
+        memPaths,
+        memLimits,
+        ruleFile,
+        rulesPath: rulesFile,
+        runInstall: async (_req, o) => {
+          const ok = await o.ask("Install demo-skill?");
+          if (!ok) return { text: "Cancelled", installed: false };
+          const token = await o.secret("DEMO_API_TOKEN");
+          writeFileSync(envFile, readFileSync(envFile, "utf8") + `DEMO_API_TOKEN=${token ?? ""}\n`);
+          mkdirSync(join(agentDir, "skills", "demo-skill"), { recursive: true });
+          writeFileSync(join(agentDir, "skills", "demo-skill", "SKILL.md"), "# Demo");
+          return { text: "Installed skill demo-skill.", installed: true };
+        },
+        runUpkeepNow: async () => {
+          upkeepRuns++;
+          return "Upkeep completed";
+        },
+        refreshLive: async () => {
+          refreshes++;
+          return "Reloaded skills and MCP servers.";
+        },
+      },
+    });
+
+    const webCfg: WebConfig = {
+      enabled: true,
+      listen: "127.0.0.1:0",
+      hostname: "127.0.0.1",
+      port: 0,
+      trustedProxies: [],
+      trustedLan: [],
+      hosts: [],
+    };
+    const server = new WebServer({ web: webCfg, sessions, onApi: (ctx) => handler(ctx) });
+    server.start();
+
+    cleanups.push(async () => {
+      await scheduler.stop();
+      await server.stop();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    return {
+      root,
+      agentDir,
+      configFile,
+      envFile,
+      memPaths,
+      cronStore,
+      metaStore,
+      scheduler,
+      ruleFile,
+      server,
+      ranEntries,
+      getUpkeepRuns: () => upkeepRuns,
+      getRefreshes: () => refreshes,
+    };
+  }
+
+  test("MCP CRUD, Skills delete, interactive install pipeline, and live refresh", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    // Add manual MCP stdio server with write-only secret
+    const addMcp = await fetch(`${h.server.url}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "github",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+        exposure: "deferred",
+        env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}" },
+        secrets: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_secret_123" },
+      }),
+    });
+    expect(addMcp.status).toBe(200);
+    expect(readFileSync(h.envFile, "utf8")).toContain("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_secret_123");
+
+    const listMcp = await fetch(`${h.server.url}/api/mcp`);
+    expect(listMcp.status).toBe(200);
+    const mcpText = await listMcp.text();
+    expect(mcpText).not.toContain("ghp_secret_123");
+    const mcpData = JSON.parse(mcpText) as { servers: { name: string; command?: string }[] };
+    expect(mcpData.servers.map((s) => s.name)).toEqual(["github"]);
+
+    // Run interactive install pipeline (confirm + secret)
+    const startRes = await fetch(`${h.server.url}/api/install/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ request: "./my-skill" }),
+    });
+    expect(startRes.status).toBe(200);
+    const { id } = (await startRes.json()) as { id: string };
+
+    let st: { status: string; pendingPrompt?: { promptId: string; kind: string }; installed?: boolean } = { status: "running" };
+    for (let i = 0; i < 30; i++) {
+      st = (await (await fetch(`${h.server.url}/api/install/${id}`)).json()) as typeof st;
+      if (st.pendingPrompt?.kind === "confirm") break;
+      await Bun.sleep(10);
+    }
+    expect(st.pendingPrompt?.kind).toBe("confirm");
+
+    await fetch(`${h.server.url}/api/install/${id}/answer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ promptId: st.pendingPrompt!.promptId, confirm: true }),
+    });
+
+    for (let i = 0; i < 30; i++) {
+      st = (await (await fetch(`${h.server.url}/api/install/${id}`)).json()) as typeof st;
+      if (st.pendingPrompt?.kind === "secret") break;
+      await Bun.sleep(10);
+    }
+    expect(st.pendingPrompt?.kind).toBe("secret");
+
+    await fetch(`${h.server.url}/api/install/${id}/answer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ promptId: st.pendingPrompt!.promptId, value: "tok-999" }),
+    });
+
+    for (let i = 0; i < 30; i++) {
+      st = (await (await fetch(`${h.server.url}/api/install/${id}`)).json()) as typeof st;
+      if (st.status === "done" || st.status === "error") break;
+      await Bun.sleep(10);
+    }
+    expect(st.status).toBe("done");
+    expect(st.installed).toBe(true);
+
+    // Skills list & delete
+    const skRes = await fetch(`${h.server.url}/api/skills`);
+    const skData = (await skRes.json()) as { skills: { name: string }[] };
+    expect(skData.skills.map((s) => s.name)).toContain("demo-skill");
+
+    const delSk = await fetch(`${h.server.url}/api/skills/demo-skill`, { method: "DELETE", headers });
+    expect(delSk.status).toBe(200);
+    expect(existsSync(join(h.agentDir, "skills", "demo-skill"))).toBe(false);
+
+    // Delete MCP + refresh live
+    expect((await fetch(`${h.server.url}/api/mcp/github`, { method: "DELETE", headers })).status).toBe(200);
+    expect((await fetch(`${h.server.url}/api/refresh`, { method: "POST", headers })).status).toBe(200);
+    expect(h.getRefreshes()).toBe(1);
+  });
+
+  test("Cron CRUD, pause, run-once without shifting nextAt, and trigger history", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const createRes = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        kind: "task",
+        scheduleKind: "cron",
+        scheduleValue: "0 9 * * *",
+        place: "web:web",
+        body: "Morning digest",
+        preGrants: ["read(*)"],
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { entry: { id: string; nextAt: number | null; paused: boolean } };
+    const id = created.entry.id;
+    const origNextAt = created.entry.nextAt;
+
+    // Pause entry
+    const pauseRes = await fetch(`${h.server.url}/api/cron/${id}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ paused: true }),
+    });
+    expect(pauseRes.status).toBe(200);
+    expect(((await pauseRes.json()) as { entry: { paused: boolean } }).entry.paused).toBe(true);
+
+    // Run once now even while paused, without advancing nextAt
+    const runRes = await fetch(`${h.server.url}/api/cron/${id}/run`, { method: "POST", headers });
+    expect(runRes.status).toBe(200);
+
+    await Bun.sleep(30);
+    expect(h.ranEntries).toEqual([id]);
+    expect(h.cronStore.get(id)?.nextAt?.getTime() ?? null).toBe(origNextAt);
+
+    const histRes = await fetch(`${h.server.url}/api/cron/${id}/history`);
+    expect(histRes.status).toBe(200);
+    const hist = (await histRes.json()) as { triggers: { status: string; output: string }[] };
+    expect(hist.triggers[0]).toMatchObject({ status: "done", output: "Ran Morning digest" });
+
+    expect((await fetch(`${h.server.url}/api/cron/${id}`, { method: "DELETE", headers })).status).toBe(200);
+    expect(h.cronStore.get(id)).toBeUndefined();
+  });
+
+  test("Memory/Soul byte caps, direct upkeep run, upkeep re-enable, and approval rules CRUD", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    // Over-cap USER.md (limit 80) rejected
+    const overUser = await fetch(`${h.server.url}/api/memory/user`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ content: "x".repeat(90) }),
+    });
+    expect(overUser.status).toBe(400);
+
+    // Valid MEMORY.md and SOUL.md succeed; >4096 SOUL.md fails
+    expect(
+      (await fetch(`${h.server.url}/api/memory/memory`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ content: "# Notes\nRemember tea." }),
+      })).status,
+    ).toBe(200);
+    expect(readFileSync(h.memPaths.memory, "utf8")).toBe("# Notes\nRemember tea.");
+
+    expect(
+      (await fetch(`${h.server.url}/api/memory/soul`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ content: "y".repeat(5000) }),
+      })).status,
+    ).toBe(400);
+    expect(
+      (await fetch(`${h.server.url}/api/memory/soul`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ content: "Concise and helpful." }),
+      })).status,
+    ).toBe(200);
+
+    // Upkeep runs directly even without cron entry
+    const runUpkeep = await fetch(`${h.server.url}/api/memory/upkeep/run`, { method: "POST", headers });
+    expect(runUpkeep.status).toBe(200);
+    expect(h.getUpkeepRuns()).toBe(1);
+
+    // Upkeep re-enable ignores upkeep_seeded=1 and creates entry
+    h.metaStore.set(UPKEEP_SEEDED_KEY, "1");
+    const enableUpkeep = await fetch(`${h.server.url}/api/memory/upkeep/enable`, { method: "POST", headers });
+    expect(enableUpkeep.status).toBe(200);
+    expect(h.cronStore.list().some((e) => e.upkeep)).toBe(true);
+
+    // Approval mode & policy + live saved rule deletion
+    const apRes = await fetch(`${h.server.url}/api/approval`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ mode: "auto", policy: "Deny rm -rf always." }),
+    });
+    expect(apRes.status).toBe(200);
+    expect(readFileSync(h.configFile, "utf8")).toContain('mode = "auto"');
+
+    const delRule = await fetch(`${h.server.url}/api/approval/rules/0`, { method: "DELETE", headers });
+    expect(delRule.status).toBe(200);
+    const ruleData = (await delRule.json()) as { savedRules: { allow: string[] } };
+    expect(ruleData.savedRules.allow).toEqual(["read(*)"]);
+    expect(h.ruleFile.rules().allow).toHaveLength(1);
+  });
+});

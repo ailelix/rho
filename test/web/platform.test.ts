@@ -328,4 +328,73 @@ describe("WebPlatform", () => {
     const cronFrame = await tab.waitFor("cron_post");
     expect(cronFrame.text).toBe("Cron finished");
   });
+
+  test("preserves slash command replies without wiping transcript via history broadcast", async () => {
+    const h = setupHarness();
+    h.platform; // ensure platform built
+    // Register /session to return session list reply without reloading history unless /session load
+    const commands = new CommandRegistry();
+    commands.register({
+      name: "new",
+      aliases: [],
+      usage: "/new",
+      description: "New session",
+      run: async () => "Started new.",
+    });
+    commands.register({
+      name: "session",
+      aliases: [],
+      usage: "/session [list | load <id>]",
+      description: "Session commands",
+      run: async (c) => (c.args === "list" ? "s1  First  attached here" : `Loaded ${c.args}`),
+    });
+
+    const p2 = new WebPlatform({
+      workspace: h.workspace,
+      inbox: h.inbox,
+      commands,
+      listSessions: () => [],
+    });
+    const gw: Gateway = {
+      async message(_place, out, text) {
+        const matched = commands.match(text);
+        if (matched) {
+          const outText = await matched.command.run({ place: WEB_PLACE, out, args: matched.args, router: {} as never });
+          if (outText) await out.reply(outText);
+          return;
+        }
+      },
+      async answerApproval() { return true; },
+      complete() { return []; },
+      commandList() { return commands.list(); },
+      status() { return { model: "openai/gpt-4o", contextTokens: 0, contextWindow: 128000 }; },
+      history() { return [{ kind: "you", text: "old" }]; },
+    };
+    const db = openDb(join(h.root, "rho2.db"));
+    const srv = new WebServer({
+      web: { enabled: true, listen: "127.0.0.1:0", hostname: "127.0.0.1", port: 0, trustedProxies: [], trustedLan: [], hosts: [] },
+      sessions: new WebSessionStore(db),
+      ws: p2.wsHandlers,
+    });
+    await p2.start(gw);
+    srv.start();
+    cleanups.push(async () => {
+      await p2.stop();
+      await srv.stop();
+      db.close();
+    });
+
+    const tab = await connectWs(srv.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    tab.ws.send(JSON.stringify({ type: "message", text: "/session list" }));
+    const reply = await tab.waitFor("reply");
+    expect(reply.text).toBe("s1  First  attached here");
+    await Bun.sleep(30);
+    expect(tab.frames.filter((f) => f.type === "history")).toHaveLength(0);
+
+    tab.ws.send(JSON.stringify({ type: "message", text: "/session load s1" }));
+    await tab.waitFor("history");
+  });
 });

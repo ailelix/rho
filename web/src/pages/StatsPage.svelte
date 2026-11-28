@@ -43,6 +43,11 @@
     return `$${cost.toFixed(2)}`;
   }
 
+  function formatRate(rate: number | null | undefined): string {
+    if (rate == null) return "—";
+    return `${(rate * 100).toFixed(1)}%`;
+  }
+
   function totalOf(r: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning?: number }): number {
     return r.input + r.output + r.cacheRead + r.cacheWrite + (r.reasoning ?? 0);
   }
@@ -99,6 +104,7 @@
   });
 </script>
 
+<div class="page-scroll">
 <div class="stats-page">
   <header class="page-head">
     <h1>{i18n.t("app.stats.title")}</h1>
@@ -126,7 +132,7 @@
     <section class="cards-grid">
       <div class="card stat-card">
         <div class="stat-label">{i18n.t("app.stats.cards.totalTokens")}</div>
-        <div class="stat-value mono">{formatInt(report.totals.totalTokens)}</div>
+        <div class="stat-value mono">{formatInt(totalOf(report.totals))}</div>
         <div class="stat-sub muted mono">
           in {formatCompact(report.totals.input)} · out {formatCompact(report.totals.output)} · cache {formatCompact(report.totals.cacheRead)}
         </div>
@@ -144,7 +150,7 @@
 
       <div class="card stat-card">
         <div class="stat-label">{i18n.t("app.stats.cards.cacheRate")}</div>
-        <div class="stat-value mono">{(report.totals.cacheRate * 100).toFixed(1)}%</div>
+        <div class="stat-value mono">{formatRate(report.totals.cacheRate)}</div>
       </div>
     </section>
 
@@ -318,7 +324,7 @@
                   <td class="num mono">{formatInt(row.output)}</td>
                   <td class="num mono">{formatInt(row.cacheRead)}</td>
                   <td class="num mono">{formatInt(row.cacheWrite)}</td>
-                  <td class="num mono">{(row.cacheRate * 100).toFixed(1)}%</td>
+                  <td class="num mono">{formatRate(row.cacheRate)}</td>
                   <td class="num mono">{formatCost(row.cost)}</td>
                   <td class="num mono">{formatInt(row.calls)}</td>
                 </tr>
@@ -383,11 +389,19 @@
     </section>
   {/if}
 </div>
+</div>
 
 <style>
+  .page-scroll {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    overflow-y: auto;
+  }
   .stats-page {
     padding: var(--space-5);
     max-width: 1120px;
+    width: 100%;
     margin: 0 auto;
     display: flex;
     flex-direction: column;

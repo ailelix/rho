@@ -1,0 +1,659 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { preGrantProblem, type RuleFile } from "../approval/rules.ts";
+import type { WebInstallCallbacks } from "../install/wiring.ts";
+import { applyMcp, removeMcp, removeSkill } from "../install/apply.ts";
+import { installedSkills } from "../install/inventory.ts";
+import { loadRhoMcpConfig } from "../mcp/config.ts";
+import { CronStore, SILENT_PLACE, type CronEntry } from "../cron/store.ts";
+import type { Scheduler } from "../cron/scheduler.ts";
+import { nextAfter, parseCron, parseOnce, type Schedule } from "../cron/schedule.ts";
+import { SOUL_MAX_BYTES, readSoul, soulPath } from "../engine/soul.ts";
+import { bytesOf, cap, fits, readMemory, type MemoryLimits, type MemoryName, type MemoryPaths } from "../memory/files.ts";
+import { UPKEEP_SEEDED_KEY, ensureUpkeepEntry } from "../memory/upkeep.ts";
+import { readConfigText, renderEnv, writeSetup } from "../setup/write.ts";
+import type { MetaStore } from "../store/db.ts";
+import { json, type WebRequestContext } from "./server.ts";
+
+export interface InstallPromptView {
+  promptId: string;
+  kind: "confirm" | "secret";
+  message: string;
+}
+
+export interface InstallJobState {
+  id: string;
+  request: string;
+  status: "running" | "waiting" | "done" | "error";
+  text?: string;
+  installed?: boolean;
+  isError?: boolean;
+  pendingPrompt?: InstallPromptView;
+}
+
+interface InternalInstallJob {
+  state: InstallJobState;
+  ac: AbortController;
+  resolvePrompt?: (value: unknown) => void;
+}
+
+export interface Settings2Options {
+  dataDir: string;
+  workspace: string;
+  cronStore: CronStore;
+  metaStore: MetaStore;
+  scheduler?: Scheduler;
+  timeZone: string;
+  cronTimeoutSeconds: number;
+  memPaths: MemoryPaths;
+  memLimits: MemoryLimits;
+  ruleFile?: RuleFile;
+  rulesPath?: string;
+  runInstall: (
+    request: string,
+    callbacks: WebInstallCallbacks,
+    signal?: AbortSignal,
+  ) => Promise<{ text: string; isError?: boolean; installed?: boolean }>;
+  runUpkeepNow: () => Promise<unknown>;
+  refreshLive: () => Promise<string>;
+}
+
+export interface Settings2HostDeps extends Settings2Options {
+  agentDir: string;
+  configFile: string;
+  envFile: string;
+  env: Record<string, string | undefined>;
+  updateApprovalConfig: (mode: "ask" | "auto", policy: string) => Promise<{ ok: true; data: unknown } | { ok: false; error: string }>;
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function serializeCronEntry(e: CronEntry) {
+  return {
+    id: e.id,
+    kind: e.kind,
+    body: e.body,
+    schedule:
+      e.schedule.kind === "cron"
+        ? { kind: "cron", expr: e.schedule.expr }
+        : { kind: "once", at: e.schedule.at.getTime() },
+    place: e.place,
+    preGrants: e.preGrants,
+    paused: e.paused,
+    nextAt: e.nextAt ? e.nextAt.getTime() : null,
+    timeoutSeconds: e.timeoutSeconds,
+    createdAt: e.createdAt.getTime(),
+    ...(e.role ? { role: e.role } : {}),
+    ...(e.upkeep ? { upkeep: e.upkeep } : {}),
+  };
+}
+
+class InstallCoordinator {
+  private readonly jobs = new Map<string, InternalInstallJob>();
+
+  start(
+    request: string,
+    runInstall: Settings2Options["runInstall"],
+  ): InstallJobState {
+    const id = randomUUID();
+    const ac = new AbortController();
+    const job: InternalInstallJob = {
+      state: { id, request, status: "running" },
+      ac,
+    };
+    this.jobs.set(id, job);
+    while (this.jobs.size > 20) {
+      const oldest = this.jobs.keys().next().value;
+      if (!oldest) break;
+      this.jobs.get(oldest)?.ac.abort();
+      this.jobs.delete(oldest);
+    }
+
+    const askPrompt = <T>(kind: "confirm" | "secret", message: string): Promise<T | undefined> =>
+      new Promise((resolve) => {
+        if (ac.signal.aborted) {
+          resolve(undefined);
+          return;
+        }
+        const promptId = randomUUID();
+        job.state.pendingPrompt = { promptId, kind, message };
+        job.state.status = "waiting";
+        job.resolvePrompt = (val: unknown) => {
+          delete job.state.pendingPrompt;
+          job.resolvePrompt = undefined;
+          job.state.status = "running";
+          resolve(val as T | undefined);
+        };
+      });
+
+    void runInstall(
+      request,
+      {
+        ask: async (detail) => (await askPrompt<boolean>("confirm", detail)) === true,
+        secret: async (name) => askPrompt<string>("secret", name),
+      },
+      ac.signal,
+    )
+      .then((res) => {
+        delete job.state.pendingPrompt;
+        job.resolvePrompt = undefined;
+        job.state.status = res.isError ? "error" : "done";
+        job.state.text = res.text;
+        if (res.installed !== undefined) job.state.installed = res.installed;
+        if (res.isError !== undefined) job.state.isError = res.isError;
+      })
+      .catch((e) => {
+        delete job.state.pendingPrompt;
+        job.resolvePrompt = undefined;
+        job.state.status = "error";
+        job.state.text = errMsg(e);
+        job.state.isError = true;
+      });
+
+    return this.snapshot(job.state);
+  }
+
+  get(id: string): InstallJobState | undefined {
+    const job = this.jobs.get(id);
+    return job ? this.snapshot(job.state) : undefined;
+  }
+
+  answer(id: string, promptId: string, body: { confirm?: unknown; value?: unknown; cancel?: unknown }): boolean {
+    const job = this.jobs.get(id);
+    if (!job || job.state.pendingPrompt?.promptId !== promptId || !job.resolvePrompt) {
+      return false;
+    }
+    if (body.cancel === true) {
+      job.ac.abort();
+      job.resolvePrompt(job.state.pendingPrompt.kind === "confirm" ? false : undefined);
+      return true;
+    }
+    if (job.state.pendingPrompt.kind === "confirm") {
+      job.resolvePrompt(Boolean(body.confirm));
+    } else {
+      const val = typeof body.value === "string" && body.value !== "" ? body.value : undefined;
+      job.resolvePrompt(val);
+    }
+    return true;
+  }
+
+  private snapshot(s: InstallJobState): InstallJobState {
+    return {
+      ...s,
+      ...(s.pendingPrompt ? { pendingPrompt: { ...s.pendingPrompt } } : {}),
+    };
+  }
+}
+
+export const UPKEEP_MANUAL_LAST_KEY = "upkeep_manual_last";
+export const UPKEEP_MANUAL_SUCCESS_KEY = "upkeep_manual_last_success";
+
+export function createSettings2Handler(deps: Settings2HostDeps) {
+  const installer = new InstallCoordinator();
+
+  function buildMemoryView() {
+    const mem = readMemory(deps.memPaths, deps.memLimits);
+    const soul = readSoul(deps.agentDir);
+    const upkeepEntry = deps.cronStore.list().find((e) => e.upkeep);
+    const cronTrig = upkeepEntry
+      ? deps.cronStore.history({ entryId: upkeepEntry.id, limit: 1 })[0]
+      : undefined;
+    let manualTrig: { id: string; at: number; status: string; output: string } | undefined;
+    const rawManual = deps.metaStore.get(UPKEEP_MANUAL_LAST_KEY);
+    if (rawManual) {
+      try {
+        manualTrig = JSON.parse(rawManual) as { id: string; at: number; status: string; output: string };
+      } catch {
+        // ignore malformed metadata
+      }
+    }
+    const cronView = cronTrig
+      ? { id: cronTrig.id, at: cronTrig.at.getTime(), status: cronTrig.status, output: cronTrig.output }
+      : undefined;
+    const lastTrigger =
+      cronView && manualTrig
+        ? cronView.at >= manualTrig.at
+          ? cronView
+          : manualTrig
+        : cronView ?? manualTrig ?? null;
+
+    return {
+      files: {
+        memory: {
+          content: mem.text.memory,
+          bytes: Buffer.byteLength(mem.text.memory, "utf8"),
+          maxBytes: cap("memory", deps.memLimits),
+        },
+        user: {
+          content: mem.text.user,
+          bytes: Buffer.byteLength(mem.text.user, "utf8"),
+          maxBytes: cap("user", deps.memLimits),
+        },
+        soul: {
+          content: soul.kind === "loaded" ? soul.text : "",
+          bytes:
+            soul.kind === "loaded"
+              ? Buffer.byteLength(soul.text, "utf8")
+              : soul.kind === "over"
+                ? soul.bytes
+                : bytesOf(soulPath(deps.agentDir)),
+          maxBytes: SOUL_MAX_BYTES,
+          ...(soul.kind === "unreadable" ? { error: soul.error } : {}),
+        },
+      },
+      upkeep: {
+        entry: upkeepEntry ? serializeCronEntry(upkeepEntry) : null,
+        lastTrigger,
+      },
+    };
+  }
+
+  function writeSecretsToEnv(secrets: Record<string, string>): string | undefined {
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(secrets)) {
+      const name = k.trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        return `Invalid environment variable name "${name}"`;
+      }
+      if (v !== "") clean[name] = v;
+    }
+    if (!Object.keys(clean).length) return undefined;
+    const existingEnv = readConfigText(deps.envFile) ?? "";
+    const existingCfg = readConfigText(deps.configFile) ?? "";
+    const nextEnv = renderEnv(existingEnv, clean);
+    writeSetup({ configFile: deps.configFile, envFile: deps.envFile, config: existingCfg, env: nextEnv });
+    for (const [k, v] of Object.entries(clean)) deps.env[k] = v;
+    return undefined;
+  }
+
+  function parseScheduleInput(scheduleKind: unknown, scheduleValue: unknown, now: Date): Schedule | string {
+    const val = typeof scheduleValue === "string" ? scheduleValue.trim() : "";
+    if (!val) return "Schedule value is required";
+    if (scheduleKind === "cron") {
+      try {
+        return { kind: "cron", expr: parseCron(val) };
+      } catch (e) {
+        return errMsg(e);
+      }
+    }
+    if (scheduleKind === "once") {
+      try {
+        return { kind: "once", at: parseOnce(val, deps.timeZone, now) };
+      } catch (e) {
+        return errMsg(e);
+      }
+    }
+    return `Unsupported schedule kind: ${String(scheduleKind)}`;
+  }
+
+  return async function handleSettings2Api(ctx: WebRequestContext): Promise<Response | undefined> {
+    const { req, url } = ctx;
+
+    // --- MCP ---
+    if (url.pathname === "/api/mcp" && req.method === "GET") {
+      const loaded = loadRhoMcpConfig(deps.agentDir);
+      return json({
+        servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })),
+        errors: loaded.errors,
+      });
+    }
+
+    if (url.pathname === "/api/mcp" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as {
+        name?: unknown;
+        transport?: unknown;
+        command?: unknown;
+        args?: unknown;
+        url?: unknown;
+        exposure?: unknown;
+        env?: unknown;
+        headers?: unknown;
+        secrets?: unknown;
+        replace?: unknown;
+      } | null;
+      if (!body || typeof body.name !== "string" || !body.name.trim()) {
+        return json({ error: "Server name is required" }, 400);
+      }
+      const name = body.name.trim();
+      const transport = body.transport === "http" ? "http" : "stdio";
+      const exposure = typeof body.exposure === "string" && body.exposure ? body.exposure : "deferred";
+      if (!["codemode", "deferred", "direct", "hidden"].includes(exposure)) {
+        return json({ error: `Invalid exposure: ${exposure}` }, 400);
+      }
+      const server: Record<string, unknown> = { exposure };
+
+      if (transport === "http") {
+        if (typeof body.url !== "string" || !body.url.trim()) {
+          return json({ error: "Server URL is required for HTTP transport" }, 400);
+        }
+        server.url = body.url.trim();
+        if (body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)) {
+          server.headers = body.headers;
+        }
+      } else {
+        if (typeof body.command !== "string" || !body.command.trim()) {
+          return json({ error: "Command is required for stdio transport" }, 400);
+        }
+        server.command = body.command.trim();
+        if (Array.isArray(body.args)) {
+          server.args = body.args.map((a) => String(a)).filter(Boolean);
+        }
+        if (body.env && typeof body.env === "object" && !Array.isArray(body.env)) {
+          server.env = body.env;
+        }
+      }
+
+      const secretNames: string[] = [];
+      if (body.secrets && typeof body.secrets === "object" && !Array.isArray(body.secrets)) {
+        const secErr = writeSecretsToEnv(body.secrets as Record<string, string>);
+        if (secErr) return json({ error: secErr }, 400);
+        secretNames.push(...Object.keys(body.secrets));
+      }
+      // Allow ${VAR} references already declared in env/headers or newly saved secrets.
+      for (const rec of [server.env, server.headers]) {
+        if (!rec || typeof rec !== "object") continue;
+        for (const v of Object.values(rec as Record<string, unknown>)) {
+          if (typeof v !== "string") continue;
+          for (const m of v.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+            if (m[1]) secretNames.push(m[1]);
+          }
+        }
+      }
+
+      if (body.replace === true) {
+        const existing = loadRhoMcpConfig(deps.agentDir).servers.find((s) => s.name === name);
+        if (existing) {
+          removeMcp({ agentDir: deps.agentDir, name });
+          const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
+          if ("error" in applied) {
+            applyMcp({ agentDir: deps.agentDir, name, server: existing.config as unknown as Record<string, unknown>, secretNames });
+            return json({ error: applied.error }, 400);
+          }
+          const loaded = loadRhoMcpConfig(deps.agentDir);
+          return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
+        }
+      }
+
+      const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
+      if ("error" in applied) return json({ error: applied.error }, 400);
+      const loaded = loadRhoMcpConfig(deps.agentDir);
+      return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
+    }
+
+    if (url.pathname.startsWith("/api/mcp/") && req.method === "DELETE") {
+      const name = decodeURIComponent(url.pathname.slice("/api/mcp/".length));
+      const removed = removeMcp({ agentDir: deps.agentDir, name });
+      if ("error" in removed) return json({ error: removed.error }, 404);
+      const loaded = loadRhoMcpConfig(deps.agentDir);
+      return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
+    }
+
+    // --- Skills ---
+    if (url.pathname === "/api/skills" && req.method === "GET") {
+      return json({ skills: installedSkills(deps.agentDir) });
+    }
+
+    if (url.pathname.startsWith("/api/skills/") && req.method === "DELETE") {
+      const name = decodeURIComponent(url.pathname.slice("/api/skills/".length));
+      const removed = removeSkill({ agentDir: deps.agentDir, name });
+      if ("error" in removed) return json({ error: removed.error }, 404);
+      return json({ skills: installedSkills(deps.agentDir) });
+    }
+
+    // --- Install pipeline ---
+    if (url.pathname === "/api/install/start" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as { request?: unknown } | null;
+      if (!body || typeof body.request !== "string" || !body.request.trim()) {
+        return json({ error: "request is required" }, 400);
+      }
+      return json(installer.start(body.request.trim(), deps.runInstall));
+    }
+
+    if (url.pathname.startsWith("/api/install/") && req.method === "GET") {
+      const id = decodeURIComponent(url.pathname.slice("/api/install/".length));
+      const job = installer.get(id);
+      if (!job) return json({ error: "Install job not found" }, 404);
+      return json(job);
+    }
+
+    if (url.pathname.startsWith("/api/install/") && url.pathname.endsWith("/answer") && req.method === "POST") {
+      const id = decodeURIComponent(url.pathname.slice("/api/install/".length, -"/answer".length));
+      const body = (await req.json().catch(() => null)) as { promptId?: unknown; confirm?: unknown; value?: unknown; cancel?: unknown } | null;
+      if (!body || typeof body.promptId !== "string") return json({ error: "promptId is required" }, 400);
+      if (!installer.answer(id, body.promptId, body)) {
+        return json({ error: "Install prompt is no longer active" }, 409);
+      }
+      return json({ ok: true, state: installer.get(id) });
+    }
+
+    if (url.pathname === "/api/refresh" && req.method === "POST") {
+      const message = await deps.refreshLive();
+      return json({ ok: true, message });
+    }
+
+    // --- Cron ---
+    if (url.pathname === "/api/cron" && req.method === "GET") {
+      return json({
+        entries: deps.cronStore.list().map(serializeCronEntry),
+      });
+    }
+
+    if (url.pathname === "/api/cron" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as {
+        kind?: unknown;
+        scheduleKind?: unknown;
+        scheduleValue?: unknown;
+        place?: unknown;
+        role?: unknown;
+        body?: unknown;
+        preGrants?: unknown;
+        paused?: unknown;
+        timeoutSeconds?: unknown;
+      } | null;
+      if (!body) return json({ error: "Invalid JSON" }, 400);
+      const kind = body.kind === "job" ? "job" : body.kind === "task" ? "task" : null;
+      if (!kind) return json({ error: "kind must be task or job" }, 400);
+      const entryBody = typeof body.body === "string" ? body.body.trim() : "";
+      if (!entryBody) return json({ error: "body is required" }, 400);
+
+      const now = new Date();
+      const schedule = parseScheduleInput(body.scheduleKind, body.scheduleValue, now);
+      if (typeof schedule === "string") return json({ error: schedule }, 400);
+
+      const preGrants = Array.isArray(body.preGrants)
+        ? body.preGrants.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      for (const g of preGrants) {
+        const problem = preGrantProblem(g);
+        if (problem) return json({ error: `preGrant "${g}": ${problem}` }, 400);
+      }
+
+      const place = typeof body.place === "string" ? body.place.trim() : SILENT_PLACE;
+      const role = typeof body.role === "string" && body.role.trim() ? body.role.trim() : undefined;
+      const timeoutSeconds =
+        typeof body.timeoutSeconds === "number" && body.timeoutSeconds > 0
+          ? Math.floor(body.timeoutSeconds)
+          : deps.cronTimeoutSeconds;
+
+      const entry = deps.cronStore.add({
+        kind,
+        body: entryBody,
+        schedule,
+        place,
+        preGrants,
+        paused: body.paused === true,
+        timeoutSeconds,
+        ...(role ? { role } : {}),
+        now,
+        timeZone: deps.timeZone,
+      });
+      deps.scheduler?.nudge();
+      return json({ entry: serializeCronEntry(entry) });
+    }
+
+    if (url.pathname.startsWith("/api/cron/")) {
+      const rest = url.pathname.slice("/api/cron/".length);
+      if (rest.endsWith("/run") && req.method === "POST") {
+        const id = decodeURIComponent(rest.slice(0, -"/run".length));
+        if (!deps.scheduler) return json({ error: "Cron scheduler is disabled" }, 400);
+        const res = deps.scheduler.runNow(id);
+        if (!res.ok) return json({ error: res.error }, res.status);
+        return json({ ok: true, triggerId: res.triggerId });
+      }
+      if (rest.endsWith("/history") && req.method === "GET") {
+        const id = decodeURIComponent(rest.slice(0, -"/history".length));
+        const triggers = deps.cronStore.history({ entryId: id, limit: 30 }).map((t) => ({
+          id: t.id,
+          entryId: t.entryId,
+          at: t.at.getTime(),
+          status: t.status,
+          output: t.output,
+        }));
+        return json({ triggers });
+      }
+      const id = decodeURIComponent(rest);
+      const existing = deps.cronStore.get(id);
+      if (!existing) return json({ error: `Cron entry "${id}" not found` }, 404);
+
+      if (req.method === "PUT") {
+        const body = (await req.json().catch(() => null)) as {
+          kind?: unknown;
+          scheduleKind?: unknown;
+          scheduleValue?: unknown;
+          place?: unknown;
+          role?: unknown;
+          body?: unknown;
+          preGrants?: unknown;
+          paused?: unknown;
+        } | null;
+        if (!body) return json({ error: "Invalid JSON" }, 400);
+        const now = new Date();
+        const patch: Partial<Omit<CronEntry, "id" | "createdAt">> = {};
+        if (body.kind === "task" || body.kind === "job") patch.kind = body.kind;
+        if (typeof body.body === "string") {
+          const b = body.body.trim();
+          if (!b) return json({ error: "body cannot be empty" }, 400);
+          patch.body = b;
+        }
+        if (typeof body.place === "string") patch.place = body.place.trim();
+        if (typeof body.role === "string") patch.role = body.role.trim() || undefined;
+        if (Array.isArray(body.preGrants)) {
+          const pre = body.preGrants.map((x) => String(x).trim()).filter(Boolean);
+          for (const g of pre) {
+            const p = preGrantProblem(g);
+            if (p) return json({ error: `preGrant "${g}": ${p}` }, 400);
+          }
+          patch.preGrants = pre;
+        }
+        if (body.scheduleKind !== undefined) {
+          const schedule = parseScheduleInput(body.scheduleKind, body.scheduleValue, now);
+          if (typeof schedule === "string") return json({ error: schedule }, 400);
+          patch.schedule = schedule;
+          patch.nextAt = nextAfter(schedule, deps.timeZone, now);
+        }
+        if (typeof body.paused === "boolean") {
+          patch.paused = body.paused;
+          if (!body.paused && patch.schedule === undefined) {
+            patch.nextAt = nextAfter(existing.schedule, deps.timeZone, now);
+          }
+        }
+        deps.cronStore.update(id, patch);
+        deps.scheduler?.nudge();
+        return json({ entry: serializeCronEntry(deps.cronStore.get(id)!) });
+      }
+
+      if (req.method === "DELETE") {
+        deps.cronStore.remove(id);
+        deps.scheduler?.nudge();
+        return json({ ok: true });
+      }
+    }
+
+    // --- Memory & Soul ---
+    if (url.pathname === "/api/memory" && req.method === "GET") {
+      return json(buildMemoryView());
+    }
+
+    if (url.pathname === "/api/memory/upkeep/run" && req.method === "POST") {
+      const outcome = await deps.runUpkeepNow();
+      return json({ ok: true, outcome });
+    }
+
+    if (url.pathname === "/api/memory/upkeep/enable" && req.method === "POST") {
+      const existing = deps.cronStore.list().find((e) => e.upkeep);
+      if (existing) {
+        if (existing.paused) {
+          deps.cronStore.update(existing.id, {
+            paused: false,
+            nextAt: nextAfter(existing.schedule, deps.timeZone, new Date()),
+          });
+        }
+      } else {
+        deps.metaStore.set(UPKEEP_SEEDED_KEY, "0");
+        ensureUpkeepEntry(deps.cronStore, deps.metaStore, {
+          now: new Date(),
+          timeZone: deps.timeZone,
+          timeoutSeconds: deps.cronTimeoutSeconds,
+        });
+      }
+      deps.scheduler?.nudge();
+      return json(buildMemoryView());
+    }
+
+    if (url.pathname.startsWith("/api/memory/") && req.method === "PUT") {
+      const name = url.pathname.slice("/api/memory/".length);
+      const body = (await req.json().catch(() => null)) as { content?: unknown } | null;
+      if (!body || typeof body.content !== "string") {
+        return json({ error: "content string is required" }, 400);
+      }
+      let targetPath: string;
+      if (name === "memory" || name === "user") {
+        const check = fits(name as MemoryName, body.content, deps.memLimits);
+        if (!check.ok) return json({ error: check.why }, 400);
+        targetPath = deps.memPaths[name];
+      } else if (name === "soul") {
+        const bytes = Buffer.byteLength(body.content, "utf8");
+        if (bytes > SOUL_MAX_BYTES) {
+          return json({ error: `SOUL.md is ${bytes} bytes; limit is ${SOUL_MAX_BYTES} bytes` }, 400);
+        }
+        targetPath = soulPath(deps.agentDir);
+      } else {
+        return json({ error: `Unknown file: ${name}` }, 404);
+      }
+
+      mkdirSync(dirname(targetPath), { recursive: true });
+      const tmp = `${targetPath}.tmp`;
+      writeFileSync(tmp, body.content, "utf8");
+      renameSync(tmp, targetPath);
+      return json(buildMemoryView());
+    }
+
+    // --- Approval & rules.toml ---
+    if (url.pathname === "/api/approval" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as { mode?: unknown; policy?: unknown } | null;
+      if (!body || (body.mode !== "ask" && body.mode !== "auto")) {
+        return json({ error: "mode must be ask or auto" }, 400);
+      }
+      const policy = typeof body.policy === "string" ? body.policy : "";
+      const res = await deps.updateApprovalConfig(body.mode, policy);
+      if (!res.ok) return json({ error: res.error }, 400);
+      return json(res.data);
+    }
+
+    if (url.pathname.startsWith("/api/approval/rules/") && req.method === "DELETE") {
+      if (!deps.ruleFile) return json({ error: "rules.toml unavailable" }, 400);
+      const idxStr = url.pathname.slice("/api/approval/rules/".length);
+      if (!/^\d+$/.test(idxStr)) return json({ error: "Invalid rule index" }, 400);
+      const idx = Number(idxStr);
+      if (!deps.ruleFile.removeAllowAt(idx)) {
+        return json({ error: "Rule index out of range" }, 404);
+      }
+      return json({ ok: true, savedRules: deps.ruleFile.rawRules() });
+    }
+
+    return undefined;
+  };
+}

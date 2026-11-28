@@ -146,6 +146,14 @@ export class CronStore {
     return { id, entryId: entry.id, at, status: "claimed", output: "", messageIds: [] };
   }
 
+  /** Records a manual trigger for an immediate run without advancing the entry's scheduled `next_at`. */
+  claimNow(entry: CronEntry, at: Date): CronTrigger {
+    const id = crypto.randomUUID();
+    this.db.query("INSERT INTO cron_triggers(id, entry_id, at, status) VALUES(?, ?, ?, 'claimed')")
+      .run(id, entry.id, at.getTime());
+    return { id, entryId: entry.id, at, status: "claimed", output: "", messageIds: [] };
+  }
+
   finish(triggerId: string, o: { status: TriggerStatus; output?: string; messageIds?: string[] }): void {
     this.db.query("UPDATE cron_triggers SET status = ?, output = COALESCE(?, output), message_ids = COALESCE(?, message_ids) WHERE id = ?")
       .run(o.status, o.output ?? null, o.messageIds ? JSON.stringify(o.messageIds) : null, triggerId);

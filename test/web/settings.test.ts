@@ -252,6 +252,27 @@ describe("web settings I API", () => {
     expect(parsed.models["myllm/qwen3"]?.contextWindow).toBe(32768);
     expect(readFileSync(h.envFile, "utf8")).toContain("BRAVE_API_KEY=new-brave-key");
     expect(readFileSync(h.envFile, "utf8")).toContain("MYLLM_KEY=myllm-secret-value");
+
+    // Existing headers on provider and omitted vision on model are preserved
+    writeFileSync(
+      h.configFile,
+      readFileSync(h.configFile, "utf8") +
+        `\n[providers.myllm.headers]\n"X-Custom" = "yes"\n\n[models."myllm/plain"]\ncontext_window = 16384\n`,
+    );
+    const resKeep = await fetch(`${h.server.url}/api/settings/providers`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        providers: { myllm: { baseUrl: "https://llm2.example.com/v1", api: "openai-completions", apiKeyEnv: "MYLLM_KEY" } },
+        models: { "myllm/plain": { contextWindow: 16384 } },
+      }),
+    });
+    expect(resKeep.status).toBe(200);
+    const env2: Record<string, string | undefined> = {};
+    loadDotenv(h.envFile, env2);
+    const parsed2 = parseConfig(readFileSync(h.configFile, "utf8"), env2, h.configFile);
+    expect(parsed2.providers.myllm?.headers).toEqual({ "X-Custom": "yes" });
+    expect(parsed2.models["myllm/plain"]?.vision).toBeUndefined();
   });
 
   test("PUT /api/settings/web prevents lockout and validates CIDRs/IPs", async () => {

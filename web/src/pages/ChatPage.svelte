@@ -18,7 +18,7 @@
   type TranscriptItem =
     | { id: string; kind: "compacted" }
     | { id: string; kind: "you"; text: string; images?: string[]; imageCount?: number }
-    | { id: string; kind: "tool"; title: string; detail?: string; expanded?: boolean }
+    | { id: string; kind: "tool"; line: string }
     | { id: string; kind: "rho"; text: string; cron?: boolean }
     | { id: string; kind: "attach"; file: WebAttachedFile }
     | { id: string; kind: "ack"; ack: "steered" | "queued" }
@@ -97,7 +97,7 @@
     return entries.map((e) => {
       if (e.kind === "compacted") return { id: nextId(), kind: "compacted" };
       if (e.kind === "you") return { id: nextId(), kind: "you", text: e.text };
-      if (e.kind === "tool") return { id: nextId(), kind: "tool", title: e.title, detail: e.detail, expanded: false };
+      if (e.kind === "tool") return { id: nextId(), kind: "tool", line: e.line };
       return { id: nextId(), kind: "rho", text: e.text };
     });
   }
@@ -281,7 +281,6 @@
       return;
     }
     const seq = ++completeSeq;
-    // Fast client-side slash command fallback while waiting for server autocomplete
     if (!val.includes(" ")) {
       const q = val.slice(1).toLowerCase();
       const local = commands
@@ -290,13 +289,18 @@
       completions = local;
       completionOpen = local.length > 0;
       completionIdx = 0;
+      return;
     }
     sendWs({ type: "complete", text: val, seq });
   }
 
   function acceptCompletion(item: WebCompletionItem): void {
-    const needsSpace = !item.value.includes(" ");
-    composerText = needsSpace ? `${item.value} ` : item.value;
+    if (item.value.startsWith("/")) {
+      composerText = item.value.includes(" ") ? item.value : `${item.value} `;
+    } else {
+      const sp = composerText.indexOf(" ");
+      composerText = sp >= 0 ? `${composerText.slice(0, sp + 1)}${item.value}` : item.value;
+    }
     completionOpen = false;
     updateCompletions(composerText);
     textareaEl?.focus();
@@ -553,21 +557,7 @@
             </div>
           </div>
         {:else if item.kind === "tool"}
-          <div class="tool-entry">
-            <button
-              type="button"
-              class="tool-head"
-              onclick={() => {
-                item.expanded = !item.expanded;
-              }}
-            >
-              <Icon name={item.expanded ? "expand" : "chevronRight"} size={16} />
-              <span class="mono">{item.title}</span>
-            </button>
-            {#if item.expanded && item.detail}
-              <pre class="tool-detail mono">{item.detail}</pre>
-            {/if}
-          </div>
+          <div class="tool-entry mono">{item.line}</div>
         {:else if item.kind === "rho"}
           <div class="msg-row msg-row-rho">
             <div class="msg-bubble msg-rho" class:msg-cron={item.cron}>
@@ -1052,26 +1042,9 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface-1);
-    overflow: hidden;
-  }
-  .tool-head {
-    width: 100%;
-    border: none;
-    background: transparent;
     padding: 6px 10px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
     font-size: 12px;
     color: var(--text-muted);
-    text-align: left;
-  }
-  .tool-detail {
-    margin: 0;
-    padding: 8px 12px;
-    border-top: 1px solid var(--border);
-    background: var(--surface);
-    font-size: 12px;
     overflow-x: auto;
     white-space: pre-wrap;
   }

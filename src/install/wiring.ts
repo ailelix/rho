@@ -22,9 +22,20 @@ export interface InstallWiringOptions {
   router: () => Router;
 }
 
+export interface WebInstallCallbacks {
+  ask(detail: string, signal?: AbortSignal): Promise<boolean>;
+  secret(name: string, signal?: AbortSignal): Promise<string | undefined>;
+}
+
 export interface InstallWiring {
   toolsFor(r: OpenRequest): ToolDefinition[];
   commands(): Command[];
+  runWeb(
+    request: string,
+    place: import("../gateway/platform.ts").Place,
+    callbacks: WebInstallCallbacks,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; isError?: boolean; installed?: boolean }>;
 }
 
 export function installWiring(o: InstallWiringOptions): InstallWiring {
@@ -88,6 +99,34 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
 
   return {
     toolsFor: (r) => installTools(forSession(r)),
+    runWeb: async (request, place, callbacks, signal) => {
+      const quietOut: Outgoing = {
+        reply: async () => {},
+        typing: async () => {},
+        progress: async () => {},
+        finishProgress: async () => {},
+        ack: async () => {},
+        attach: async () => {},
+        approval: async () => ({ settle: async () => {} }),
+      };
+      const ctx: InstallContext = {
+        agentDir: o.agentDir,
+        dataDir: o.dataDir,
+        configDir: o.configDir,
+        localRoots: o.localRoots ?? [],
+        searchTools: o.searchTools ?? [],
+        runInstallSubagent: (task, sub) =>
+          o.router().runSubagentAt(place, quietOut, task, "default", {
+            install: { stagingDir: sub.stagingDir, stageTool: sub.stageTool, searchTools: sub.searchTools },
+            ...((sub.signal ?? signal) ? { signal: sub.signal ?? signal } : {}),
+          }),
+        ask: callbacks.ask,
+        secret: callbacks.secret,
+        ...(o.reservedEnv ? { reservedEnv: o.reservedEnv } : {}),
+        attended: () => true,
+      };
+      return runInstall(request, ctx, signal);
+    },
     commands: () => [
       {
         name: "install",

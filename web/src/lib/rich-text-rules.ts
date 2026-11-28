@@ -121,22 +121,32 @@ export function extractMathAndMermaid(source: string, nonce = "0"): ExtractedRic
       }
     }
 
-    // Inline code spans (`+ ... `+)
+    // Inline code spans (`+ ... `+) per CommonMark exact backtick-length matching
     if (src[i] === "`") {
       let ticks = 0;
       while (i + ticks < n && src[i + ticks] === "`") ticks++;
-      const closeIdx = src.indexOf("`".repeat(ticks), i + ticks);
-      if (closeIdx >= 0) {
-        // Ensure exact run match (no extra trailing backticks at closeIdx)
-        let after = closeIdx + ticks;
-        if (after >= n || src[after] !== "`") {
-          out.push(src.slice(i, after));
-          i = after;
-          continue;
+      let scan = i + ticks;
+      let matchEnd = -1;
+      while (scan < n) {
+        if (src[scan] === "`") {
+          let run = 0;
+          while (scan + run < n && src[scan + run] === "`") run++;
+          if (run === ticks) {
+            matchEnd = scan + run;
+            break;
+          }
+          scan += run;
+        } else {
+          scan++;
         }
       }
-      out.push(src.slice(i, i + ticks));
-      i += ticks;
+      if (matchEnd >= 0) {
+        out.push(src.slice(i, matchEnd));
+        i = matchEnd;
+      } else {
+        out.push(src.slice(i, i + ticks));
+        i += ticks;
+      }
       continue;
     }
 

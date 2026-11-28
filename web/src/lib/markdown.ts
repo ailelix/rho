@@ -7,7 +7,11 @@ import {
   type MermaidItem,
 } from "./rich-text-rules.ts";
 
-let nonceSeq = 0;
+function randomNonce(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID().replaceAll("-", "")
+    : Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
 
 interface CodeBlockTask {
   id: string;
@@ -124,10 +128,15 @@ export async function renderMermaidSvg(code: string, dark: boolean): Promise<{ o
       securityLevel: "strict",
       theme: dark ? "dark" : "default",
     });
+    await mermaid.parse(code);
     const id = `rho-mmd-${++mermaidSeq}`;
     const res = await mermaid.render(id, code);
     return { ok: true, svg: res.svg };
   } catch {
+    if (typeof document !== "undefined") {
+      document.getElementById(`d${`rho-mmd-${mermaidSeq}`}`)?.remove();
+      document.getElementById(`rho-mmd-${mermaidSeq}`)?.remove();
+    }
     return { ok: false };
   }
 }
@@ -136,7 +145,7 @@ export async function renderRichText(
   source: string,
   labels: { copy: string },
 ): Promise<RenderedRichText> {
-  const nonce = String(++nonceSeq);
+  const nonce = randomNonce();
   const { markdown, math, mermaids } = extractMathAndMermaid(source, nonce);
   const mathHtml = await renderMathMap(math);
 
@@ -182,7 +191,7 @@ export async function renderRichText(
 
   let html = (await instance.parse(markdown)) as string;
   for (const [id, rendered] of mathHtml) {
-    html = html.replaceAll(id, rendered);
+    html = html.replaceAll(id, () => rendered);
   }
   return { html, codeBlocks, mermaids };
 }

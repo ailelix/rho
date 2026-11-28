@@ -133,6 +133,23 @@ export class Scheduler {
     }
   }
 
+  /** Immediately launches a single manual execution of `entryId` without shifting its scheduled `nextAt`. */
+  runNow(entryId: string): { ok: true; triggerId: string } | { ok: false; status: number; error: string } {
+    const entry = this.o.store.get(entryId);
+    if (!entry) return { ok: false, status: 404, error: `Cron entry "${entryId}" not found` };
+    if (this.running.has(entry.id)) {
+      return { ok: false, status: 409, error: `Cron entry "${entryId}" is already running` };
+    }
+    const trigger = this.o.store.claimNow(entry, this.now());
+    this.running.add(entry.id);
+    const p = this.execute(entry, trigger)
+      .catch((e) => this.log.error(`manual cron entry ${entry.id} failed: ${(e as Error).message}`, "cron"))
+      .finally(() => this.running.delete(entry.id));
+    this.inflight.add(p);
+    void p.finally(() => this.inflight.delete(p));
+    return { ok: true, triggerId: trigger.id };
+  }
+
   private async execute(entry: CronEntry, trigger: CronTrigger): Promise<void> {
     this.o.store.finish(trigger.id, { status: "running" });
     this.log.info(`cron entry ${entry.id} (${entry.kind}) started`, "cron");

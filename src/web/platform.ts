@@ -36,7 +36,8 @@ const FILE_UPLOAD_LIMIT = 50 * 1024 * 1024;
 const MAX_ACTIVE_DETAILS = 60;
 const MAX_DOWNLOAD_TOKENS = 200;
 const RUN_COMMANDS = new Set(["steer", "queue"]);
-const HISTORY_REFRESH_COMMANDS = new Set(["new", "compact", "session", "model", "title"]);
+const isHistorySwitchCommand = (name: string | undefined, args: string): boolean =>
+  name === "new" || (name === "session" && /^load(?:\s|$)/i.test(args.trim()));
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -399,7 +400,7 @@ export class WebPlatform implements Platform {
     } finally {
       if (cmdName && !RUN_COMMANDS.has(cmdName)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "web"));
-        if (HISTORY_REFRESH_COMMANDS.has(cmdName)) {
+        if (isHistorySwitchCommand(cmdName, matched?.args ?? "")) {
           this.broadcast({ type: "history", history: this.gateway.history?.(WEB_PLACE_ID) ?? [] });
         }
         this.broadcastStatusAndSessions();

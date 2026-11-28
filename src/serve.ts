@@ -30,7 +30,7 @@ import { acquireDataDirLock } from "./store/lock.ts";
 import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "./store/db.ts";
 import { recordUsageEvent, type UsageSink } from "./store/usage.ts";
 import { validateWebStartup } from "./web/auth.ts";
-import { WebPlatform } from "./web/platform.ts";
+import { WEB_PLACE, WebPlatform } from "./web/platform.ts";
 import { WebServer } from "./web/server.ts";
 import { createSettingsHandler } from "./web/settings.ts";
 import { handleUsageApi } from "./web/stats.ts";
@@ -49,7 +49,8 @@ import { createSnapshots } from "./memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "./memory/tools.ts";
 import { memoryCapDenial } from "./memory/guard.ts";
 import { soulWarning } from "./engine/soul.ts";
-import { collectUpkeepMaterial, ensureUpkeepEntry } from "./memory/upkeep.ts";
+import { collectUpkeepMaterial, ensureUpkeepEntry, UPKEEP_PROMPT } from "./memory/upkeep.ts";
+import { UPKEEP_MANUAL_LAST_KEY, UPKEEP_MANUAL_SUCCESS_KEY } from "./web/settings2.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
 export class StartupError extends Error {}
@@ -108,7 +109,7 @@ export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const release = acquireDataDirLock(cfg.paths.dataDir, io.noPlatforms ? "tui" : "serve");
   let stop: () => Promise<void>;
   try {
-    stop = await buildGateway(io, cfg);
+    stop = await buildGateway(io, cfg, release);
   } catch (e) {
     release();
     throw e;
@@ -346,7 +347,7 @@ export function buildRouter(d: RouterDeps): Router {
   return router;
 }
 
-async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Promise<() => Promise<void>> {
+async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, releaseLock?: () => void): Promise<() => Promise<void>> {
   const { dataDir, workDir } = cfg.paths;
 
   // The data dir holds rho.db, which records the rules rho saved; a bad rules.toml still stops serve before anything is connected.
@@ -529,6 +530,24 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   });
   for (const c of install.commands()) commands.register(c);
 
+  const runUpkeepTask = async (o: {
+    since: Date;
+    body?: string;
+    preGrants?: string[];
+    roleName?: string;
+    cronEntryId?: string;
+  }): Promise<string | { skipped: string }> => {
+    const mat = collectUpkeepMaterial({ root: dataDir, since: o.since });
+    if (mat.messageCount === 0) return { skipped: "no new messages since last upkeep" };
+    const roleName = o.roleName ?? "memory";
+    const role = roles.get(roleName) ?? roles.get("memory") ?? cronRole;
+    return router.unattended(TUI_PLACE, `${o.body ?? UPKEEP_PROMPT}\n\n${mat.text}`, o.preGrants ?? [], role, {
+      upkeep: true,
+      ...(o.cronEntryId ? { cronEntryId: o.cronEntryId } : {}),
+      roleName,
+    });
+  };
+
   let stopAll: (() => Promise<void>) | undefined;
   const settingsHandler = webPlatform
     ? createSettingsHandler({
@@ -537,9 +556,53 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
         agentDir,
         runtime,
         env: io.env,
+        settings2: {
+          dataDir,
+          workspace,
+          cronStore,
+          metaStore,
+          get scheduler() {
+            return cronScheduler.current;
+          },
+          timeZone: cfg.timezone,
+          cronTimeoutSeconds: cfg.cron.jobTimeoutSeconds,
+          memPaths,
+          memLimits,
+          ruleFile,
+          rulesPath: rulesFile,
+          runInstall: (request, callbacks, signal) => install.runWeb(request, WEB_PLACE, callbacks, signal),
+          runUpkeepNow: async () => {
+            const upkeep = cronStore.list().find((e) => e.upkeep);
+            if (upkeep && cronScheduler.current) {
+              const res = cronScheduler.current.runNow(upkeep.id);
+              if (!res.ok) throw new Error(res.error);
+              return res;
+            }
+            const lastManualSuccess = Number(metaStore.get(UPKEEP_MANUAL_SUCCESS_KEY) ?? "0");
+            const since = lastManualSuccess > 0 ? new Date(lastManualSuccess) : new Date(Date.now() - 24 * 60 * 60_000);
+            const at = Date.now();
+            try {
+              const outcome = await runUpkeepTask({ since });
+              const skipped = typeof outcome === "object" && outcome !== null && "skipped" in outcome;
+              const status = skipped ? "skipped" : "done";
+              const output = skipped ? outcome.skipped : String(outcome);
+              metaStore.set(UPKEEP_MANUAL_LAST_KEY, JSON.stringify({ id: "manual", at, status, output }));
+              if (!skipped) metaStore.set(UPKEEP_MANUAL_SUCCESS_KEY, String(at));
+              return outcome;
+            } catch (err) {
+              const output = err instanceof Error ? err.message : String(err);
+              metaStore.set(UPKEEP_MANUAL_LAST_KEY, JSON.stringify({ id: "manual", at, status: "failed", output }));
+              throw err;
+            }
+          },
+          refreshLive: () => router.refresh(WEB_PLACE),
+        },
         onRestart: async () => {
           log.info("restarting rho serve by WebUI request", "serve");
+          await cronScheduler.current?.stop();
+          await router.drain();
           await stopAll?.();
+          releaseLock?.();
           const args = process.argv[1]?.startsWith("/$bunfs/") ? process.argv.slice(2) : process.argv.slice(1);
           const child = Bun.spawn([process.execPath, ...args], {
             stdin: "ignore",
@@ -574,7 +637,6 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   } catch (e) {
     await router.shutdown().catch(() => {});
     await webPlatform?.stop().catch(() => {});
-    await webPlatform?.stop().catch(() => {});
     await webServer?.stop().catch(() => {});
     await discord?.stop().catch(() => {});
     await tui?.stop().catch(() => {});
@@ -604,13 +666,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
       runTask: async (entry, trigger) => {
         if (entry.upkeep) {
           const since = cronStore.lastSuccess(entry.id) ?? new Date(trigger.at.getTime() - 24 * 60 * 60_000);
-          const mat = collectUpkeepMaterial({ root: dataDir, since });
-          if (mat.messageCount === 0) return { skipped: "no new messages since last upkeep" };
-          const role = (entry.role ? roles.get(entry.role) : undefined) ?? roles.get("memory") ?? cronRole;
-          return router.unattended(TUI_PLACE, `${entry.body}\n\n${mat.text}`, entry.preGrants, role, {
-            upkeep: true,
-            cronEntryId: entry.id,
+          return runUpkeepTask({
+            since,
+            body: entry.body,
+            preGrants: entry.preGrants,
             roleName: entry.role ?? "memory",
+            cronEntryId: entry.id,
           });
         }
         const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
