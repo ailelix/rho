@@ -5,6 +5,7 @@ import type { ModelRef } from "../models/ref.ts";
 import { retryWithBackoff, roleRefs, type RetryOptions } from "../models/retry.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import { findModel } from "../models/runtime.ts";
+import type { UsageSink } from "../store/usage.ts";
 
 export type DecisionVerdict = "APPROVE" | "DENY" | "ESCALATE";
 export interface Decision {
@@ -19,6 +20,7 @@ export interface DecisionRequest {
   detail: string;
   reasons: string[];
   policy: string;
+  sessionId?: string;
 }
 export interface ApprovalDecider {
   decide(req: DecisionRequest, signal?: AbortSignal): Promise<Decision>;
@@ -95,6 +97,7 @@ export class RoleDecider implements ApprovalDecider {
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs = 60_000,
     private readonly retryOpts: Pick<RetryOptions, "maxRetries" | "baseDelayMs" | "sleep"> = {},
+    private readonly onUsage?: UsageSink,
   ) {
     this.refs = roleRefs(refOrRole);
   }
@@ -124,6 +127,17 @@ export class RoleDecider implements ApprovalDecider {
                   { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }] },
                   combined,
                 );
+                if (res.usage) {
+                  this.onUsage?.({
+                    provider: res.provider ?? model.provider,
+                    model: res.model ?? model.id,
+                    source: "approval",
+                    role: "approval",
+                    sessionId: req.sessionId ?? null,
+                    usage: res.usage,
+                    modelPricing: model,
+                  });
+                }
                 if (res.stopReason === "error" || res.stopReason === "aborted") {
                   throw new Error(res.errorMessage ?? `model ${res.stopReason}`);
                 }

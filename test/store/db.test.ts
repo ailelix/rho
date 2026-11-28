@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
   db.close();
 });
 
@@ -26,9 +26,18 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 18 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
+});
+
+test("migrations create usage table and indexes", () => {
+  const db = openDb(":memory:");
+  expect(db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'usage'").get()).not.toBeNull();
+  const indexes = (db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'usage'").all() as { name: string }[])
+    .map((r) => r.name)
+    .sort();
+  expect(indexes).toEqual(["usage_at", "usage_provider_model", "usage_source"]);
 });
 
 test("grants: add is idempotent; list and clear are per session file", () => {

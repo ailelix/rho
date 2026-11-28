@@ -1,4 +1,5 @@
-import type { ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { Model } from "@earendil-works/pi-ai";
+import type { CompactionResult, ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { compact } from "@earendil-works/pi-coding-agent";
 import { findModel } from "../models/runtime.ts";
@@ -104,7 +105,12 @@ export function memoryExtension(snap: Snapshots, o: { nudge?: () => string | und
 }
 
 /** Summarizes with the `compact` role's model instead of the session's own. Any failure falls back to pi's default compaction. */
-export function compactRoleExtension(runtime: ModelRuntime, ref: ModelRef, compactFn: typeof compact = compact): ExtensionFactory {
+export function compactRoleExtension(
+  runtime: ModelRuntime,
+  ref: ModelRef,
+  compactFn: typeof compact = compact,
+  onCompact?: (model: Model<any>, result: CompactionResult) => void,
+): ExtensionFactory {
   return (pi) => {
     pi.on("session_before_compact", async (event, ctx) => {
       try {
@@ -114,6 +120,7 @@ export function compactRoleExtension(runtime: ModelRuntime, ref: ModelRef, compa
         if (!auth.ok) return;
         const headers = Object.fromEntries(Object.entries(auth.headers ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
         const compaction = await compactFn(event.preparation, model, auth.apiKey, headers, event.customInstructions, event.signal);
+        onCompact?.(model, compaction);
         return { compaction };
       } catch (e) {
         if (!event.signal.aborted) log.error(`compaction with ${ref.provider}/${ref.model} failed, using default: ${(e as Error).message}`, "compact");

@@ -46,15 +46,23 @@ test("compact role: skips when auth fails", async () => {
   expect(called).toBe(false);
 });
 
-test("compact role: compacts with the role model and string-only headers", async () => {
+test("compact role: compacts with the role model, string-only headers, and reports usage via onCompact", async () => {
   let args: any[] = [];
-  const result = { summary: "s" };
-  const h = capture(compactRoleExtension(runtime(), ref, (async (...a: any[]) => { args = a; return result; }) as any));
+  const usage = { input: 50, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 70, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const result = { summary: "s", usage };
+  const reported: unknown[] = [];
+  const h = capture(compactRoleExtension(
+    runtime(),
+    ref,
+    (async (...a: any[]) => { args = a; return result; }) as any,
+    (m, r) => reported.push({ m, r }),
+  ));
   const out = await h.session_before_compact!(event(), ctx({ provider: "p", id: "big" }));
   expect(out).toEqual({ compaction: result });
   expect(args[1]).toBe(smallModel);
   expect(args[2]).toBe("k");
   expect(args[3]).toEqual({ a: "b" });
+  expect(reported).toEqual([{ m: smallModel, r: result }]);
 });
 
 test("compact role: falls back to default compaction when compact() throws", async () => {

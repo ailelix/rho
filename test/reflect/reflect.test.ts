@@ -63,4 +63,19 @@ describe("RoleReflector", () => {
     expect(seen).toContain("they are here");
     expect(seen).toContain("a.txt");
   });
+
+  test("records usage with role reflect and sessionId", async () => {
+    const recorded: unknown[] = [];
+    const r = new RoleReflector(
+      runtime,
+      parseModelRef("r/m"),
+      async () => fauxAssistantMessage("OK"),
+      20_000,
+      quiet,
+      (ev) => recorded.push(ev),
+    );
+    await r.review(view, undefined, { sessionId: "sess-r" });
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ provider: "faux", model: "faux-1", source: "reflect", role: "reflect", sessionId: "sess-r" });
+  });
 });

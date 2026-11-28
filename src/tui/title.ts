@@ -2,10 +2,11 @@ import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
+import type { UsageSink } from "../store/usage.ts";
 
 /** A short name for the session the run started in. Never throws: any failure leaves the title unset. */
 export interface Titler {
-  title(input: { ownerText: string; reply: string }, signal?: AbortSignal): Promise<string | undefined>;
+  title(input: { ownerText: string; reply: string }, signal?: AbortSignal, o?: { sessionId?: string }): Promise<string | undefined>;
 }
 
 const MAX_TITLE = 60;
@@ -48,9 +49,10 @@ export class RoleTitler implements Titler {
     private readonly ref: ModelRef,
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs = 20_000,
+    private readonly onUsage?: UsageSink,
   ) {}
 
-  async title(input: { ownerText: string; reply: string }, signal?: AbortSignal): Promise<string | undefined> {
+  async title(input: { ownerText: string; reply: string }, signal?: AbortSignal, o?: { sessionId?: string }): Promise<string | undefined> {
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -75,6 +77,17 @@ export class RoleTitler implements Titler {
       );
       call.catch(() => {});
       const msg = await Promise.race([call, timedOut.promise]);
+      if (msg.usage) {
+        this.onUsage?.({
+          provider: msg.provider ?? model.provider,
+          model: msg.model ?? model.id,
+          source: "title",
+          role: "title",
+          sessionId: o?.sessionId ?? null,
+          usage: msg.usage,
+          modelPricing: model,
+        });
+      }
       if (msg.stopReason === "error" || msg.stopReason === "aborted") {
         throw new Error(msg.errorMessage ?? `title model ${msg.stopReason}`);
       }

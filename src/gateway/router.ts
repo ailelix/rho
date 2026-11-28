@@ -2,7 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync, rmSync } from "node:fs";
 import type { AnswerResult, ApprovalControl } from "../approval/service.ts";
-import type { Agent, RunMessage } from "../engine/agent.ts";
+import type { Agent, OpenAgentUsageContext, RunMessage } from "../engine/agent.ts";
 import type { LiveSubagentInfo } from "../engine/extensions.ts";
 import { formatMcpReport, type McpStatusSnapshot } from "../mcp/transport.ts";
 import type { RhoConfig } from "../config/load.ts";
@@ -43,6 +43,8 @@ export interface OpenRequest {
   persist: boolean;
   /** true for the built-in silent memory upkeep run. */
   upkeep?: boolean;
+  /** Live usage attribution for calls made by this agent. */
+  usageContext?(): OpenAgentUsageContext;
 }
 
 export interface RouterOptions {
@@ -57,7 +59,7 @@ export interface RouterOptions {
   commands: CommandRegistry;
   approvals?: ApprovalControl;
   /** Describes images as text for agents whose model cannot see them. */
-  describeImages?(images: ImageContent[]): Promise<string>;
+  describeImages?(images: ImageContent[], o?: { sessionId?: string }): Promise<string>;
   agentSeesImages?(agent: Agent): boolean;
   /** Why a `/model` argument cannot be used (error text), or undefined when it can; checked even with no agent open. */
   checkModel?(ref: string): string | undefined;
@@ -137,6 +139,14 @@ interface SessionState {
     background: boolean;
     bgStopped: boolean;
   };
+  /** Usage attribution metadata for non-persisted / subagent / fallback runs. */
+  upkeep?: boolean;
+  cronEntryId?: string;
+  isSubagent?: boolean;
+  isInstall?: boolean;
+  parentSessionId?: string;
+  roleName?: string;
+  usedFallback?: boolean;
 }
 
 /** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, or a parent's tool call. */
@@ -357,8 +367,64 @@ export class Router implements Gateway, RouterApi {
     return r ? (r.attachedPlace ?? r.reportPlace) : s.short;
   }
 
+  private ownerSessionId(s: SessionState): string | undefined {
+    return s.persist ? s.id : s.parentSessionId;
+  }
+
+  private usageContextFor(s: SessionState): OpenAgentUsageContext {
+    const sid = this.ownerSessionId(s);
+    if (s.isInstall) {
+      return {
+        source: "install",
+        ...(sid ? { sessionId: sid } : {}),
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        role: s.roleName ?? "default",
+      };
+    }
+    if (s.isSubagent) {
+      return {
+        source: "subagent",
+        ...(sid ? { sessionId: sid } : {}),
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        ...(s.roleName ? { role: s.roleName } : {}),
+      };
+    }
+    if (s.upkeep) {
+      return {
+        source: "upkeep",
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        role: s.roleName ?? "memory",
+      };
+    }
+    if (!s.persist) {
+      return {
+        source: "cron",
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        role: s.roleName ?? "cron",
+      };
+    }
+    const rec = this.o.store.get(s.id);
+    const role = rec?.modelOverride && !s.usedFallback ? undefined : "default";
+    return {
+      source: rec?.attachedPlace ? "attached" : "detached",
+      sessionId: s.id,
+      ...(role ? { role } : {}),
+    };
+  }
+
   private request(s: SessionState, place: () => Place, file: string | undefined, model: ModelRef, upkeep?: boolean): OpenRequest {
-    return { sessionId: s.id, platform: s.platform, place, file, model, sink: s.sink, approvalKey: s.id, persist: s.persist, ...(upkeep ? { upkeep: true } : {}) };
+    return {
+      sessionId: s.id,
+      platform: s.platform,
+      place,
+      file,
+      model,
+      sink: s.sink,
+      approvalKey: s.id,
+      persist: s.persist,
+      usageContext: () => this.usageContextFor(s),
+      ...(upkeep ? { upkeep: true } : {}),
+    };
   }
 
   commandList(): CommandInfo[] {
@@ -381,10 +447,13 @@ export class Router implements Gateway, RouterApi {
    * conversation. Its sink has no mode, so nothing but the returned reply leaves it; `attended: false` applies
    * plan 3's unattended approval rules, plus the entry's pre-grants.
    */
-  async unattended(place: Place, text: string, preGrants: string[], role: ResolvedRole, o?: { upkeep?: boolean }): Promise<string> {
+  async unattended(place: Place, text: string, preGrants: string[], role: ResolvedRole, o?: { upkeep?: boolean; cronEntryId?: string; roleName?: string }): Promise<string> {
     const id = newSessionId();
     const s = this.newState(id, shortIds([...this.o.store.ids(), id]).get(id)!, place.platform, false);
     s.place = place;
+    s.upkeep = Boolean(o?.upkeep);
+    s.cronEntryId = o?.cronEntryId;
+    s.roleName = o?.roleName ?? (o?.upkeep ? "memory" : "cron");
     this.sessions.set(id, s);
     s.running = true;
     try {
@@ -473,6 +542,11 @@ export class Router implements Gateway, RouterApi {
     const short = shortIds([...this.o.store.ids(), ...liveSubs, id]).get(id)!;
     // Its sink follows the parent's mode live, so its prompts go wherever the parent's do, labelled with it.
     const s = this.newState(id, short, parent.platform, false, () => parent.sink.mode);
+    s.isSubagent = !o?.install;
+    s.isInstall = Boolean(o?.install);
+    s.roleName = role;
+    s.cronEntryId = parent.cronEntryId;
+    s.parentSessionId = this.ownerSessionId(parent);
     if (keepable) {
       const label = task.replace(/\s+/g, " ").trim();
       s.subagent = {
@@ -704,9 +778,10 @@ export class Router implements Gateway, RouterApi {
   private async prepare(s: SessionState, agent: Agent, text: string, images?: ImageContent[]): Promise<{ text: string; images?: ImageContent[] }> {
     const { describeImages, agentSeesImages } = this.o;
     if (!images?.length || !describeImages || !agentSeesImages || agentSeesImages(agent)) return { text, images };
+    const sid = this.ownerSessionId(s);
     let note: string;
     try {
-      note = await describeImages(images);
+      note = await describeImages(images, sid ? { sessionId: sid } : undefined);
     } catch (e) {
       this.log.warn(`image description failed: ${errMsg(e)}`, this.ctx(s));
       note = `[Images could not be described: ${errMsg(e)}]`;
@@ -811,8 +886,9 @@ export class Router implements Gateway, RouterApi {
     s.attended = o.attended;
     s.preGrants = o.preGrants;
     const { sink } = s;
+    const ownerSid = this.ownerSessionId(s);
     this.o.approvals?.beginRun(s.id, {
-      out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
+      out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}), ...(ownerSid ? { sessionId: ownerSid } : {}),
     });
     const { runs, store } = this.o;
     const sendFailed = (what: string) => (e: unknown) => this.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
@@ -896,12 +972,14 @@ export class Router implements Gateway, RouterApi {
             continue;
           }
           usedFallback = true;
+          s.usedFallback = true;
           await promptOnce(`The previous model failed (${reply.message}). Continue the task.`);
           reply = replyFromMessages(said);
         }
       }
       if (usedFallback) {
         // The fallback is for this run only; later runs start on the session's own model.
+        s.usedFallback = false;
         const override = store.get(s.id)?.modelOverride;
         await agent.setModel(override ? parseModelRef(override) : o.role.primary)
           .catch((e) => this.log.warn(`could not restore model: ${errMsg(e)}`, ctx));
@@ -910,7 +988,7 @@ export class Router implements Gateway, RouterApi {
       // Reflect: a second model reads the run and may force one revision, before anything is posted.
       let aside: string | undefined;
       if (reply.kind === "text" && this.o.reflect && !o.skipReflect && !limitNote && !s.stopRequested) {
-        const decided = await this.review(ctx, agent, text, reply.text, transcript, turns, this.o.reflect);
+        const decided = await this.review(ctx, agent, text, reply.text, transcript, turns, this.o.reflect, ownerSid);
         if (decided) {
           aside = decided.aside;
           // An empty revision is no revision: a model that answers with nothing must not blank the reply.
@@ -936,6 +1014,7 @@ export class Router implements Gateway, RouterApi {
       outcome = limitNote ? "limit" : reply.kind;
       return { rendered, ok, outcome, prompted: text, ...(ok && reply.kind === "text" ? { replyText: reply.text } : {}) };
     } finally {
+      s.usedFallback = false;
       s.runStartedAt = undefined;
       this.o.approvals?.endRun(s.id);
       cancelLimit?.();
@@ -950,13 +1029,14 @@ export class Router implements Gateway, RouterApi {
   private async review(
     ctx: string, agent: Agent, ownerText: string, reply: string, transcript: RunItem[], turns: number,
     cfg: NonNullable<RouterOptions["reflect"]>,
+    sessionId?: string,
   ): Promise<{ aside?: string; revised?: string } | undefined> {
     if (!shouldReflect({ reply, toolCalls: transcript.length, failed: false, stopped: false })) return undefined;
     try {
       const view = buildView({
         ownerText, reply, items: transcript, turns, maxChars: cfg.maxChars, withheld: cfg.withheld,
       });
-      const verdict = await cfg.reflector.review(view);
+      const verdict = await cfg.reflector.review(view, undefined, sessionId ? { sessionId } : undefined);
       // A debug line per review, so an operator can see reflect is running at all (the info lines are for
       // the kinds that change the reply).
       this.log.debug(`reflect ${verdict.kind}${"note" in verdict ? `: ${verdict.note}` : ""}`, ctx);
@@ -980,7 +1060,7 @@ export class Router implements Gateway, RouterApi {
     if (!titler || store.get(s.id)?.title != null) return;
     const ctx = this.ctx(s);
     s.chain = s.chain.then(async () => {
-      const title = await titler.title({ ownerText, reply });
+      const title = await titler.title({ ownerText, reply }, undefined, { sessionId: s.id });
       if (title === undefined) return;
       store.setTitle(s.id, title);
       this.pushSessionStatus(s);

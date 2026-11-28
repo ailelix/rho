@@ -6,6 +6,7 @@ import type { ModelRef } from "../models/ref.ts";
 import { retryWithBackoff, roleRefs, type RetryOptions } from "../models/retry.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import { findModel, supportsImages } from "../models/runtime.ts";
+import type { UsageSink } from "../store/usage.ts";
 
 const SYSTEM_PROMPT = "Describe each image in detail for someone who cannot see it.";
 
@@ -17,7 +18,8 @@ export function makeImageDescriber(
   visionRefOrRole: ModelRef | Pick<ResolvedRole, "primary" | "fallback">,
   complete: Complete = (m, c) => runtime.completeSimple(m, c),
   retryOpts: Pick<RetryOptions, "maxRetries" | "baseDelayMs" | "sleep"> = {},
-): (images: ImageContent[]) => Promise<string> {
+  onUsage?: UsageSink,
+): (images: ImageContent[], o?: { sessionId?: string }) => Promise<string> {
   const refs = roleRefs(visionRefOrRole);
   const candidates: { ref: ModelRef; model: Model<any> }[] = [];
   let primaryNonImage: ModelRef | undefined;
@@ -40,7 +42,7 @@ export function makeImageDescriber(
     }
     throw firstErr instanceof Error ? firstErr : new Error(String(firstErr ?? "no vision model"));
   }
-  return async (images) => {
+  return async (images, o) => {
     const parts: string[] = [];
     for (const [i, image] of images.entries()) {
       let lastErr: unknown;
@@ -53,6 +55,17 @@ export function makeImageDescriber(
                 systemPrompt: SYSTEM_PROMPT,
                 messages: [{ role: "user", content: [image], timestamp: Date.now() }],
               });
+              if (res.usage) {
+                onUsage?.({
+                  provider: res.provider ?? model.provider,
+                  model: res.model ?? model.id,
+                  source: "vision",
+                  role: "vision",
+                  sessionId: o?.sessionId ?? null,
+                  usage: res.usage,
+                  modelPricing: model,
+                });
+              }
               if (res.stopReason === "error" || res.stopReason === "aborted") {
                 throw new Error(res.errorMessage ?? `vision model ${res.stopReason}`);
               }

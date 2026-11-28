@@ -28,6 +28,25 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE cron_entries ADD COLUMN role TEXT`,
   `ALTER TABLE cron_entries ADD COLUMN upkeep INTEGER NOT NULL DEFAULT 0`,
   `CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // v5 plan 1: usage ledger for every model call.
+  `CREATE TABLE usage(
+     id INTEGER PRIMARY KEY,
+     at INTEGER NOT NULL,
+     provider TEXT NOT NULL,
+     model TEXT NOT NULL,
+     source TEXT NOT NULL,
+     role TEXT,
+     session_id TEXT,
+     cron_entry_id TEXT,
+     input INTEGER NOT NULL,
+     output INTEGER NOT NULL,
+     cache_read INTEGER NOT NULL,
+     cache_write INTEGER NOT NULL,
+     reasoning INTEGER NOT NULL,
+     cost REAL)`,
+  `CREATE INDEX usage_at ON usage(at)`,
+  `CREATE INDEX usage_provider_model ON usage(provider, model)`,
+  `CREATE INDEX usage_source ON usage(source)`,
 ];
 
 export function openDb(path: string): Database {

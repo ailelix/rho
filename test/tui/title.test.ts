@@ -64,4 +64,17 @@ describe("RoleTitler", () => {
   test("an empty answer is no title", async () => {
     expect(await titler(async () => fauxAssistantMessage("   ")).title({ ownerText: "a", reply: "b" })).toBeUndefined();
   });
+  test("records usage with role title and sessionId", async () => {
+    const recorded: unknown[] = [];
+    const t = new RoleTitler(
+      runtime,
+      parseModelRef("t/m"),
+      async () => fauxAssistantMessage("Tidy repo"),
+      20_000,
+      (ev) => recorded.push(ev),
+    );
+    expect(await t.title({ ownerText: "clean", reply: "done" }, undefined, { sessionId: "sess-t" })).toBe("Tidy repo");
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ provider: "faux", model: "faux-1", source: "title", role: "title", sessionId: "sess-t" });
+  });
 });

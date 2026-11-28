@@ -148,4 +148,30 @@ describe("RoleDecider", () => {
     ]);
     expect(delays).toEqual([2000, 4000, 8000]);
   });
+
+  test("records usage for every attempt including retries and fallback", async () => {
+    const fb = parseModelRef("openai/gpt-4o-mini");
+    const rt = {
+      getModel: (p: string, m: string) => ({ provider: p, id: m, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }) as unknown as Model<any>,
+    } as unknown as ModelRuntime;
+    const usage = (n: number) => ({ input: n, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: n + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 } });
+    const recorded: unknown[] = [];
+    let n = 0;
+    const d = new RoleDecider(
+      rt,
+      { primary: ref, fallback: [fb] },
+      async () => {
+        n++;
+        if (n <= 4) return { ...reply("", "error", "429"), usage: usage(n * 10) };
+        return { ...reply("APPROVE"), usage: usage(99) };
+      },
+      60_000,
+      { sleep: async () => {} },
+      (ev) => recorded.push(ev),
+    );
+    await d.decide({ ...req, sessionId: "sess-app" });
+    expect(recorded).toHaveLength(5);
+    expect(recorded[0]).toMatchObject({ provider: "p", model: "m", source: "approval", role: "approval", sessionId: "sess-app" });
+    expect(recorded[4]).toMatchObject({ provider: "openai", model: "gpt-4o-mini", source: "approval", role: "approval", sessionId: "sess-app" });
+  });
 });

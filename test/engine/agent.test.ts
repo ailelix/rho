@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, getCurrentTools, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
+import { registerApiProvider, unregisterApiProviders } from "@earendil-works/pi-ai/compat";
 import { closeSession, installApproval, modelProblem, NoModelError, openAgent, ownSkills, type RunMessage } from "../../src/engine/agent.ts";
 import type { ApprovalHook } from "../../src/engine/extensions.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -491,4 +492,121 @@ test("onToolEnd receives exact per-call args across parallel same-name calls and
   expect(ended).toHaveLength(2);
   expect(ended.find((e) => (e.args as { command?: string })?.command === "second")?.isError).toBe(false);
   expect(ended.find((e) => (e.args as { command?: string })?.command === "first")?.isError).toBe(true);
+});
+
+describe("usage recording in openAgent", () => {
+  test("records message_end usage (including retries), manual compact role usage, and auto-compaction usage", async () => {
+    const home = mkdtempSync(join(sandbox, "usage-"));
+    const agentDir = join(home, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1500 }, retry: { enabled: true, maxRetries: 2, baseDelayMs: 1, maxDelayMs: 5 } }));
+    const runtime = await createModelRuntime(agentDir);
+    const core = createFauxCore({
+      provider: "faux",
+      api: "faux-api",
+      models: [
+        { id: "main", reasoning: false, contextWindow: 30_000, maxTokens: 4000, cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
+        { id: "compact", reasoning: false, contextWindow: 30_000, maxTokens: 4000, cost: { input: 0.5, output: 1, cacheRead: 0, cacheWrite: 0 } },
+      ],
+    });
+    let call = 0;
+    core.setResponses(Array.from({ length: 20 }, () => (ctx) => {
+      if (isSummaryRequest(ctx)) {
+        return fauxAssistantMessage("SUMMARY");
+      }
+      call++;
+      if (call === 1) {
+        return fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" });
+      }
+      return fauxAssistantMessage(`REPLY ${call}`);
+    }));
+    runtime.registerProvider("faux", {
+      api: "faux-api",
+      apiKey: "x",
+      baseUrl: "http://faux.invalid",
+      streamSimple: core.streamSimple,
+      models: core.models,
+    });
+    const apiSourceId = `agent-usage-${Date.now()}`;
+    registerApiProvider({ api: core.api, stream: core.stream, streamSimple: core.streamSimple }, apiSourceId);
+
+    const recorded: { provider: string; model: string; source: string; role?: string | null; sessionId?: string | null; input: number; output: number }[] = [];
+    try {
+      const agent = await openAgent({
+        agentDir,
+        workspace: home,
+        sessionDir: join(home, "sessions"),
+        timezone: "UTC",
+        envFile: join(home, ".env"),
+        runtime,
+        model: parseModelRef("faux/main"),
+        compactModel: parseModelRef("faux/compact"),
+        ephemeral: true,
+        hiddenEnv: [],
+        approval: allowAll,
+        usage: {
+          context: () => ({ source: "attached", sessionId: "sess-1", role: "default" }),
+          record: (ev) => recorded.push({
+            provider: ev.provider,
+            model: ev.model,
+            source: ev.source,
+            role: ev.role,
+            sessionId: ev.sessionId,
+            input: ev.usage.input,
+            output: ev.usage.output,
+          }),
+        },
+      });
+
+      await agent.prompt("hello");
+      // Trigger manual compaction (uses compactRoleExtension -> faux/compact).
+      await agent.prompt(`pad 1 ${"x ".repeat(4000)}`);
+      await agent.prompt(`pad 2 ${"x ".repeat(4000)}`);
+      await agent.compact();
+
+      // Auto-compaction with compactModel === session model (default compaction path via compaction_end).
+      const agentSameCompact = await openAgent({
+        agentDir,
+        workspace: home,
+        sessionDir: join(home, "sessions"),
+        timezone: "UTC",
+        envFile: join(home, ".env"),
+        runtime,
+        model: parseModelRef("faux/main"),
+        compactModel: parseModelRef("faux/main"),
+        ephemeral: true,
+        hiddenEnv: [],
+        approval: allowAll,
+        usage: {
+          context: () => ({ source: "attached", sessionId: "sess-2", role: "default" }),
+          record: (ev) => recorded.push({
+            provider: ev.provider,
+            model: ev.model,
+            source: ev.source,
+            role: ev.role,
+            sessionId: ev.sessionId,
+            input: ev.usage.input,
+            output: ev.usage.output,
+          }),
+        },
+      });
+      const big = "x ".repeat(16_000);
+      await agentSameCompact.prompt(`m1 ${big}`);
+      await agentSameCompact.prompt(`m2 ${big}`);
+
+      await agent.dispose();
+      await agentSameCompact.dispose();
+    } finally {
+      unregisterApiProviders(apiSourceId);
+    }
+
+    const attached = recorded.filter((r) => r.source === "attached" && r.sessionId === "sess-1");
+    expect(attached.length).toBeGreaterThanOrEqual(3);
+    const manualCompact = recorded.filter((r) => r.source === "compaction" && r.sessionId === "sess-1");
+    expect(manualCompact).toHaveLength(1);
+    expect(manualCompact[0]).toMatchObject({ provider: "faux", model: "compact", role: "compact", sessionId: "sess-1" });
+    const autoCompact = recorded.filter((r) => r.source === "compaction" && r.sessionId === "sess-2");
+    expect(autoCompact.length).toBeGreaterThanOrEqual(1);
+    expect(autoCompact[0]).toMatchObject({ provider: "faux", model: "main", role: "compact", sessionId: "sess-2" });
+  });
 });

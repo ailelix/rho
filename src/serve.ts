@@ -28,6 +28,7 @@ import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { acquireDataDirLock } from "./store/lock.ts";
 import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "./store/db.ts";
+import { recordUsageEvent, type UsageSink } from "./store/usage.ts";
 import { RoleTitler, type Titler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
@@ -74,9 +75,10 @@ const defaultIo = (): ServeIo => ({
 export function visionDescriber(
   runtime: ModelRuntime,
   refOrRole: ModelRef | Pick<ResolvedRole, "primary" | "fallback">,
-): (images: ImageContent[]) => Promise<string> {
+  onUsage?: UsageSink,
+): (images: ImageContent[], o?: { sessionId?: string }) => Promise<string> {
   try {
-    return makeImageDescriber(runtime, refOrRole);
+    return makeImageDescriber(runtime, refOrRole, undefined, undefined, onUsage);
   } catch (e) {
     if (!(e instanceof ConfigError) || !/cannot see images/.test(e.message)) throw e;
     log.warn(`${e.message}; image description disabled`, "serve");
@@ -121,7 +123,7 @@ export interface RouterDeps {
   titler?: Titler;
   /** The real service: the Router begins each run on it and answers its prompts, and every session's tool hook asks it. */
   approvals: Approvals;
-  describeImages: (images: ImageContent[]) => Promise<string>;
+  describeImages: (images: ImageContent[], o?: { sessionId?: string }) => Promise<string>;
   /** Replaceable so a test need not open pi. */
   openAgent: typeof openAgent;
   /** The openAgent common options, computed per open so hidden env names stay fresh. */
@@ -141,6 +143,7 @@ export interface RouterDeps {
   installToolsFor(r: OpenRequest): ToolDefinition[];
   outgoingFor(placeId: string): Outgoing | undefined;
   configuredMcpNames?: () => string[];
+  recordUsage?: UsageSink;
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
@@ -159,6 +162,8 @@ export function buildRouter(d: RouterDeps): Router {
   } = d;
   const openCommon = commonAt;
   const searchTools = searchToolsFor(cfg.search);
+  const usageFor = (r: OpenRequest): Partial<Pick<OpenAgentOptions, "usage">> =>
+    d.recordUsage && r.usageContext ? { usage: { context: r.usageContext, record: d.recordUsage } } : {};
   const router: Router = new Router({
     ...(reflector
       ? {
@@ -206,6 +211,7 @@ export function buildRouter(d: RouterDeps): Router {
         const memList = Object.values(memPaths);
         return openAgent({
           ...openCommon(),
+          ...usageFor(r),
           sessionDir: sessionDirFor(r.platform),
           model: r.model,
           ephemeral: true,
@@ -234,6 +240,7 @@ export function buildRouter(d: RouterDeps): Router {
       }
       return openAgent({
         ...openCommon(),
+        ...usageFor(r),
         sessionDir: sessionDirFor(r.platform),
         model: r.model,
         sessionFile: r.file,
@@ -286,6 +293,7 @@ export function buildRouter(d: RouterDeps): Router {
       if (sub?.install) {
         return openAgent({
           ...openCommon(),
+          ...usageFor(r),
           sessionDir: sessionDirFor(r.platform),
           model: r.model,
           ephemeral: true,
@@ -299,6 +307,7 @@ export function buildRouter(d: RouterDeps): Router {
       // the install tools (it cannot install); its plan lives in memory only, as long as it does.
       return openAgent({
         ...openCommon(),
+        ...usageFor(r),
         sessionDir: sessionDirFor(r.platform),
         model: r.model,
         ephemeral: true,
@@ -377,7 +386,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   const cronRole = roles.get("cron");
   if (!defaultRole || !compactRole || !visionRole || !cronRole) throw new ConfigError("roles.default is required");
 
-  const describeImages = visionDescriber(runtime, visionRole);
+  const recordUsage: UsageSink = (ev) => recordUsageEvent(db, ev);
+  const describeImages = visionDescriber(runtime, visionRole, recordUsage);
 
   const envFile = join(cfg.paths.configDir, ".env");
   // Hidden names are computed per open: a secret written by an install after startup joins them at
@@ -407,7 +417,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     config: cfg.approval,
     ruleFile,
     grants: new GrantStore(db),
-    decider: new RoleDecider(runtime, roles.get("approval")!),
+    decider: new RoleDecider(runtime, roles.get("approval")!, undefined, undefined, undefined, recordUsage),
     workspace,
     home,
     protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
@@ -475,16 +485,17 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
 
   // Reflect is off unless the role is set: no second model, no extra latency.
   const reflectRole = roles.get("reflect");
-  const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000) : undefined;
+  const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage) : undefined;
   const titleRole = roles.get("title");
   const router = buildRouter({
     cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, approvals,
-    ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary) } : {}),
+    ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
     memPaths, memLimits, snapshotFor, dataDir, workspace, home,
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
     configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
+    recordUsage,
   });
 
   const searchTools = searchToolsFor(cfg.search);
@@ -532,14 +543,21 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
           const mat = collectUpkeepMaterial({ root: dataDir, since });
           if (mat.messageCount === 0) return { skipped: "no new messages since last upkeep" };
           const role = (entry.role ? roles.get(entry.role) : undefined) ?? roles.get("memory") ?? cronRole;
-          return router.unattended(TUI_PLACE, `${entry.body}\n\n${mat.text}`, entry.preGrants, role, { upkeep: true });
+          return router.unattended(TUI_PLACE, `${entry.body}\n\n${mat.text}`, entry.preGrants, role, {
+            upkeep: true,
+            cronEntryId: entry.id,
+            roleName: entry.role ?? "memory",
+          });
         }
         const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
         if (!parsed) throw new Error(`cron entry ${entry.id}: ${entry.place} is not a place`);
         const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
         // A task trigger runs on the entry's role (defaulting to `cron`), with its fallback chain.
         const role = (entry.role ? roles.get(entry.role) : undefined) ?? cronRole;
-        return router.unattended(p, entry.body, entry.preGrants, role);
+        return router.unattended(p, entry.body, entry.preGrants, role, {
+          cronEntryId: entry.id,
+          roleName: entry.role ?? "cron",
+        });
       },
       dataDir,
       workspace,

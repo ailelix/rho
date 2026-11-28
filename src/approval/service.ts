@@ -17,7 +17,7 @@ export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.`;
 
 export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
-export interface RunInfo { out: Outgoing | undefined; ownerText: string; attended: boolean; preGrants?: string[] }
+export interface RunInfo { out: Outgoing | undefined; ownerText: string; attended: boolean; preGrants?: string[]; sessionId?: string }
 export type AnswerResult = "answered" | "nothing" | "not-offered";
 export interface ApprovalControl {
   beginRun(place: string, run: RunInfo): void;
@@ -209,7 +209,7 @@ export class Approvals implements ApprovalControl {
     let d: Decision;
     try {
       d = await this.o.decider.decide(
-        { ownerMessages: [...run.ownerMessages], ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }), tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
+        { ownerMessages: [...run.ownerMessages], ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }), ...(run.info.sessionId ? { sessionId: run.info.sessionId } : {}), tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
         o.signal,
       );
     } catch (e) {

@@ -1,8 +1,8 @@
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ImageContent, Model } from "@earendil-works/pi-ai";
 import {
   createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension,
   DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager,
-  type ModelRuntime, type SessionShutdownEvent, type ToolDefinition,
+  type CompactionResult, type ModelRuntime, type SessionShutdownEvent, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -19,6 +19,19 @@ import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { McpStatusTracker, type McpStatusSnapshot } from "../mcp/transport.ts";
 import { agentBashTool, type HiddenEnv } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
+import type { UsageSink, UsageSource } from "../store/usage.ts";
+
+export interface OpenAgentUsageContext {
+  source: UsageSource;
+  sessionId?: string;
+  cronEntryId?: string;
+  role?: string;
+}
+
+export interface OpenAgentUsage {
+  context: OpenAgentUsageContext | (() => OpenAgentUsageContext);
+  record: UsageSink;
+}
 
 export interface RunEvents {
   onTurnEnd?(turn: number): void;
@@ -147,6 +160,8 @@ export interface OpenAgentOptions {
   mcpWaitMs?: number;
   /** Environment base for resolving MCP server env/headers (defaults to `process.env`). */
   mcpEnv?: Record<string, string | undefined>;
+  /** Records every model call (turns, retries, compactions) into the usage ledger. */
+  usage?: OpenAgentUsage;
 }
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}`;
@@ -224,6 +239,23 @@ export function ownSkills<T extends { skills: { filePath: string }[]; diagnostic
 
 export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   const model = resolveModel(o.runtime, o.model, o.envFile);
+  const usageCtx = () => (typeof o.usage!.context === "function" ? o.usage!.context() : o.usage!.context);
+  let extensionCompacted = false;
+  const onCompact = (cModel: Model<any>, result: CompactionResult) => {
+    extensionCompacted = true;
+    if (!o.usage || !result.usage) return;
+    const c = usageCtx();
+    o.usage.record({
+      provider: cModel.provider,
+      model: cModel.id,
+      source: "compaction",
+      role: "compact",
+      sessionId: c.sessionId ?? null,
+      cronEntryId: c.cronEntryId ?? null,
+      usage: result.usage,
+      modelPricing: cModel,
+    });
+  };
 
   // The workspace is where the agent writes: nothing in it (<workspace>/.pi extensions, skills, prompts,
   // settings) may become code or instructions at the next session. Of pi's skill locations only `<agentDir>/skills`
@@ -257,7 +289,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
         ? [
           clockExtension(o.timezone),
           ...(o.memory ? [memoryExtension(o.memory.snap)] : []),
-          compactRoleExtension(o.runtime, o.compactModel),
+          compactRoleExtension(o.runtime, o.compactModel, undefined, onCompact),
           approvalExtension(o.approval),
         ]
       : [
@@ -285,7 +317,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       ...(o.plan ? [planExtension(o.plan)] : []),
       ...(o.subagent ? [subagentExtension()] : []),
       ...(o.liveSubagents ? [liveSubagentsExtension(o.liveSubagents)] : []),
-      compactRoleExtension(o.runtime, o.compactModel),
+      compactRoleExtension(o.runtime, o.compactModel, undefined, onCompact),
       ...(mcpTracker
         ? [
           createCodemodeExtension(),
@@ -364,6 +396,45 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   // The nudge's own state: how many turns and how long since it was last shown.
   let turnsSinceNudge = 0;
   let nudgedAt = Date.now();
+
+  const unsubUsage = o.usage
+    ? session.subscribe((ev) => {
+        if (ev.type === "message_end" && ev.message.role === "assistant" && ev.message.usage) {
+          const msg = ev.message;
+          const c = usageCtx();
+          o.usage!.record({
+            provider: msg.provider,
+            model: msg.model,
+            source: c.source,
+            role: c.role ?? null,
+            sessionId: c.sessionId ?? null,
+            cronEntryId: c.cronEntryId ?? null,
+            usage: msg.usage,
+            modelPricing: o.runtime.getModel(msg.provider, msg.model),
+          });
+        } else if (ev.type === "compaction_start") {
+          extensionCompacted = false;
+        } else if (ev.type === "compaction_end") {
+          const usedExt = extensionCompacted;
+          extensionCompacted = false;
+          if (!usedExt && ev.result?.usage) {
+            const m = session.model ?? model;
+            const c = usageCtx();
+            const isCompactModel = m.provider === o.compactModel.provider && m.id === o.compactModel.model;
+            o.usage!.record({
+              provider: m.provider,
+              model: m.id,
+              source: "compaction",
+              role: isCompactModel ? "compact" : (c.role ?? null),
+              sessionId: c.sessionId ?? null,
+              cronEntryId: c.cronEntryId ?? null,
+              usage: ev.result.usage,
+              modelPricing: m,
+            });
+          }
+        }
+      })
+    : undefined;
 
   return {
     get sessionFile() { return session.sessionFile; },
@@ -446,6 +517,6 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
         waitForMcp: (timeoutMs?: number) => mcpTracker.waitForSettled(timeoutMs),
       }
       : {}),
-    dispose: async () => { mcpTracker?.dispose(); await closeSession(session); },
+    dispose: async () => { unsubUsage?.(); mcpTracker?.dispose(); await closeSession(session); },
   };
 }

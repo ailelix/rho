@@ -62,4 +62,26 @@ describe("makeImageDescriber", () => {
     ]);
     expect(delays).toEqual([2000, 4000, 8000]);
   });
+
+  test("records usage for every attempt including retries and fallback", async () => {
+    const rt = await runtime();
+    const primary = parseModelRef("anthropic/claude-sonnet-4-5");
+    const fallback = parseModelRef("openai/gpt-4o");
+    const recorded: unknown[] = [];
+    const usage = { input: 12, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 16, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const describe = makeImageDescriber(
+      rt,
+      { primary, fallback: [fallback] },
+      async (m) => {
+        if (m.provider === "anthropic") return { ...reply(""), stopReason: "error", errorMessage: "429 rate limit", usage } as unknown as AssistantMessage;
+        return { ...reply("from fallback"), usage } as unknown as AssistantMessage;
+      },
+      { sleep: async () => {} },
+      (ev) => recorded.push(ev),
+    );
+    await describe([img("a")], { sessionId: "sess-v" });
+    expect(recorded).toHaveLength(5);
+    expect(recorded[0]).toMatchObject({ provider: "anthropic", model: "claude-sonnet-4-5", source: "vision", role: "vision", sessionId: "sess-v" });
+    expect(recorded[4]).toMatchObject({ provider: "openai", model: "gpt-4o", source: "vision", role: "vision", sessionId: "sess-v" });
+  });
 });

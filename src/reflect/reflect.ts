@@ -7,11 +7,12 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
+import type { UsageSink } from "../store/usage.ts";
 import { parseVerdict, type Verdict } from "./verdict.ts";
 import { viewPrompt, type RunView } from "./view.ts";
 
 export interface Reflector {
-  review(view: RunView, signal?: AbortSignal): Promise<Verdict>;
+  review(view: RunView, signal?: AbortSignal, o?: { sessionId?: string }): Promise<Verdict>;
 }
 
 /** A reply shorter than this with no tool calls is not worth a second model call. */
@@ -45,9 +46,10 @@ export class RoleReflector implements Reflector {
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs = 20_000,
     private readonly log: Logger = defaultLog,
+    private readonly onUsage?: UsageSink,
   ) {}
 
-  async review(view: RunView, signal?: AbortSignal): Promise<Verdict> {
+  async review(view: RunView, signal?: AbortSignal, o?: { sessionId?: string }): Promise<Verdict> {
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -65,6 +67,17 @@ export class RoleReflector implements Reflector {
       );
       call.catch(() => {});
       const msg = await Promise.race([call, timedOut.promise]);
+      if (msg.usage) {
+        this.onUsage?.({
+          provider: msg.provider ?? model.provider,
+          model: msg.model ?? model.id,
+          source: "reflect",
+          role: "reflect",
+          sessionId: o?.sessionId ?? null,
+          usage: msg.usage,
+          modelPricing: model,
+        });
+      }
       if (msg.stopReason === "error" || msg.stopReason === "aborted") {
         throw new Error(msg.errorMessage ?? `reflect model ${msg.stopReason}`);
       }
