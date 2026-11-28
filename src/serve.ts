@@ -32,6 +32,7 @@ import { recordUsageEvent, type UsageSink } from "./store/usage.ts";
 import { validateWebStartup } from "./web/auth.ts";
 import { WebPlatform } from "./web/platform.ts";
 import { WebServer } from "./web/server.ts";
+import { handleUsageApi } from "./web/stats.ts";
 import { RoleTitler, type Titler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
 import { Scheduler } from "./cron/scheduler.ts";
@@ -532,7 +533,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
         web: cfg.web,
         sessions: webSessions,
         ws: webPlatform.wsHandlers,
-        onApi: (ctx) => webPlatform.handleApi(ctx),
+        onApi: async (ctx) =>
+          (await webPlatform.handleApi(ctx)) ?? handleUsageApi(ctx, db, cfg.timezone),
       })
     : undefined;
 
