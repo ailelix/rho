@@ -524,7 +524,7 @@
           <Icon name="menu" size={20} />
         </button>
         <div class="topbar-info">
-          <div class="topbar-title">{status?.title || i18n.t("app.chat.untitled")}</div>
+          <div class="topbar-title">{status?.session?.title || i18n.t("app.chat.untitled")}</div>
           {#if status}
             <div class="topbar-sub mono">
               {status.model} · {formatTokens(status.contextTokens)} / {formatTokens(status.contextWindow)}

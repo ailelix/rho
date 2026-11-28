@@ -44,7 +44,7 @@
     maxTurns: 200,
     maxMinutes: 20,
     progressEvery: 10,
-    progressMode: "default" as "default" | "detailed",
+    progress: "default" as "default" | "detailed",
     cleanupProgress: false,
     busyInput: "steer" as "steer" | "queue",
   });
@@ -683,7 +683,7 @@
           </div>
           <div class="field">
             <label for="r-pmode">{i18n.t("app.settings.general.progressMode")}</label>
-            <select id="r-pmode" class="input" bind:value={genRuns.progressMode}>
+            <select id="r-pmode" class="input" bind:value={genRuns.progress}>
               <option value="default">default</option>
               <option value="detailed">detailed</option>
             </select>

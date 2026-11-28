@@ -358,7 +358,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           if (typeof body.runs.maxTurns === "number") runs.max_turns = body.runs.maxTurns;
           if (typeof body.runs.maxMinutes === "number") runs.max_minutes = body.runs.maxMinutes;
           if (typeof body.runs.progressEvery === "number") runs.progress_every = body.runs.progressEvery;
-          if (typeof body.runs.progressMode === "string") runs.progress = body.runs.progressMode;
+          if (typeof body.runs.progress === "string") runs.progress = body.runs.progress;
           if (typeof body.runs.cleanupProgress === "boolean") runs.cleanup_progress = body.runs.cleanupProgress;
           if (typeof body.runs.busyInput === "string") runs.busy_input = body.runs.busyInput;
         }
