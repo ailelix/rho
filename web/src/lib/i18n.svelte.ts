@@ -24,7 +24,10 @@ export const i18n = {
     if (typeof document !== "undefined") document.documentElement.lang = lang;
   },
   t(key: string, vars?: Record<string, string | number>): string {
-    return t(catalogs[current], key, vars);
+    const out = t(catalogs[current], key, vars);
+    if (out !== key || key.startsWith("app.")) return out;
+    const prefixed = t(catalogs[current], `app.${key}`, vars);
+    return prefixed === `app.${key}` ? key : prefixed;
   },
 };
 

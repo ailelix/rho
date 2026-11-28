@@ -1,0 +1,331 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import type { ApprovalChoice, ApprovalHandle, ApprovalView, Gateway, Outgoing, Place, StatusView } from "../../src/gateway/platform.ts";
+import { CommandRegistry } from "../../src/gateway/commands.ts";
+import type { WebConfig } from "../../src/config/load.ts";
+import { openDb, WebSessionStore } from "../../src/store/db.ts";
+import { WEB_PLACE, WEB_PLACE_ID, WebPlatform } from "../../src/web/platform.ts";
+import type { WebServerFrame, WebSessionItem } from "../../src/web/protocol.ts";
+import { WebServer } from "../../src/web/server.ts";
+
+class FrameCollector {
+  readonly frames: WebServerFrame[] = [];
+  private waiters: ((frame: WebServerFrame) => void)[] = [];
+
+  constructor(readonly ws: WebSocket) {
+    ws.addEventListener("message", (ev) => {
+      const frame = JSON.parse(String(ev.data)) as WebServerFrame;
+      this.frames.push(frame);
+      const next = this.waiters.shift();
+      if (next) next(frame);
+    });
+  }
+
+  async waitFor<T extends WebServerFrame["type"]>(
+    type: T,
+    pred?: (frame: Extract<WebServerFrame, { type: T }>) => boolean,
+  ): Promise<Extract<WebServerFrame, { type: T }>> {
+    const existing = this.frames.find(
+      (f): f is Extract<WebServerFrame, { type: T }> => f.type === type && (!pred || pred(f as Extract<WebServerFrame, { type: T }>)),
+    );
+    if (existing) return existing;
+    return await new Promise<Extract<WebServerFrame, { type: T }>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for frame ${type}`)), 3000);
+      const poll = () => {
+        const idx = this.frames.findIndex(
+          (f) => f.type === type && (!pred || pred(f as Extract<WebServerFrame, { type: T }>)),
+        );
+        if (idx >= 0) {
+          clearTimeout(timer);
+          resolve(this.frames[idx] as Extract<WebServerFrame, { type: T }>);
+          return;
+        }
+        this.waiters.push(() => poll());
+      };
+      this.waiters.push(() => poll());
+    });
+  }
+}
+
+async function connectWs(url: string): Promise<FrameCollector> {
+  const wsUrl = url.replace(/^http:/, "ws:") + "/ws";
+  // Bun's WebSocket constructor accepts headers in options; cast avoids DOM-vs-Bun overload noise.
+  const ws = new WebSocket(wsUrl, { headers: { Origin: url } } as unknown as string[]);
+  const collector = new FrameCollector(ws);
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener("open", () => resolve(), { once: true });
+    ws.addEventListener("error", () => reject(new Error("WebSocket connect failed")), { once: true });
+  });
+  return collector;
+}
+
+describe("WebPlatform", () => {
+  const cleanups: (() => Promise<void> | void)[] = [];
+
+  afterEach(async () => {
+    while (cleanups.length) {
+      const fn = cleanups.pop()!;
+      await fn();
+    }
+  });
+
+  function setupHarness() {
+    const root = mkdtempSync(join(tmpdir(), "rho-web-platform-"));
+    const workspace = join(root, "workspace");
+    const inbox = join(workspace, "inbox");
+    mkdirSync(workspace, { recursive: true });
+    const db = openDb(join(root, "rho.db"));
+    const sessions = new WebSessionStore(db);
+
+    const webCfg: WebConfig = {
+      enabled: true,
+      listen: "127.0.0.1:0",
+      hostname: "127.0.0.1",
+      port: 0,
+      trustedProxies: [],
+      trustedLan: [],
+      hosts: [],
+    };
+
+    const commands = new CommandRegistry();
+    commands.register({
+      name: "new",
+      aliases: [],
+      usage: "/new",
+      description: "Start new session",
+      run: async () => "Started new session.",
+    });
+    commands.register({
+      name: "session",
+      aliases: [],
+      usage: "/session [load <id>]",
+      description: "Session commands",
+      run: async (c) => `Loaded ${c.args}`,
+    });
+
+    const sessionItems: WebSessionItem[] = [
+      {
+        id: "sess-1",
+        short: "s1",
+        title: "First",
+        where: "attached here",
+        attachedHere: true,
+        detached: false,
+        running: false,
+        turns: 1,
+        lastActive: Date.now(),
+      },
+    ];
+
+    let activeStatus: StatusView = {
+      session: { short: "s1", title: "First" },
+      model: "anthropic/claude-sonnet-4-5",
+      contextTokens: 120,
+      contextWindow: 200000,
+    };
+
+    const answers: { id: string; choice: ApprovalChoice }[] = [];
+    const approvalHandles = new Map<string, ApprovalHandle>();
+    let messageHandler: ((place: Place, out: Outgoing, text: string, images?: unknown[]) => Promise<void>) | undefined;
+
+    const platform = new WebPlatform({
+      workspace,
+      inbox,
+      commands,
+      listSessions: () => sessionItems,
+    });
+
+    const gateway: Gateway = {
+      async message(place, out, text, images) {
+        if (messageHandler) {
+          await messageHandler(place, out, text, images);
+          return;
+        }
+        await out.typing();
+        await out.progress("thinking…");
+        await out.detail?.("ran read");
+        await out.reply(`echo: ${text} (images=${images?.length ?? 0})`);
+        await out.finishProgress(true);
+      },
+      async answerApproval(id, choice) {
+        answers.push({ id, choice });
+        await approvalHandles.get(id)?.settle(choice === "deny" ? "denied" : "approved");
+        return true;
+      },
+      complete(text) {
+        return text.startsWith("/s") ? [{ value: "/session", label: "/session" }] : [];
+      },
+      commandList() {
+        return commands.list();
+      },
+      status() {
+        return activeStatus;
+      },
+      history() {
+        return [{ kind: "you", text: "hi" }, { kind: "rho", text: "hello" }];
+      },
+    };
+
+    const server = new WebServer({
+      web: webCfg,
+      sessions,
+      assets: { "/index.html": { path: join(import.meta.dir, "../../src/serve.ts"), mime: "text/html" } },
+      ws: platform.wsHandlers,
+      onApi: (ctx) => platform.handleApi(ctx),
+    });
+
+    cleanups.push(async () => {
+      await platform.stop();
+      await server.stop();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    return {
+      root,
+      workspace,
+      inbox,
+      platform,
+      gateway,
+      server,
+      answers,
+      approvalHandles,
+      setMessageHandler(fn: typeof messageHandler) {
+        messageHandler = fn;
+      },
+      setStatus(s: StatusView) {
+        activeStatus = s;
+      },
+    };
+  }
+
+  test("mirrors messages, progress, approvals, and secrets across two tabs", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+
+    const tab1 = await connectWs(h.server.url);
+    const tab2 = await connectWs(h.server.url);
+    cleanups.push(() => {
+      tab1.ws.close();
+      tab2.ws.close();
+    });
+
+    const w1 = await tab1.waitFor("welcome");
+    const w2 = await tab2.waitFor("welcome");
+    expect(w1.status.session?.short).toBe("s1");
+    expect(w2.history.length).toBe(2);
+
+    // Tab 1 triggers a run that asks approval + secret and sends a reply
+    h.setMessageHandler(async (place, out, text) => {
+      expect(place.platform).toBe("web");
+      await out.progress("running bash");
+      const view: ApprovalView = {
+        id: "ap-99",
+        tool: "bash",
+        detail: "Run echo hi",
+        reasons: ["asks for shell"],
+        alwaysRules: [],
+        choices: ["once", "session", "always", "deny"],
+      };
+      const handle = await out.approval(view);
+      h.approvalHandles.set("ap-99", handle);
+      const sec = await out.secret?.("API_TOKEN");
+      await out.reply(`got:${text}:${sec ?? "none"}`);
+      await out.finishProgress(true);
+    });
+
+    tab1.ws.send(JSON.stringify({ type: "message", text: "deploy" }));
+
+    // Both tabs see user_message and approval_request
+    await tab2.waitFor("user_message", (f) => f.text === "deploy");
+    await tab1.waitFor("approval_request", (f) => f.request.id === "ap-99");
+    await tab2.waitFor("approval_request", (f) => f.request.id === "ap-99");
+
+    // Tab 2 answers the approval -> both settle, duplicate answer ignored
+    tab2.ws.send(JSON.stringify({ type: "approve", id: "ap-99", choice: "once" }));
+    tab1.ws.send(JSON.stringify({ type: "approve", id: "ap-99", choice: "deny" }));
+    await tab1.waitFor("approval_settled", (f) => f.id === "ap-99" && f.outcome === "approved");
+    await tab2.waitFor("approval_settled", (f) => f.id === "ap-99" && f.outcome === "approved");
+    expect(h.answers).toEqual([{ id: "ap-99", choice: "once" }]);
+
+    // Tab 1 and Tab 2 receive secret request; Tab 2 submits it
+    const s1 = await tab1.waitFor("secret_request");
+    const s2 = await tab2.waitFor("secret_request");
+    expect(s1.request.name).toBe("API_TOKEN");
+    expect(s2.request.id).toBe(s1.request.id);
+
+    tab2.ws.send(JSON.stringify({ type: "secret", id: s1.request.id, value: "s3cr3t" }));
+    await tab1.waitFor("secret_settled", (f) => f.id === s1.request.id && f.submitted);
+    await tab2.waitFor("secret_settled", (f) => f.id === s1.request.id && f.submitted);
+
+    const r1 = await tab1.waitFor("reply");
+    const r2 = await tab2.waitFor("reply");
+    expect(r1.text).toBe("got:deploy:s3cr3t");
+    expect(r2.text).toBe("got:deploy:s3cr3t");
+
+    // Slash completion works over WS
+    tab1.ws.send(JSON.stringify({ type: "complete", text: "/s", seq: 42 }));
+    const comp = await tab1.waitFor("completions", (f) => f.seq === 42);
+    expect(comp.items[0]?.value).toBe("/session");
+  });
+
+  test("handles uploads to inbox, send_file downloads within workspace, and cron posts", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    // Upload image + non-image file
+    const fd = new FormData();
+    fd.append("file", new File([Buffer.from("pngdata")], "pic.png", { type: "image/png" }));
+    fd.append("file", new File([Buffer.from("notes text")], "notes.txt", { type: "text/plain" }));
+    const uploadRes = await fetch(`${h.server.url}/api/chat/upload`, {
+      method: "POST",
+      headers: { Origin: h.server.url },
+      body: fd,
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as {
+      items: (
+        | { kind: "image"; mimeType: string; data: string }
+        | { kind: "file"; path: string; name: string }
+      )[];
+    };
+    expect(uploaded.items.length).toBe(2);
+    expect(uploaded.items[0]?.kind).toBe("image");
+    expect(uploaded.items[1]?.kind).toBe("file");
+    if (uploaded.items[1]?.kind === "file") {
+      expect(uploaded.items[1].path.startsWith(h.inbox)).toBe(true);
+    }
+
+    // Create a workspace file and emit via outgoing.attach
+    const reportPath = join(h.workspace, "report.md");
+    writeFileSync(reportPath, "# Report\nDone.");
+    const outsidePath = join(h.root, "secret.txt");
+    writeFileSync(outsidePath, "do not leak");
+
+    const out = h.platform.outgoing(WEB_PLACE_ID)!;
+    await out.attach(outsidePath, "nope");
+    await out.attach(reportPath, "Monthly report");
+
+    const attachFrame = await tab.waitFor("attach");
+    expect(attachFrame.file.name).toBe("report.md");
+    expect(attachFrame.file.caption).toBe("Monthly report");
+
+    const dlRes = await fetch(`${h.server.url}${attachFrame.file.url}`);
+    expect(dlRes.status).toBe(200);
+    expect(await dlRes.text()).toBe("# Report\nDone.");
+
+    // Cron post reaches web tabs
+    const posted = await h.platform.post(WEB_PLACE.platform + ":" + WEB_PLACE.key, "Cron finished");
+    expect(posted.length).toBe(1);
+    const cronFrame = await tab.waitFor("cron_post");
+    expect(cronFrame.text).toBe("Cron finished");
+  });
+});

@@ -1,13 +1,1381 @@
 <script lang="ts">
+  import { onDestroy, onMount, tick } from "svelte";
+  import Icon from "../components/Icon.svelte";
+  import RichText from "../components/RichText.svelte";
+  import { observeTextScripts } from "../lib/fonts.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
+  import type {
+    WebApprovalRequest,
+    WebAttachedFile,
+    WebCompletionItem,
+    WebSecretRequest,
+    WebServerFrame,
+    WebSessionItem,
+  } from "../../../src/web/protocol.ts";
+  import type { ApprovalChoice, CommandInfo, StatusView } from "../../../src/gateway/platform.ts";
+  import type { HistoryEntry } from "../../../src/tui/history.ts";
+
+  type TranscriptItem =
+    | { id: string; kind: "compacted" }
+    | { id: string; kind: "you"; text: string; images?: string[]; imageCount?: number }
+    | { id: string; kind: "tool"; title: string; detail?: string; expanded?: boolean }
+    | { id: string; kind: "rho"; text: string; cron?: boolean }
+    | { id: string; kind: "attach"; file: WebAttachedFile }
+    | { id: string; kind: "ack"; ack: "steered" | "queued" }
+    | { id: string; kind: "error"; text: string };
+
+  interface PendingImage {
+    id: string;
+    name: string;
+    mimeType: string;
+    data: string;
+    previewUrl: string;
+  }
+
+  interface PendingFileRef {
+    id: string;
+    name: string;
+    size: number;
+    path: string;
+  }
+
+  let seqCounter = 0;
+  const nextId = () => `c-${++seqCounter}`;
+
+  let connected = $state(false);
+  let reconnecting = $state(false);
+  let drawerOpen = $state(false);
+  let dragging = $state(false);
+  let uploading = $state(false);
+
+  let status = $state<StatusView | null>(null);
+  let sessions = $state<WebSessionItem[]>([]);
+  let commands = $state<CommandInfo[]>([]);
+  let transcript = $state<TranscriptItem[]>([]);
+  let activeProgress = $state<string | undefined>(undefined);
+  let activeDetails = $state<string[]>([]);
+  let typing = $state(false);
+
+  let pendingApprovals = $state<WebApprovalRequest[]>([]);
+  let expandedApprovals = $state<Record<string, boolean>>({});
+  let busyApprovals = $state<Record<string, boolean>>({});
+
+  let pendingSecrets = $state<WebSecretRequest[]>([]);
+  let secretValues = $state<Record<string, string>>({});
+
+  let composerText = $state("");
+  let pendingImages = $state<PendingImage[]>([]);
+  let pendingFiles = $state<PendingFileRef[]>([]);
+
+  let completions = $state<WebCompletionItem[]>([]);
+  let completionOpen = $state(false);
+  let completionIdx = $state(0);
+  let completeSeq = 0;
+
+  let scrollEl = $state<HTMLDivElement | null>(null);
+  let fileInputEl = $state<HTMLInputElement | null>(null);
+  let textareaEl = $state<HTMLTextAreaElement | null>(null);
+
+  let ws: WebSocket | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let reconnectAttempt = 0;
+  let disposed = false;
+
+  function formatTokens(n: number | null | undefined): string {
+    if (n == null) return "?";
+    if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
+    return String(n);
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function mapHistory(entries: HistoryEntry[]): TranscriptItem[] {
+    return entries.map((e) => {
+      if (e.kind === "compacted") return { id: nextId(), kind: "compacted" };
+      if (e.kind === "you") return { id: nextId(), kind: "you", text: e.text };
+      if (e.kind === "tool") return { id: nextId(), kind: "tool", title: e.title, detail: e.detail, expanded: false };
+      return { id: nextId(), kind: "rho", text: e.text };
+    });
+  }
+
+  async function scrollToBottom(): Promise<void> {
+    await tick();
+    if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
+
+  function sendWs(payload: unknown): void {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }
+
+  function handleServerFrame(frame: WebServerFrame): void {
+    switch (frame.type) {
+      case "welcome":
+        connected = true;
+        reconnecting = false;
+        reconnectAttempt = 0;
+        status = frame.status;
+        sessions = frame.sessions;
+        commands = frame.commands;
+        transcript = mapHistory(frame.history);
+        activeProgress = frame.activeProgress;
+        activeDetails = frame.activeDetails;
+        typing = Boolean(frame.activeProgress);
+        pendingApprovals = frame.pendingApprovals;
+        pendingSecrets = frame.pendingSecrets;
+        void scrollToBottom();
+        return;
+
+      case "status":
+        status = frame.status;
+        return;
+
+      case "sessions":
+        sessions = frame.sessions;
+        return;
+
+      case "history":
+        transcript = mapHistory(frame.history);
+        void scrollToBottom();
+        return;
+
+      case "user_message":
+        observeTextScripts(frame.text);
+        transcript = [
+          ...transcript,
+          {
+            id: nextId(),
+            kind: "you",
+            text: frame.text,
+            ...(frame.imageCount ? { imageCount: frame.imageCount } : {}),
+          },
+        ];
+        void scrollToBottom();
+        return;
+
+      case "typing":
+        typing = true;
+        return;
+
+      case "progress":
+        typing = true;
+        activeProgress = frame.line;
+        observeTextScripts(frame.line);
+        void scrollToBottom();
+        return;
+
+      case "detail":
+        activeDetails = [...activeDetails, frame.line];
+        observeTextScripts(frame.line);
+        void scrollToBottom();
+        return;
+
+      case "finish_progress":
+        typing = false;
+        activeProgress = undefined;
+        activeDetails = [];
+        return;
+
+      case "reply":
+        typing = false;
+        observeTextScripts(frame.text);
+        transcript = [...transcript, { id: nextId(), kind: "rho", text: frame.text }];
+        void scrollToBottom();
+        return;
+
+      case "cron_post":
+        observeTextScripts(frame.text);
+        transcript = [...transcript, { id: nextId(), kind: "rho", text: frame.text, cron: true }];
+        void scrollToBottom();
+        return;
+
+      case "ack":
+        transcript = [...transcript, { id: nextId(), kind: "ack", ack: frame.kind }];
+        void scrollToBottom();
+        return;
+
+      case "attach":
+        transcript = [...transcript, { id: nextId(), kind: "attach", file: frame.file }];
+        void scrollToBottom();
+        return;
+
+      case "approval_request":
+        if (!pendingApprovals.some((a) => a.id === frame.request.id)) {
+          pendingApprovals = [...pendingApprovals, frame.request];
+        }
+        void scrollToBottom();
+        return;
+
+      case "approval_settled":
+        pendingApprovals = pendingApprovals.filter((a) => a.id !== frame.id);
+        delete busyApprovals[frame.id];
+        return;
+
+      case "secret_request":
+        if (!pendingSecrets.some((s) => s.id === frame.request.id)) {
+          pendingSecrets = [...pendingSecrets, frame.request];
+        }
+        void scrollToBottom();
+        return;
+
+      case "secret_settled":
+        pendingSecrets = pendingSecrets.filter((s) => s.id !== frame.id);
+        delete secretValues[frame.id];
+        return;
+
+      case "completions":
+        if (frame.seq === undefined || frame.seq === completeSeq) {
+          completions = frame.items;
+          completionOpen = frame.items.length > 0 && composerText.startsWith("/");
+          completionIdx = 0;
+        }
+        return;
+
+      case "error":
+        transcript = [...transcript, { id: nextId(), kind: "error", text: frame.message }];
+        void scrollToBottom();
+        return;
+    }
+  }
+
+  function connect(): void {
+    if (disposed || typeof window === "undefined") return;
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+    ws = socket;
+
+    socket.addEventListener("open", () => {
+      connected = true;
+      reconnecting = false;
+      reconnectAttempt = 0;
+    });
+
+    socket.addEventListener("message", (ev) => {
+      try {
+        handleServerFrame(JSON.parse(String(ev.data)) as WebServerFrame);
+      } catch {
+        // ignore malformed frames
+      }
+    });
+
+    socket.addEventListener("close", () => {
+      if (ws === socket) ws = null;
+      connected = false;
+      if (disposed) return;
+      reconnecting = true;
+      const delay = Math.min(1000 * 2 ** reconnectAttempt, 10000);
+      reconnectAttempt++;
+      reconnectTimer = setTimeout(connect, delay);
+    });
+  }
+
+  function updateCompletions(val: string): void {
+    if (!val.startsWith("/") || val.includes("\n")) {
+      completions = [];
+      completionOpen = false;
+      return;
+    }
+    const seq = ++completeSeq;
+    // Fast client-side slash command fallback while waiting for server autocomplete
+    if (!val.includes(" ")) {
+      const q = val.slice(1).toLowerCase();
+      const local = commands
+        .filter((c) => c.name.toLowerCase().startsWith(q))
+        .map((c) => ({ value: `/${c.name}`, label: `/${c.name} — ${c.description}` }));
+      completions = local;
+      completionOpen = local.length > 0;
+      completionIdx = 0;
+    }
+    sendWs({ type: "complete", text: val, seq });
+  }
+
+  function acceptCompletion(item: WebCompletionItem): void {
+    const needsSpace = !item.value.includes(" ");
+    composerText = needsSpace ? `${item.value} ` : item.value;
+    completionOpen = false;
+    updateCompletions(composerText);
+    textareaEl?.focus();
+  }
+
+  function submitMessage(): void {
+    if (!connected) return;
+    const fileLines = pendingFiles.map((f) => `[Attachment saved: ${f.path}]`);
+    const combinedText = [composerText.trimEnd(), ...fileLines].filter(Boolean).join("\n");
+    const imgs = pendingImages.map((img) => ({ data: img.data, mimeType: img.mimeType }));
+
+    if (!combinedText.trim() && imgs.length === 0) return;
+
+    sendWs({
+      type: "message",
+      text: combinedText,
+      ...(imgs.length ? { images: imgs.map((im) => ({ type: "image", ...im })) } : {}),
+    });
+
+    composerText = "";
+    pendingImages = [];
+    pendingFiles = [];
+    completions = [];
+    completionOpen = false;
+  }
+
+  async function uploadFiles(files: FileList | File[]): Promise<void> {
+    const list = Array.from(files);
+    if (!list.length) return;
+    uploading = true;
+    try {
+      const fd = new FormData();
+      for (const f of list) fd.append("file", f);
+      const res = await fetch("/api/chat/upload", {
+        method: "POST",
+        body: fd,
+        credentials: "same-origin",
+      });
+      if (!res.ok) {
+        const msg = await res.text();
+        transcript = [...transcript, { id: nextId(), kind: "error", text: msg || `Upload failed (${res.status})` }];
+        return;
+      }
+      const data = (await res.json()) as {
+        items: (
+          | { kind: "image"; name: string; mimeType: string; data: string }
+          | { kind: "file"; name: string; size: number; path: string }
+        )[];
+      };
+      for (const item of data.items) {
+        if (item.kind === "image") {
+          pendingImages = [
+            ...pendingImages,
+            {
+              id: nextId(),
+              name: item.name,
+              mimeType: item.mimeType,
+              data: item.data,
+              previewUrl: `data:${item.mimeType};base64,${item.data}`,
+            },
+          ];
+        } else {
+          pendingFiles = [...pendingFiles, { id: nextId(), name: item.name, size: item.size, path: item.path }];
+        }
+      }
+    } finally {
+      uploading = false;
+    }
+  }
+
+  function handlePaste(e: ClipboardEvent): void {
+    const files: File[] = [];
+    for (const item of Array.from(e.clipboardData?.items ?? [])) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      void uploadFiles(files);
+    }
+  }
+
+  function handleDrop(e: DragEvent): void {
+    e.preventDefault();
+    dragging = false;
+    if (e.dataTransfer?.files.length) {
+      void uploadFiles(e.dataTransfer.files);
+    }
+  }
+
+  function handleKeyDown(e: KeyboardEvent): void {
+    if (e.isComposing) return;
+    if (completionOpen && completions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        completionIdx = (completionIdx + 1) % completions.length;
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        completionIdx = (completionIdx - 1 + completions.length) % completions.length;
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const item = completions[completionIdx];
+        if (item) acceptCompletion(item);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        completionOpen = false;
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitMessage();
+    }
+  }
+
+  function answerApproval(id: string, choice: ApprovalChoice): void {
+    busyApprovals[id] = true;
+    sendWs({ type: "approve", id, choice });
+  }
+
+  function submitSecret(id: string, cancel = false): void {
+    const val = cancel ? undefined : (secretValues[id] ?? "");
+    sendWs({ type: "secret", id, ...(val !== undefined ? { value: val } : {}) });
+  }
+
+  function loadSession(target: string): void {
+    sendWs({ type: "session_load", target });
+    drawerOpen = false;
+  }
+
+  function startNewSession(): void {
+    sendWs({ type: "session_new" });
+    drawerOpen = false;
+  }
+
+  onMount(() => {
+    connect();
+  });
+
+  onDestroy(() => {
+    disposed = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    ws?.close();
+  });
 </script>
 
-<div class="page-pad">
-  <div class="card">{i18n.t("app.nav.chat")}</div>
+<div class="chat-shell">
+  {#if drawerOpen}
+    <button
+      type="button"
+      class="drawer-backdrop"
+      aria-label={i18n.t("app.common.close")}
+      onclick={() => (drawerOpen = false)}
+    ></button>
+  {/if}
+
+  <aside class="sessions-pane" class:open={drawerOpen}>
+    <div class="sessions-head">
+      <h2>{i18n.t("app.chat.sessions")}</h2>
+      <button type="button" class="btn btn-primary btn-sm" onclick={startNewSession}>
+        <Icon name="add" size={16} />
+        <span>{i18n.t("app.chat.newSession")}</span>
+      </button>
+    </div>
+
+    <div class="sessions-list">
+      {#if sessions.length === 0}
+        <p class="muted empty-sessions">{i18n.t("app.chat.noSessions")}</p>
+      {:else}
+        {#each sessions as s (s.id)}
+          <button
+            type="button"
+            class="session-item"
+            class:active={s.attachedHere}
+            onclick={() => loadSession(s.id)}
+          >
+            <div class="session-row">
+              <span class="session-title">{s.title || i18n.t("app.chat.untitled")}</span>
+              <span class="session-short mono">{s.short}</span>
+            </div>
+            <div class="session-meta">
+              <span class="pill" class:pill-primary={s.attachedHere}>
+                {s.attachedHere ? i18n.t("app.chat.attachedHere") : s.detached ? i18n.t("app.chat.detached") : s.where}
+              </span>
+              {#if s.running}
+                <span class="pill pill-running">{i18n.t("app.chat.running")}</span>
+              {/if}
+            </div>
+          </button>
+        {/each}
+      {/if}
+    </div>
+  </aside>
+
+  <section
+    class="chat-main"
+    aria-label={i18n.t("app.nav.chat")}
+    ondragover={(e) => {
+      e.preventDefault();
+      dragging = true;
+    }}
+    ondragleave={() => (dragging = false)}
+    ondrop={handleDrop}
+  >
+    <header class="chat-topbar">
+      <div class="topbar-left">
+        <button
+          type="button"
+          class="btn-icon menu-toggle"
+          title={i18n.t("app.nav.menu")}
+          onclick={() => (drawerOpen = !drawerOpen)}
+        >
+          <Icon name="menu" size={20} />
+        </button>
+        <div class="topbar-info">
+          <div class="topbar-title">{status?.title || i18n.t("app.chat.untitled")}</div>
+          {#if status}
+            <div class="topbar-sub mono">
+              {status.model} · {formatTokens(status.contextTokens)} / {formatTokens(status.contextWindow)}
+            </div>
+          {/if}
+        </div>
+      </div>
+      {#if !connected}
+        <span class="disconnect-pill">{reconnecting ? i18n.t("app.chat.disconnected") : i18n.t("app.common.loading")}</span>
+      {/if}
+    </header>
+
+    {#if dragging}
+      <div class="drop-banner">{i18n.t("app.chat.dropHint")}</div>
+    {/if}
+
+    <div class="transcript" bind:this={scrollEl}>
+      {#each transcript as item (item.id)}
+        {#if item.kind === "compacted"}
+          <div class="compacted-divider">
+            <span>{i18n.t("app.chat.compacted")}</span>
+          </div>
+        {:else if item.kind === "you"}
+          <div class="msg-row msg-row-user">
+            <div class="msg-bubble msg-user">
+              <div class="user-text">{item.text}</div>
+              {#if item.imageCount}
+                <div class="user-img-note muted">+{item.imageCount} image(s)</div>
+              {/if}
+            </div>
+          </div>
+        {:else if item.kind === "tool"}
+          <div class="tool-entry">
+            <button
+              type="button"
+              class="tool-head"
+              onclick={() => {
+                item.expanded = !item.expanded;
+              }}
+            >
+              <Icon name={item.expanded ? "expand" : "chevronRight"} size={16} />
+              <span class="mono">{item.title}</span>
+            </button>
+            {#if item.expanded && item.detail}
+              <pre class="tool-detail mono">{item.detail}</pre>
+            {/if}
+          </div>
+        {:else if item.kind === "rho"}
+          <div class="msg-row msg-row-rho">
+            <div class="msg-bubble msg-rho" class:msg-cron={item.cron}>
+              {#if item.cron}
+                <div class="cron-badge">{i18n.t("app.stats.sources.cron")}</div>
+              {/if}
+              <RichText text={item.text} />
+            </div>
+          </div>
+        {:else if item.kind === "attach"}
+          <div class="attach-card card">
+            <div class="attach-meta">
+              <Icon name="attach" size={18} />
+              <div>
+                <div class="attach-name">{item.file.name}</div>
+                <div class="muted attach-sub">
+                  {formatBytes(item.file.size)}{item.file.caption ? ` · ${item.file.caption}` : ""}
+                </div>
+              </div>
+            </div>
+            <a class="btn btn-sm" href={item.file.url} download={item.file.name}>
+              <Icon name="download" size={16} />
+              <span>{i18n.t("app.chat.downloadFile")}</span>
+            </a>
+          </div>
+        {:else if item.kind === "ack"}
+          <div class="ack-note muted">
+            {item.ack === "steered" ? i18n.t("app.chat.steered") : i18n.t("app.chat.queued")}
+          </div>
+        {:else if item.kind === "error"}
+          <div class="alert alert-error">{item.text}</div>
+        {/if}
+      {/each}
+
+      {#if typing || activeProgress}
+        <div class="live-status card">
+          <div class="live-head">
+            <span class="pulse-dot"></span>
+            <span class="mono">{activeProgress || "…"}</span>
+          </div>
+          {#if activeDetails.length > 0}
+            <div class="live-details mono">
+              {#each activeDetails.slice(-6) as line}
+                <div>{line}</div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      {#each pendingApprovals as ap (ap.id)}
+        <div class="approval-card card">
+          <div class="approval-head">
+            <div class="approval-title">
+              <Icon name="shield" size={18} />
+              <strong>{i18n.t("app.chat.approval.title")}</strong>
+              <span class="mono tool-tag">{ap.tool}</span>
+            </div>
+            {#if ap.escalated}
+              <span class="escalated-badge">{i18n.t("app.chat.approval.escalated")}: {ap.escalated}</span>
+            {/if}
+          </div>
+          <div class="approval-target mono">{ap.detail}</div>
+          {#if ap.reasons.length}
+            <ul class="approval-reasons">
+              {#each ap.reasons as r}
+                <li>{r}</li>
+              {/each}
+            </ul>
+          {/if}
+          {#if ap.alwaysRules.length}
+            <div class="approval-rule muted mono">
+              {i18n.t("app.chat.approval.rule")}: {ap.alwaysRules.join(", ")}
+            </div>
+          {/if}
+          {#if ap.fullDetail}
+            <button
+              type="button"
+              class="link-btn"
+              onclick={() => (expandedApprovals[ap.id] = !expandedApprovals[ap.id])}
+            >
+              {expandedApprovals[ap.id] ? i18n.t("app.common.close") : "Details"}
+            </button>
+            {#if expandedApprovals[ap.id]}
+              <pre class="approval-full mono">{ap.fullDetail}</pre>
+            {/if}
+          {/if}
+          <div class="approval-actions">
+            {#if ap.choices.includes("once")}
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                disabled={busyApprovals[ap.id]}
+                onclick={() => answerApproval(ap.id, "once")}
+              >
+                {i18n.t("app.chat.approval.once")}
+              </button>
+            {/if}
+            {#if ap.choices.includes("session")}
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={busyApprovals[ap.id]}
+                onclick={() => answerApproval(ap.id, "session")}
+              >
+                {i18n.t("app.chat.approval.session")}
+              </button>
+            {/if}
+            {#if ap.choices.includes("always")}
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={busyApprovals[ap.id]}
+                onclick={() => answerApproval(ap.id, "always")}
+              >
+                {i18n.t("app.chat.approval.always")}
+              </button>
+            {/if}
+            {#if ap.choices.includes("deny")}
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                disabled={busyApprovals[ap.id]}
+                onclick={() => answerApproval(ap.id, "deny")}
+              >
+                {i18n.t("app.chat.approval.deny")}
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/each}
+
+      {#each pendingSecrets as sec (sec.id)}
+        <form
+          class="secret-card card"
+          onsubmit={(e) => {
+            e.preventDefault();
+            submitSecret(sec.id, false);
+          }}
+        >
+          <div class="approval-title">
+            <Icon name="key" size={18} />
+            <strong>{i18n.t("app.chat.secret.title")}: <span class="mono">{sec.name}</span></strong>
+          </div>
+          <p class="muted secret-help">{i18n.t("app.chat.secret.prompt", { name: sec.name })}</p>
+          <div class="secret-row">
+            <input
+              type="password"
+              class="input mono"
+              placeholder={i18n.t("app.chat.secret.placeholder")}
+              bind:value={secretValues[sec.id]}
+              autocomplete="off"
+            />
+            <button type="submit" class="btn btn-primary btn-sm">{i18n.t("app.chat.secret.submit")}</button>
+            <button type="button" class="btn btn-sm" onclick={() => submitSecret(sec.id, true)}>
+              {i18n.t("app.chat.secret.skip")}
+            </button>
+          </div>
+        </form>
+      {/each}
+    </div>
+
+    <div class="composer-wrap">
+      {#if completionOpen && completions.length > 0}
+        <div class="completion-popup card" role="listbox">
+          {#each completions.slice(0, 10) as item, idx (item.value)}
+            <button
+              type="button"
+              class="completion-item"
+              class:selected={idx === completionIdx}
+              onclick={() => acceptCompletion(item)}
+            >
+              <span class="mono">{item.value}</span>
+              <span class="muted completion-label">{item.label}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      {#if pendingImages.length > 0 || pendingFiles.length > 0}
+        <div class="attachment-strip">
+          {#each pendingImages as img (img.id)}
+            <div class="thumb-chip">
+              <img src={img.previewUrl} alt={img.name} />
+              <button
+                type="button"
+                class="chip-remove"
+                aria-label={i18n.t("app.common.delete")}
+                onclick={() => (pendingImages = pendingImages.filter((x) => x.id !== img.id))}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+          {/each}
+          {#each pendingFiles as f (f.id)}
+            <div class="file-chip">
+              <Icon name="attach" size={14} />
+              <span class="mono">{f.name}</span>
+              <button
+                type="button"
+                class="chip-remove-inline"
+                aria-label={i18n.t("app.common.delete")}
+                onclick={() => (pendingFiles = pendingFiles.filter((x) => x.id !== f.id))}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <div class="composer-box card">
+        <input
+          type="file"
+          multiple
+          hidden
+          bind:this={fileInputEl}
+          onchange={(e) => {
+            const target = e.currentTarget;
+            if (target.files?.length) void uploadFiles(target.files);
+            target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          class="btn-icon"
+          title={i18n.t("app.chat.attachFile")}
+          disabled={uploading}
+          onclick={() => fileInputEl?.click()}
+        >
+          <Icon name="attach" size={20} />
+        </button>
+
+        <textarea
+          bind:this={textareaEl}
+          class="composer-input"
+          rows={1}
+          placeholder={i18n.t("app.chat.placeholder")}
+          bind:value={composerText}
+          oninput={(e) => updateCompletions(e.currentTarget.value)}
+          onpaste={handlePaste}
+          onkeydown={handleKeyDown}
+        ></textarea>
+
+        <button
+          type="button"
+          class="btn btn-primary btn-send"
+          disabled={!connected || uploading || (!composerText.trim() && pendingImages.length === 0 && pendingFiles.length === 0)}
+          onclick={submitMessage}
+        >
+          <Icon name="send" size={18} />
+          <span class="send-label">{i18n.t("app.chat.send")}</span>
+        </button>
+      </div>
+    </div>
+  </section>
 </div>
 
 <style>
-  .page-pad {
-    padding: var(--space-5);
+  .chat-shell {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+    position: relative;
+  }
+  .sessions-pane {
+    width: 260px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .sessions-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--border);
+    gap: var(--space-2);
+  }
+  .sessions-head h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .sessions-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--space-2);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .empty-sessions {
+    padding: var(--space-4);
+    text-align: center;
+    margin: 0;
+  }
+  .session-item {
+    text-align: left;
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: var(--radius-md);
+    padding: var(--space-2) var(--space-3);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .session-item:hover {
+    background: var(--surface-1);
+  }
+  .session-item.active {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    border-color: transparent;
+  }
+  .session-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .session-title {
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .session-short {
+    font-size: 11px;
+    opacity: 0.75;
+    flex-shrink: 0;
+  }
+  .session-meta {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+    color: var(--text-muted);
+  }
+  .pill-primary {
+    background: var(--surface);
+    color: var(--on-primary-container);
+  }
+  .pill-running {
+    background: var(--success-bg);
+    color: var(--success);
+  }
+  .chat-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+  }
+  .chat-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .topbar-info {
+    min-width: 0;
+  }
+  .topbar-title {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .menu-toggle {
+    display: none;
+  }
+  .disconnect-pill {
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--warning-bg);
+    color: var(--warning);
+    flex-shrink: 0;
+  }
+  .drop-banner {
+    position: absolute;
+    inset: 12px;
+    z-index: 20;
+    border: 2px dashed var(--primary);
+    background: rgba(59, 91, 169, 0.08);
+    border-radius: var(--radius-lg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    pointer-events: none;
+  }
+  .transcript {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .compacted-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--text-muted);
+    font-size: 12px;
+    margin: var(--space-2) 0;
+  }
+  .compacted-divider::before,
+  .compacted-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .msg-row {
+    display: flex;
+  }
+  .msg-row-user {
+    justify-content: flex-end;
+  }
+  .msg-row-rho {
+    justify-content: flex-start;
+  }
+  .msg-bubble {
+    max-width: min(820px, 92%);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-lg);
+  }
+  .msg-user {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg-rho {
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .msg-cron {
+    border-left: 3px solid var(--primary);
+  }
+  .cron-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--primary);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .user-img-note {
+    margin-top: 4px;
+    font-size: 12px;
+  }
+  .tool-entry {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-1);
+    overflow: hidden;
+  }
+  .tool-head {
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 6px 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+    text-align: left;
+  }
+  .tool-detail {
+    margin: 0;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 12px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+  .attach-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    max-width: 520px;
+  }
+  .attach-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .attach-name {
+    font-weight: 500;
+  }
+  .attach-sub {
+    font-size: 12px;
+  }
+  .ack-note {
+    font-size: 12px;
+    text-align: right;
+  }
+  .live-status {
+    padding: var(--space-3);
+    background: var(--surface-1);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .live-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .pulse-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--primary);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+  }
+  .live-details {
+    font-size: 12px;
+    color: var(--text-muted);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .approval-card,
+  .secret-card {
+    padding: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    border-color: var(--primary);
+  }
+  .approval-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+  .approval-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tool-tag {
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+  }
+  .escalated-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--warning-bg);
+    color: var(--warning);
+    font-weight: 600;
+  }
+  .approval-target {
+    background: var(--surface-1);
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    overflow-x: auto;
+  }
+  .approval-reasons {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .approval-rule {
+    font-size: 12px;
+  }
+  .approval-full {
+    margin: 0;
+    padding: 8px;
+    background: var(--surface-1);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    max-height: 200px;
+    overflow: auto;
+  }
+  .approval-actions,
+  .secret-row {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    margin-top: var(--space-1);
+  }
+  .secret-row .input {
+    flex: 1;
+    min-width: 180px;
+  }
+  .secret-help {
+    margin: 0;
+    font-size: 13px;
+  }
+  .link-btn {
+    align-self: flex-start;
+    border: none;
+    background: transparent;
+    color: var(--primary);
+    padding: 0;
+    font-size: 12px;
+  }
+  .composer-wrap {
+    position: relative;
+    padding: var(--space-3) var(--space-4) var(--space-4);
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .completion-popup {
+    position: absolute;
+    left: var(--space-4);
+    right: var(--space-4);
+    bottom: 100%;
+    margin-bottom: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+    padding: 4px;
+    z-index: 15;
+    box-shadow: var(--shadow);
+  }
+  .completion-item {
+    width: 100%;
+    border: none;
+    background: transparent;
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    text-align: left;
+  }
+  .completion-item:hover,
+  .completion-item.selected {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+  }
+  .completion-label {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .attachment-strip {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+  .thumb-chip {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .thumb-chip img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .chip-remove {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  .file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .chip-remove-inline {
+    border: none;
+    background: transparent;
+    padding: 0;
+    display: flex;
+  }
+  .composer-box {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--space-2);
+    padding: 8px 10px;
+  }
+  .composer-input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    resize: none;
+    outline: none;
+    min-height: 24px;
+    max-height: 180px;
+    padding: 4px 2px;
+    line-height: 1.45;
+  }
+  .btn-icon {
+    border: none;
+    background: transparent;
+    border-radius: var(--radius-pill);
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .btn-icon:hover {
+    background: var(--surface-1);
+    color: var(--text);
+  }
+  .btn-sm {
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+  .btn-danger {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: transparent;
+  }
+  .drawer-backdrop {
+    display: none;
+  }
+
+  @media (max-width: 860px) {
+    .menu-toggle {
+      display: inline-flex;
+    }
+    .sessions-pane {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 30;
+      transform: translateX(-100%);
+      transition: transform 0.16s ease;
+    }
+    .sessions-pane.open {
+      transform: translateX(0);
+    }
+    .drawer-backdrop {
+      display: block;
+      position: absolute;
+      inset: 0;
+      z-index: 25;
+      background: rgba(0, 0, 0, 0.35);
+      border: none;
+    }
+    .send-label {
+      display: none;
+    }
   }
 </style>

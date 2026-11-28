@@ -1557,14 +1557,42 @@ export class Router implements Gateway, RouterApi {
     return `${rec.title ?? UNTITLED} (${short}) will report here.`;
   }
 
-  async listSessions(place: Place): Promise<string> {
+  /** Structured list of recent sessions for WebUI session switcher and sidebar. */
+  sessionList(placeKey: string): {
+    id: string;
+    short: string;
+    title: string;
+    where: string;
+    attachedHere: boolean;
+    detached: boolean;
+    running: boolean;
+    turns: number;
+    lastActive: number;
+  }[] {
     const recs = this.o.store.recent(20);
-    if (recs.length === 0) return "No sessions yet.";
     const shorts = shortIds(this.o.store.ids());
-    const key = placeId(place);
+    return recs.map((r) => {
+      const s = this.sessions.get(r.id);
+      return {
+        id: r.id,
+        short: shorts.get(r.id) ?? r.id,
+        title: r.title ?? UNTITLED,
+        where: this.whereText(r, placeKey),
+        attachedHere: r.attachedPlace === placeKey,
+        detached: r.attachedPlace === null,
+        running: this.isRunning(s),
+        turns: s?.turns ?? 0,
+        lastActive: r.lastActive,
+      };
+    });
+  }
+
+  async listSessions(place: Place): Promise<string> {
+    const rows = this.sessionList(placeId(place));
+    if (rows.length === 0) return "No sessions yet.";
     const now = this.now();
-    return recs.map((r) => [
-      shorts.get(r.id) ?? r.id, r.title ?? UNTITLED, this.whereText(r, key), this.stateText(this.sessions.get(r.id)), age(now - r.lastActive),
+    return rows.map((r) => [
+      r.short, r.title, r.where, this.stateText(this.sessions.get(r.id)), age(now - r.lastActive),
     ].join("  ")).join("\n");
   }
 

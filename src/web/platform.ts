@@ -1,0 +1,489 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ServerWebSocket } from "bun";
+import type { CommandRegistry } from "../gateway/commands.ts";
+import {
+  placeId,
+  type ApprovalHandle,
+  type ApprovalView,
+  type Gateway,
+  type Outgoing,
+  type Place,
+  type Platform,
+} from "../gateway/platform.ts";
+import { log } from "../log.ts";
+import { inboxName } from "../platforms/discord/listen.ts";
+import { sendFileTool } from "../platforms/discord/send-file.ts";
+import {
+  parseWebClientFrame,
+  stringifyWebFrame,
+  type WebApprovalRequest,
+  type WebAttachedFile,
+  type WebSecretRequest,
+  type WebServerFrame,
+  type WebSessionItem,
+} from "./protocol.ts";
+import { json, type WebRequestContext, type WebSocketData } from "./server.ts";
+
+export const WEB_PLACE: Place = { platform: "web", key: "web", title: "web" };
+export const WEB_PLACE_ID = placeId(WEB_PLACE);
+
+const IMAGE_UPLOAD_LIMIT = 20 * 1024 * 1024;
+const FILE_UPLOAD_LIMIT = 50 * 1024 * 1024;
+const MAX_ACTIVE_DETAILS = 60;
+const MAX_DOWNLOAD_TOKENS = 200;
+const RUN_COMMANDS = new Set(["steer", "queue"]);
+const HISTORY_REFRESH_COMMANDS = new Set(["new", "compact", "session", "model", "title"]);
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".zip": "application/zip",
+};
+
+function mimeForPath(filePath: string): string {
+  return MIME_BY_EXT[extname(filePath).toLowerCase()] ?? "application/octet-stream";
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Checks that target resolves strictly within root (after resolving symlinks when available). */
+async function isInsideDir(targetPath: string, rootDir: string): Promise<string | undefined> {
+  try {
+    const realRoot = await realpath(rootDir);
+    const realTarget = await realpath(targetPath);
+    const rel = relative(realRoot, realTarget);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+    return realTarget;
+  } catch {
+    return undefined;
+  }
+}
+
+interface DownloadEntry {
+  path: string;
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
+interface PendingSecret {
+  request: WebSecretRequest;
+  resolve: (value: string | undefined) => void;
+  cleanup: () => void;
+}
+
+export interface WebPlatformOptions {
+  workspace: string;
+  inbox: string;
+  commands: CommandRegistry;
+  listSessions?: (placeKey: string) => WebSessionItem[];
+  cleanupProgress?: boolean;
+  secretTimeoutMs?: number;
+}
+
+/**
+ * Serves the `web:web` place over WebSocket + REST upload/download/session endpoints.
+ * All open browser tabs mirror the single `web:web` session in real time.
+ */
+export class WebPlatform implements Platform {
+  readonly name = "web";
+  private gateway: Gateway | null = null;
+  private readonly clients = new Set<ServerWebSocket<WebSocketData>>();
+  private readonly pendingApprovals = new Map<string, WebApprovalRequest>();
+  private readonly pendingSecrets = new Map<string, PendingSecret>();
+  private readonly downloads = new Map<string, DownloadEntry>();
+
+  private activeProgress: string | undefined;
+  private activeDetails: string[] = [];
+
+  constructor(private readonly o: WebPlatformOptions) {}
+
+  async start(gateway: Gateway): Promise<void> {
+    this.gateway = gateway;
+  }
+
+  async stop(): Promise<void> {
+    for (const [, pending] of this.pendingSecrets) {
+      pending.cleanup();
+      pending.resolve(undefined);
+    }
+    this.pendingSecrets.clear();
+    this.pendingApprovals.clear();
+    for (const ws of this.clients) {
+      try {
+        ws.close(1001, "Server stopping");
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.clients.clear();
+  }
+
+  messageTools(_place: Place, out: Outgoing): ToolDefinition[] {
+    return [sendFileTool(this.o.workspace, out)];
+  }
+
+  async post(place: string, text: string): Promise<string[]> {
+    if (place !== WEB_PLACE_ID) return [];
+    this.broadcast({ type: "cron_post", text });
+    return [randomUUID()];
+  }
+
+  outgoing(place: string): Outgoing | undefined {
+    if (place !== WEB_PLACE_ID) return undefined;
+    return {
+      reply: async (text) => {
+        this.broadcast({ type: "reply", text });
+      },
+      typing: async () => {
+        this.broadcast({ type: "typing" });
+      },
+      progress: async (line) => {
+        this.activeProgress = line;
+        this.broadcast({ type: "progress", line });
+      },
+      detail: async (line) => {
+        this.activeDetails.push(line);
+        if (this.activeDetails.length > MAX_ACTIVE_DETAILS) {
+          this.activeDetails.shift();
+        }
+        this.broadcast({ type: "detail", line });
+      },
+      finishProgress: async (ok) => {
+        this.activeProgress = undefined;
+        this.activeDetails = [];
+        this.broadcast({ type: "finish_progress", ok });
+        this.broadcastStatusAndSessions();
+      },
+      ack: async (kind) => {
+        this.broadcast({ type: "ack", kind });
+      },
+      attach: async (filePath, caption) => {
+        const file = await this.registerDownload(filePath, caption);
+        if (!file) {
+          log.warn(`refusing to share non-workspace or missing file: ${filePath}`, "web");
+          return;
+        }
+        this.broadcast({ type: "attach", file });
+      },
+      approval: async (view) => this.openApproval(view),
+      secret: (name, signal) => this.askSecret(name, signal),
+    };
+  }
+
+  private async registerDownload(filePath: string, caption?: string): Promise<WebAttachedFile | undefined> {
+    const abs = resolve(this.o.workspace, filePath);
+    const safePath = await isInsideDir(abs, this.o.workspace);
+    if (!safePath) return undefined;
+    const st = await stat(safePath).catch(() => undefined);
+    if (!st || !st.isFile()) return undefined;
+    const token = randomUUID();
+    const name = basename(safePath);
+    const mimeType = mimeForPath(safePath);
+    this.downloads.set(token, { path: safePath, name, size: st.size, mimeType });
+    while (this.downloads.size > MAX_DOWNLOAD_TOKENS) {
+      const oldest = this.downloads.keys().next().value;
+      if (!oldest) break;
+      this.downloads.delete(oldest);
+    }
+    return {
+      token,
+      name,
+      size: st.size,
+      mimeType,
+      ...(caption ? { caption } : {}),
+      url: `/api/files/${token}`,
+    };
+  }
+
+  private openApproval(view: ApprovalView): ApprovalHandle {
+    const request: WebApprovalRequest = {
+      id: view.id,
+      tool: view.tool,
+      detail: view.detail,
+      reasons: view.reasons,
+      alwaysRules: view.alwaysRules,
+      choices: view.choices,
+      ...(view.fullDetail !== undefined ? { fullDetail: view.fullDetail } : {}),
+      ...(view.escalated !== undefined ? { escalated: view.escalated } : {}),
+      ...(view.session !== undefined ? { session: view.session } : {}),
+      ...(view.attached !== undefined ? { attached: view.attached } : {}),
+    };
+    this.pendingApprovals.set(view.id, request);
+    this.broadcast({ type: "approval_request", request });
+    return {
+      settle: async (outcome: string) => {
+        this.pendingApprovals.delete(view.id);
+        this.broadcast({ type: "approval_settled", id: view.id, outcome });
+      },
+    };
+  }
+
+  private askSecret(name: string, signal?: AbortSignal): Promise<string | undefined> {
+    if (signal?.aborted) return Promise.resolve(undefined);
+    const id = randomUUID();
+    const request: WebSecretRequest = { id, name };
+    return new Promise((resolvePromise) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.pendingSecrets.delete(id);
+      };
+      const finish = (value: string | undefined) => {
+        if (!this.pendingSecrets.has(id)) return;
+        cleanup();
+        this.broadcast({ type: "secret_settled", id, submitted: value !== undefined });
+        resolvePromise(value);
+      };
+      const onAbort = () => finish(undefined);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (this.o.secretTimeoutMs && this.o.secretTimeoutMs > 0) {
+        timer = setTimeout(() => finish(undefined), this.o.secretTimeoutMs);
+        timer.unref?.();
+      }
+      this.pendingSecrets.set(id, { request, resolve: finish, cleanup });
+      this.broadcast({ type: "secret_request", request });
+    });
+  }
+
+  private broadcast(frame: WebServerFrame): void {
+    const wire = stringifyWebFrame(frame);
+    for (const ws of this.clients) {
+      try {
+        ws.send(wire);
+      } catch {
+        this.clients.delete(ws);
+      }
+    }
+  }
+
+  private send(ws: ServerWebSocket<WebSocketData>, frame: WebServerFrame): void {
+    try {
+      ws.send(stringifyWebFrame(frame));
+    } catch {
+      this.clients.delete(ws);
+    }
+  }
+
+  private sessionsSnapshot(): WebSessionItem[] {
+    return this.o.listSessions?.(WEB_PLACE_ID) ?? [];
+  }
+
+  private broadcastStatusAndSessions(): void {
+    if (!this.gateway) return;
+    this.broadcast({ type: "status", status: this.gateway.status(WEB_PLACE_ID) });
+    this.broadcast({ type: "sessions", sessions: this.sessionsSnapshot() });
+  }
+
+  private sendWelcome(ws: ServerWebSocket<WebSocketData>): void {
+    if (!this.gateway) return;
+    this.send(ws, {
+      type: "welcome",
+      status: this.gateway.status(WEB_PLACE_ID),
+      history: this.gateway.history?.(WEB_PLACE_ID) ?? [],
+      sessions: this.sessionsSnapshot(),
+      commands: this.gateway.commandList(),
+      ...(this.activeProgress !== undefined ? { activeProgress: this.activeProgress } : {}),
+      activeDetails: [...this.activeDetails],
+      pendingApprovals: [...this.pendingApprovals.values()],
+      pendingSecrets: [...this.pendingSecrets.values()].map((p) => p.request),
+    });
+  }
+
+  readonly wsHandlers = {
+    open: (ws: ServerWebSocket<WebSocketData>) => {
+      this.clients.add(ws);
+      this.sendWelcome(ws);
+    },
+    close: (ws: ServerWebSocket<WebSocketData>) => {
+      this.clients.delete(ws);
+    },
+    message: (ws: ServerWebSocket<WebSocketData>, raw: string | Buffer) => {
+      const str = typeof raw === "string" ? raw : raw.toString("utf8");
+      const parsed = parseWebClientFrame(str);
+      if (!parsed.ok) {
+        this.send(ws, { type: "error", message: parsed.error });
+        return;
+      }
+      this.handleFrame(ws, parsed.frame).catch((e) => {
+        log.error(`web ws handler failed: ${errMsg(e)}`, "web");
+        this.send(ws, { type: "error", message: errMsg(e) });
+      });
+    },
+  };
+
+  private async handleFrame(ws: ServerWebSocket<WebSocketData>, frame: ReturnType<typeof parseWebClientFrame> extends infer R ? R extends { ok: true; frame: infer F } ? F : never : never): Promise<void> {
+    if (!this.gateway) {
+      this.send(ws, { type: "error", message: "Gateway not ready" });
+      return;
+    }
+
+    switch (frame.type) {
+      case "hello":
+        this.sendWelcome(ws);
+        return;
+
+      case "sessions":
+        this.send(ws, { type: "sessions", sessions: this.sessionsSnapshot() });
+        return;
+
+      case "complete":
+        this.send(ws, {
+          type: "completions",
+          items: this.gateway.complete(frame.text),
+          ...(frame.seq !== undefined ? { seq: frame.seq } : {}),
+        });
+        return;
+
+      case "approve": {
+        if (!this.pendingApprovals.has(frame.id)) return;
+        this.gateway.answerApproval(frame.id, frame.choice);
+        return;
+      }
+
+      case "secret": {
+        const pending = this.pendingSecrets.get(frame.id);
+        if (!pending) return;
+        const val = frame.value === undefined || frame.value === "" ? undefined : frame.value;
+        pending.resolve(val);
+        return;
+      }
+
+      case "session_new":
+        await this.dispatchMessage("/new");
+        return;
+
+      case "session_load":
+        await this.dispatchMessage(`/session load ${frame.target}`);
+        return;
+
+      case "message":
+        await this.dispatchMessage(frame.text, frame.images);
+        return;
+    }
+  }
+
+  async dispatchMessage(text: string, images?: ImageContent[]): Promise<void> {
+    if (!this.gateway) return;
+    const out = this.outgoing(WEB_PLACE_ID)!;
+    const matched = this.o.commands.match(text);
+    const cmdName = matched?.command.name;
+
+    if (!cmdName || RUN_COMMANDS.has(cmdName)) {
+      this.broadcast({
+        type: "user_message",
+        text,
+        ...(images?.length ? { imageCount: images.length } : {}),
+      });
+    }
+
+    try {
+      await this.gateway.message(WEB_PLACE, out, text, images?.length ? images : undefined);
+    } finally {
+      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+        await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "web"));
+        if (HISTORY_REFRESH_COMMANDS.has(cmdName)) {
+          this.broadcast({ type: "history", history: this.gateway.history?.(WEB_PLACE_ID) ?? [] });
+        }
+        this.broadcastStatusAndSessions();
+      }
+    }
+  }
+
+  /** Handles HTTP API endpoints owned by web chat (`/api/sessions*`, `/api/chat/upload`, `/api/files/:token`). */
+  async handleApi(ctx: WebRequestContext): Promise<Response | undefined> {
+    const { req, url } = ctx;
+
+    if (url.pathname === "/api/sessions" && req.method === "GET") {
+      return json({
+        sessions: this.sessionsSnapshot(),
+        status: this.gateway?.status(WEB_PLACE_ID) ?? null,
+      });
+    }
+
+    if (url.pathname === "/api/sessions/load" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as { target?: unknown } | null;
+      if (!body || typeof body.target !== "string" || !body.target.trim()) {
+        return json({ error: "target is required" }, 400);
+      }
+      await this.dispatchMessage(`/session load ${body.target.trim()}`);
+      return json({ ok: true, status: this.gateway?.status(WEB_PLACE_ID) ?? null, sessions: this.sessionsSnapshot() });
+    }
+
+    if (url.pathname === "/api/sessions/new" && req.method === "POST") {
+      await this.dispatchMessage("/new");
+      return json({ ok: true, status: this.gateway?.status(WEB_PLACE_ID) ?? null, sessions: this.sessionsSnapshot() });
+    }
+
+    if (url.pathname === "/api/chat/upload" && req.method === "POST") {
+      const form = await req.formData().catch(() => null);
+      if (!form) return json({ error: "Expected multipart/form-data" }, 400);
+      const entries = form.getAll("file").filter((v): v is File => v instanceof File);
+      if (!entries.length) return json({ error: "No file uploaded" }, 400);
+
+      const items: unknown[] = [];
+      for (const file of entries) {
+        if (file.size > FILE_UPLOAD_LIMIT) {
+          return json({ error: `${file.name} exceeds ${FILE_UPLOAD_LIMIT} byte upload limit` }, 413);
+        }
+        const bytes = Buffer.from(await file.arrayBuffer());
+        const isImage = file.type.startsWith("image/") && bytes.length <= IMAGE_UPLOAD_LIMIT;
+        if (isImage) {
+          items.push({
+            kind: "image",
+            name: file.name,
+            mimeType: file.type,
+            size: bytes.length,
+            data: bytes.toString("base64"),
+          });
+        } else {
+          await mkdir(this.o.inbox, { recursive: true });
+          const dest = join(this.o.inbox, inboxName(new Date(), file.name || "upload.bin"));
+          await writeFile(dest, bytes);
+          items.push({
+            kind: "file",
+            name: file.name || basename(dest),
+            mimeType: file.type || "application/octet-stream",
+            size: bytes.length,
+            path: dest,
+          });
+        }
+      }
+      return json({ items });
+    }
+
+    if (url.pathname.startsWith("/api/files/") && (req.method === "GET" || req.method === "HEAD")) {
+      const token = decodeURIComponent(url.pathname.slice("/api/files/".length));
+      const entry = this.downloads.get(token);
+      if (!entry) return json({ error: "File not found" }, 404);
+      const safe = await isInsideDir(entry.path, this.o.workspace);
+      if (!safe) return json({ error: "Forbidden" }, 403);
+      return new Response(Bun.file(safe), {
+        headers: {
+          "Content-Type": entry.mimeType,
+          "Content-Disposition": `attachment; filename="${entry.name.replace(/"/g, "")}"`,
+          "Content-Length": String(entry.size),
+        },
+      });
+    }
+
+    return undefined;
+  }
+}

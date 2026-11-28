@@ -30,6 +30,7 @@ import { acquireDataDirLock } from "./store/lock.ts";
 import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "./store/db.ts";
 import { recordUsageEvent, type UsageSink } from "./store/usage.ts";
 import { validateWebStartup } from "./web/auth.ts";
+import { WebPlatform } from "./web/platform.ts";
 import { WebServer } from "./web/server.ts";
 import { RoleTitler, type Titler } from "./tui/title.ts";
 import { TuiPlatform } from "./tui/platform.ts";
@@ -484,9 +485,20 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
     secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
   });
-  /** The platform a place lives on: the TUI has its own, everything else is Discord's. */
+  const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
+  const webPlatform = webOn
+    ? new WebPlatform({
+        workspace,
+        inbox,
+        commands,
+        listSessions: (k) => router.sessionList(k),
+        cleanupProgress: cfg.runs.cleanupProgress,
+        secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
+      })
+    : undefined;
+  /** The platform a place lives on: the TUI and Web have their own, everything else is Discord's. */
   const platformFor = (place: Place): Platform | undefined =>
-    place.platform === "tui" ? (tui ?? discord) : discord;
+    place.platform === "tui" ? (tui ?? discord) : place.platform === "web" ? webPlatform : discord;
   /** The tools the agent gets in a place depend on the platform it lives on. */
   const toolsFor = (place: Place, out: Outgoing): import("@earendil-works/pi-coding-agent").ToolDefinition[] =>
     platformFor(place)?.messageTools(place, out) ?? [];
@@ -501,7 +513,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
     memPaths, memLimits, snapshotFor, dataDir, workspace, home,
     installToolsFor: (r) => install.toolsFor(r),
-    outgoingFor: (id) => (id.startsWith("tui:") ? (tui ?? discord) : discord)?.outgoing(id),
+    outgoingFor: (id) =>
+      (id.startsWith("tui:") ? (tui ?? discord) : id.startsWith("web:") ? webPlatform : discord)?.outgoing(id),
     configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
     recordUsage,
   });
@@ -514,16 +527,25 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
   });
   for (const c of install.commands()) commands.register(c);
 
-  const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
-  const webServer = webOn ? new WebServer({ web: cfg.web, sessions: webSessions }) : undefined;
+  const webServer = webPlatform
+    ? new WebServer({
+        web: cfg.web,
+        sessions: webSessions,
+        ws: webPlatform.wsHandlers,
+        onApi: (ctx) => webPlatform.handleApi(ctx),
+      })
+    : undefined;
 
   // The TUI is bound first and only warns: a terminal that cannot be reached must not stop Discord.
   await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
   try {
+    await webPlatform?.start(router);
     webServer?.start();
     await discord?.start(router);
   } catch (e) {
     await router.shutdown().catch(() => {});
+    await webPlatform?.stop().catch(() => {});
+    await webPlatform?.stop().catch(() => {});
     await webServer?.stop().catch(() => {});
     await discord?.stop().catch(() => {});
     await tui?.stop().catch(() => {});
@@ -592,6 +614,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>): Pr
     clearInterval(sweep);
     await scheduler?.stop();
     await router.shutdown();
+    await webPlatform?.stop().catch(() => {});
     await webServer?.stop().catch(() => {});
     await discord?.stop();
     await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
