@@ -18,10 +18,11 @@
   type TranscriptItem =
     | { id: string; kind: "compacted" }
     | { id: string; kind: "you"; text: string; images?: string[]; imageCount?: number }
-    | { id: string; kind: "tool"; line: string }
+    | { id: string; kind: "tools"; lines: string[] }
     | { id: string; kind: "rho"; text: string; cron?: boolean }
     | { id: string; kind: "attach"; file: WebAttachedFile }
     | { id: string; kind: "ack"; ack: "steered" | "queued" }
+    | { id: string; kind: "notice"; text: string }
     | { id: string; kind: "error"; text: string };
 
   interface PendingImage {
@@ -54,6 +55,8 @@
   let transcript = $state<TranscriptItem[]>([]);
   let activeProgress = $state<string | undefined>(undefined);
   let activeDetails = $state<string[]>([]);
+  /** Which finished tool groups the owner opened, by transcript item id. */
+  let openGroups = $state<Record<string, boolean>>({});
   let typing = $state(false);
 
   let pendingApprovals = $state<WebApprovalRequest[]>([]);
@@ -94,12 +97,37 @@
   }
 
   function mapHistory(entries: HistoryEntry[]): TranscriptItem[] {
-    return entries.map((e) => {
-      if (e.kind === "compacted") return { id: nextId(), kind: "compacted" };
-      if (e.kind === "you") return { id: nextId(), kind: "you", text: e.text };
-      if (e.kind === "tool") return { id: nextId(), kind: "tool", line: e.line };
-      return { id: nextId(), kind: "rho", text: e.text };
-    });
+    const out: TranscriptItem[] = [];
+    for (const e of entries) {
+      if (e.kind === "tool") {
+        // A run's tool lines fold into one group, as they do when a live run finishes.
+        const last = out[out.length - 1];
+        if (last?.kind === "tools") last.lines.push(e.line);
+        else out.push({ id: nextId(), kind: "tools", lines: [e.line] });
+      } else if (e.kind === "compacted") out.push({ id: nextId(), kind: "compacted" });
+      else if (e.kind === "you") out.push({ id: nextId(), kind: "you", text: e.text });
+      else out.push({ id: nextId(), kind: "rho", text: e.text });
+    }
+    return out;
+  }
+
+  /** Where the running run's tool group goes when it finishes: before anything the run posted (its reply comes first). */
+  let runStart: number | undefined;
+  /** Live tool lines shown while a run goes; older ones are counted above them. */
+  const LIVE_DETAIL_LINES = 8;
+
+  function markRunStart(): void {
+    if (runStart === undefined) runStart = transcript.length;
+  }
+
+  /** Folds the finished run's tool lines into one collapsed group placed where the run began. */
+  function foldRun(): void {
+    if (activeDetails.length > 0) {
+      const at = Math.min(runStart ?? transcript.length, transcript.length);
+      const group: TranscriptItem = { id: nextId(), kind: "tools", lines: activeDetails };
+      transcript = [...transcript.slice(0, at), group, ...transcript.slice(at)];
+    }
+    runStart = undefined;
   }
 
   async function scrollToBottom(): Promise<void> {
@@ -125,6 +153,7 @@
         transcript = mapHistory(frame.history);
         activeProgress = frame.activeProgress;
         activeDetails = frame.activeDetails;
+        runStart = frame.activeProgress !== undefined || frame.activeDetails.length > 0 ? transcript.length : undefined;
         typing = Boolean(frame.activeProgress);
         pendingApprovals = frame.pendingApprovals;
         pendingSecrets = frame.pendingSecrets;
@@ -141,6 +170,7 @@
 
       case "history":
         transcript = mapHistory(frame.history);
+        runStart = activeProgress !== undefined || activeDetails.length > 0 ? transcript.length : undefined;
         void scrollToBottom();
         return;
 
@@ -164,12 +194,14 @@
 
       case "progress":
         typing = true;
+        markRunStart();
         activeProgress = frame.line;
         observeTextScripts(frame.line);
         void scrollToBottom();
         return;
 
       case "detail":
+        markRunStart();
         activeDetails = [...activeDetails, frame.line];
         observeTextScripts(frame.line);
         void scrollToBottom();
@@ -177,6 +209,7 @@
 
       case "finish_progress":
         typing = false;
+        foldRun();
         activeProgress = undefined;
         activeDetails = [];
         return;
@@ -185,6 +218,11 @@
         typing = false;
         observeTextScripts(frame.text);
         transcript = [...transcript, { id: nextId(), kind: "rho", text: frame.text }];
+        void scrollToBottom();
+        return;
+
+      case "notice":
+        transcript = [...transcript, { id: nextId(), kind: "notice", text: frame.text }];
         void scrollToBottom();
         return;
 
@@ -556,8 +594,28 @@
               {/if}
             </div>
           </div>
-        {:else if item.kind === "tool"}
-          <div class="tool-entry mono">{item.line}</div>
+        {:else if item.kind === "tools"}
+          <div class="tool-group">
+            <button
+              type="button"
+              class="tool-toggle"
+              class:open={openGroups[item.id]}
+              aria-expanded={Boolean(openGroups[item.id])}
+              onclick={() => (openGroups[item.id] = !openGroups[item.id])}
+            >
+              <span>{item.lines.length === 1
+                ? i18n.t("app.chat.toolsUsedOne")
+                : i18n.t("app.chat.toolsUsed", { count: item.lines.length })}</span>
+              <Icon name="expand" size={16} />
+            </button>
+            {#if openGroups[item.id]}
+              <div class="tool-list mono">
+                {#each item.lines as line, i (i)}
+                  <div class="tool-row" title={line}>{line}</div>
+                {/each}
+              </div>
+            {/if}
+          </div>
         {:else if item.kind === "rho"}
           <div class="msg-row msg-row-rho">
             <div class="msg-bubble msg-rho" class:msg-cron={item.cron}>
@@ -587,21 +645,26 @@
           <div class="ack-note muted">
             {item.ack === "steered" ? i18n.t("app.chat.steered") : i18n.t("app.chat.queued")}
           </div>
+        {:else if item.kind === "notice"}
+          <div class="notice-note muted">{item.text}</div>
         {:else if item.kind === "error"}
           <div class="alert alert-error">{item.text}</div>
         {/if}
       {/each}
 
-      {#if typing || activeProgress}
-        <div class="live-status card">
+      {#if typing || activeProgress || activeDetails.length > 0}
+        <div class="live-status">
           <div class="live-head">
             <span class="pulse-dot"></span>
-            <span class="mono">{activeProgress || "…"}</span>
+            <span class="mono live-line" title={activeProgress}>{activeProgress || "…"}</span>
           </div>
           {#if activeDetails.length > 0}
             <div class="live-details mono">
-              {#each activeDetails.slice(-6) as line}
-                <div>{line}</div>
+              {#if activeDetails.length > LIVE_DETAIL_LINES}
+                <div class="live-line">{i18n.t("app.chat.earlierTools", { count: activeDetails.length - LIVE_DETAIL_LINES })}</div>
+              {/if}
+              {#each activeDetails.slice(-LIVE_DETAIL_LINES) as line, i (activeDetails.length - LIVE_DETAIL_LINES + i)}
+                <div class="live-line" title={line}>{line}</div>
               {/each}
             </div>
           {/if}
@@ -1038,15 +1101,56 @@
     margin-top: 4px;
     font-size: 12px;
   }
-  .tool-entry {
+  /* A flex child with overflow other than visible may shrink to nothing; transcript items keep their height. */
+  .transcript > * {
+    flex-shrink: 0;
+  }
+  /* A finished run's tool calls: one quiet line that opens into the list. */
+  .tool-group {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+  }
+  .tool-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 0;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .tool-toggle:hover {
+    color: var(--text);
+  }
+  .tool-toggle :global(svg) {
+    transform: rotate(-90deg);
+    transition: transform 0.15s;
+  }
+  .tool-toggle.open :global(svg) {
+    transform: none;
+  }
+  /* One box around the whole list; rows sit inside it with no dividers. */
+  .tool-list {
+    align-self: stretch;
+    min-width: 0;
+    padding: 8px 12px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--surface-1);
-    padding: 6px 10px;
     font-size: 12px;
+    line-height: 1.7;
     color: var(--text-muted);
-    overflow-x: auto;
-    white-space: pre-wrap;
+  }
+  .tool-row {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .attach-card {
     display: flex;
@@ -1068,13 +1172,18 @@
   .attach-sub {
     font-size: 12px;
   }
+  .notice-note {
+    font-size: 12px;
+    white-space: pre-wrap;
+  }
   .ack-note {
     font-size: 12px;
     text-align: right;
   }
+  /* The running run: plain dim text, no card, until it folds into a tool group. */
   .live-status {
-    padding: var(--space-3);
-    background: var(--surface-1);
+    min-width: 0;
+    color: var(--text-muted);
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -1084,8 +1193,16 @@
     align-items: center;
     gap: 8px;
     font-size: 13px;
+    min-width: 0;
+  }
+  .live-line {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .pulse-dot {
+    flex-shrink: 0;
     width: 8px;
     height: 8px;
     border-radius: 50%;
@@ -1097,6 +1214,7 @@
     50% { opacity: 1; }
   }
   .live-details {
+    min-width: 0;
     font-size: 12px;
     color: var(--text-muted);
     display: flex;

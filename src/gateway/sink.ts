@@ -38,6 +38,11 @@ export class SessionSink implements Outgoing {
     const { short, title } = this.label();
     return m.out.reply(`**${title}** (${short})\n\n${text}`);
   }
+  async notice(text: string): Promise<void> {
+    const m = this.follow ? undefined : this.current;
+    if (m?.kind === "attached" && m.out.notice) return m.out.notice(text);
+    return this.reply(text);
+  }
   async typing(): Promise<void> {
     if (!this.follow && this.current?.kind === "attached") return this.current.out.typing();
   }

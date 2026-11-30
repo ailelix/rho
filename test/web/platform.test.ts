@@ -329,6 +329,26 @@ describe("WebPlatform", () => {
     expect(cronFrame.text).toBe("Cron finished");
   });
 
+  test("pushes status (title, running) with the session list, and notices, to every tab", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    const out = h.platform.outgoing(WEB_PLACE_ID)!;
+    out.status?.({ session: { short: "s1", title: "Named later" }, model: "m/x", contextTokens: 10, contextWindow: 100, running: false });
+    const statusFrame = await tab.waitFor("status");
+    expect(statusFrame.status.session?.title).toBe("Named later");
+    const sessionsFrame = await tab.waitFor("sessions");
+    expect(sessionsFrame.sessions[0]?.short).toBe("s1");
+
+    await out.notice?.("MCP servers:\n  gitea: connected (21 tools)");
+    const noticeFrame = await tab.waitFor("notice");
+    expect(noticeFrame.text).toBe("MCP servers:\n  gitea: connected (21 tools)");
+  });
+
   test("preserves slash command replies without wiping transcript via history broadcast", async () => {
     const h = setupHarness();
     h.platform; // ensure platform built

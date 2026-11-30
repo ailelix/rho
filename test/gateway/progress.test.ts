@@ -5,10 +5,12 @@ test("uses the command as preview", () => {
   expect(progressLine(10, 200, "bash", { command: "ls -la /tmp" })).toBe("10/200: 💻 bash ls -la /tmp");
 });
 
-test("unlimited shows ∞ and long previews are cut to 80 chars with an ellipsis", () => {
-  const line = progressLine(20, 0, "mcp__browser__navigate", { url: "https://example.com/" + "x".repeat(200) });
+test("unlimited shows ∞; a long preview is kept for the platform to cut, up to a 500-char safety cap", () => {
+  const mid = progressLine(20, 0, "mcp__browser__navigate", { url: "https://example.com/" + "x".repeat(200) });
+  expect(mid).toBe("20/∞: 🔌 mcp__browser__navigate https://example.com/" + "x".repeat(200));
+  const line = progressLine(20, 0, "mcp__browser__navigate", { url: "https://example.com/" + "x".repeat(1000) });
   expect(line.startsWith("20/∞: 🔌 mcp__browser__navigate ")).toBe(true);
-  expect(line.length).toBeLessThanOrEqual("20/∞: 🔌 mcp__browser__navigate ".length + 80);
+  expect(line.length).toBe("20/∞: 🔌 mcp__browser__navigate ".length + 500);
   expect(line.endsWith("…")).toBe(true);
 });
 
@@ -37,12 +39,12 @@ test("no plan leaves the line unchanged", () => {
   expect(progressLine(10, 200, "bash", { command: "ls" }, undefined)).toBe("10/200: 💻 bash ls");
 });
 
-test("detailLine formats succeeded calls with <= 80 char preview and optional subagent prefix", () => {
+test("detailLine formats succeeded calls with <= 500 char preview and optional subagent prefix", () => {
   expect(detailLine("bash", { command: "bun test" })).toBe("💻 bash: bun test");
   expect(detailLine("read", { path: "src/index.ts" }, "a3f9")).toBe("a3f9 📖 read: src/index.ts");
-  const long = detailLine("web_fetch", { url: "https://example.com/" + "x".repeat(120) });
+  const long = detailLine("web_fetch", { url: "https://example.com/" + "x".repeat(600) });
   expect(long.startsWith("🌐 web_fetch: ")).toBe(true);
-  expect(long.length).toBe("🌐 web_fetch: ".length + 80);
+  expect(long.length).toBe("🌐 web_fetch: ".length + 500);
   expect(long.endsWith("…")).toBe(true);
   expect(detailLine("bash", { command: "a\nb\u0007" })).toBe("💻 bash: a b");
   expect(detailLine("ba\rsh\u202e", { command: "x\ry\u0085\u2028\u2066z" }, "a1\u202e")).toBe("a1 🔧 ba sh: x yz");

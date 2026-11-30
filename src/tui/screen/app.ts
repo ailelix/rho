@@ -27,6 +27,7 @@ import {
   TUI_KEYBINDINGS,
   type TUI,
   TuiAltScreen,
+  truncateToWidth,
   visibleWidth,
   VStack,
 } from "@earendil-works/pi-tui";
@@ -233,10 +234,30 @@ function maskVisible(line: string, budget: number, padding: number): string {
   return out;
 }
 
-/** The spinner and its text; the message above already ends in a blank line, so Loader's own is dropped. */
+/** One row padded like `Text` (a column each side) and cut to the width with "…", never wrapped. */
+function clipRow(text: string, width: number): string {
+  const pad = width >= 3 ? 1 : 0;
+  return " ".repeat(pad) + truncateToWidth(text.replace(/\n/g, " "), Math.max(1, width - 2 * pad), "…");
+}
+
+/** A tool-call line in the transcript: one dim row however long the call's argument is. */
+function detailRow(line: string): Component {
+  const text = gray(visible(line, false));
+  return { render: (width) => [clipRow(text, width)], invalidate() {} };
+}
+
+/**
+ * The spinner and its text on one row cut to the width; the message above already ends in a blank line, so
+ * Loader's own is dropped. Loader hands each frame to setText, which is kept here since Text's own is private.
+ */
 class ProgressLine extends Loader {
+  private declare shown: string;
+  override setText(text: string): void {
+    this.shown = text;
+    super.setText(text);
+  }
   override render(width: number): string[] {
-    return super.render(width).slice(1);
+    return this.shown ? [clipRow(this.shown, width)] : [];
   }
 }
 
@@ -416,7 +437,7 @@ export function startScreen(o: ScreenOptions): Screen {
     }
     inActiveRun = true;
     justLoadedHistory = false;
-    messages.addChild(new Text(gray(visible(line, false)), 1, 0));
+    messages.addChild(detailRow(line));
     hasDetails = true;
     tui.requestRender();
   };
@@ -449,7 +470,7 @@ export function startScreen(o: ScreenOptions): Screen {
           inActiveRun = true;
           break;
         case "tool":
-          messages.addChild(new Text(gray(visible(entry.line, false)), 1, 0));
+          messages.addChild(detailRow(entry.line));
           hasDetails = true;
           needRule = false;
           inActiveRun = true;

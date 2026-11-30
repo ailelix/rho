@@ -154,3 +154,25 @@ describe("secret (T12)", () => {
     expect(a.secretCalls).toEqual(["DOCS_TOKEN", "SUB_TOKEN"]);
   });
 });
+
+test("a notice goes to the platform's notice, else it is posted as a reply", async () => {
+  const plain = recorder();
+  const a = new SessionSink(label);
+  a.point({ kind: "attached", out: plain });
+  await a.notice("MCP servers:\n  gitea: connected (21 tools)");
+  expect(plain.replies).toEqual(["MCP servers:\n  gitea: connected (21 tools)"]);
+
+  const notices: string[] = [];
+  const styled = { ...recorder(), notice: async (t: string) => { notices.push(t); } };
+  const b = new SessionSink(label);
+  b.point({ kind: "attached", out: styled });
+  await b.notice("n");
+  expect(notices).toEqual(["n"]);
+  expect(styled.replies).toEqual([]);
+
+  const d = new SessionSink(label);
+  d.point({ kind: "detached", out: styled });
+  await d.notice("n2");
+  expect(notices).toEqual(["n"]);
+  expect(styled.replies).toEqual(["**整理日程** (a3f9)\n\nn2"]);
+});

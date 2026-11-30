@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ProgressMessage } from "../../../src/platforms/discord/progress.ts";
+import { DISCORD_LINE_CHARS, ProgressMessage } from "../../../src/platforms/discord/progress.ts";
 
 function setup() {
   const log: string[] = [];
@@ -118,4 +118,15 @@ test("detail + update share one message, shrink below 15 lines at 2000 chars, an
   releaseSend();
   await Promise.all([p1, p2, pf]);
   expect(ops).toEqual(["send:✓ read: 1\n✓ read: 2"]);
+});
+
+test("each progress and detail line is cut to DISCORD_LINE_CHARS with an ellipsis", async () => {
+  const { log, p } = setup();
+  const long = "💻 bash: " + "x".repeat(300);
+  await p.detail(long);
+  await p.finish(false, false);
+  const sent = log[0]!.slice("send ".length);
+  expect([...sent].length).toBe(DISCORD_LINE_CHARS);
+  expect(sent.endsWith("…")).toBe(true);
+  expect(sent.startsWith("💻 bash: xxx")).toBe(true);
 });

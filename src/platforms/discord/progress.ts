@@ -3,6 +3,13 @@ export interface ProgressHandle { edit(text: string): Promise<void>; delete(): P
 export const EDIT_INTERVAL_MS = 3000;
 export const MAX_DETAIL_LINES = 15;
 const DISCORD_MAX_CHARS = 2000;
+/** Discord cannot be asked its width, so each progress or detail line is cut to this many characters. */
+export const DISCORD_LINE_CHARS = 120;
+
+function clipLine(line: string): string {
+  const chars = [...line];
+  return chars.length > DISCORD_LINE_CHARS ? chars.slice(0, DISCORD_LINE_CHARS - 1).join("") + "…" : line;
+}
 
 /**
  * One progress message per run: sent once, then edited at most once per EDIT_INTERVAL_MS. The last line a
@@ -70,12 +77,12 @@ export class ProgressMessage {
   }
 
   update(line: string): Promise<void> {
-    this.statusText = line;
+    this.statusText = clipLine(line);
     return this.enqueue(() => this.flushNow());
   }
 
   detail(line: string): Promise<void> {
-    this.details.push(line);
+    this.details.push(clipLine(line));
     return this.enqueue(() => this.flushNow());
   }
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./components/Icon.svelte";
+  import Logo from "./components/Logo.svelte";
   import { apiGet, apiPost, setUnauthorizedHandler } from "./lib/api.ts";
   import { initFonts } from "./lib/fonts.ts";
   import { i18n } from "./lib/i18n.svelte.ts";
@@ -68,7 +69,7 @@
 {:else}
   <div class="shell">
     <nav class="nav-rail" aria-label="Primary">
-      <div class="rail-brand" title="rho">ρ</div>
+      <div class="rail-brand"><Logo size={40} radius={10} /></div>
       <div class="rail-items">
         <button
           type="button"
@@ -147,16 +148,7 @@
   }
 
   .rail-brand {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    background: #13151b;
-    color: #a3bcf9;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 22px;
-    font-weight: 600;
   }
 
   .rail-items {

@@ -1,4 +1,8 @@
-const MAX_PREVIEW = 80;
+/**
+ * A safety cap only: the TUI and the web cut a line to their own width, and Discord to DISCORD_LINE_CHARS, so the
+ * argument is not cut here to suit any one of them.
+ */
+const MAX_PREVIEW = 500;
 const MAIN_KEYS = ["command", "url", "path", "query", "text", "source", "request"] as const;
 
 /**
@@ -40,10 +44,13 @@ export interface PlanInLine {
   step: string;
 }
 
-/** Single-line control-safe argument preview capped at 80 chars, shared by default and detailed progress lines. */
-export function argPreview(args: unknown): string {
+/**
+ * Single-line control-safe argument preview capped at `max` chars (MAX_PREVIEW for progress lines; a message that
+ * quotes an argument, such as /install's start text, passes a shorter one).
+ */
+export function argPreview(args: unknown, max = MAX_PREVIEW): string {
   const one = stripControls(mainArg(args));
-  return one.length > MAX_PREVIEW ? one.slice(0, MAX_PREVIEW - 1) + "…" : one;
+  return one.length > max ? one.slice(0, max - 1) + "…" : one;
 }
 
 /** One emoji per tool, so a progress line says at a glance what kind of work it is. */

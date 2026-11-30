@@ -227,3 +227,8 @@ button {
   background: var(--success-bg);
   color: var(--success);
 }
+
+/* Secondary text: hints, notes, empty states. */
+.muted {
+  color: var(--text-muted);
+}

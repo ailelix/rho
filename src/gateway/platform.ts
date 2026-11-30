@@ -57,6 +57,11 @@ export interface StatusView {
 
 export interface Outgoing {
   reply(text: string): Promise<void>;
+  /**
+   * A note from rho itself rather than the conversation, such as MCP servers' state when a session opens. A
+   * platform that does not style it apart leaves it out, and the note is posted as a reply.
+   */
+  notice?(text: string): Promise<void>;
   typing(): Promise<void>;
   progress(line: string): Promise<void>;
   /** One completed tool-call line emitted when `[runs] progress = "detailed"`. */

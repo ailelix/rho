@@ -1,6 +1,7 @@
 <script lang="ts">
   import { apiPost, ApiError } from "../lib/api.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
+  import Logo from "../components/Logo.svelte";
 
   let { onSuccess }: { onSuccess: () => void } = $props();
 
@@ -31,7 +32,7 @@
 <div class="login-wrap">
   <form class="card login-card" onsubmit={submit}>
     <div class="login-brand">
-      <div class="logo-mark">ρ</div>
+      <Logo size={44} radius={12} />
       <div>
         <h1>{i18n.t("auth.title")}</h1>
         <p class="subtitle">{i18n.t("auth.subtitle")}</p>
@@ -92,19 +93,6 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-  }
-  .logo-mark {
-    width: 44px;
-    height: 44px;
-    border-radius: 12px;
-    background: #13151b;
-    color: #a3bcf9;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 24px;
-    font-weight: 600;
-    flex-shrink: 0;
   }
   h1 {
     margin: 0;

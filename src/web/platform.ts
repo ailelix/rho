@@ -152,6 +152,9 @@ export class WebPlatform implements Platform {
       reply: async (text) => {
         this.broadcast({ type: "reply", text });
       },
+      notice: async (text) => {
+        this.broadcast({ type: "notice", text });
+      },
       typing: async () => {
         this.broadcast({ type: "typing" });
       },
@@ -185,6 +188,12 @@ export class WebPlatform implements Platform {
       },
       approval: async (view) => this.openApproval(view),
       secret: (name, signal) => this.askSecret(name, signal),
+      // The router pushes this whenever the attached session's title, model, context or running state may have
+      // changed; the sidebar's list shows the same facts, so it is sent along.
+      status: (view) => {
+        this.broadcast({ type: "status", status: view });
+        this.broadcast({ type: "sessions", sessions: this.sessionsSnapshot() });
+      },
     };
   }
 

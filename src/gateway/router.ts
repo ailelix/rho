@@ -904,7 +904,7 @@ export class Router implements Gateway, RouterApi {
         if (s.persist && s.agent.sessionFile) this.o.store.setFile(s.id, s.agent.sessionFile);
         if (s.persist && s.agent.waitForMcp) {
           const report = formatMcpReport(await s.agent.waitForMcp(10_000));
-          if (report) await sink.reply(report).catch(sendFailed("mcp status report"));
+          if (report) await sink.notice(report).catch(sendFailed("mcp status report"));
         }
       }
       const agent = s.agent;
@@ -1396,7 +1396,7 @@ export class Router implements Gateway, RouterApi {
       await s.agent?.reload();
       if (s.persist && s.agent?.waitForMcp) {
         const report = formatMcpReport(await s.agent.waitForMcp(10_000));
-        if (report) await s.sink.reply(`Reloaded skills and MCP servers.\n\n${report}`);
+        if (report) await s.sink.notice(`Reloaded skills and MCP servers.\n\n${report}`);
       }
     } catch (e) {
       this.log.warn(`refresh failed: ${errMsg(e)}`, this.ctx(s));

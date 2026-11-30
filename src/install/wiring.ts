@@ -133,7 +133,7 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
         aliases: [],
         usage: "<request>",
         description: "Install a skill or MCP server (vetted by a subagent)",
-        started: (args) => `📦 Trying to install ${clipRequest(args)}…`,
+        started: (args) => `📦 Trying to install ${clipRequest(args, 80)}…`,
         async run(c) {
           if (!c.args.trim()) return "Usage: /install <name, URL, or description>";
           const res = await runInstall(c.args, forCommand(c), c.signal);
