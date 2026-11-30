@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DISCOVERED_FILE } from "../../src/models/discovered.ts";
 import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "../../src/models/runtime.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
 
@@ -92,4 +93,34 @@ test("findModel names an unknown model", async () => {
 test("supportsImages checks input", () => {
   expect(supportsImages({ input: ["text", "image"] } as any)).toBe(true);
   expect(supportsImages({ input: ["text"] } as any)).toBe(false);
+});
+
+test("a custom provider gains its discovered models after its [models] entries, and an entry wins over a discovered one", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, DISCOVERED_FILE), JSON.stringify({
+    relay: { fetchedAt: 1, models: [{ id: "a/one", contextWindow: 64000 }, { id: "b/two", contextWindow: 200000, vision: true, name: "Two" }] },
+    gone: { fetchedAt: 1, models: [{ id: "x" }] },
+  }));
+  await writeModelsJson(dir, { relay: { baseUrl: "http://relay/v1", api: "openai-completions" } }, { "relay/a/one": { contextWindow: 32000 } });
+  const j = readJson(dir);
+  expect(j.providers.relay.models).toEqual([
+    { id: "a/one", contextWindow: 32000, input: ["text"] },
+    { id: "b/two", name: "Two", contextWindow: 200000, input: ["text", "image"] },
+  ]);
+  // A provider no longer in [providers] gets nothing from the stale cache.
+  expect(j.providers.gone).toBeUndefined();
+});
+
+test("a discovered list for a built-in provider is ignored: pi's catalog serves those", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, DISCOVERED_FILE), JSON.stringify({ openrouter: { fetchedAt: 1, models: [{ id: "x" }] } }));
+  await writeModelsJson(dir, { openrouter: { apiKeyEnv: "OR_KEY" } }, {});
+  expect(readJson(dir).providers.openrouter).toEqual({ apiKey: "$OR_KEY" });
+});
+
+test("a malformed discovered file is ignored", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, DISCOVERED_FILE), "{nope");
+  await writeModelsJson(dir, { relay: { baseUrl: "http://relay/v1", api: "openai-completions" } }, {});
+  expect(readJson(dir).providers.relay.models).toBeUndefined();
 });

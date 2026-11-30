@@ -4,6 +4,7 @@
   import SettingsTwoTabs from "../components/SettingsTwoTabs.svelte";
   import { apiGet, apiPost, apiPut } from "../lib/api.ts";
   import { formatTokens } from "../lib/format.ts";
+  import ModelPicker from "../components/ModelPicker.svelte";
   import { initFonts } from "../lib/fonts.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import { theme, type ThemeMode } from "../lib/theme.svelte.ts";
@@ -626,23 +627,15 @@
     {:else if tab === "roles"}
       <section class="card section-card">
         <h2>{i18n.t("app.settings.roles.title")}</h2>
-        <datalist id="rho-models-list">
-          {#each snapshot.roles.availableModels as ref}
-            <option value={ref}></option>
-          {/each}
-          <option value="@default"></option>
-          <option value="@smol"></option>
-        </datalist>
-
         <div class="roles-list">
           {#each rolesDraft as r (r.name)}
             <div class="role-row">
               <div class="role-name mono">{r.name}</div>
-              <input
-                class="input mono"
-                list="rho-models-list"
-                placeholder={i18n.t("app.settings.roles.model")}
+              <ModelPicker
+                mode="combo"
                 bind:value={r.model}
+                extras={rolesDraft.filter((o) => o.name !== r.name).map((o) => `@${o.name}`)}
+                placeholder={i18n.t("app.settings.roles.model")}
               />
               <input
                 class="input mono"

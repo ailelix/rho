@@ -461,3 +461,76 @@ test("Plan 4: outgoing().detail, registerCommands (status/resume), and command d
   await cmdPlat.internals.onMessage(message(channel, "/status"));
   expect(ops).toContain("edit:a3f9 ✓ stage: pkg\na3f9 ✓ read: SKILL.md");
 });
+
+describe("the model picker", () => {
+  const lists = [{ id: "relay", name: "relay", custom: true, models: [{ id: "a", ref: "relay/a" }, { id: "b", ref: "relay/b" }] }];
+
+  function withModels() {
+    const made = platform();
+    const forced: boolean[] = [];
+    made.internals.gateway.models = async (o) => { forced.push(Boolean(o?.force)); return lists; };
+    const internals = made.internals as unknown as {
+      onSelect(i: unknown): Promise<void>;
+      onButton(i: unknown): Promise<void>;
+      pickers: Map<string, unknown>;
+    };
+    return { ...made, picker: internals, forced };
+  }
+
+  function component(customId: string, values: string[] = [], user = OWNER) {
+    const calls: { kind: string; content?: string; components?: unknown[] }[] = [];
+    const i = {
+      user: { id: user },
+      customId,
+      values,
+      deferred: false,
+      replied: false,
+      reply: async (m: { content: string }) => { calls.push({ kind: "reply", content: m.content }); },
+      update: async (m: { content: string; components: unknown[] }) => { calls.push({ kind: "update", ...m }); },
+      deferUpdate: async () => { i.deferred = true; calls.push({ kind: "deferUpdate" }); },
+      editReply: async (m: { content: string; components: unknown[] }) => { calls.push({ kind: "edit", ...m }); },
+    };
+    return { i, calls };
+  }
+
+  test("a typed /model with no argument posts a picker instead of running the command", async () => {
+    const { internals, received, picker } = withModels();
+    const { channel, sent } = fakeChannel();
+    await internals.onMessage(message(channel, "/model"));
+    expect(received).toEqual([]);
+    expect(sent[0]).toContain("Model: **p/a**");
+    expect(picker.pickers.size).toBe(1);
+  });
+
+  test("picking a model runs /model <ref> for the place, and the picker becomes its answer", async () => {
+    const { internals, received, picker } = withModels();
+    const { channel } = fakeChannel();
+    await internals.onMessage(message(channel, "/model"));
+    const id = [...picker.pickers.keys()][0]!;
+    received.length = 0;
+    const answered: string[] = [];
+    const { i, calls } = component(`mp:${id}:model`, ["1"]);
+    const realMessage = internals.gateway.message;
+    internals.gateway.message = async (place, out, text) => { await realMessage(place, out, text); await out.reply(`Model for this session: ${text.slice(7)}`); answered.push(text); };
+    await picker.onSelect(i);
+    expect(answered).toEqual(["/model relay/b"]);
+    expect(received[0]!.place.key).toBe("channel-10");
+    expect(calls.at(-1)).toMatchObject({ kind: "edit", content: "Model for this session: relay/b", components: [] });
+    // Used up: another click says it expired.
+    const again = component(`mp:${id}:model`, ["0"]);
+    await picker.onSelect(again.i);
+    expect(again.calls[0]!.content).toContain("expired");
+  });
+
+  test("refresh forces the lists; only the owner can use a picker", async () => {
+    const { internals, picker, forced } = withModels();
+    const { channel } = fakeChannel();
+    await internals.onMessage(message(channel, "/model"));
+    const id = [...picker.pickers.keys()][0]!;
+    await picker.onButton(component(`mp:${id}:refresh`).i);
+    expect(forced).toEqual([false, true]);
+    const stranger = component(`mp:${id}:next`, [], "2");
+    await picker.onButton(stranger.i);
+    expect(stranger.calls[0]!.content).toBe("Not for you.");
+  });
+});

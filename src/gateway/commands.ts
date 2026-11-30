@@ -1,3 +1,4 @@
+import { matchModels, type CatalogProvider } from "../models/catalog.ts";
 import type { Outgoing, Place } from "./platform.ts";
 
 export interface CommandContext { place: Place; out: Outgoing; args: string; router: RouterApi; signal?: AbortSignal }
@@ -110,7 +111,13 @@ function textCommand(name: string, aliases: string[], description: string, call:
   };
 }
 
-export function v1Commands(): Command[] {
+/** What `/model` completes from: the catalog's lists, read without waiting. */
+export interface ModelLists {
+  list(): CatalogProvider[];
+  refreshIfStale(): void;
+}
+
+export function v1Commands(o: { models?: ModelLists } = {}): Command[] {
   const commands: Command[] = [
     {
       name: "stop", icon: "⏹️", aliases: [], usage: "[id]", description: "Stop the current run",
@@ -124,8 +131,14 @@ export function v1Commands(): Command[] {
       async run(c) { return (await c.router.compact(c.place)) === "compacted" ? "Compacted." : "Nothing to compact yet."; },
     },
     {
-      name: "model", icon: "🤖", aliases: [], usage: "[model]", description: "Show or switch the model",
+      name: "model", icon: "🤖", aliases: [], usage: "[model | reset]", description: "Show or switch the model",
       run: (c) => c.router.model(c.place, c.args),
+      ...(o.models ? {
+        complete: (args: string) => {
+          o.models!.refreshIfStale();
+          return matchModels(o.models!.list(), args);
+        },
+      } : {}),
     },
   ];
   return commands;

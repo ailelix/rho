@@ -5,14 +5,16 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
   type AutocompleteInteraction, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type ModalSubmitInteraction, type SendableChannels,
+  type StringSelectMenuInteraction,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
 import { type CommandRegistry } from "../../gateway/commands.ts";
-import type { Gateway, Outgoing, Place, Platform } from "../../gateway/platform.ts";
+import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
 import { approvalButtons, approvalText, fullDetailPosts, parseApprovalButton } from "./approval.ts";
 import { ProgressMessage } from "./progress.ts";
+import { bareRef, keepProvider, modelAt, pageCount, parsePickerId, pickerMessage, pickerModalId, PICKER_TTL_MS, type PickerState } from "./model-picker.ts";
 import { sendFileTool } from "./send-file.ts";
 import { planReply, type LongReply } from "./split.ts";
 
@@ -77,6 +79,7 @@ export class DiscordPlatform implements Platform {
     client.on("interactionCreate", (i) => {
       if (i.isChatInputCommand()) this.onInteraction(i).catch((e) => log.error(`interaction handler failed: ${errMsg(e)}`, "discord"));
       else if (i.isAutocomplete()) this.onAutocomplete(i).catch((e) => log.error(`autocomplete handler failed: ${errMsg(e)}`, "discord"));
+      else if (i.isStringSelectMenu()) this.onSelect(i).catch((e) => log.error(`select handler failed: ${errMsg(e)}`, "discord"));
       else if (i.isButton()) this.onButton(i).catch((e) => log.error(`button handler failed: ${errMsg(e)}`, "discord"));
       else if (i.isModalSubmit()) this.onModal(i).catch((e) => log.error(`modal handler failed: ${errMsg(e)}`, "discord"));
     });
@@ -304,7 +307,12 @@ export class DiscordPlatform implements Platform {
     // A reply to a cron message brings that output back as context, once, for this run only.
     const quoted = await this.quotedFrom(m);
     const out = this.channelOutgoing(m.channel, m);
-    const cmdName = this.commands.match(text)?.command.name;
+    const matched = this.commands.match(text);
+    const cmdName = matched?.command.name;
+    if (cmdName === "model" && !matched!.args.trim() && !images.length && this.gateway.models) {
+      await m.channel.send({ ...(await this.openPicker(placeOf(key, title), m.channel)), allowedMentions: NO_PING });
+      return;
+    }
     try {
       await this.gateway.message(placeOf(key, title), out, text, images.length ? images : undefined, quoted);
     } finally {
@@ -322,6 +330,107 @@ export class DiscordPlatform implements Platform {
     return t?.output.trim() ? t.output : undefined;
   }
 
+  /** Open model pickers by id: where each was opened, and what it shows. */
+  private readonly pickers = new Map<string, PickerState & { place: Place; channel: SendableChannels }>();
+
+  /** A new picker for a place: the lists (refreshed first when stale) and the model in use. */
+  private async openPicker(place: Place, channel: SendableChannels): Promise<{ content: string; components: never[] }> {
+    const providers = (await this.gateway!.models?.()) ?? [];
+    const current = this.gateway!.status(placeId(place)).model;
+    const id = Math.random().toString(36).slice(2, 10);
+    const first = providers.findIndex((p) => current.startsWith(`${p.id}/`));
+    const state = { current, providers, provider: Math.max(0, first), page: 0, place, channel };
+    if (first >= 0) {
+      const at = providers[first]!.models.findIndex((m) => m.ref === bareRef(current));
+      if (at >= 0) state.page = Math.floor(at / 25);
+    }
+    this.pickers.set(id, state);
+    setTimeout(() => this.pickers.delete(id), PICKER_TTL_MS).unref?.();
+    return pickerMessage(id, state) as { content: string; components: never[] };
+  }
+
+  /** The picker an interaction is for, after the owner check; answers the interaction itself when there is none. */
+  private async pickerFor(i: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction, id: string) {
+    if (i.user.id !== this.cfg.ownerId) {
+      await i.reply({ content: "Not for you.", ephemeral: true });
+      return undefined;
+    }
+    const s = this.pickers.get(id);
+    if (!s) await i.reply({ content: "This picker has expired. Run /model again.", ephemeral: true });
+    return s;
+  }
+
+  /** Runs `/model <arg>` for the picker's place; the picker message becomes the command's answer. */
+  private async applyPicked(i: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction, id: string, arg: string): Promise<void> {
+    const s = this.pickers.get(id)!;
+    this.pickers.delete(id);
+    if (!i.deferred && !i.replied) await i.deferUpdate();
+    const base = this.channelOutgoing(s.channel);
+    const out: Outgoing = {
+      ...base,
+      reply: async (t) => {
+        await i.editReply({ content: t, components: [], allowedMentions: NO_PING }).catch(() => base.reply(t));
+      },
+    };
+    try {
+      await this.gateway!.message(s.place, out, `/model ${arg}`);
+    } finally {
+      await base.finishProgress(true).catch(() => undefined);
+    }
+  }
+
+  private async onSelect(i: StringSelectMenuInteraction): Promise<void> {
+    const parsed = parsePickerId(i.customId);
+    if (!parsed || !this.gateway) return;
+    const s = await this.pickerFor(i, parsed.id);
+    if (!s) return;
+    const value = i.values[0] ?? "";
+    if (parsed.action === "prov") {
+      s.provider = Number(value) || 0;
+      s.page = 0;
+      await i.update(pickerMessage(parsed.id, s) as never);
+      return;
+    }
+    const m = modelAt(s, value);
+    if (parsed.action === "model" && m) await this.applyPicked(i, parsed.id, m.ref);
+  }
+
+  private async onPickerButton(i: ButtonInteraction, id: string, action: string): Promise<void> {
+    const s = await this.pickerFor(i, id);
+    if (!s) return;
+    if (action === "prev" || action === "next") {
+      const pages = pageCount(s.providers[s.provider]);
+      s.page = Math.min(pages - 1, Math.max(0, s.page + (action === "next" ? 1 : -1)));
+      await i.update(pickerMessage(id, s) as never);
+    } else if (action === "refresh") {
+      await i.deferUpdate();
+      const was = s.providers[s.provider]?.id;
+      s.providers = (await this.gateway!.models?.({ force: true })) ?? [];
+      s.provider = keepProvider(s.providers, was);
+      s.page = 0;
+      await i.editReply(pickerMessage(id, s) as never);
+    } else if (action === "reset") {
+      await this.applyPicked(i, id, "reset");
+    } else if (action === "type") {
+      await i.showModal({
+        title: "Model",
+        custom_id: pickerModalId(id),
+        components: [{ type: 1, components: [{ type: 4, custom_id: "ref", label: "provider/model", style: 1, required: true, value: s.current.slice(0, 4000) }] }],
+      });
+    }
+  }
+
+  private async onPickerModal(i: ModalSubmitInteraction): Promise<void> {
+    const id = i.customId.slice("mpmodal:".length);
+    if (!(await this.pickerFor(i, id))) return;
+    const ref = i.fields.getTextInputValue("ref").trim();
+    if (!ref) {
+      await i.reply({ content: "Nothing typed.", ephemeral: true });
+      return;
+    }
+    await this.applyPicked(i, id, ref);
+  }
+
   private async onAutocomplete(i: AutocompleteInteraction): Promise<void> {
     if (!this.gateway || i.user.id !== this.cfg.ownerId) return;
     const focused = i.options.getFocused();
@@ -331,6 +440,7 @@ export class DiscordPlatform implements Platform {
 
   /** A secret modal's submission: the value settles the ask, empty leaves it unanswered. */
   private async onModal(i: ModalSubmitInteraction): Promise<void> {
+    if (i.customId.startsWith("mpmodal:")) return this.onPickerModal(i);
     if (!i.customId.startsWith("secretmodal:")) return;
     if (i.user.id !== this.cfg.ownerId) {
       await i.reply({ content: "Not for you.", ephemeral: true });
@@ -348,6 +458,8 @@ export class DiscordPlatform implements Platform {
 
   private async onButton(i: ButtonInteraction): Promise<void> {
     if (!this.gateway) return;
+    const picker = parsePickerId(i.customId);
+    if (picker) return this.onPickerButton(i, picker.id, picker.action);
     // A secret ask's button opens a modal; the value it returns settles the ask.
     if (i.customId.startsWith("secret:")) {
       if (i.user.id !== this.cfg.ownerId) {
@@ -393,6 +505,12 @@ export class DiscordPlatform implements Platform {
     }
     const sub = i.options.getSubcommand(false);
     const arg = i.options.getString("text");
+    if (i.commandName === "model" && !arg?.trim() && this.gateway.models) {
+      const pickerMeta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
+      const pickerTitle = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
+      await i.editReply({ ...(await this.openPicker(placeOf(placeKey(pickerMeta), pickerTitle), channel)), allowedMentions: NO_PING });
+      return;
+    }
     const text = `/${i.commandName}${sub ? ` ${sub}` : ""}${arg ? ` ${arg}` : ""}`;
     const meta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
     const base = this.channelOutgoing(channel);

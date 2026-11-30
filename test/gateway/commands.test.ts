@@ -241,3 +241,24 @@ describe("withIcon", () => {
     expect([icons.session, icons.resume]).toEqual([undefined, undefined]);
   });
 });
+
+describe("/model completion", () => {
+  test("completes from the catalog's lists without waiting, and asks a stale catalog to refresh", () => {
+    let refreshes = 0;
+    const models = {
+      list: () => [{ id: "relay", name: "relay", custom: true, models: [{ id: "a/gpt-5", ref: "relay/a/gpt-5" }, { id: "b", ref: "relay/b" }] }],
+      refreshIfStale: () => { refreshes++; },
+    };
+    const r = new CommandRegistry();
+    for (const c of v1Commands({ models })) r.register(c);
+    const m = r.match("/model gpt", { keepTrailing: true })!;
+    expect(m.command.complete!(m.args, fakeRouter().router).map((i) => i.value)).toEqual(["relay/a/gpt-5"]);
+    expect(refreshes).toBe(1);
+  });
+
+  test("without a catalog /model has no completion", () => {
+    const r = new CommandRegistry();
+    for (const c of v1Commands()) r.register(c);
+    expect(r.match("/model")!.command.complete).toBeUndefined();
+  });
+});

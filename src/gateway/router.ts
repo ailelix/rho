@@ -23,6 +23,7 @@ import { readSessionHistory, type HistoryEntry } from "../tui/history.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import { SessionSink, type SinkMode } from "./sink.ts";
 import { compactCount } from "../utils/visible.ts";
+import type { CatalogProvider } from "../models/catalog.ts";
 
 /** How a subagent is opened beyond its role: an install run gets only confined readers, stage, and search tools. */
 export interface SubagentOptions {
@@ -63,6 +64,8 @@ export interface RouterOptions {
   agentSeesImages?(agent: Agent): boolean;
   /** Why a `/model` argument cannot be used (error text), or undefined when it can; checked even with no agent open. */
   checkModel?(ref: string): string | undefined;
+  /** The providers' model lists for a picker, refreshed first when stale or forced. */
+  models?(o?: { force?: boolean }): Promise<CatalogProvider[]>;
   /** The context window of a model ref, for a session with no open agent; null when unknown. */
   contextWindow?(model: string): number | null;
   /** Names the run's session once, after its first successful run; never delays the reply. */
@@ -435,6 +438,10 @@ export class Router implements Gateway, RouterApi {
     // A command's complete() reads a trailing space as "the next word starts here"; running a command trims it.
     const m = this.o.commands.match(text, { keepTrailing: true });
     return m?.command.complete?.(m.args, this) ?? [];
+  }
+
+  async models(o?: { force?: boolean }): Promise<CatalogProvider[]> {
+    return (await this.o.models?.(o)) ?? [];
   }
 
   async answerApproval(id: string, choice: ApprovalChoice): Promise<boolean> {

@@ -4,6 +4,8 @@
   import RichText from "../components/RichText.svelte";
   import { observeTextScripts } from "../lib/fonts.ts";
   import { formatTokens } from "../lib/format.ts";
+  import { modelLists } from "../lib/models.svelte.ts";
+  import ModelPicker from "../components/ModelPicker.svelte";
   import { i18n } from "../lib/i18n.svelte.ts";
   import type {
     WebApprovalRequest,
@@ -339,8 +341,29 @@
     textareaEl?.focus();
   }
 
+  /** The model dialog: opened from the top bar or a bare `/model`; a pick is sent as `/model <ref>`. */
+  let modelDialogOpen = $state(false);
+  let modelQuery = $state("");
+
+  function openModelDialog(): void {
+    modelQuery = "";
+    modelDialogOpen = true;
+  }
+
+  function pickModel(arg: string): void {
+    modelDialogOpen = false;
+    if (connected) sendWs({ type: "message", text: `/model ${arg}` });
+  }
+
   function submitMessage(): void {
     if (!connected) return;
+    if (composerText.trim() === "/model" && !pendingImages.length && !pendingFiles.length) {
+      composerText = "";
+      completions = [];
+      completionOpen = false;
+      openModelDialog();
+      return;
+    }
     const fileLines = pendingFiles.map((f) => `[Attachment saved: ${f.path}]`);
     const combinedText = [composerText.trimEnd(), ...fileLines].filter(Boolean).join("\n");
     const imgs = pendingImages.map((img) => ({ data: img.data, mimeType: img.mimeType }));
@@ -488,6 +511,8 @@
   });
 </script>
 
+<svelte:window onkeydown={(e) => { if (modelDialogOpen && e.key === "Escape") modelDialogOpen = false; }} />
+
 <div class="chat-shell">
   {#if drawerOpen}
     <button
@@ -560,7 +585,11 @@
           <div class="topbar-title">{status?.session?.title || i18n.t("app.chat.untitled")}</div>
           {#if status}
             <div class="topbar-sub mono">
-              {status.model} · {formatTokens(status.contextTokens)} / {formatTokens(status.contextWindow)}
+              <button type="button" class="model-btn" title={i18n.t("app.chat.changeModel")} onclick={openModelDialog}>
+                <span class="model-name">{status.model}</span>
+                <Icon name="expand" size={14} />
+              </button>
+              <span>· {formatTokens(status.contextTokens)} / {formatTokens(status.contextWindow)}</span>
             </div>
           {/if}
         </div>
@@ -569,6 +598,27 @@
         <span class="disconnect-pill">{reconnecting ? i18n.t("app.chat.disconnected") : i18n.t("app.common.loading")}</span>
       {/if}
     </header>
+
+    {#if modelDialogOpen}
+      <div class="modal-backdrop">
+        <div class="modal-card card model-dialog" role="dialog" aria-modal="true" aria-labelledby="model-dialog-title">
+          <div class="modal-head">
+            <h3 id="model-dialog-title">{i18n.t("app.models.title")}</h3>
+            <button type="button" class="btn btn-sm" aria-label={i18n.t("app.common.close")} onclick={() => (modelDialogOpen = false)}>
+              <Icon name="close" size={15} />
+            </button>
+          </div>
+          <ModelPicker bind:value={modelQuery} current={status?.model ?? ""} autofocus onPick={pickModel} />
+          <div class="modal-actions">
+            <button type="button" class="btn btn-sm" disabled={modelLists.loading} onclick={() => modelLists.load(true)}>
+              <Icon name="refresh" size={15} />
+              <span>{i18n.t("app.models.refresh")}</span>
+            </button>
+            <button type="button" class="btn btn-sm" onclick={() => pickModel("reset")}>{i18n.t("app.models.reset")}</button>
+          </div>
+        </div>
+      </div>
+    {/if}
 
     {#if dragging}
       <div class="drop-banner">{i18n.t("app.chat.dropHint")}</div>
@@ -1004,11 +1054,42 @@
     white-space: nowrap;
   }
   .topbar-sub {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     font-size: 12px;
     color: var(--text-muted);
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
+  }
+  .topbar-sub > span {
+    flex-shrink: 0;
+  }
+  .model-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    padding: 1px 4px;
+    margin-left: -4px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .model-btn:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  .model-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .model-dialog {
+    max-width: 640px;
   }
   .menu-toggle {
     display: none;

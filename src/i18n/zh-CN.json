@@ -78,7 +78,8 @@
         "submit": "提交",
         "skip": "取消"
       },
-      "disconnected": "连接已断开，正在重连…"
+      "disconnected": "连接已断开，正在重连…",
+      "changeModel": "切换模型"
     },
     "stats": {
       "title": "用量统计",
@@ -282,6 +283,17 @@
         "savedRulesTitle": "已保存的允许规则 (rules.toml)",
         "noSavedRules": "暂无已保存的允许规则。"
       }
+    },
+    "models": {
+      "title": "选择模型",
+      "search": "搜索模型，或直接输入 provider/model",
+      "useTyped": "使用 “{text}”",
+      "vision": "图片",
+      "more": "还有 {count} 个，输入关键字缩小范围",
+      "empty": "没有匹配的模型。",
+      "refresh": "刷新列表",
+      "reset": "恢复默认",
+      "roles": "角色"
     }
   }
 }

@@ -5,6 +5,7 @@ import { providerChoices, modelChoices } from "../setup/steps.ts";
 import { readConfigText, renderEnv, validateConfig, writeSetup } from "../setup/write.ts";
 import { KNOWN_ROLES } from "../models/roles.ts";
 import { writeModelsJson } from "../models/runtime.ts";
+import type { CatalogProvider } from "../models/catalog.ts";
 import { validateWebStartup } from "./auth.ts";
 import { OAuthCoordinator } from "./oauth.ts";
 import { createSettings2Handler, type Settings2Options } from "./settings2.ts";
@@ -53,7 +54,6 @@ export interface SettingsSnapshot {
   roles: {
     entries: RoleEntryView[];
     builtinNames: string[];
-    availableModels: string[];
   };
   general: {
     timezone: string;
@@ -94,6 +94,8 @@ export interface SettingsHandlerDeps {
   envFile: string;
   agentDir: string;
   runtime: ModelRuntime;
+  /** The providers' model lists, for the model pickers (`GET /api/models`). */
+  catalog?: { fresh(o?: { force?: boolean }): Promise<CatalogProvider[]> };
   env: Record<string, string | undefined>;
   onRestart?: () => Promise<void>;
   settings2?: Settings2Options;
@@ -186,13 +188,6 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       ...(m.vision !== undefined ? { vision: m.vision } : {}),
     }));
 
-    const availableModels = Array.from(
-      new Set([
-        ...builtins.flatMap((b) => b.models),
-        ...models.map((m) => m.ref),
-      ]),
-    );
-
     const rawSearch = (toml.search && typeof toml.search === "object" ? toml.search : {}) as TomlObj;
     const searchApiKeyEnv =
       cfg.search?.apiKeyEnv ??
@@ -209,7 +204,6 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       roles: {
         entries: readRawRoles(toml),
         builtinNames: [...BUILTIN_ROLE_NAMES],
-        availableModels,
       },
       general: {
         timezone: cfg.timezone,
@@ -328,6 +322,12 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
     if (handleSettings2) {
       const s2 = await handleSettings2(ctx);
       if (s2) return s2;
+    }
+
+    // The pickers' lists: `?refresh=1` fetches them again first; otherwise a stale list is refreshed first.
+    if (url.pathname === "/api/models" && req.method === "GET") {
+      const providers = deps.catalog ? await deps.catalog.fresh({ force: url.searchParams.get("refresh") === "1" }) : [];
+      return json({ providers });
     }
 
     if (url.pathname === "/api/settings" && req.method === "GET") {

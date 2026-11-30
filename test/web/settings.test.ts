@@ -110,12 +110,19 @@ describe("web settings I API", () => {
     const db = openDb(join(root, "rho.db"));
     const sessions = new WebSessionStore(db);
     let restarted = 0;
+    const catalogCalls: string[] = [];
 
     const handler = createSettingsHandler({
       configFile,
       envFile,
       agentDir,
       runtime: fakeRuntime(runtimeOpts),
+      catalog: {
+        fresh: async (o) => {
+          catalogCalls.push(o?.force ? "force" : "fresh");
+          return [{ id: "relay", name: "relay", custom: true, models: [{ id: "m", ref: "relay/m" }] }];
+        },
+      },
       env: {
         HOME: root,
         ANTHROPIC_API_KEY: "sk-ant-super-secret",
@@ -157,8 +164,18 @@ describe("web settings I API", () => {
       agentDir,
       server,
       getRestarted: () => restarted,
+      catalogCalls,
     };
   }
+
+  test("GET /api/models returns the catalog's lists; ?refresh=1 forces a fetch", async () => {
+    const h = setupHarness();
+    const res = await fetch(`${h.server.url}/api/models`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { providers: { id: string }[] }).providers.map((p) => p.id)).toEqual(["relay"]);
+    await fetch(`${h.server.url}/api/models?refresh=1`);
+    expect(h.catalogCalls).toEqual(["fresh", "force"]);
+  });
 
   test("GET /api/settings exposes config structure and booleans without leaking secrets", async () => {
     const h = setupHarness();

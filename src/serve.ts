@@ -24,7 +24,8 @@ import { log } from "./log.ts";
 import { RoleReflector, type Reflector } from "./reflect/reflect.ts";
 import { parseModelRef, type ModelRef } from "./models/ref.ts";
 import { resolveRoles, type ResolvedRole } from "./models/roles.ts";
-import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "./models/runtime.ts";
+import { ModelCatalog } from "./models/catalog.ts";
+import { createModelRuntime, findModel, knownProviderIds, supportsImages, writeModelsJson } from "./models/runtime.ts";
 import { DiscordPlatform } from "./platforms/discord/platform.ts";
 import { acquireDataDirLock } from "./store/lock.ts";
 import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "./store/db.ts";
@@ -154,6 +155,8 @@ export interface RouterDeps {
   outgoingFor(placeId: string): Outgoing | undefined;
   configuredMcpNames?: () => string[];
   recordUsage?: UsageSink;
+  /** The providers' model lists, for the model pickers. */
+  catalog?: ModelCatalog;
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
@@ -215,6 +218,7 @@ export function buildRouter(d: RouterDeps): Router {
       try { return findModel(runtime, parseModelRef(ref)).contextWindow; } catch { return null; }
     },
     checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
+    ...(d.catalog ? { models: (o) => d.catalog!.fresh(o) } : {}),
     open: (r) => {
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
       if (r.upkeep) {
@@ -379,6 +383,15 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
 
   await writeModelsJson(agentDir, cfg.providers, cfg.models);
   const runtime = await createModelRuntime(agentDir);
+  // Every model the configured providers serve, for /model and the pickers; fetched in the background from here.
+  const catalog = new ModelCatalog({
+    runtime,
+    providers: cfg.providers,
+    agentDir,
+    builtinIds: await knownProviderIds(agentDir),
+    rewriteModelsJson: () => writeModelsJson(agentDir, cfg.providers, cfg.models),
+  });
+  void catalog.refresh().catch(() => {});
   const roles = resolveRoles(cfg.roles);
   for (const [name, r] of roles) {
     if (!r) continue;
@@ -440,7 +453,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   });
   log.info(`approval mode ${cfg.approval.mode}`, "serve");
   const commands = new CommandRegistry();
-  for (const c of v1Commands()) commands.register(c);
+  for (const c of v1Commands({ models: catalog })) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
   // The install commands share the tools' paths; both arrive below with the Router.
@@ -520,6 +533,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
       (id.startsWith("tui:") ? (tui ?? discord) : id.startsWith("web:") ? webPlatform : discord)?.outgoing(id),
     configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
     recordUsage,
+    catalog,
   });
 
   const searchTools = searchToolsFor(cfg.search);
@@ -555,6 +569,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         envFile,
         agentDir,
         runtime,
+        catalog,
         env: io.env,
         settings2: {
           dataDir,

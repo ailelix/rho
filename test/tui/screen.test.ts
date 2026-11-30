@@ -854,6 +854,23 @@ test("bare /resume in TUI opens the session completion dropdown and never loads 
   expect(s.lines().join("\n")).toContain("/resume a3f2");
 });
 
+test("bare /model opens the model dropdown; with no models it sends as typed", async () => {
+  const modelCommands = [...commands.filter((c) => c.name !== "model"), { name: "model", description: "Show or switch the model", usage: "[model | reset]" }];
+  const s = setup([], {
+    commands: modelCommands,
+    complete: async (text) => (text === "/model " ? [{ value: "reset", label: "reset" }, { value: "relay/gpt-5", label: "relay/gpt-5" }] : []),
+  });
+  s.type("/model\r");
+  await settle();
+  expect(s.sent).toEqual([]);
+  expect(s.lines().join("\n")).toContain("relay/gpt-5");
+
+  const none = setup([], { commands: modelCommands, complete: async () => [] });
+  none.type("/model\r");
+  await settle();
+  expect(none.sent).toEqual(["/model"]);
+});
+
 test("typing '/resume ' opens the dropdown even for 1 session, empty /resume sends, and secret interrupts pending /resume", async () => {
   const resumeCommands = [...commands, { name: "resume", description: "Resume a session, or list sessions", usage: "[id]" }];
   const one = setup([], {

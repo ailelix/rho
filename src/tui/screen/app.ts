@@ -168,7 +168,7 @@ class InputEditor extends Editor {
       this.untrimmedSecret = undefined;
     }
   }
-  /** Opens the completion dropdown cleanly (`explicitTab: true, force: false`), so 1-item `/resume ` still opens the list. */
+  /** Opens the completion dropdown cleanly (`explicitTab: true, force: false`), so a 1-item `/resume ` or `/model ` still opens the list. */
   openDropdown(): void {
     const e = this as unknown as { tryTriggerAutocomplete?(explicitTab?: boolean): void };
     e.tryTriggerAutocomplete?.(true);
@@ -646,7 +646,7 @@ export function startScreen(o: ScreenOptions): Screen {
       submitted = draft;
       draft = undefined;
     } else if (draft === undefined) draft = { prompt: seen.id };
-    if (!pendingSecret && text === "/resume " && !editor.capturesViewportInput) {
+    if (!pendingSecret && (text === "/resume " || text === "/model ") && !editor.capturesViewportInput) {
       editor.openDropdown();
     }
   };
@@ -667,28 +667,28 @@ export function startScreen(o: ScreenOptions): Screen {
     }
     const typed = text.trim();
     if (!typed) return;
-    // Bare /resume in the TUI opens the session completion dropdown and never loads by itself.
-    if (typed === "/resume") {
-      void o.view.complete("/resume ").then(
+    // Bare /resume and /model open their completion dropdown (sessions, models) instead of running: pick with the
+    // arrows or type to filter. With nothing to offer, the bare command runs as typed.
+    if (typed === "/resume" || typed === "/model") {
+      const cmd = typed;
+      const sendBare = () => {
+        add("you", cmd, { steer: Boolean(status?.running) });
+        editor.addToHistory(cmd);
+        o.view.send(cmd);
+        tui.requestRender();
+      };
+      void o.view.complete(`${cmd} `).then(
         (items) => {
-          if (stopped || pendingSecret !== undefined) return;
-          if (items.length > 0 && editor.getText() === "") {
-            // setText triggers onChange("/resume "), which opens the dropdown once.
-            editor.setText("/resume ");
+          if (stopped || pendingSecret !== undefined || editor.getText() !== "") return;
+          // setText triggers onChange("<cmd> "), which opens the dropdown once.
+          if (items.length > 0) {
+            editor.setText(`${cmd} `);
             tui.requestRender();
-          } else if (items.length === 0 && editor.getText() === "") {
-            add("you", "/resume", { steer: Boolean(status?.running) });
-            editor.addToHistory("/resume");
-            o.view.send("/resume");
-            tui.requestRender();
-          }
+          } else sendBare();
         },
         () => {
           if (stopped || pendingSecret !== undefined || editor.getText() !== "") return;
-          add("you", "/resume", { steer: Boolean(status?.running) });
-          editor.addToHistory("/resume");
-          o.view.send("/resume");
-          tui.requestRender();
+          sendBare();
         },
       );
       return;

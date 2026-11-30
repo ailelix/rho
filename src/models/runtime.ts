@@ -3,13 +3,14 @@ import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ConfigError, type RhoConfig } from "../config/load.ts";
+import { readDiscovered } from "./discovered.ts";
 import type { ModelRef } from "./ref.ts";
 
 type Json = Record<string, unknown>;
 type ProviderOut = Json & { models?: Json[]; modelOverrides?: Record<string, Json> };
 
 /** Provider ids pi knows by itself (built-in catalog): a runtime that loads no models.json. */
-async function knownProviderIds(agentDir: string): Promise<Set<string>> {
+export async function knownProviderIds(agentDir: string): Promise<Set<string>> {
   const rt = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null });
   return new Set(rt.getProviders().map((p) => p.id));
 }
@@ -47,6 +48,26 @@ export async function writeModelsJson(agentDir: string, providers: RhoConfig["pr
     } else {
       // A provider pi does not know has no models of its own: [models] entries are its whole model list.
       (p.models ??= []).push({ id: model, ...mo, input: ov.vision ? ["text", "image"] : ["text"] });
+    }
+  }
+
+  // A custom provider's fetched models follow its [models] entries; an entry keeps its own settings.
+  const discovered = readDiscovered(agentDir);
+  for (const id of Object.keys(providers)) {
+    if (known.has(id)) continue;
+    const list = discovered[id]?.models ?? [];
+    if (!list.length) continue;
+    const p = out[id]!;
+    const have = new Set((p.models ?? []).map((m) => m.id));
+    for (const m of list) {
+      if (have.has(m.id)) continue;
+      have.add(m.id);
+      (p.models ??= []).push({
+        id: m.id,
+        ...(m.name ? { name: m.name } : {}),
+        ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+        input: m.vision ? ["text", "image"] : ["text"],
+      });
     }
   }
 

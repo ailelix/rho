@@ -78,7 +78,8 @@
         "submit": "Submit",
         "skip": "Cancel"
       },
-      "disconnected": "Disconnected — reconnecting…"
+      "disconnected": "Disconnected — reconnecting…",
+      "changeModel": "Change model"
     },
     "stats": {
       "title": "Usage Statistics",
@@ -282,6 +283,17 @@
         "savedRulesTitle": "Saved allow rules (rules.toml)",
         "noSavedRules": "No saved allow rules."
       }
+    },
+    "models": {
+      "title": "Choose a model",
+      "search": "Search models, or type provider/model",
+      "useTyped": "Use “{text}”",
+      "vision": "vision",
+      "more": "{count} more — type to narrow the list",
+      "empty": "No models match.",
+      "refresh": "Refresh lists",
+      "reset": "Reset to default",
+      "roles": "Roles"
     }
   }
 }

@@ -1,5 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { CatalogProvider } from "../models/catalog.ts";
 import type { PlanStep } from "../store/db.ts";
 import type { HistoryEntry } from "../tui/history.ts";
 
@@ -108,6 +109,8 @@ export interface Gateway {
   complete(text: string): { value: string; label: string }[];
   /** The registry's commands, for a client's autocomplete. */
   commandList(): CommandInfo[];
+  /** The providers' model lists for a model picker, refreshed first when stale or forced. */
+  models?(o?: { force?: boolean }): Promise<CatalogProvider[]>;
   /** A place's status line, by Router id ("tui:tui"). */
   status(placeKey: string): StatusView;
   /** The attached session's persisted transcript history, for TUI startup or reconnect. */
