@@ -264,6 +264,7 @@ describe("web settings II APIs", () => {
       method: "POST",
       headers,
       body: JSON.stringify({
+        name: "Digest",
         kind: "task",
         scheduleKind: "cron",
         scheduleValue: "0 9 * * *",
@@ -273,7 +274,8 @@ describe("web settings II APIs", () => {
       }),
     });
     expect(createRes.status).toBe(200);
-    const created = (await createRes.json()) as { entry: { id: string; nextAt: number | null; paused: boolean } };
+    const created = (await createRes.json()) as { entry: { id: string; name: string | null; label: string; nextAt: number | null; paused: boolean } };
+    expect(created.entry).toMatchObject({ name: "Digest", label: "Digest" });
     const id = created.entry.id;
     const origNextAt = created.entry.nextAt;
 

@@ -258,11 +258,12 @@ describe("usage queries", () => {
     });
   });
 
-  test("usageBySource aggregates sources and expands cron/upkeep entries with deleted fallback", () => {
+  test("usageBySource aggregates sources and expands only cron into its entries, with a deleted fallback", () => {
     const db = openDb(":memory:");
     const cron = new CronStore(db);
     const entry = cron.add({
       kind: "task",
+      name: "Disk check",
       body: "Check disk usage",
       schedule: { kind: "cron", expr: "0 9 * * *" },
       place: "discord:dm-1",
@@ -299,14 +300,14 @@ describe("usage queries", () => {
     const cronRow = bySource.find((r) => r.source === "cron")!;
     expect(cronRow).toMatchObject({ source: "cron", input: 140, output: 70, calls: 2 });
     expect(cronRow.entries).toEqual([
-      { cronEntryId: entry.id, label: "Check disk usage", input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.1, calls: 1 },
+      { cronEntryId: entry.id, label: "Disk check", input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.1, calls: 1 },
       { cronEntryId: "gone-id", label: "(deleted entry)", input: 40, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.04, calls: 1 },
     ]);
 
     const upkeepRow = bySource.find((r) => r.source === "upkeep")!;
-    expect(upkeepRow.entries).toEqual([
-      { cronEntryId: upkeep.id, label: "Nightly memory upkeep", input: 200, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.2, calls: 1 },
-    ]);
+    // Upkeep is one entry; a breakdown would only repeat its row.
+    expect(upkeepRow).toMatchObject({ source: "upkeep", input: 200, output: 80, calls: 1 });
+    expect(upkeepRow.entries).toBeUndefined();
   });
 
   test("usageByModel and usageBySource order by summed tokens rather than a single row", () => {

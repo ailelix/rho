@@ -38,6 +38,10 @@
   interface CronEntryView {
     id: string;
     kind: "task" | "job";
+    /** What the owner named it; null for an entry made without a name. */
+    name: string | null;
+    /** The name, or the body's first line when it has none. */
+    label: string;
     body: string;
     schedule: { kind: "cron"; expr: string } | { kind: "once"; at: number };
     place: string;
@@ -99,8 +103,11 @@
   let cronEntries = $state<CronEntryView[]>([]);
   let cronHistoryOpen = $state<Record<string, boolean>>({});
   let cronHistories = $state<Record<string, CronTriggerView[]>>({});
+  /** The add/edit form is a dialog; it is open while this is true. */
+  let cronDialogOpen = $state(false);
   let cronForm = $state({
     editId: "",
+    name: "",
     kind: "task" as "task" | "job",
     scheduleKind: "cron" as "cron" | "once",
     scheduleValue: "0 9 * * *",
@@ -332,6 +339,7 @@
     try {
       const preGrants = cronForm.preGrantsText.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
       const payload = {
+        name: cronForm.name.trim(),
         kind: cronForm.kind,
         scheduleKind: cronForm.scheduleKind,
         scheduleValue: cronForm.scheduleValue.trim(),
@@ -345,16 +353,7 @@
       } else {
         await apiPost("/api/cron", payload);
       }
-      cronForm = {
-        editId: "",
-        kind: "task",
-        scheduleKind: "cron",
-        scheduleValue: "0 9 * * *",
-        place: "web:web",
-        role: "",
-        body: "",
-        preGrantsText: "",
-      };
+      cronDialogOpen = false;
       await loadCron();
       onSaved();
     } catch (e) {
@@ -397,9 +396,29 @@
     if (next) await fetchCronHistory(id);
   }
 
+  function newCron(): void {
+    cronForm = {
+      editId: "",
+      name: "",
+      kind: "task",
+      scheduleKind: "cron",
+      scheduleValue: "0 9 * * *",
+      place: "web:web",
+      role: "",
+      body: "",
+      preGrantsText: "",
+    };
+    cronDialogOpen = true;
+  }
+
+  function closeCronDialog(): void {
+    cronDialogOpen = false;
+  }
+
   function editCron(e: CronEntryView): void {
     cronForm = {
       editId: e.id,
+      name: e.name ?? "",
       kind: e.kind,
       scheduleKind: e.schedule.kind,
       scheduleValue: e.schedule.kind === "cron" ? e.schedule.expr : new Date(e.schedule.at).toISOString(),
@@ -408,6 +427,7 @@
       body: e.body,
       preGrantsText: e.preGrants.join("\n"),
     };
+    cronDialogOpen = true;
   }
 
   async function saveMemoryFile(name: "memory" | "user" | "soul"): Promise<void> {
@@ -470,6 +490,8 @@
     if (installTimer) clearInterval(installTimer);
   });
 </script>
+
+<svelte:window onkeydown={(e) => { if (cronDialogOpen && e.key === "Escape") closeCronDialog(); }} />
 
 {#if tab === "mcp" || tab === "skills"}
   <section class="card section-card">
@@ -651,7 +673,13 @@
   </section>
 {:else if tab === "cron"}
   <section class="card section-card">
-    <h2>{i18n.t("app.settings.cron.title")}</h2>
+    <div class="row-between">
+      <h2>{i18n.t("app.settings.cron.title")}</h2>
+      <button type="button" class="btn btn-sm btn-primary" onclick={newCron}>
+        <Icon name="add" size={15} />
+        <span>{i18n.t("app.settings.cron.newEntry")}</span>
+      </button>
+    </div>
     {#if cronEntries.length === 0}
       <p class="muted">{i18n.t("app.common.none")}</p>
     {:else}
@@ -661,10 +689,8 @@
             <div class="item-row">
               <div>
                 <div class="btn-row">
-                  <strong class="mono">{entry.kind}</strong>
-                  {#if entry.upkeep}
-                    <span class="pill">{i18n.t("app.settings.cron.upkeepBadge")}</span>
-                  {/if}
+                  <strong>{entry.label}</strong>
+                  <span class="mono muted">{entry.kind}</span>
                   {#if entry.paused}
                     <span class="pill warn">{i18n.t("app.settings.cron.pause")}</span>
                   {/if}
@@ -672,7 +698,7 @@
                     {entry.schedule.kind === "cron" ? entry.schedule.expr : new Date(entry.schedule.at).toLocaleString()}
                   </span>
                 </div>
-                <div class="cron-body">{entry.body}</div>
+                <div class="cron-body muted" title={entry.body}>{entry.body}</div>
                 <div class="muted mono sub">
                   {entry.place || "(silent)"}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · next ${new Date(entry.nextAt).toLocaleString()}` : ""}
                 </div>
@@ -711,53 +737,66 @@
       </div>
     {/if}
 
-    <hr class="sep" />
-    <h3>{cronForm.editId ? i18n.t("app.common.edit") : i18n.t("app.settings.cron.newEntry")}</h3>
-    <div class="form-grid">
-      <div class="field">
-        <label for="c-kind">{i18n.t("app.settings.cron.kind")}</label>
-        <select id="c-kind" class="input" bind:value={cronForm.kind}>
-          <option value="task">{i18n.t("app.settings.cron.task")}</option>
-          <option value="job">{i18n.t("app.settings.cron.job")}</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="c-sk">{i18n.t("app.settings.cron.scheduleKind")}</label>
-        <select id="c-sk" class="input" bind:value={cronForm.scheduleKind}>
-          <option value="cron">cron</option>
-          <option value="once">once</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="c-sv">{cronForm.scheduleKind === "cron" ? i18n.t("app.settings.cron.cronExpr") : i18n.t("app.settings.cron.onceAt")}</label>
-        <input id="c-sv" class="input mono" bind:value={cronForm.scheduleValue} />
-      </div>
-      <div class="field">
-        <label for="c-place">{i18n.t("app.settings.cron.place")}</label>
-        <input id="c-place" class="input mono" bind:value={cronForm.place} />
-      </div>
-      <div class="field">
-        <label for="c-role">{i18n.t("app.settings.cron.role")}</label>
-        <input id="c-role" class="input mono" bind:value={cronForm.role} placeholder="cron" />
-      </div>
-      <div class="field span-2">
-        <label for="c-body">{i18n.t("app.settings.cron.body")}</label>
-        <textarea id="c-body" rows={2} class="input mono" bind:value={cronForm.body}></textarea>
-      </div>
-      <div class="field span-2">
-        <label for="c-pre">{i18n.t("app.settings.cron.preGrants")}</label>
-        <textarea id="c-pre" rows={2} class="input mono" bind:value={cronForm.preGrantsText} placeholder="read(/workspace/*)"></textarea>
-      </div>
-    </div>
-    <div class="btn-row">
-      <button type="button" class="btn btn-primary" disabled={busy || !cronForm.body.trim()} onclick={submitCron}>
-        {i18n.t("app.common.save")}
-      </button>
-      {#if cronForm.editId}
-        <button type="button" class="btn" onclick={() => (cronForm.editId = "")}>{i18n.t("app.common.cancel")}</button>
-      {/if}
-    </div>
   </section>
+
+  {#if cronDialogOpen}
+    <div class="modal-backdrop">
+      <div class="modal-card card cron-dialog" role="dialog" aria-modal="true" aria-labelledby="cron-dialog-title">
+        <div class="modal-head">
+          <h3 id="cron-dialog-title">{cronForm.editId ? i18n.t("app.common.edit") : i18n.t("app.settings.cron.newEntry")}</h3>
+          <button type="button" class="btn btn-sm" aria-label={i18n.t("app.common.close")} onclick={closeCronDialog}>
+            <Icon name="close" size={15} />
+          </button>
+        </div>
+        <div class="form-grid">
+          <div class="field span-2">
+            <label for="c-name">{i18n.t("app.settings.cron.name")}</label>
+            <input id="c-name" class="input" bind:value={cronForm.name} />
+          </div>
+          <div class="field">
+            <label for="c-kind">{i18n.t("app.settings.cron.kind")}</label>
+            <select id="c-kind" class="input" bind:value={cronForm.kind}>
+              <option value="task">{i18n.t("app.settings.cron.task")}</option>
+              <option value="job">{i18n.t("app.settings.cron.job")}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="c-sk">{i18n.t("app.settings.cron.scheduleKind")}</label>
+            <select id="c-sk" class="input" bind:value={cronForm.scheduleKind}>
+              <option value="cron">cron</option>
+              <option value="once">once</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="c-sv">{cronForm.scheduleKind === "cron" ? i18n.t("app.settings.cron.cronExpr") : i18n.t("app.settings.cron.onceAt")}</label>
+            <input id="c-sv" class="input mono" bind:value={cronForm.scheduleValue} />
+          </div>
+          <div class="field">
+            <label for="c-place">{i18n.t("app.settings.cron.place")}</label>
+            <input id="c-place" class="input mono" bind:value={cronForm.place} />
+          </div>
+          <div class="field">
+            <label for="c-role">{i18n.t("app.settings.cron.role")}</label>
+            <input id="c-role" class="input mono" bind:value={cronForm.role} placeholder="cron" />
+          </div>
+          <div class="field span-2">
+            <label for="c-body">{i18n.t("app.settings.cron.body")}</label>
+            <textarea id="c-body" rows={6} class="input mono" bind:value={cronForm.body}></textarea>
+          </div>
+          <div class="field span-2">
+            <label for="c-pre">{i18n.t("app.settings.cron.preGrants")}</label>
+            <textarea id="c-pre" rows={2} class="input mono" bind:value={cronForm.preGrantsText} placeholder="read(/workspace/*)"></textarea>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" onclick={closeCronDialog}>{i18n.t("app.common.cancel")}</button>
+          <button type="button" class="btn btn-primary" disabled={busy || !cronForm.name.trim() || !cronForm.body.trim()} onclick={submitCron}>
+            {i18n.t("app.common.save")}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 {:else if tab === "memory" && memoryData}
   <section class="card section-card">
     <div class="row-between">
@@ -914,9 +953,18 @@
     border-radius: var(--radius-md);
     overflow: hidden;
   }
+  .cron-dialog {
+    max-width: 640px;
+  }
+  /* A long prompt (the upkeep's is a page) shows its first two lines; the whole text is on hover and in Edit. */
   .cron-body {
     margin-top: 4px;
     white-space: pre-wrap;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .cron-history {
     padding: 8px 10px;

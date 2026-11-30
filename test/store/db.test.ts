@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 19 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 21 });
   db.close();
 });
 
@@ -26,9 +26,25 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 19 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 21 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
+});
+
+test("the cron name migration names an upkeep entry seeded before names existed", () => {
+  const db = openDb(path);
+  const insert = `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, timeout_seconds, created_at, upkeep)
+    VALUES(?, 'task', 'prompt', 'cron', '0 3 * * *', '', 60, 0, ?)`;
+  db.query(insert).run("up", 1);
+  db.query(insert).run("other", 0);
+  // Back to the version before names: the column goes and the migrations re-run.
+  db.run("ALTER TABLE cron_entries DROP COLUMN name");
+  db.run("PRAGMA user_version = 19");
+  db.close();
+  const reopened = openDb(path);
+  const names = reopened.query("SELECT id, name FROM cron_entries ORDER BY id").all();
+  expect(names).toEqual([{ id: "other", name: null }, { id: "up", name: "Memory upkeep" }]);
+  reopened.close();
 });
 
 test("migrations create usage table and indexes", () => {

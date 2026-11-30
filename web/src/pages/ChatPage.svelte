@@ -3,6 +3,7 @@
   import Icon from "../components/Icon.svelte";
   import RichText from "../components/RichText.svelte";
   import { observeTextScripts } from "../lib/fonts.ts";
+  import { formatTokens } from "../lib/format.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import type {
     WebApprovalRequest,
@@ -83,12 +84,6 @@
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
   let disposed = false;
-
-  function formatTokens(n: number | null | undefined): string {
-    if (n == null) return "?";
-    if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
-    return String(n);
-  }
 
   function formatBytes(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;

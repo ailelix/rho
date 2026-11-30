@@ -3,6 +3,7 @@
   import Icon from "../components/Icon.svelte";
   import SettingsTwoTabs from "../components/SettingsTwoTabs.svelte";
   import { apiGet, apiPost, apiPut } from "../lib/api.ts";
+  import { formatTokens } from "../lib/format.ts";
   import { initFonts } from "../lib/fonts.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import { theme, type ThemeMode } from "../lib/theme.svelte.ts";
@@ -583,7 +584,7 @@
               <div class="sublist-row">
                 <div class="mono">
                   <strong>{m.ref}</strong>
-                  {#if m.contextWindow}<span class="muted"> · {m.contextWindow}</span>{/if}
+                  {#if m.contextWindow}<span class="muted" title={m.contextWindow}> · {formatTokens(Number(m.contextWindow))}</span>{/if}
                   {#if m.vision}<span class="muted"> · vision</span>{/if}
                 </div>
                 <button
@@ -1170,29 +1171,6 @@
   .btn-sm {
     padding: 5px 12px;
     font-size: 13px;
-  }
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.45);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--space-4);
-    z-index: 50;
-  }
-  .modal-card {
-    width: 100%;
-    max-width: 480px;
-    padding: var(--space-4);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-  .modal-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
   }
   .oauth-events {
     display: flex;

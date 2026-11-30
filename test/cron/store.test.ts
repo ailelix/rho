@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CronStore, type CronEntry } from "../../src/cron/store.ts";
+import { CronStore, entryName, type CronEntry } from "../../src/cron/store.ts";
 import { openDb } from "../../src/store/db.ts";
 
 let dir: string;
@@ -31,6 +31,14 @@ describe("entries", () => {
     expect(store.get(e.id)?.body).toBe("summarise the repo");
     expect(e.nextAt?.toISOString()).toBe("2026-11-20T09:00:00.000Z");
     expect(e.createdAt.getTime()).toBe(NOW.getTime());
+  });
+
+  test("a name round-trips, trimmed; an entry without one has no name", () => {
+    const named = entry({ name: " Repo summary " });
+    expect(store.get(named.id)?.name).toBe("Repo summary");
+    store.update(named.id, { name: "Daily repo" });
+    expect(store.get(named.id)?.name).toBe("Daily repo");
+    expect(store.get(entry().id)?.name).toBeUndefined();
   });
 
   test("update changes only what it is given", () => {
@@ -142,5 +150,16 @@ describe("triggers", () => {
     store.finish(t.id, { status: "done", output: "x", messageIds: ["111", "222"] });
     expect(store.byMessageId("222")?.id).toBe(t.id);
     expect(store.byMessageId("333")).toBeUndefined();
+  });
+});
+
+describe("entryName", () => {
+  test("the name when there is one", () => {
+    expect(entryName({ name: "Morning digest", body: "a long prompt" })).toBe("Morning digest");
+  });
+  test("else the body's first non-empty line, cut to 40 characters", () => {
+    expect(entryName({ body: "\n  check backups  \nthen report" })).toBe("check backups");
+    const long = "x".repeat(60);
+    expect(entryName({ body: long })).toBe(`${"x".repeat(39)}…`);
   });
 });

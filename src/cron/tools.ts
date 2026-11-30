@@ -11,7 +11,7 @@ import type { Command, CommandContext } from "../gateway/commands.ts";
 import type { Place } from "../gateway/platform.ts";
 import { placeId } from "../gateway/platform.ts";
 import { parseCron, parseOnce, nextAfter, type Schedule } from "./schedule.ts";
-import { SILENT_PLACE, type CronEntry, type CronStore } from "./store.ts";
+import { SILENT_PLACE, entryName, type CronEntry, type CronStore } from "./store.ts";
 
 const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError ? { isError } : {}) });
 
@@ -27,7 +27,8 @@ export function describeEntry(e: CronEntry): string {
   const state = e.paused ? "paused" : e.nextAt ? `next ${e.nextAt.toISOString()}` : "finished";
   const role = e.role && e.role !== "cron" ? ` (${e.role})` : "";
   const target = e.place === SILENT_PLACE ? "(silent)" : e.place;
-  return `${e.id.slice(0, 8)} ${e.kind}${role} ${when(e)} → ${target} (${state}): ${shorten(e.body)}`;
+  const name = e.name ? ` "${e.name}"` : "";
+  return `${e.id.slice(0, 8)}${name} ${e.kind}${role} ${when(e)} → ${target} (${state}): ${shorten(e.body)}`;
 }
 
 /** The agent's own trigger history: read tier, no approval. */
@@ -45,7 +46,7 @@ export function cronHistoryTool(store: CronStore): ToolDefinition<typeof history
       if (!rows.length) return result("No cron triggers have run.");
       return result(rows.map((t) => {
         const entry = store.get(t.entryId);
-        const head = `${t.at.toISOString()} ${t.status} ${entry ? shorten(entry.body, 60) : t.entryId}`;
+        const head = `${t.at.toISOString()} ${t.status} ${entry ? entryName(entry) : t.entryId}`;
         return t.output ? `${head}\n  ${shorten(t.output, 400)}` : head;
       }).join("\n"));
     },
@@ -64,6 +65,7 @@ const controlParams = Type.Object({
 });
 
 const addParams = Type.Object({
+  name: Type.String({ description: 'A short name for the entry, a few words saying what it does ("Morning news digest")' }),
   kind: Type.Union([Type.Literal("task"), Type.Literal("job")], { description: "A task is a prompt; a job is a script." }),
   body: Type.String({ description: "The task's prompt, or the job's script name under cron/scripts (or an absolute path)" }),
   schedule: Type.String({ description: 'A five-field cron expression ("0 9 * * 1-5"), or a one-off time ("2026-11-20 09:00")' }),
@@ -72,6 +74,7 @@ const addParams = Type.Object({
 
 const editParams = Type.Object({
   id: Type.String({ description: "The entry's id, or its first 8 characters" }),
+  name: Type.Optional(Type.String({ description: "New short name" })),
   schedule: Type.Optional(Type.String({ description: 'New five-field cron expression ("0 9 * * 1-5"), or one-off time ("2026-11-20 09:00")' })),
   body: Type.Optional(Type.String({ description: "New task prompt, or job script path" })),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Replacement allow rules this entry's runs may use" })),
@@ -105,8 +108,11 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
           const problem = preGrantProblem(g);
           if (problem !== undefined) return result(`Not created: the pre-grant ${g} is refused: ${problem}. Give a narrow rule such as Bash(npm test*) or Write(/path/to/dir/**).`, true);
         }
+        const name = args.name.trim();
+        if (!name) return result("Not created: give the entry a short name.", true);
         const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
         const entry = c.store.add({
+          name,
           kind: args.kind,
           body: args.body,
           schedule,
@@ -156,13 +162,13 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
   const edit: ToolDefinition<typeof editParams> = {
     name: "cron_edit",
     label: "Edit a cron entry",
-    description: "Change an existing cron entry's schedule, prompt/script body, or pre-grants without altering its kind, place, or role.",
+    description: "Change an existing cron entry's name, schedule, prompt/script body, or pre-grants without altering its kind, place, or role.",
     parameters: editParams,
     async execute(_id, args) {
       const entry = findEntry(c.store, args.id);
       if (!entry) return result(`No cron entry ${args.id}.`, true);
-      if (args.schedule === undefined && args.body === undefined && args.pre_grants === undefined) {
-        return result("Provide at least one of schedule, body, or pre_grants to change.", true);
+      if (args.name === undefined && args.schedule === undefined && args.body === undefined && args.pre_grants === undefined) {
+        return result("Provide at least one of name, schedule, body, or pre_grants to change.", true);
       }
       try {
         const patch: Partial<Omit<CronEntry, "id" | "createdAt">> = {};
@@ -177,6 +183,10 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
           const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
           patch.schedule = schedule;
           patch.nextAt = nextAfter(schedule, c.timeZone, c.now());
+        }
+        if (args.name !== undefined) {
+          if (!args.name.trim()) return result("Name cannot be empty.", true);
+          patch.name = args.name.trim();
         }
         if (args.body !== undefined) {
           if (!args.body.trim()) return result("Body cannot be empty.", true);

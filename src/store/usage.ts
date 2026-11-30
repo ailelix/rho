@@ -1,5 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { Database } from "bun:sqlite";
+import { entryName } from "../cron/store.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 
 /** All model-call sources recorded in the usage ledger. */
@@ -277,6 +278,9 @@ function aggCols(alias?: string): string {
   COUNT(*) AS calls`;
 }
 
+/** A cron entry's usage outlives the entry; once it is deleted its rows are labelled this. */
+const DELETED_ENTRY_LABEL = "(deleted entry)";
+
 function aggOrder(alias?: string): string {
   const p = alias ? `${alias}.` : "";
   return `(SUM(${p}input) + SUM(${p}output) + SUM(${p}cache_read) + SUM(${p}cache_write)) DESC, COUNT(*) DESC`;
@@ -333,25 +337,25 @@ export function usageBySource(db: Database, range: UsageRange): UsageSourceRow[]
     .all(...params) as (AggSqlRow & { source: UsageSource })[];
 
   const uWhere = whereRange(range, "u");
-  const extraCond = uWhere.clause ? `${uWhere.clause} AND u.source IN ('cron', 'upkeep')` : "WHERE u.source IN ('cron', 'upkeep')";
+  const extraCond = uWhere.clause ? `${uWhere.clause} AND u.source = 'cron'` : "WHERE u.source = 'cron'";
   const breakdownRows = db
     .query(
-      `SELECT u.source, u.cron_entry_id, COALESCE(c.body, '(deleted entry)') AS label,
+      `SELECT u.source, u.cron_entry_id, c.name, c.body,
               ${aggCols("u")}
        FROM usage u
        LEFT JOIN cron_entries c ON c.id = u.cron_entry_id
        ${extraCond}
-       GROUP BY u.source, u.cron_entry_id, label
-       ORDER BY ${aggOrder("u")}, label ASC`,
+       GROUP BY u.source, u.cron_entry_id
+       ORDER BY ${aggOrder("u")}, u.cron_entry_id ASC`,
     )
-    .all(...uWhere.params) as (AggSqlRow & { source: "cron" | "upkeep"; cron_entry_id: string | null; label: string })[];
+    .all(...uWhere.params) as (AggSqlRow & { source: "cron"; cron_entry_id: string | null; name: string | null; body: string | null })[];
 
   const byEntrySource = new Map<UsageSource, UsageCronBreakdown[]>();
   for (const b of breakdownRows) {
     const list = byEntrySource.get(b.source) ?? [];
     list.push({
       cronEntryId: b.cron_entry_id,
-      label: b.label,
+      label: b.body === null ? DELETED_ENTRY_LABEL : entryName({ ...(b.name ? { name: b.name } : {}), body: b.body }),
       input: b.input,
       output: b.output,
       cacheRead: b.cache_read,

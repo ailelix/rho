@@ -6,7 +6,7 @@ import type { WebInstallCallbacks } from "../install/wiring.ts";
 import { applyMcp, removeMcp, removeSkill } from "../install/apply.ts";
 import { installedSkills } from "../install/inventory.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
-import { CronStore, SILENT_PLACE, type CronEntry } from "../cron/store.ts";
+import { CronStore, SILENT_PLACE, entryName, type CronEntry } from "../cron/store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
 import { nextAfter, parseCron, parseOnce, type Schedule } from "../cron/schedule.ts";
 import { SOUL_MAX_BYTES, readSoul, soulPath } from "../engine/soul.ts";
@@ -75,6 +75,9 @@ function serializeCronEntry(e: CronEntry) {
   return {
     id: e.id,
     kind: e.kind,
+    // `name` is what the owner set (null when none); `label` is what lists show, falling back to the body.
+    name: e.name ?? null,
+    label: entryName(e),
     body: e.body,
     schedule:
       e.schedule.kind === "cron"
@@ -444,6 +447,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     if (url.pathname === "/api/cron" && req.method === "POST") {
       const body = (await req.json().catch(() => null)) as {
         kind?: unknown;
+        name?: unknown;
         scheduleKind?: unknown;
         scheduleValue?: unknown;
         place?: unknown;
@@ -458,6 +462,8 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       if (!kind) return json({ error: "kind must be task or job" }, 400);
       const entryBody = typeof body.body === "string" ? body.body.trim() : "";
       if (!entryBody) return json({ error: "body is required" }, 400);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (!name) return json({ error: "name is required" }, 400);
 
       const now = new Date();
       const schedule = parseScheduleInput(body.scheduleKind, body.scheduleValue, now);
@@ -480,6 +486,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
 
       const entry = deps.cronStore.add({
         kind,
+        name,
         body: entryBody,
         schedule,
         place,
@@ -521,6 +528,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       if (req.method === "PUT") {
         const body = (await req.json().catch(() => null)) as {
           kind?: unknown;
+          name?: unknown;
           scheduleKind?: unknown;
           scheduleValue?: unknown;
           place?: unknown;
@@ -533,6 +541,11 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         const now = new Date();
         const patch: Partial<Omit<CronEntry, "id" | "createdAt">> = {};
         if (body.kind === "task" || body.kind === "job") patch.kind = body.kind;
+        if (typeof body.name === "string") {
+          const n = body.name.trim();
+          if (!n) return json({ error: "name cannot be empty" }, 400);
+          patch.name = n;
+        }
         if (typeof body.body === "string") {
           const b = body.body.trim();
           if (!b) return json({ error: "body cannot be empty" }, 400);

@@ -9,6 +9,8 @@ import { mtimeOf, readBounded, roleOf, sessionFiles, textOf } from "./recall.ts"
 
 export const UPKEEP_SEEDED_KEY = "upkeep_seeded";
 export const UPKEEP_SCHEDULE = "0 3 * * *";
+/** The seeded entry's name; the migration that added names gives an older seeded entry the same one. */
+export const UPKEEP_NAME = "Memory upkeep";
 export const DEFAULT_MATERIAL_MAX_CHARS = 40_000;
 
 export const UPKEEP_PROMPT = [
@@ -122,6 +124,7 @@ export function ensureUpkeepEntry(
     kind: "task",
     role: "memory",
     upkeep: true,
+    name: UPKEEP_NAME,
     body: UPKEEP_PROMPT,
     schedule: { kind: "cron", expr: UPKEEP_SCHEDULE },
     place: SILENT_PLACE,

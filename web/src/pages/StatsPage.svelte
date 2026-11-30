@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import Icon from "../components/Icon.svelte";
   import { apiGet } from "../lib/api.ts";
+  import { formatTokens } from "../lib/format.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import type { StatsGroupBy, UsageReport } from "../../../src/web/stats.ts";
   import type { UsageDailyBucket, UsagePreset } from "../../../src/store/usage.ts";
@@ -28,12 +29,6 @@
 
   function formatInt(n: number): string {
     return new Intl.NumberFormat(i18n.lang === "zh-CN" ? "zh-CN" : "en-US").format(n);
-  }
-
-  function formatCompact(n: number): string {
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-    return String(n);
   }
 
   function formatCost(cost: number | null | undefined): string {
@@ -132,9 +127,9 @@
     <section class="cards-grid">
       <div class="card stat-card">
         <div class="stat-label">{i18n.t("app.stats.cards.totalTokens")}</div>
-        <div class="stat-value mono">{formatInt(totalOf(report.totals))}</div>
+        <div class="stat-value mono" title={formatInt(totalOf(report.totals))}>{formatTokens(totalOf(report.totals))}</div>
         <div class="stat-sub muted mono">
-          in {formatCompact(report.totals.input)} · out {formatCompact(report.totals.output)} · cache {formatCompact(report.totals.cacheRead)}
+          in {formatTokens(report.totals.input)} · out {formatTokens(report.totals.output)} · cache {formatTokens(report.totals.cacheRead)}
         </div>
       </div>
 
@@ -198,7 +193,7 @@
               {@const y = PAD_T + innerH * (1 - frac)}
               <line x1={PAD_L} y1={y} x2={W - PAD_R} y2={y} class="grid-line" />
               <text x={PAD_L - 8} y={y + 4} text-anchor="end" class="axis-text">
-                {formatCompact(Math.round(maxDayTokens * frac))}
+                {formatTokens(Math.round(maxDayTokens * frac))}
               </text>
             {/each}
 
@@ -266,7 +261,7 @@
               <div class="tt-head">
                 <strong class="mono">{hoveredDay.date}</strong>
                 <span class="mono">
-                  {formatInt(dayTotal(hoveredDay))} {i18n.t("app.stats.tables.tokens")} · {hoveredDay.calls} {i18n.t("app.stats.tables.calls")} · {formatCost(hoveredDay.cost)}
+                  {formatTokens(dayTotal(hoveredDay))} {i18n.t("app.stats.tables.tokens")} · {hoveredDay.calls} {i18n.t("app.stats.tables.calls")} · {formatCost(hoveredDay.cost)}
                 </span>
               </div>
               {#if hoveredDay.series.length > 0}
@@ -275,7 +270,7 @@
                     <div class="tt-row">
                       <span class="dot" style:background={colorMap.get(s.key) ?? "#788296"}></span>
                       <span class="mono">{s.key}</span>
-                      <span class="mono muted">{formatInt(totalOf(s))} ({formatCost(s.cost)})</span>
+                      <span class="mono muted">{formatTokens(totalOf(s))} ({formatCost(s.cost)})</span>
                     </div>
                   {/each}
                 </div>
@@ -320,10 +315,10 @@
                 <tr>
                   <td class="mono">{row.provider}</td>
                   <td class="mono">{row.model}</td>
-                  <td class="num mono">{formatInt(row.input)}</td>
-                  <td class="num mono">{formatInt(row.output)}</td>
-                  <td class="num mono">{formatInt(row.cacheRead)}</td>
-                  <td class="num mono">{formatInt(row.cacheWrite)}</td>
+                  <td class="num mono" title={formatInt(row.input)}>{formatTokens(row.input)}</td>
+                  <td class="num mono" title={formatInt(row.output)}>{formatTokens(row.output)}</td>
+                  <td class="num mono" title={formatInt(row.cacheRead)}>{formatTokens(row.cacheRead)}</td>
+                  <td class="num mono" title={formatInt(row.cacheWrite)}>{formatTokens(row.cacheWrite)}</td>
                   <td class="num mono">{formatRate(row.cacheRate)}</td>
                   <td class="num mono">{formatCost(row.cost)}</td>
                   <td class="num mono">{formatInt(row.calls)}</td>
@@ -368,15 +363,15 @@
                     {/if}
                   </td>
                   <td class="num mono">{formatInt(row.calls)}</td>
-                  <td class="num mono">{formatInt(totalOf(row))}</td>
+                  <td class="num mono" title={formatInt(totalOf(row))}>{formatTokens(totalOf(row))}</td>
                   <td class="num mono">{formatCost(row.cost)}</td>
                 </tr>
                 {#if expandedSources[row.source] && row.entries}
                   {#each row.entries as entry (entry.cronEntryId)}
                     <tr class="sub-row">
-                      <td class="sub-label mono">{entry.label}</td>
+                      <td class="sub-label" title={entry.label}>{entry.label}</td>
                       <td class="num mono">{formatInt(entry.calls)}</td>
-                      <td class="num mono">{formatInt(totalOf(entry))}</td>
+                      <td class="num mono" title={formatInt(totalOf(entry))}>{formatTokens(totalOf(entry))}</td>
                       <td class="num mono">{formatCost(entry.cost)}</td>
                     </tr>
                   {/each}
@@ -584,5 +579,9 @@
   }
   .sub-label {
     padding-left: 28px;
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

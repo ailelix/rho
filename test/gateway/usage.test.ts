@@ -373,10 +373,12 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       expect(bySource("reflect").some((r) => r.session_id === attachedSessionId && r.role === "reflect")).toBe(true);
       expect(bySource("vision").some((r) => r.session_id === attachedSessionId && r.role === "vision")).toBe(true);
 
-      // Query usageBySource matches cron/upkeep labels.
+      // usageBySource breaks cron down by entry (an unnamed entry shows its body); upkeep stays one row.
       const summary = usageBySource(db, {});
       expect(summary.find((s) => s.source === "cron")?.entries?.[0]?.label).toBe("Say cron hello");
-      expect(summary.find((s) => s.source === "upkeep")?.entries?.[0]?.cronEntryId).toBe(upkeepEntry.id);
+      const upkeepSummary = summary.find((s) => s.source === "upkeep");
+      expect(upkeepSummary?.calls).toBeGreaterThan(0);
+      expect(upkeepSummary?.entries).toBeUndefined();
     } finally {
       unregisterApiProviders(apiSourceId);
       db.close();

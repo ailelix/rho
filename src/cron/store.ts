@@ -11,6 +11,8 @@ export const SILENT_PLACE = "";
 export interface CronEntry {
   id: string;
   kind: "task" | "job";
+  /** A short name for lists and usage; entries made without one show their body's first line instead. */
+  name?: string;
   /** A task's prompt, or a job's script path (absolute, or relative to <data_dir>/cron/scripts). */
   body: string;
   schedule: Schedule;
@@ -43,7 +45,7 @@ export interface CronTrigger {
 interface EntryRow {
   id: string; kind: string; body: string; schedule_kind: string; schedule_value: string; place: string;
   pre_grants: string; paused: number; next_at: number | null; timeout_seconds: number; created_at: number;
-  role: string | null; upkeep: number;
+  role: string | null; upkeep: number; name: string | null;
 }
 
 interface TriggerRow {
@@ -53,6 +55,7 @@ interface TriggerRow {
 const entryOf = (r: EntryRow): CronEntry => ({
   id: r.id,
   kind: r.kind as CronEntry["kind"],
+  ...(r.name ? { name: r.name } : {}),
   body: r.body,
   schedule: r.schedule_kind === "once"
     ? { kind: "once", at: new Date(r.schedule_value) }
@@ -76,6 +79,15 @@ const triggerOf = (r: TriggerRow): CronTrigger => ({
   messageIds: JSON.parse(r.message_ids) as string[],
 });
 
+const NAME_FALLBACK_CHARS = 40;
+
+/** What an entry is called: its name, else its body's first non-empty line, cut to a short label. */
+export function entryName(e: Pick<CronEntry, "name" | "body">): string {
+  if (e.name?.trim()) return e.name.trim();
+  const line = e.body.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
+  return line.length <= NAME_FALLBACK_CHARS ? line : `${line.slice(0, NAME_FALLBACK_CHARS - 1)}…`;
+}
+
 const scheduleValue = (s: Schedule): string => (s.kind === "once" ? s.at.toISOString() : s.expr);
 
 export class CronStore {
@@ -94,12 +106,12 @@ export class CronStore {
     const id = e.id ?? crypto.randomUUID();
     const nextAt = nextAfter(e.schedule, e.timeZone, e.now);
     this.db.query(
-      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at, role, upkeep)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at, role, upkeep, name)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id, e.kind, e.body, e.schedule.kind, scheduleValue(e.schedule), e.place, JSON.stringify(e.preGrants),
       e.paused ? 1 : 0, nextAt ? nextAt.getTime() : null, e.timeoutSeconds, e.now.getTime(),
-      e.role ?? null, e.upkeep ? 1 : 0,
+      e.role ?? null, e.upkeep ? 1 : 0, e.name?.trim() || null,
     );
     return this.get(id)!;
   }
@@ -110,11 +122,11 @@ export class CronStore {
     const next = { ...cur, ...patch };
     this.db.query(
       `UPDATE cron_entries SET kind = ?, body = ?, schedule_kind = ?, schedule_value = ?, place = ?, pre_grants = ?,
-       paused = ?, next_at = ?, timeout_seconds = ?, role = ?, upkeep = ? WHERE id = ?`,
+       paused = ?, next_at = ?, timeout_seconds = ?, role = ?, upkeep = ?, name = ? WHERE id = ?`,
     ).run(
       next.kind, next.body, next.schedule.kind, scheduleValue(next.schedule), next.place, JSON.stringify(next.preGrants),
       next.paused ? 1 : 0, next.nextAt ? next.nextAt.getTime() : null, next.timeoutSeconds,
-      next.role ?? null, next.upkeep ? 1 : 0, id,
+      next.role ?? null, next.upkeep ? 1 : 0, next.name?.trim() || null, id,
     );
   }
 

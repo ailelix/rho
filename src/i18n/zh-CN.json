@@ -246,7 +246,8 @@
       },
       "cron": {
         "title": "定时条目",
-        "newEntry": "新建条目",
+        "newEntry": "添加定时任务",
+        "name": "名称",
         "kind": "类型",
         "task": "Task（代理提示词）",
         "job": "Job（脚本）",
@@ -260,8 +261,7 @@
         "pause": "暂停",
         "resume": "恢复",
         "runNow": "立即执行一次",
-        "history": "触发历史",
-        "upkeepBadge": "内置维护"
+        "history": "触发历史"
       },
       "memory": {
         "title": "记忆与 Soul",

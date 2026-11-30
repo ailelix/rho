@@ -50,6 +50,9 @@ const MIGRATIONS: string[] = [
   `CREATE INDEX usage_source ON usage(source)`,
   // v5 plan 2: hashed browser session tokens (30-day sliding TTL).
   `CREATE TABLE web_sessions(token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)`,
+  // v5: a short name per cron entry, shown in place of its body; the seeded upkeep entry gets its name.
+  `ALTER TABLE cron_entries ADD COLUMN name TEXT`,
+  `UPDATE cron_entries SET name = 'Memory upkeep' WHERE upkeep = 1`,
 ];
 
 export function openDb(path: string): Database {

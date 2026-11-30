@@ -246,7 +246,8 @@
       },
       "cron": {
         "title": "Scheduled Entries",
-        "newEntry": "New entry",
+        "newEntry": "Add entry",
+        "name": "Name",
         "kind": "Kind",
         "task": "Task (agent prompt)",
         "job": "Job (script)",
@@ -260,8 +261,7 @@
         "pause": "Pause",
         "resume": "Resume",
         "runNow": "Run once now",
-        "history": "Trigger history",
-        "upkeepBadge": "Built-in upkeep"
+        "history": "Trigger history"
       },
       "memory": {
         "title": "Memory & Soul",

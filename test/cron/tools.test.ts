@@ -52,7 +52,7 @@ describe("tiers", () => {
 
 describe("cron_add pre-grants", () => {
   const add = () => cronTools(ctx()).find((t) => t.name === "cron_add")!;
-  const args = (pre_grants: string[]) => ({ kind: "task", body: "x", schedule: "0 9 * * *", pre_grants });
+  const args = (pre_grants: string[]) => ({ name: "X", kind: "task", body: "x", schedule: "0 9 * * *", pre_grants });
 
   test("a narrow pre-grant is stored", async () => {
     const r = (await run(add(), args(["Bash(npm test*)", "Write(/home/o/notes/**)"]))) as { isError?: boolean };
@@ -98,23 +98,31 @@ describe("cron_history", () => {
 describe("cron_add", () => {
   test("creates an entry for the place the agent is in, and nudges the scheduler", async () => {
     const [add] = cronTools(ctx());
-    const r = await run(add, { kind: "task", body: "clean up", schedule: "0 9 * * *" });
+    const r = await run(add, { name: "Clean up", kind: "task", body: "clean up", schedule: "0 9 * * *" });
     expect(JSON.stringify(r)).toContain("Created");
     const [e] = store.list();
+    expect(e!.name).toBe("Clean up");
     expect(e!.place).toBe("discord:dm-1");
     expect(e!.preGrants).toEqual([]);
     expect(nudges).toBe(1);
   });
 
+  test("a blank name is refused and nothing is stored", async () => {
+    const [add] = cronTools(ctx());
+    const r = (await run(add, { name: "  ", kind: "task", body: "x", schedule: "0 9 * * *" })) as { isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(store.list()).toEqual([]);
+  });
+
   test("a bad schedule is an error result, not a throw", async () => {
     const [add] = cronTools(ctx());
-    const r = await run(add, { kind: "task", body: "x", schedule: "later" });
+    const r = await run(add, { name: "X", kind: "task", body: "x", schedule: "later" });
     expect(JSON.stringify(r)).toContain("isError");
   });
 
   test("pre-grants are stored with the entry", async () => {
     const [add] = cronTools(ctx());
-    await run(add, { kind: "task", body: "x", schedule: "0 9 * * *", pre_grants: ["Bash(rm -r*)"] });
+    await run(add, { name: "X", kind: "task", body: "x", schedule: "0 9 * * *", pre_grants: ["Bash(rm -r*)"] });
     expect(store.list()[0]!.preGrants).toEqual(["Bash(rm -r*)"]);
   });
 });
@@ -240,6 +248,15 @@ describe("cron_edit", () => {
     const emptyBody = (await run(edit(), { id: e.id, body: "   " })) as { isError?: boolean };
     expect(emptyBody.isError).toBe(true);
     expect(store.get(e.id)?.body).toBe("keep me");
+  });
+
+  test("renames, and refuses a blank name", async () => {
+    const e = entry();
+    await run(edit(), { id: e.id, name: "  Repo summary " });
+    expect(store.get(e.id)?.name).toBe("Repo summary");
+    const blank = (await run(edit(), { id: e.id, name: " " })) as { isError?: boolean };
+    expect(blank.isError).toBe(true);
+    expect(store.get(e.id)?.name).toBe("Repo summary");
   });
 });
 
