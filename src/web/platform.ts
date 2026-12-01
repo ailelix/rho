@@ -189,6 +189,7 @@ export class WebPlatform implements Platform {
       },
       approval: async (view) => this.openApproval(view),
       secret: (name, signal) => this.askSecret(name, signal),
+      showsHistory: true,
       // The router pushes this whenever the attached session's title, model, context or running state may have
       // changed; the sidebar's list shows the same facts, so it is sent along.
       status: (view) => {

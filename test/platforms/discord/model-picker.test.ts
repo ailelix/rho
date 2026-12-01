@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CatalogProvider } from "../../../src/models/catalog.ts";
-import { keepProvider, modelAt, parsePickerId, pickerId, pickerMessage, type PickerState } from "../../../src/platforms/discord/model-picker.ts";
+import { parsePickerId, pickerId, pickerMessage } from "../../../src/platforms/discord/model-picker.ts";
+import { keepProvider, modelAt, type PickerState } from "../../../src/platforms/shared/model-list.ts";
 
 type Row = { components: { custom_id: string; options?: { label: string; value: string; description?: string; default?: boolean }[]; disabled?: boolean; placeholder?: string }[] };
 

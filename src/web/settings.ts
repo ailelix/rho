@@ -44,6 +44,53 @@ export interface RoleEntryView {
   fallback: string[];
 }
 
+export interface DiscordPlatformView {
+  enabled: boolean;
+  ownerId: string;
+  channels: string[];
+  /** `[platforms.discord] home_channel`: "dm", a channel id, or "" when unset. */
+  homeChannel: string;
+  tokenEnv: string;
+  hasToken: boolean;
+}
+
+export interface TelegramPlatformView {
+  enabled: boolean;
+  ownerId: string;
+  chats: string[];
+  homeChannel: string;
+  tokenEnv: string;
+  hasToken: boolean;
+}
+
+export interface SlackPlatformView {
+  enabled: boolean;
+  ownerId: string;
+  channels: string[];
+  homeChannel: string;
+  botTokenEnv: string;
+  hasBotToken: boolean;
+  appTokenEnv: string;
+  hasAppToken: boolean;
+}
+
+export interface MatrixPlatformView {
+  enabled: boolean;
+  homeserver: string;
+  ownerId: string;
+  rooms: string[];
+  homeChannel: string;
+  accessTokenEnv: string;
+  hasAccessToken: boolean;
+}
+
+export interface PlatformsSnapshot {
+  discord: DiscordPlatformView | null;
+  telegram: TelegramPlatformView | null;
+  slack: SlackPlatformView | null;
+  matrix: MatrixPlatformView | null;
+}
+
 export interface SettingsSnapshot {
   restartRequired: boolean;
   providers: {
@@ -55,6 +102,7 @@ export interface SettingsSnapshot {
     entries: RoleEntryView[];
     builtinNames: string[];
   };
+  platforms: PlatformsSnapshot;
   general: {
     timezone: string;
     runs: RhoConfig["runs"];
@@ -67,14 +115,6 @@ export interface SettingsSnapshot {
       apiKeyEnv: string;
       hasSecret: boolean;
     };
-    discord: {
-      ownerId: string;
-      channels: string[];
-      /** `[discord] home_channel`: "dm", a channel id, or "" when unset. */
-      homeChannel: string;
-      tokenEnv: string;
-      hasToken: boolean;
-    } | null;
   };
   web: {
     enabled: boolean;
@@ -200,10 +240,39 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       cfg.search?.apiKeyEnv ??
       (typeof rawSearch.api_key_env === "string" ? rawSearch.api_key_env : "");
 
-    const rawDiscord = (toml.discord && typeof toml.discord === "object" ? toml.discord : null) as TomlObj | null;
+    const rawPlatforms = (toml.platforms && typeof toml.platforms === "object" && !Array.isArray(toml.platforms)
+      ? toml.platforms
+      : {}) as TomlObj;
+    const rawDiscord = (rawPlatforms.discord && typeof rawPlatforms.discord === "object" && !Array.isArray(rawPlatforms.discord)
+      ? rawPlatforms.discord
+      : null) as TomlObj | null;
     const discordTokenEnv =
-      cfg.discord?.tokenEnv ??
+      cfg.platforms.discord?.tokenEnv ??
       (rawDiscord && typeof rawDiscord.token_env === "string" ? rawDiscord.token_env : "DISCORD_BOT_TOKEN");
+
+    const rawTelegram = (rawPlatforms.telegram && typeof rawPlatforms.telegram === "object" && !Array.isArray(rawPlatforms.telegram)
+      ? rawPlatforms.telegram
+      : null) as TomlObj | null;
+    const telegramTokenEnv =
+      cfg.platforms.telegram?.tokenEnv ??
+      (rawTelegram && typeof rawTelegram.token_env === "string" ? rawTelegram.token_env : "TELEGRAM_BOT_TOKEN");
+
+    const rawSlack = (rawPlatforms.slack && typeof rawPlatforms.slack === "object" && !Array.isArray(rawPlatforms.slack)
+      ? rawPlatforms.slack
+      : null) as TomlObj | null;
+    const slackBotTokenEnv =
+      cfg.platforms.slack?.botTokenEnv ??
+      (rawSlack && typeof rawSlack.bot_token_env === "string" ? rawSlack.bot_token_env : "SLACK_BOT_TOKEN");
+    const slackAppTokenEnv =
+      cfg.platforms.slack?.appTokenEnv ??
+      (rawSlack && typeof rawSlack.app_token_env === "string" ? rawSlack.app_token_env : "SLACK_APP_TOKEN");
+
+    const rawMatrix = (rawPlatforms.matrix && typeof rawPlatforms.matrix === "object" && !Array.isArray(rawPlatforms.matrix)
+      ? rawPlatforms.matrix
+      : null) as TomlObj | null;
+    const matrixTokenEnv =
+      cfg.platforms.matrix?.accessTokenEnv ??
+      (rawMatrix && typeof rawMatrix.access_token_env === "string" ? rawMatrix.access_token_env : "MATRIX_ACCESS_TOKEN");
 
     return {
       restartRequired,
@@ -211,6 +280,51 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       roles: {
         entries: readRawRoles(toml),
         builtinNames: [...BUILTIN_ROLE_NAMES],
+      },
+      platforms: {
+        discord: rawDiscord
+          ? {
+              enabled: cfg.platforms.discord?.enabled ?? (typeof rawDiscord.enabled === "boolean" ? rawDiscord.enabled : true),
+              ownerId: cfg.platforms.discord?.ownerId ?? (typeof rawDiscord.owner_id === "string" ? rawDiscord.owner_id : ""),
+              channels: cfg.platforms.discord?.channels ?? [],
+              homeChannel: cfg.platforms.discord?.homeChannel ?? (typeof rawDiscord.home_channel === "string" ? rawDiscord.home_channel : ""),
+              tokenEnv: discordTokenEnv,
+              hasToken: Boolean(env[discordTokenEnv]),
+            }
+          : null,
+        telegram: rawTelegram
+          ? {
+              enabled: cfg.platforms.telegram?.enabled ?? (typeof rawTelegram.enabled === "boolean" ? rawTelegram.enabled : true),
+              ownerId: cfg.platforms.telegram?.ownerId ?? (typeof rawTelegram.owner_id === "string" ? rawTelegram.owner_id : ""),
+              chats: cfg.platforms.telegram?.chats ?? [],
+              homeChannel: cfg.platforms.telegram?.homeChannel ?? (typeof rawTelegram.home_channel === "string" ? rawTelegram.home_channel : ""),
+              tokenEnv: telegramTokenEnv,
+              hasToken: Boolean(env[telegramTokenEnv]),
+            }
+          : null,
+        slack: rawSlack
+          ? {
+              enabled: cfg.platforms.slack?.enabled ?? (typeof rawSlack.enabled === "boolean" ? rawSlack.enabled : true),
+              ownerId: cfg.platforms.slack?.ownerId ?? (typeof rawSlack.owner_id === "string" ? rawSlack.owner_id : ""),
+              channels: cfg.platforms.slack?.channels ?? [],
+              homeChannel: cfg.platforms.slack?.homeChannel ?? (typeof rawSlack.home_channel === "string" ? rawSlack.home_channel : ""),
+              botTokenEnv: slackBotTokenEnv,
+              hasBotToken: Boolean(env[slackBotTokenEnv]),
+              appTokenEnv: slackAppTokenEnv,
+              hasAppToken: Boolean(env[slackAppTokenEnv]),
+            }
+          : null,
+        matrix: rawMatrix
+          ? {
+              enabled: cfg.platforms.matrix?.enabled ?? (typeof rawMatrix.enabled === "boolean" ? rawMatrix.enabled : true),
+              homeserver: cfg.platforms.matrix?.homeserver ?? (typeof rawMatrix.homeserver === "string" ? rawMatrix.homeserver : ""),
+              ownerId: cfg.platforms.matrix?.ownerId ?? (typeof rawMatrix.owner_id === "string" ? rawMatrix.owner_id : ""),
+              rooms: cfg.platforms.matrix?.rooms ?? [],
+              homeChannel: cfg.platforms.matrix?.homeChannel ?? (typeof rawMatrix.home_channel === "string" ? rawMatrix.home_channel : ""),
+              accessTokenEnv: matrixTokenEnv,
+              hasAccessToken: Boolean(env[matrixTokenEnv]),
+            }
+          : null,
       },
       general: {
         timezone: cfg.timezone,
@@ -224,15 +338,6 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           apiKeyEnv: searchApiKeyEnv,
           hasSecret: Boolean(searchApiKeyEnv && env[searchApiKeyEnv]),
         },
-        discord: rawDiscord
-          ? {
-              ownerId: cfg.discord?.ownerId ?? (typeof rawDiscord.owner_id === "string" ? rawDiscord.owner_id : ""),
-              channels: cfg.discord?.channels ?? [],
-              homeChannel: cfg.discord?.homeChannel ?? (typeof rawDiscord.home_channel === "string" ? rawDiscord.home_channel : ""),
-              tokenEnv: discordTokenEnv,
-              hasToken: Boolean(env[discordTokenEnv]),
-            }
-          : null,
       },
       web: {
         enabled: cfg.web.enabled,
@@ -355,6 +460,156 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       }
     }
 
+    if (url.pathname === "/api/settings/platforms" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as {
+        discord?: {
+          enabled?: unknown;
+          ownerId?: unknown;
+          channels?: unknown;
+          homeChannel?: unknown;
+          tokenEnv?: unknown;
+          tokenValue?: unknown;
+        } | null;
+        telegram?: {
+          enabled?: unknown;
+          ownerId?: unknown;
+          chats?: unknown;
+          homeChannel?: unknown;
+          tokenEnv?: unknown;
+          tokenValue?: unknown;
+        } | null;
+        slack?: {
+          enabled?: unknown;
+          ownerId?: unknown;
+          channels?: unknown;
+          homeChannel?: unknown;
+          botTokenEnv?: unknown;
+          botTokenValue?: unknown;
+          appTokenEnv?: unknown;
+          appTokenValue?: unknown;
+        } | null;
+        matrix?: {
+          enabled?: unknown;
+          homeserver?: unknown;
+          ownerId?: unknown;
+          rooms?: unknown;
+          homeChannel?: unknown;
+          accessTokenEnv?: unknown;
+          accessTokenValue?: unknown;
+        } | null;
+      } | null;
+      if (!body || typeof body !== "object") return json({ error: "Invalid JSON" }, 400);
+
+      const res = await applyUpdate((toml, secrets) => {
+        const platforms = ensureTable(toml, "platforms");
+        if (body.discord === null) {
+          delete platforms.discord;
+        } else if (body.discord !== undefined) {
+          const dc = ensureTable(platforms, "discord");
+          dc.enabled = typeof body.discord.enabled === "boolean" ? body.discord.enabled : true;
+          if (typeof body.discord.ownerId === "string") dc.owner_id = body.discord.ownerId.trim();
+          if (Array.isArray(body.discord.channels)) {
+            dc.channels = body.discord.channels.map((c) => String(c).trim()).filter(Boolean);
+          }
+          if (typeof body.discord.homeChannel === "string") {
+            const home = body.discord.homeChannel.trim();
+            if (home) dc.home_channel = home;
+            else delete dc.home_channel;
+          }
+          const tokenEnv =
+            typeof body.discord.tokenEnv === "string" && body.discord.tokenEnv.trim()
+              ? body.discord.tokenEnv.trim()
+              : "DISCORD_BOT_TOKEN";
+          dc.token_env = tokenEnv;
+          if (typeof body.discord.tokenValue === "string" && body.discord.tokenValue !== "") {
+            secrets[tokenEnv] = body.discord.tokenValue;
+          }
+        }
+        if (body.telegram === null) {
+          delete platforms.telegram;
+        } else if (body.telegram !== undefined) {
+          const tg = ensureTable(platforms, "telegram");
+          tg.enabled = typeof body.telegram.enabled === "boolean" ? body.telegram.enabled : true;
+          if (typeof body.telegram.ownerId === "string") tg.owner_id = body.telegram.ownerId.trim();
+          if (Array.isArray(body.telegram.chats)) {
+            tg.chats = body.telegram.chats.map((c) => String(c).trim()).filter(Boolean);
+          }
+          if (typeof body.telegram.homeChannel === "string") {
+            const home = body.telegram.homeChannel.trim();
+            if (home) tg.home_channel = home;
+            else delete tg.home_channel;
+          }
+          const tokenEnv =
+            typeof body.telegram.tokenEnv === "string" && body.telegram.tokenEnv.trim()
+              ? body.telegram.tokenEnv.trim()
+              : "TELEGRAM_BOT_TOKEN";
+          tg.token_env = tokenEnv;
+          if (typeof body.telegram.tokenValue === "string" && body.telegram.tokenValue !== "") {
+            secrets[tokenEnv] = body.telegram.tokenValue;
+          }
+        }
+        if (body.slack === null) {
+          delete platforms.slack;
+        } else if (body.slack !== undefined) {
+          const sl = ensureTable(platforms, "slack");
+          sl.enabled = typeof body.slack.enabled === "boolean" ? body.slack.enabled : true;
+          if (typeof body.slack.ownerId === "string") sl.owner_id = body.slack.ownerId.trim();
+          if (Array.isArray(body.slack.channels)) {
+            sl.channels = body.slack.channels.map((c) => String(c).trim()).filter(Boolean);
+          }
+          if (typeof body.slack.homeChannel === "string") {
+            const home = body.slack.homeChannel.trim();
+            if (home) sl.home_channel = home;
+            else delete sl.home_channel;
+          }
+          const botTokenEnv =
+            typeof body.slack.botTokenEnv === "string" && body.slack.botTokenEnv.trim()
+              ? body.slack.botTokenEnv.trim()
+              : "SLACK_BOT_TOKEN";
+          sl.bot_token_env = botTokenEnv;
+          if (typeof body.slack.botTokenValue === "string" && body.slack.botTokenValue !== "") {
+            secrets[botTokenEnv] = body.slack.botTokenValue;
+          }
+          const appTokenEnv =
+            typeof body.slack.appTokenEnv === "string" && body.slack.appTokenEnv.trim()
+              ? body.slack.appTokenEnv.trim()
+              : "SLACK_APP_TOKEN";
+          sl.app_token_env = appTokenEnv;
+          if (typeof body.slack.appTokenValue === "string" && body.slack.appTokenValue !== "") {
+            secrets[appTokenEnv] = body.slack.appTokenValue;
+          }
+        }
+        if (body.matrix === null) {
+          delete platforms.matrix;
+        } else if (body.matrix !== undefined) {
+          const mx = ensureTable(platforms, "matrix");
+          mx.enabled = typeof body.matrix.enabled === "boolean" ? body.matrix.enabled : true;
+          if (typeof body.matrix.homeserver === "string") mx.homeserver = body.matrix.homeserver.trim();
+          if (typeof body.matrix.ownerId === "string") mx.owner_id = body.matrix.ownerId.trim();
+          if (Array.isArray(body.matrix.rooms)) {
+            mx.rooms = body.matrix.rooms.map((r) => String(r).trim()).filter(Boolean);
+          }
+          if (typeof body.matrix.homeChannel === "string") {
+            const home = body.matrix.homeChannel.trim();
+            if (home) mx.home_channel = home;
+            else delete mx.home_channel;
+          }
+          const accessTokenEnv =
+            typeof body.matrix.accessTokenEnv === "string" && body.matrix.accessTokenEnv.trim()
+              ? body.matrix.accessTokenEnv.trim()
+              : "MATRIX_ACCESS_TOKEN";
+          mx.access_token_env = accessTokenEnv;
+          if (typeof body.matrix.accessTokenValue === "string" && body.matrix.accessTokenValue !== "") {
+            secrets[accessTokenEnv] = body.matrix.accessTokenValue;
+          }
+        }
+        if (Object.keys(platforms).length === 0) delete toml.platforms;
+      });
+
+      if (!res.ok) return json({ error: res.error }, 400);
+      return json(res.snapshot);
+    }
+
     if (url.pathname === "/api/settings/general" && req.method === "PUT") {
       const body = (await req.json().catch(() => null)) as {
         timezone?: unknown;
@@ -363,7 +618,6 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         log?: Record<string, unknown>;
         experimental?: Record<string, unknown>;
         search?: { provider?: unknown; baseUrl?: unknown; apiKeyEnv?: unknown; apiKeyValue?: unknown };
-        discord?: { ownerId?: unknown; channels?: unknown; homeChannel?: unknown; tokenEnv?: unknown; tokenValue?: unknown } | null;
       } | null;
       if (!body) return json({ error: "Invalid JSON" }, 400);
 
@@ -424,28 +678,6 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
             } else {
               delete search.api_key_env;
             }
-          }
-        }
-        if (body.discord === null) {
-          delete toml.discord;
-        } else if (body.discord) {
-          const dc = ensureTable(toml, "discord");
-          if (typeof body.discord.ownerId === "string") dc.owner_id = body.discord.ownerId.trim();
-          if (Array.isArray(body.discord.channels)) {
-            dc.channels = body.discord.channels.map((c) => String(c).trim()).filter(Boolean);
-          }
-          if (typeof body.discord.homeChannel === "string") {
-            const home = body.discord.homeChannel.trim();
-            if (home) dc.home_channel = home;
-            else delete dc.home_channel;
-          }
-          const tokenEnv =
-            typeof body.discord.tokenEnv === "string" && body.discord.tokenEnv.trim()
-              ? body.discord.tokenEnv.trim()
-              : "DISCORD_BOT_TOKEN";
-          dc.token_env = tokenEnv;
-          if (typeof body.discord.tokenValue === "string" && body.discord.tokenValue !== "") {
-            secrets[tokenEnv] = body.discord.tokenValue;
           }
         }
       });

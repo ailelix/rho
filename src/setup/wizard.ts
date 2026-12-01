@@ -16,9 +16,10 @@ import { modelChoices, modelLevels, providerChoices } from "../models/choices.ts
 import { loginProvider, type Prompts } from "../models/login.ts";
 import { KNOWN_ROLES, resolveRoles, validateConfig } from "../models/roles.ts";
 import {
-  defaultRoles, parseChannels, parseEnvVars, parseMcpServer, parseOwnerId,
-  validateChannels, validateEnvName, validateEnvVars, validateHttpUrl,
+  defaultRoles, parseEnvVars, parseMcpServer,
+  validateEnvName, validateEnvVars, validateHttpUrl,
 } from "./steps.ts";
+import { SETUP_PLATFORMS } from "./platforms/index.ts";
 import {
   defaultConfigPath, readConfigText, renderConfig, renderEnv, writeConfig, type SetupAnswers,
 } from "../config/write.ts";
@@ -61,13 +62,14 @@ const asString = (v: unknown): string | undefined => (typeof v === "string" ? v 
 const asStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** An error in a value the wizard itself asks about: the owner repairs it by answering, so it does not refuse the run. */
-const REPAIRABLE = /roles\.default is required|discord\.(token_env|owner_id|channels)|search\.(provider|api_key_env|base_url)/;
+const REPAIRABLE = /roles\.default is required|\[discord\] has moved to \[platforms\.discord\]|platforms\.\w+\.|search\.(provider|api_key_env|base_url)/;
 
 /** The document without the values the wizard asks about, with a stand-in default role: what is left must load. */
 function withoutAsked(doc: Table): Table {
   const d: Table = { ...doc };
   delete d.roles;
   delete d.discord;
+  delete d.platforms;
   delete d.search;
   d.roles = { default: "x/y" };
   return d;
@@ -166,7 +168,17 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
   const curDefault = roleModel(docRoles.default);
   const curSmol = roleModel(docRoles.smol);
   const changedRoles: Record<string, string> = {};
-  const discord = asTable(doc.discord);
+  const docPlatforms: Table = { ...asTable(doc.platforms) };
+  let migratedLegacyDiscord = false;
+  if (doc.discord !== undefined) {
+    migratedLegacyDiscord = true;
+    answers.removeLegacyDiscord = true;
+    if (docPlatforms.discord === undefined) {
+      docPlatforms.discord = { ...asTable(doc.discord) };
+      answers.platforms = { ...(answers.platforms ?? {}), discord: { ...asTable(doc.discord) } };
+    }
+    io.prompts.info("Moved [discord] to [platforms.discord].");
+  }
   const docSearch = asTable(doc.search);
   let servers: Table = { ...asTable(mcpDoc.mcpServers) };
   let mcpChanged = false;
@@ -200,43 +212,74 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
         }
       } else if (sec === "platform") {
         if (interactive) {
-          io.prompts.info(o.section ? "Platform — Discord (Esc to skip)" : "2/4 Platform — Discord (Esc to skip)");
-        }
-        try {
-          const curChannels = asStrings(discord.channels).join(", ");
-          const curTokenEnv = asString(discord.token_env) ?? "DISCORD_BOT_TOKEN";
-          const ownerId = await q(
-            async () => io.prompts.text({
-              message: "Your Discord user ID (the only account rho answers)",
-              ...(asString(discord.owner_id) ? { initial: asString(discord.owner_id)! } : {}),
-              validate: (v) => (parseOwnerId(v) ? undefined : "a Discord user ID is 17 to 20 digits"),
-            }),
-            asString(discord.owner_id),
-          );
-          const channels = await q(
-            async () => io.prompts.text({
-              message: "Channels rho answers without being mentioned (IDs, comma separated; empty for none)",
-              initial: curChannels,
-              validate: validateChannels,
-            }),
-            curChannels,
-          );
-          const tokenEnv = await q(
-            async () => io.prompts.text({ message: "Environment variable holding the bot token", initial: curTokenEnv, validate: validateEnvName }),
-            curTokenEnv,
-          );
-          let token: string | undefined;
-          if (ownerId !== undefined && tokenEnv && interactive && !env[tokenEnv]) {
-            token = need(await io.prompts.secret({ message: `Paste the bot token for ${tokenEnv} (Enter to set it later)` }));
+          io.prompts.info(o.section ? "Platforms (Esc to skip)" : "2/4 Platforms (Esc to skip)");
+          try {
+            const configured = SETUP_PLATFORMS
+              .filter((m) => docPlatforms[m.name] !== undefined)
+              .map((m) => m.name);
+            const selected = need(await (io.prompts.multiselect
+              ? io.prompts.multiselect({
+                  message: "Which messaging platforms do you want to configure?",
+                  options: SETUP_PLATFORMS.map((m) => ({
+                    value: m.name,
+                    label: m.label,
+                    ...(m.hint ? { hint: m.hint } : {}),
+                  })),
+                  initial: configured,
+                  required: false,
+                })
+              : Promise.resolve(configured.length ? configured : SETUP_PLATFORMS.map((m) => m.name))));
+
+            const selectedSet = new Set(selected);
+            const platformChanges: Record<string, Record<string, unknown> | null> = { ...(answers.platforms ?? {}) };
+            let anyPlatformApplied = false;
+
+            for (const name of configured) {
+              if (!selectedSet.has(name)) {
+                const remove = need(await io.prompts.confirm({
+                  message: `Remove [platforms.${name}] from the config?`,
+                  initial: false,
+                }));
+                if (remove) {
+                  platformChanges[name] = null;
+                  anyPlatformApplied = true;
+                }
+              }
+            }
+
+            const ctx = {
+              env,
+              prompts: io.prompts,
+              interactive,
+              dataDir: cfg.paths.dataDir,
+              need,
+              q,
+            };
+            for (const mod of SETUP_PLATFORMS) {
+              if (!selectedSet.has(mod.name)) continue;
+              try {
+                io.prompts.info(`Platform — ${mod.label} (Esc to skip)`);
+                const res = await mod.ask(asTable(docPlatforms[mod.name]), ctx);
+                if (res.config) {
+                  platformChanges[mod.name] = res.config;
+                  anyPlatformApplied = true;
+                }
+                Object.assign(secrets, res.secrets);
+              } catch (e) {
+                if (!(e instanceof SkipSection)) throw e;
+                io.prompts.info(`Skipped ${mod.label}.`);
+              }
+            }
+
+            if (Object.keys(platformChanges).length > 0) answers.platforms = platformChanges;
+            if (anyPlatformApplied || configured.length > 0 || selected.length === 0) applied++;
+          } catch (e) {
+            if (!(e instanceof SkipSection)) throw e;
+            io.prompts.info("Skipped platforms.");
           }
-          if (ownerId !== undefined && tokenEnv) {
-            answers.discord = { tokenEnv, ownerId: parseOwnerId(ownerId) ?? ownerId, channels: parseChannels(channels ?? "") };
-            if (token) secrets[tokenEnv] = token;
-          }
+        } else {
+          // Non-interactive (`--yes`): keep configured/migrated platform tables as-is.
           applied++;
-        } catch (e) {
-          if (!(e instanceof SkipSection)) throw e;
-          io.prompts.info("Skipped platform.");
         }
       } else if (sec === "search") {
         if (interactive) {
@@ -274,7 +317,7 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
       }
     }
 
-    if (interactive && applied === 0) {
+    if (interactive && applied === 0 && !migratedLegacyDiscord) {
       return {
         config: existing ?? "",
         env: readConfigText(envFile) ?? "",
@@ -284,10 +327,18 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
       };
     }
 
-    const effectiveDiscord = answers.discord ?? (asString(discord.owner_id) ? { tokenEnv: asString(discord.token_env) ?? "DISCORD_BOT_TOKEN" } : undefined);
-    const tokenMissing = effectiveDiscord && !env[effectiveDiscord.tokenEnv] && !secrets[effectiveDiscord.tokenEnv]
-      ? effectiveDiscord.tokenEnv
-      : undefined;
+    const missingTokens: string[] = [];
+    for (const mod of SETUP_PLATFORMS) {
+      const updated = answers.platforms?.[mod.name];
+      const effective = updated === null ? undefined : (updated ?? (docPlatforms[mod.name] !== undefined ? asTable(docPlatforms[mod.name]) : undefined));
+      if (!effective || effective.enabled === false) continue;
+      for (const varName of mod.tokenEnvNames(effective)) {
+        if (!env[varName] && !secrets[varName] && !missingTokens.includes(varName)) {
+          missingTokens.push(varName);
+        }
+      }
+    }
+    const tokenMissing = missingTokens.length ? missingTokens.join(", ") : undefined;
 
     if (Object.keys(changedRoles).length || (!curDefault && !providerSkipped && (!o.section || o.section === "provider"))) {
       if (changedRoles.default ?? curDefault) {

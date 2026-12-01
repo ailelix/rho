@@ -153,6 +153,27 @@ describe("secret (T12)", () => {
     await follower.secret!("SUB_TOKEN");
     expect(a.secretCalls).toEqual(["DOCS_TOKEN", "SUB_TOKEN"]);
   });
+
+  test("canAskSecret() reflects the current mode's secret capability live", () => {
+    const withSecret = recorder();
+    const { secret: _omit, ...withoutSecret } = recorder();
+    const sink = new SessionSink(() => ({ short: "a3f9", title: "T" }));
+    expect(sink.canAskSecret()).toBe(false);
+
+    sink.point({ kind: "attached", out: withoutSecret });
+    expect(sink.canAskSecret()).toBe(false);
+
+    sink.point({ kind: "detached", out: withSecret });
+    expect(sink.canAskSecret()).toBe(true);
+
+    sink.point({ kind: "attached", out: withoutSecret });
+    expect(sink.canAskSecret()).toBe(false);
+
+    const follower = new SessionSink(() => ({ short: "b111", title: "Sub" }), () => sink.mode);
+    expect(follower.canAskSecret()).toBe(false);
+    sink.point({ kind: "attached", out: withSecret });
+    expect(follower.canAskSecret()).toBe(true);
+  });
 });
 
 test("a notice goes to the platform's notice, else it is posted as a reply", async () => {

@@ -10,6 +10,7 @@ import type { loadConfig } from "../../src/config/load.ts";
 import type { Agent } from "../../src/engine/agent.ts";
 import { CommandRegistry, approvalCommands, helpCommand, coreCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
+import { SessionSink } from "../../src/gateway/sink.ts";
 import { resolveMcpHeaders, type McpStatusSnapshot } from "../../src/mcp/transport.ts";
 import { buildRouter } from "../../src/app/gateway.ts";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
@@ -639,5 +640,80 @@ test("an unparseable install reply reports the fixed message followed by its las
     expect(text).not.toContain("prose line 1");
   } finally {
     rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("wired install tool checks SessionSink secret capability live across platform switches", async () => {
+  const proposal = (serverName: string, secretName: string) =>
+    JSON.stringify({
+      outcome: "ok",
+      summary: "needs secret",
+      mcpServers: [
+        {
+          name: serverName,
+          url: "https://example.com/mcp",
+          headers: { Authorization: `Bearer \${${secretName}}` },
+          secrets: [secretName],
+        },
+      ],
+    });
+  const w = wired({
+    subagent: async () => proposal("cmd-secret-srv", "CMD_WIRE_SECRET"),
+  });
+  try {
+    const { secret: _omit1, ...noSecretOut } = recorder();
+    const withSecretOut = recorder();
+    const sink = new SessionSink(() => ({ short: "s1", title: "T" }));
+    sink.point({ kind: "attached", out: noSecretOut });
+
+    // Exercise `installWiring.toolsFor` with a real `SessionSink` (same path as Router openRequest).
+    const wiredWithSink = installWiring({
+      ...w.dirs,
+      approvals: w.approvals,
+      router: () =>
+        ({
+          sessionState: () => ({}),
+          runSubagent: async () => proposal("wired-secret-srv", "WIRE_SECRET_KEY"),
+          placeApprovalKey: () => "k",
+        }) as never,
+    });
+    const tools = wiredWithSink.toolsFor({
+      sessionId: "s1",
+      approvalKey: "k",
+      sink,
+    } as never);
+    const installTool = tools.find((t) => t.name === "install")!;
+    const exec = installTool.execute as (...a: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }>;
+
+    // 1. Pointed at an Outgoing without `secret`: reports the unsupported-platform message (not timeout).
+    const r1 = await exec("1", { request: "wired mcp" }, new AbortController().signal);
+    expect(r1.isError).toBe(true);
+    expect(r1.content[0]!.text).toBe(
+      "⚠️ Nothing was installed. 🔑 WIRE_SECRET_KEY is needed, and this platform cannot take secrets. Run the install from the WebUI settings (MCP) or from rho tui, where it can be entered.",
+    );
+    expect(existsSync(join(w.dirs.agentDir, "mcp.json"))).toBe(false);
+
+    // 2. Repoint the SAME SessionSink to an Outgoing with `secret` (e.g. after `/session load` to TUI):
+    //    the already-built install tool checks capability live, asks for the secret, and installs it.
+    sink.point({ kind: "attached", out: withSecretOut });
+    const r2 = await exec("2", { request: "wired mcp" }, new AbortController().signal);
+    expect(r2.isError).toBeUndefined();
+    expect(withSecretOut.secretCalls).toEqual(["WIRE_SECRET_KEY"]);
+    expect(r2.content[0]!.text).toContain("Installed MCP server wired-secret-srv");
+    const env: Record<string, string | undefined> = {};
+    loadDotenv(join(w.dirs.configDir, ".env"), env);
+    expect(env.WIRE_SECRET_KEY).toBe("from-recorder");
+
+    // 3. Also verify `/install` command path on an Outgoing without `secret`.
+    const cmdRec = recorder();
+    const { secret: _omit2, ...cmdOut } = cmdRec;
+    await w.router.message(placeA, cmdOut, "/install cmd mcp");
+    expect(cmdRec.replies.at(-1)).toBe(
+      "⚠️ Nothing was installed. 🔑 CMD_WIRE_SECRET is needed, and this platform cannot take secrets. Run the install from the WebUI settings (MCP) or from rho tui, where it can be entered.",
+    );
+  } finally {
+    delete process.env.WIRE_SECRET_KEY;
+    delete process.env.CMD_WIRE_SECRET;
+    w.cleanup();
   }
 });

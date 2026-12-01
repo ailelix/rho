@@ -22,9 +22,11 @@ const baseEnv = (): Record<string, string | undefined> => ({ HOME: dir, XDG_DATA
 const mcpFile = () => join(dir, "xdg", "rho", "data", "agent", "mcp.json");
 
 const ESC = Symbol("esc");
-type Answer = string | boolean | undefined | typeof ESC;
+const multi = (values: string[]) => ({ __multi: values });
+type MultiAnswer = { __multi: string[] };
+type Answer = string | boolean | MultiAnswer | undefined | typeof ESC;
 type Rule = [RegExp, Answer | Answer[]];
-interface Asked { kind: string; message: string; options?: { value: string; label: string }[]; initial?: string | boolean; validate?: (v: string) => string | undefined }
+interface Asked { kind: string; message: string; options?: { value: string; label: string }[]; initial?: string | boolean | string[]; validate?: (v: string) => string | undefined }
 
 /**
  * A scripted prompt surface. A prompt whose message matches a rule gets that answer (an array answers one prompt
@@ -51,6 +53,11 @@ function prompts(rules: Rule[] = []) {
   const p: Prompts = {
     cancelReason: () => reason,
     async select(o) { return answer({ kind: "select", message: o.message, options: o.options, initial: o.initial }, o.initial ?? o.options[0]?.value) as string | undefined; },
+    async multiselect(o) {
+      const res = answer({ kind: "multiselect", message: o.message, options: o.options, initial: o.initial }, multi(o.initial ?? []));
+      if (res === undefined) return undefined;
+      return typeof res === "object" && "__multi" in res ? res.__multi : [];
+    },
     async autocomplete(o) { return answer({ kind: "autocomplete", message: o.message, options: o.options, initial: o.initial }, o.initial ?? o.options[0]?.value) as string | undefined; },
     async text(o) { return answer({ kind: "text", message: o.message, initial: o.initial, ...(o.validate ? { validate: o.validate } : {}) }, o.initial ?? "") as string | undefined; },
     async secret(o) { return answer({ kind: "secret", message: o.message, ...(o.validate ? { validate: o.validate } : {}) }, "") as string | undefined; },
@@ -96,7 +103,7 @@ const io = (p: Prompts, extra: Record<string, unknown> = {}) => ({
 });
 const writeConfig = (text: string) => writeFileSync(configFile, text);
 const BASE = (roles = '[roles]\ndefault = "a/b"\nsmol = "@default"\n', extra = "") =>
-  `[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "${OWNER}"\nchannels = []\n${extra}${roles}`;
+  `[platforms.discord]\nenabled = true\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "${OWNER}"\nchannels = []\n${extra}${roles}`;
 const ACME = '[roles]\ndefault = "acme/m1"\nsmol = "acme/m2"\n';
 const parsed = (text: string) => parseConfig(text, baseEnv(), configFile);
 
@@ -112,7 +119,7 @@ describe("collect, without a terminal (--yes)", () => {
     writeConfig(BASE());
     const c = await collect(io(prompts().p), { interactive: false });
     const cfg = parsed(c!.config);
-    expect(cfg.discord?.ownerId).toBe(OWNER);
+    expect(cfg.platforms.discord?.ownerId).toBe(OWNER);
     expect(cfg.roles.default?.model).toBe("a/b");
   });
 
@@ -164,8 +171,8 @@ describe("the interactive interview, without a runtime", () => {
     writeConfig(BASE(undefined, '[general]\ntimezone = "Europe/Berlin"\n[approval]\nmode = "auto"\npolicy = "never touch prod"\n'));
     const s = prompts([[/Discord user ID/, "200000000000000001"], [/Channels/, "111, 222"]]);
     const cfg = parsed((await collect(io(s.p)))!.config);
-    expect(cfg.discord?.ownerId).toBe("200000000000000001");
-    expect(cfg.discord?.channels).toEqual(["111", "222"]);
+    expect(cfg.platforms.discord?.ownerId).toBe("200000000000000001");
+    expect(cfg.platforms.discord?.channels).toEqual(["111", "222"]);
     expect(cfg.timezone).toBe("Europe/Berlin");
     expect(cfg.approval.mode).toBe("auto");
     expect(cfg.approval.policy).toBe("never touch prod");
@@ -690,7 +697,7 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     expect(cfg.providers).toEqual({});
     expect(cfg.models).toEqual({});
     expect(cfg.roles).toEqual(parsed(before).roles);
-    expect(cfg.discord?.ownerId).toBe("200000000000000002");
+    expect(cfg.platforms.discord?.ownerId).toBe("200000000000000002");
     expect(readFileSync(join(dir, ".env"), "utf8")).not.toContain("LOCAL_KEY");
     expect(JSON.parse(readFileSync(mcpFile(), "utf8")).mcpServers.docs).toEqual({ command: "npx", args: ["-y", "docs-mcp"] });
   });
@@ -707,8 +714,8 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
     const cfg = parsed(readFileSync(configFile, "utf8"));
     expect(cfg.roles.default?.model).toBe("acme/m2");
-    expect(cfg.discord?.ownerId).toBe(OWNER);
-    expect(cfg.discord?.channels).toEqual([]);
+    expect(cfg.platforms.discord?.ownerId).toBe(OWNER);
+    expect(cfg.platforms.discord?.channels).toEqual([]);
   });
 
   test("Esc in the middle of mcp drops mcp and secret edits while writing other sections", async () => {
@@ -726,7 +733,7 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     ]);
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
     const cfg = parsed(readFileSync(configFile, "utf8"));
-    expect(cfg.discord?.ownerId).toBe("200000000000000003");
+    expect(cfg.platforms.discord?.ownerId).toBe("200000000000000003");
     expect(readFileSync(mcpFile(), "utf8")).toBe(origMcp);
     expect(readFileSync(join(dir, ".env"), "utf8")).not.toContain("SECRET_A");
   });
@@ -735,6 +742,7 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     const { rt } = fakeRuntime(PROVIDERS());
     const s = prompts([
       [/Which provider/, ESC],
+      [/Which messaging platforms/, multi(["discord"])],
       [/Your Discord user ID/, OWNER],
     ]);
     expect(await setup(io(s.p, { runtime: rt }))).toBe(0);
@@ -748,7 +756,7 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     const { rt } = fakeRuntime(PROVIDERS());
     const s = prompts([
       [/Which provider/, ESC],
-      [/Your Discord user ID/, ESC],
+      [/Which messaging platforms/, ESC],
       [/Web search provider/, ESC],
       [/^MCP servers$/, ESC],
     ]);
@@ -765,6 +773,7 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     const escLogin = prompts([
       [/Which provider/, "newco"],
       [/Paste code/, ESC],
+      [/Which messaging platforms/, multi(["discord"])],
       [/Your Discord user ID/, OWNER],
     ]);
     expect(await setup(io(escLogin.p, { runtime: rt }))).toBe(0);
@@ -786,13 +795,43 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     const s = prompts([[/Your Discord user ID/, "200000000000000007"]]);
     expect(await setup(io(s.p, { runtime: rt }), { section: "platform" })).toBe(0);
     expect(s.messages()).toEqual([
+      "Which messaging platforms do you want to configure?",
       "Your Discord user ID (the only account rho answers)",
       "Channels rho answers without being mentioned (IDs, comma separated; empty for none)",
+      'Home channel for rho notices ("dm", a channel ID, or empty for none)',
       "Environment variable holding the bot token",
     ]);
     const cfg = parsed(readFileSync(configFile, "utf8"));
-    expect(cfg.discord?.ownerId).toBe("200000000000000007");
+    expect(cfg.platforms.discord?.ownerId).toBe("200000000000000007");
     expect(cfg.roles.default?.model).toBe("acme/m1");
+  });
+
+  test("v7 Plan 1: multi-select pre-checks Discord, removing asks confirmation, and legacy [discord] migrates with and without --yes", async () => {
+    // 1. Legacy [discord] migrates under --yes.
+    writeConfig(`[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "${OWNER}"\nchannels = ["111"]\n${ACME}`);
+    const sYes = prompts();
+    expect(await setup(io(sYes.p), { interactive: false })).toBe(0);
+    expect(sYes.infos).toContain("Moved [discord] to [platforms.discord].");
+    const migratedText = readFileSync(configFile, "utf8");
+    expect(migratedText).toContain("[platforms.discord]");
+    expect(migratedText).not.toContain("\n[discord]\n");
+    expect(parsed(migratedText).platforms.discord?.ownerId).toBe(OWNER);
+
+    // 2. Legacy [discord] migrates interactively and pre-checks Discord in multi-select.
+    writeConfig(`[discord]\ntoken_env = "DISCORD_BOT_TOKEN"\nowner_id = "${OWNER}"\n${ACME}`);
+    const sInt = prompts([[/Home channel/, "dm"]]);
+    expect(await setup(io(sInt.p), { section: "platform" })).toBe(0);
+    expect(sInt.infos).toContain("Moved [discord] to [platforms.discord].");
+    expect(sInt.asked[0]!.initial).toEqual(["discord"]);
+    expect(parsed(readFileSync(configFile, "utf8")).platforms.discord?.homeChannel).toBe("dm");
+
+    // 3. Unchecking Discord asks before removing; Yes removes [platforms.discord].
+    const sRm = prompts([
+      [/Which messaging platforms/, multi([])],
+      [/Remove \[platforms\.discord\]/, true],
+    ]);
+    expect(await setup(io(sRm.p), { section: "platform" })).toBe(0);
+    expect(parsed(readFileSync(configFile, "utf8")).platforms.discord).toBeUndefined();
   });
 
   test("provider step offers an optional fallback model for default from configured providers", async () => {
@@ -808,5 +847,73 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
     const cfg = parsed(res!.config);
     expect(cfg.roles.default?.model).toBe("acme/m1");
     expect(cfg.roles.default?.fallback).toEqual(["acme/m2"]);
+  });
+
+  test("v7 Plans 2-4: setup configures Telegram, Slack (prints manifest) and Matrix (password login writes deviceId, never password), and Esc skips only one platform", async () => {
+    writeConfig(ACME);
+    const fakeHs = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/_matrix/client/versions") return Response.json({ versions: ["v1.11"] });
+        if (url.pathname === "/_matrix/client/v3/login") {
+          return Response.json({ access_token: "mx-login-tok", user_id: "@rho:ex", device_id: "MXDEV9" });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      const hsUrl = fakeHs.url.toString().replace(/\/$/, "");
+      const s = prompts([
+        [/Which messaging platforms/, multi(["discord", "telegram", "slack", "matrix"])],
+        // Skip Discord with Esc; Telegram, Slack and Matrix still run.
+        [/Your Discord user ID/, ESC],
+        // Telegram
+        [/Your Telegram user ID/, "123456"],
+        [/Telegram chat IDs/, "-100999"],
+        [/Paste the Telegram bot token/, "tg-tok-1"],
+        // Slack
+        [/Paste the Slack bot token/, "xoxb-1"],
+        [/Paste the Slack app-level token/, "xapp-1"],
+        [/Your Slack member ID/, "U01234"],
+        [/Slack channel IDs/, "C01234"],
+        // Matrix via password login
+        [/Matrix homeserver URL/, hsUrl],
+        [/How should rho authenticate/, "password"],
+        [/Matrix bot username/, "@rho:ex"],
+        [/Matrix bot password/, "never-save-this-password"],
+        [/Your Matrix user ID/, "@you:ex"],
+        [/Matrix rooms/, "!room1:ex"],
+      ]);
+      expect(await setup(io(s.p), { section: "platform" })).toBe(0);
+      expect(s.infos.some((l) => l.includes('"socket_mode_enabled": true'))).toBe(true);
+      expect(s.infos.some((l) => l.includes("Skipped Discord."))).toBe(true);
+
+      const envText = readFileSync(join(dir, ".env"), "utf8");
+      expect(envText).toContain("TELEGRAM_BOT_TOKEN=tg-tok-1");
+      expect(envText).toContain("SLACK_BOT_TOKEN=xoxb-1");
+      expect(envText).toContain("SLACK_APP_TOKEN=xapp-1");
+      expect(envText).toContain("MATRIX_ACCESS_TOKEN=mx-login-tok");
+      expect(envText).not.toContain("never-save-this-password");
+
+      const cfgText = readFileSync(configFile, "utf8");
+      expect(cfgText).not.toContain("never-save-this-password");
+      const cfg = parseConfig(cfgText, {
+        ...baseEnv(),
+        TELEGRAM_BOT_TOKEN: "tg-tok-1",
+        SLACK_BOT_TOKEN: "xoxb-1",
+        SLACK_APP_TOKEN: "xapp-1",
+        MATRIX_ACCESS_TOKEN: "mx-login-tok",
+      }, configFile);
+      expect(cfg.platforms.discord).toBeUndefined();
+      expect(cfg.platforms.telegram).toMatchObject({ ownerId: "123456", chats: ["-100999"], homeChannel: "dm" });
+      expect(cfg.platforms.slack).toMatchObject({ ownerId: "U01234", channels: ["C01234"], homeChannel: "dm" });
+      expect(cfg.platforms.matrix).toMatchObject({ homeserver: hsUrl, ownerId: "@you:ex", rooms: ["!room1:ex"], homeChannel: "dm" });
+
+      const mxState = JSON.parse(readFileSync(join(dir, "xdg", "rho", "data", "matrix", "state.json"), "utf8")) as { userId: string; deviceId: string };
+      expect(mxState).toEqual({ userId: "@rho:ex", deviceId: "MXDEV9" });
+    } finally {
+      fakeHs.stop(true);
+    }
   });
 });

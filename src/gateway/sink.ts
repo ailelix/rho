@@ -68,10 +68,15 @@ export class SessionSink implements Outgoing {
     return m.out.approval({ ...view, session: this.label(), attached: m.kind === "attached" });
   }
   /** A secret goes wherever the session's prompts go; a platform that cannot ask resolves undefined. */
-  async secret(name: string): Promise<string | undefined> {
+  async secret(name: string, signal?: AbortSignal): Promise<string | undefined> {
     const m = this.mode;
     if (!m) return undefined;
-    return m.out.secret?.(name);
+    return m.out.secret?.(name, signal);
+  }
+  canAskSecret(): boolean {
+    const m = this.mode;
+    if (!m) return false;
+    return m.out.canAskSecret ? m.out.canAskSecret() : Boolean(m.out.secret);
   }
   status(view: StatusView): void {
     if (!this.follow && this.current?.kind === "attached") this.current.out.status?.(view);

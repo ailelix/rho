@@ -152,7 +152,7 @@ describe("rho setup command", () => {
   test("--yes needs no terminal and builds no runtime", async () => {
     const dir = tmp();
     try {
-      writeFileSync(join(dir, "config.toml"), '[discord]\nowner_id = "900000000000000009"\n[roles]\ndefault = "a/b"\n');
+      writeFileSync(join(dir, "config.toml"), '[platforms.discord]\nowner_id = "900000000000000009"\n[roles]\ndefault = "a/b"\n');
       const env = { HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "config.toml"), DISCORD_BOT_TOKEN: "t" };
       const code = await setupCommand({ yes: true, env, isTty: false, prompts: noPrompts([]), stderr: () => {}, execPath: join(dir, "rho"), makeRuntime: async () => { throw new Error("no"); } });
       expect(code).toBe(0);
@@ -179,7 +179,7 @@ describe("rho setup command", () => {
   test("rho setup <section> runs one section without building a runtime when not provider; unknown prints valid names", async () => {
     const dir = tmp();
     try {
-      writeFileSync(join(dir, "config.toml"), '[discord]\nowner_id = "900000000000000009"\n[roles]\ndefault = "a/b"\n');
+      writeFileSync(join(dir, "config.toml"), '[platforms.discord]\nowner_id = "900000000000000009"\n[roles]\ndefault = "a/b"\n');
       const env = { HOME: dir, XDG_DATA_HOME: join(dir, "xdg"), RHO_CONFIG: join(dir, "config.toml"), DISCORD_BOT_TOKEN: "t" };
       const log: string[] = [];
       let built = 0;
@@ -190,6 +190,7 @@ describe("rho setup command", () => {
       expect(log).toEqual([
         "Your Discord user ID (the only account rho answers)",
         "Channels rho answers without being mentioned (IDs, comma separated; empty for none)",
+        'Home channel for rho notices ("dm", a channel ID, or empty for none)',
         "Environment variable holding the bot token",
       ]);
 

@@ -1,6 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import type { ImageContent } from "@earendil-works/pi-ai";
+import { dirname } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
@@ -8,16 +6,19 @@ import {
   type StringSelectMenuInteraction,
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
+import type { DiscordConfig } from "../../config/platforms.ts";
 import { type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
-import { placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
-import { inboxName } from "../shared/inbox.ts";
-import { approvalButtons, approvalText, fullDetailPosts, parseApprovalButton } from "./approval.ts";
-import { ProgressMessage } from "./progress.ts";
-import { bareRef, keepProvider, modelAt, pageCount, parsePickerId, pickerMessage, pickerModalId, PICKER_TTL_MS, type PickerState } from "./model-picker.ts";
+import { approvalText } from "../shared/approval-text.ts";
+import { ingestAttachments } from "../shared/attachments.ts";
+import { bareRef, keepProvider, modelAt, pageCount, PICKER_TTL_MS, type PickerState } from "../shared/model-list.ts";
+import { ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
-import { planReply, type LongReply } from "./split.ts";
+import { planReply, type LongReply } from "../shared/split.ts";
+import { approvalButtons, fullDetailPosts, parseApprovalButton } from "./approval.ts";
+import { placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
+import { parsePickerId, pickerMessage, pickerModalId, PICKER_PAGE } from "./model-picker.ts";
 
 const NO_PING = { parse: [] as never[] };
 const IMAGE_LIMIT = 20 * 1024 * 1024;
@@ -58,7 +59,7 @@ export class DiscordPlatform implements Platform {
   private gateway: Gateway | null = null;
 
   constructor(
-    private readonly cfg: NonNullable<RhoConfig["discord"]> & { token: string },
+    private readonly cfg: Omit<DiscordConfig, "enabled" | "token"> & { token: string },
     private readonly runs: RhoConfig["runs"],
     private readonly commands: CommandRegistry,
     private readonly inbox: string,
@@ -249,7 +250,7 @@ export class DiscordPlatform implements Platform {
         edit: async (t) => { await sent.edit({ content: t, allowedMentions: NO_PING }); },
         delete: async () => { await sent.delete(); },
       };
-    });
+    }, { maxChars: 2000, lineChars: 120 });
     return {
       reply: (text) => sendPlan(channel, planReply(text), 0),
       typing: async () => { await channel.sendTyping(); },
@@ -283,28 +284,20 @@ export class DiscordPlatform implements Platform {
 
     let text = stripBotMention(m.content, botId);
     const typed = text;
-    const images: ImageContent[] = [];
-    let saved = 0;
-    for (const a of m.attachments.values()) {
-      try {
-        const isImage = a.contentType?.startsWith("image/") && a.size <= IMAGE_LIMIT;
-        const res = await fetch(a.url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const bytes = Buffer.from(await res.arrayBuffer());
-        if (isImage) {
-          images.push({ type: "image", data: bytes.toString("base64"), mimeType: a.contentType! });
-        } else {
-          await mkdir(this.inbox, { recursive: true });
-          const path = join(this.inbox, inboxName(new Date(), a.name));
-          await writeFile(path, bytes);
-          saved++;
-          text += `\n[Attachment saved: ${path}]`;
-        }
-      } catch (e) {
-        log.warn(`attachment ${a.name} failed: ${errMsg(e)}`, "discord");
-        text += `\n[Attachment could not be downloaded: ${a.name}]`;
-      }
-    }
+    const { images, saved, lines } = await ingestAttachments(
+      [...m.attachments.values()].map((a) => ({
+        name: a.name,
+        ...(a.contentType ? { mimeType: a.contentType } : {}),
+        size: a.size,
+        fetch: async () => {
+          const res = await fetch(a.url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return Buffer.from(await res.arrayBuffer());
+        },
+      })),
+      { inbox: this.inbox, imageLimit: IMAGE_LIMIT, logScope: "discord" },
+    );
+    for (const line of lines) text += `\n${line}`;
 
     // A bare mention or a sticker leaves nothing to act on.
     if (!typed && !images.length && !saved) {
@@ -357,7 +350,7 @@ export class DiscordPlatform implements Platform {
     const state = { current, providers, provider: Math.max(0, first), page: 0, place, channel };
     if (first >= 0) {
       const at = providers[first]!.models.findIndex((m) => m.ref === bareRef(current));
-      if (at >= 0) state.page = Math.floor(at / 25);
+      if (at >= 0) state.page = Math.floor(at / PICKER_PAGE);
     }
     this.pickers.set(id, state);
     setTimeout(() => this.pickers.delete(id), PICKER_TTL_MS).unref?.();
@@ -414,7 +407,7 @@ export class DiscordPlatform implements Platform {
     const s = await this.pickerFor(i, id);
     if (!s) return;
     if (action === "prev" || action === "next") {
-      const pages = pageCount(s.providers[s.provider]);
+      const pages = pageCount(s.providers[s.provider], PICKER_PAGE);
       s.page = Math.min(pages - 1, Math.max(0, s.page + (action === "next" ? 1 : -1)));
       await i.update(pickerMessage(id, s) as never);
     } else if (action === "refresh") {

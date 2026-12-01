@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ApprovalView } from "../../../src/approval/view.ts";
-import { approvalButtonId, approvalButtons, approvalText, fullDetailMessages, parseApprovalButton } from "../../../src/platforms/discord/approval.ts";
+import { approvalButtonId, approvalButtons, parseApprovalButton } from "../../../src/platforms/discord/approval.ts";
+import { approvalText, fullDetailMessages } from "../../../src/platforms/shared/approval-text.ts";
 
 const view = (o: Partial<ApprovalView> = {}): ApprovalView => ({
   id: "abc", tool: "bash", detail: "rm -rf build", reasons: ["recursive deletion"],

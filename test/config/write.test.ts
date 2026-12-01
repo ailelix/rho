@@ -15,7 +15,9 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const answers: SetupAnswers = {
   provider: { id: "openrouter", apiKeyEnv: "OPENROUTER_API_KEY", baseUrl: "https://relay.example.com/v1" },
   roles: { default: "openrouter/nvidia/nemotron:free", smol: "@default" },
-  discord: { tokenEnv: "DISCORD_BOT_TOKEN", ownerId: "123456789012345678", channels: ["111", "222"] },
+  platforms: {
+    discord: { enabled: true, token_env: "DISCORD_BOT_TOKEN", owner_id: "123456789012345678", channels: ["111", "222"] },
+  },
   timezone: "Asia/Shanghai",
   approval: { mode: "auto", policy: "be careful" },
 };
@@ -23,11 +25,24 @@ const answers: SetupAnswers = {
 describe("renderConfig", () => {
   test("a fresh render carries the answers", () => {
     const t = renderConfig(undefined, answers);
-    expect(t).toContain("[discord]");
+    expect(t).toContain("[platforms.discord]");
+    expect(t).not.toContain("\n[discord]\n");
     expect(t).toContain('owner_id = "123456789012345678"');
     expect(t).toContain('mode = "auto"');
     expect(t).toContain('policy = "be careful"');
     expect(t).toContain('timezone = "Asia/Shanghai"');
+  });
+  test("platform tables render in fixed order and preserve unknown platform tables", () => {
+    const existing = '[platforms.custom]\nfoo = "bar"\n[platforms.matrix]\nhomeserver = "https://m.ex"\n';
+    const t = renderConfig(existing, {
+      platforms: { discord: { enabled: true, owner_id: "1", channels: [] } },
+    });
+    expect(t.indexOf("[platforms.discord]")).toBeLessThan(t.indexOf("[platforms.matrix]"));
+    expect(t.indexOf("[platforms.matrix]")).toBeLessThan(t.indexOf("[platforms.custom]"));
+    expect(t).toContain('foo = "bar"');
+    const removed = renderConfig(t, { platforms: { discord: null } });
+    expect(removed).not.toContain("[platforms.discord]");
+    expect(removed).toContain("[platforms.custom]");
   });
   test("sections the answers do not name survive", () => {
     const existing = "[runs]\nmax_turns = 7\n[providers.myllm]\nbase_url = \"http://x\"\napi = \"openai-completions\"\n";
@@ -86,7 +101,7 @@ describe("validateConfig", () => {
     const noToken = { HOME: "/home/o", OPENROUTER_API_KEY: "k" };
     expect(() => validateConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml"))).not.toThrow();
     // The loader leaves the token out; serve's own refusal is tested in serve.test.ts.
-    expect(parseConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml")).discord?.token).toBeUndefined();
+    expect(parseConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml")).platforms.discord?.token).toBeUndefined();
   });
   test("rejects a role cycle and an unknown role", () => {
     expect(() => validateConfig("[roles]\ndefault = \"@smol\"\nsmol = \"@default\"\n", env, join(dir, "c.toml")))

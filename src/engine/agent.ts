@@ -126,7 +126,7 @@ export interface OpenAgentOptions {
   customTools?: ToolDefinition[];
   /** Every tool call goes through it before it runs; there is no session without one. A vetting session ignores it and uses its own. */
   approval: ApprovalHook;
-  /** Variable names the agent's shell must not see (secrets from .env, provider keys, the Discord token). */
+  /** Variable names the agent's shell must not see (secrets from .env, provider keys, platform tokens). */
   hiddenEnv: HiddenEnv;
   /**
    * Loads the owner's SOUL.md into the prompt: main, detached and cron sessions do; subagents, installs and upkeep do

@@ -293,18 +293,88 @@ describe("web settings I API", () => {
     expect(parsed2.models["myllm/plain"]?.vision).toBeUndefined();
   });
 
-  test("general.discord.homeChannel round-trips to [discord] home_channel and clears when empty", async () => {
+  test("PUT /api/settings/platforms round-trips Discord, toggles enabled, keeps tokens write-only, and removes with null", async () => {
     const h = setupHarness();
     const headers = { Origin: h.server.url, "Content-Type": "application/json" };
-    const put = (homeChannel: string) => fetch(`${h.server.url}/api/settings/general`, {
-      method: "PUT", headers, body: JSON.stringify({ discord: { ownerId: "123", channels: [], homeChannel, tokenEnv: "DISCORD_BOT_TOKEN" } }),
+    const put = (payload: Record<string, unknown>) => fetch(`${h.server.url}/api/settings/platforms`, {
+      method: "PUT", headers, body: JSON.stringify(payload),
     });
-    expect((await put("dm")).status).toBe(200);
-    const snap = (await (await fetch(`${h.server.url}/api/settings`, { headers })).json()) as { general: { discord: { homeChannel: string } } };
-    expect(snap.general.discord.homeChannel).toBe("dm");
-    expect(parseConfig(readFileSync(h.configFile, "utf8"), { HOME: h.root }, h.configFile).discord?.homeChannel).toBe("dm");
-    expect((await put("")).status).toBe(200);
+
+    // Save Discord with homeChannel and a write-only token.
+    const r1 = await put({
+      discord: { enabled: true, ownerId: "123", channels: ["111", "222"], homeChannel: "dm", tokenEnv: "DISCORD_BOT_TOKEN", tokenValue: "super-secret-discord-token" },
+    });
+    expect(r1.status).toBe(200);
+    const body1 = await r1.text();
+    expect(body1).not.toContain("super-secret-discord-token");
+    const snap1 = JSON.parse(body1) as { platforms: { discord: { enabled: boolean; ownerId: string; channels: string[]; homeChannel: string; tokenEnv: string; hasToken: boolean } | null } };
+    expect(snap1.platforms.discord).toEqual({
+      enabled: true,
+      ownerId: "123",
+      channels: ["111", "222"],
+      homeChannel: "dm",
+      tokenEnv: "DISCORD_BOT_TOKEN",
+      hasToken: true,
+    });
+    expect(readFileSync(h.envFile, "utf8")).toContain("DISCORD_BOT_TOKEN=super-secret-discord-token");
+    expect(parseConfig(readFileSync(h.configFile, "utf8"), { HOME: h.root }, h.configFile).platforms.discord?.homeChannel).toBe("dm");
+
+    // Disable keeps the table; empty homeChannel clears home_channel.
+    const r2 = await put({
+      discord: { enabled: false, ownerId: "123", channels: [], homeChannel: "", tokenEnv: "DISCORD_BOT_TOKEN" },
+    });
+    expect(r2.status).toBe(200);
+    const snap2 = (await r2.json()) as { platforms: { discord: { enabled: boolean; homeChannel: string } | null } };
+    expect(snap2.platforms.discord?.enabled).toBe(false);
+    expect(snap2.platforms.discord?.homeChannel).toBe("");
     expect(readFileSync(h.configFile, "utf8")).not.toContain("home_channel");
+
+    // null removes the table completely.
+    const r3 = await put({ discord: null });
+    expect(r3.status).toBe(200);
+    const snap3 = (await r3.json()) as { platforms: { discord: unknown } };
+    expect(snap3.platforms.discord).toBeNull();
+    expect(readFileSync(h.configFile, "utf8")).not.toContain("[platforms.discord]");
+
+    // Telegram, Slack and Matrix all round-trip with write-only tokens never returned.
+    const rAll = await put({
+      telegram: { enabled: true, ownerId: "12345", chats: ["-1001"], homeChannel: "dm", tokenEnv: "TELEGRAM_BOT_TOKEN", tokenValue: "tg-secret-val" },
+      slack: {
+        enabled: true,
+        ownerId: "U0123",
+        channels: ["C01"],
+        homeChannel: "dm",
+        botTokenEnv: "SLACK_BOT_TOKEN",
+        botTokenValue: "xoxb-secret-val",
+        appTokenEnv: "SLACK_APP_TOKEN",
+        appTokenValue: "xapp-secret-val",
+      },
+      matrix: {
+        enabled: true,
+        homeserver: "https://matrix.example.org",
+        ownerId: "@you:example.org",
+        rooms: ["!r1:example.org"],
+        homeChannel: "dm",
+        accessTokenEnv: "MATRIX_ACCESS_TOKEN",
+        accessTokenValue: "mx-secret-val",
+      },
+    });
+    expect(rAll.status).toBe(200);
+    const bodyAll = await rAll.text();
+    expect(bodyAll).not.toContain("tg-secret-val");
+    expect(bodyAll).not.toContain("xoxb-secret-val");
+    expect(bodyAll).not.toContain("xapp-secret-val");
+    expect(bodyAll).not.toContain("mx-secret-val");
+    const snapAll = JSON.parse(bodyAll) as {
+      platforms: {
+        telegram: { ownerId: string; chats: string[]; hasToken: boolean } | null;
+        slack: { ownerId: string; hasBotToken: boolean; hasAppToken: boolean } | null;
+        matrix: { homeserver: string; ownerId: string; rooms: string[]; hasAccessToken: boolean } | null;
+      };
+    };
+    expect(snapAll.platforms.telegram).toMatchObject({ ownerId: "12345", chats: ["-1001"], hasToken: true });
+    expect(snapAll.platforms.slack).toMatchObject({ ownerId: "U0123", hasBotToken: true, hasAppToken: true });
+    expect(snapAll.platforms.matrix).toMatchObject({ homeserver: "https://matrix.example.org", ownerId: "@you:example.org", rooms: ["!r1:example.org"], hasAccessToken: true });
   });
 
   test("PUT /api/settings/web prevents lockout and validates CIDRs/IPs", async () => {

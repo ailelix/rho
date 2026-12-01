@@ -11,6 +11,7 @@ export type CancelReason = "skip" | "quit";
 /** The prompt surface the wizard needs. `undefined` from any prompt means the owner cancelled. */
 export interface Prompts {
   select(o: { message: string; options: { value: string; label: string; hint?: string }[]; initial?: string }): Promise<string | undefined>;
+  multiselect?(o: { message: string; options: { value: string; label: string; hint?: string }[]; initial?: string[]; required?: boolean }): Promise<string[] | undefined>;
   /** A select you filter by typing: for lists too long to scroll, such as a provider's models. */
   autocomplete(o: { message: string; options: { value: string; label: string; hint?: string }[]; initial?: string }): Promise<string | undefined>;
   text(o: { message: string; placeholder?: string; initial?: string; validate?(v: string): string | undefined }): Promise<string | undefined>;

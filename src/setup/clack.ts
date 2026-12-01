@@ -53,6 +53,17 @@ export function clackPrompts(io: ClackIo = {}): Prompts {
       }));
       return cancelled(v) ? undefined : String(v);
     },
+    async multiselect(o) {
+      const v = await track(() => clack.multiselect({
+        message: o.message,
+        options: o.options.map((x) => ({ value: x.value, label: x.label, ...(x.hint ? { hint: x.hint } : {}) })),
+        ...(o.initial !== undefined ? { initialValues: o.initial } : {}),
+        required: o.required ?? false,
+        input,
+        output,
+      }));
+      return cancelled(v) ? undefined : (v as unknown[]).map(String);
+    },
     async autocomplete(o) {
       const v = await track(() => clack.autocomplete({
         message: o.message,

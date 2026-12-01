@@ -5,6 +5,7 @@
 import { delimiter, resolve } from "node:path";
 import { createBashToolDefinition, type BashToolOptions, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { RhoConfig } from "../config/load.ts";
+import { platformSecretEnvNames } from "../config/platforms.ts";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { providerKeyEnvNames } from "../models/runtime.ts";
 
@@ -19,15 +20,15 @@ export const RHO_PROCESS_ENV = ["RHO_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR", "
 /**
  * The variable names the agent's shell must not see: everything `.env` defines, every provider's
  * `api_key_env`, the search provider's `api_key_env`, the variable pi uses for each provider
- * authenticated through the environment, the Discord token's variable, and the variables rho sets for pi (RHO_PROCESS_ENV).
+ * authenticated through the environment, every configured platform's token variables, and the variables rho sets for pi (RHO_PROCESS_ENV).
  */
 export function hiddenEnvNames(
-  cfg: Pick<RhoConfig, "dotenvNames" | "providers" | "discord"> & { search?: RhoConfig["search"] },
+  cfg: Pick<RhoConfig, "dotenvNames" | "providers" | "platforms"> & { search?: RhoConfig["search"] },
   runtime: ModelRuntime,
 ): string[] {
   const names = new Set<string>([...cfg.dotenvNames, ...RHO_PROCESS_ENV, "RHO_WEB_USER", "RHO_WEB_PASSWORD"]);
   for (const p of Object.values(cfg.providers)) if (p.apiKeyEnv) names.add(p.apiKeyEnv);
-  if (cfg.discord) names.add(cfg.discord.tokenEnv);
+  for (const n of platformSecretEnvNames(cfg.platforms)) names.add(n);
   if (cfg.search?.apiKeyEnv) names.add(cfg.search.apiKeyEnv);
   for (const n of providerKeyEnvNames(runtime)) names.add(n);
   return [...names];

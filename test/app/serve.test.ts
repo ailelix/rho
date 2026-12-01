@@ -68,20 +68,26 @@ async function run(toml: string, extra: Partial<ServeIo> = {}): Promise<{ code: 
 }
 
 test("a role cycle exits 1 naming both roles", async () => {
-  const r = await run(`[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "@smol"\nsmol = "@default"\n`);
+  const r = await run(`[platforms.discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "@smol"\nsmol = "@default"\n`);
   expect(r.code).toBe(1);
   expect(r.err.join("\n")).toMatch(/^rho: .*default.*smol/s);
 });
 
 test("serve refuses to start Discord without its token, naming the variable, before taking the lock", async () => {
-  const r = await run(`[discord]\ntoken_env = "RHO_UNSET_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
+  const r = await run(`[platforms.discord]\ntoken_env = "RHO_UNSET_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
   expect(r.code).toBe(1);
-  expect(r.err).toEqual(["rho: RHO_UNSET_TOKEN is not set (discord.token_env)"]);
+  expect(r.err).toEqual(["rho: RHO_UNSET_TOKEN is not set (platforms.discord.token_env)"]);
   expect(existsSync(join(home, ".local/share/rho/data/rho.lock"))).toBe(false);
 });
 
-test("missing [discord] with [web] disabled exits 1 with 'rho: no platform configured'", async () => {
+test("missing platforms with [web] disabled exits 1 with 'rho: no platform configured'", async () => {
   const r = await run(`[web]\nenabled = false\n[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
+  expect(r.code).toBe(1);
+  expect(r.err).toEqual(["rho: no platform configured"]);
+});
+
+test("a disabled platform needs no token and counts as unconfigured when [web] is also off", async () => {
+  const r = await run(`[platforms.discord]\nenabled = false\ntoken_env = "RHO_UNSET_TOKEN"\nowner_id = "1"\n[web]\nenabled = false\n[roles]\ndefault = "openai/gpt-6.1-sol"\n`);
   expect(r.code).toBe(1);
   expect(r.err).toEqual(["rho: no platform configured"]);
 });
@@ -93,7 +99,7 @@ test("[web] non-loopback without credentials exits 1 even when trusted_lan is se
 });
 
 const TEXT_ONLY = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free";
-const base = (roles: string) => `[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[web]\nlisten = "127.0.0.1:0"\n[roles]\n${roles}\n`;
+const base = (roles: string) => `[platforms.discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[web]\nlisten = "127.0.0.1:0"\n[roles]\n${roles}\n`;
 
 test("an unknown model in a non-default role names the role", async () => {
   process.env.OPENROUTER_API_KEY = "k";
@@ -104,10 +110,10 @@ test("an unknown model in a non-default role names the role", async () => {
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
-const fakePlatform = (start: (gateway: Gateway) => Promise<void>): ServeIo["createPlatform"] => () => ({
+const fakePlatforms = (start: (gateway: Gateway) => Promise<void>): ServeIo["createPlatforms"] => () => [{
   name: "discord", start, stop: async () => {}, messageTools: () => [],
   outgoing: () => undefined,
-});
+}];
 
 test("a text-only default with vision unset starts, with a warning", async () => {
   process.env.OPENROUTER_API_KEY = "k";
@@ -116,7 +122,7 @@ test("a text-only default with vision unset starts, with a warning", async () =>
     const r = await captureStderr(async () => {
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
-        createPlatform: fakePlatform(async () => {}),
+        createPlatforms: fakePlatforms(async () => {}),
       });
       await stop();
     });
@@ -130,7 +136,7 @@ test("a fallback whose provider has no credentials warns at startup instead of f
   writeFileSync(join(home, "config.toml"), base(`default = { model = "${TEXT_ONLY}", fallback = ["anthropic/claude-haiku-5-5"] }`));
   try {
     const r = await captureStderr(async () => {
-      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatforms: fakePlatforms(async () => {}) });
       await stop();
     });
     expect(r.error).toBeUndefined();
@@ -144,7 +150,7 @@ test("the tui socket is created under data_dir and removed on stop", async () =>
   writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\nwork_dir = "${work}"\n${base(`default = "${TEXT_ONLY}"`)}`);
   try {
     const sock = join(data, "rho.sock");
-    const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+    const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatforms: fakePlatforms(async () => {}) });
     expect(existsSync(sock)).toBe(true);
     expect(statSync(sock).mode & 0o777).toBe(0o600);
     await stop();
@@ -164,7 +170,7 @@ test("a socket that cannot be bound only warns; Discord still starts", async () 
     const r = await captureStderr(async () => {
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
-        createPlatform: fakePlatform(async () => { started = true; }),
+        createPlatforms: fakePlatforms(async () => { started = true; }),
       });
       await stop();
     });
@@ -182,7 +188,7 @@ test("rho.db goes under data_dir and the inbox under work_dir", async () => {
     const r = await captureStderr(async () => {
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
-        createPlatform: fakePlatform(async () => {}),
+        createPlatforms: fakePlatforms(async () => {}),
       });
       await stop();
     });
@@ -201,7 +207,7 @@ test("with no [general] dirs, data and work go under io.env's HOME, not the proc
   writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
   try {
     const r = await captureStderr(async () => {
-      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatforms: fakePlatforms(async () => {}) });
       await stop();
     });
     expect(r.error).toBeUndefined();
@@ -217,7 +223,7 @@ test("/model is checked against the catalog and credentials before any agent is 
   try {
     const replies: string[] = [];
     const r = await captureStderr(async () => {
-      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async (g) => { gateway = g; }) });
+      const stop = await startGateway({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatforms: fakePlatforms(async (g) => { gateway = g; }) });
       const out = { reply: async (t: string) => { replies.push(t); }, typing: async () => {}, progress: async () => {}, finishProgress: async () => {}, ack: async () => {}, attach: async () => {}, approval: async () => ({ settle: async () => {} }) };
       const place = { platform: "discord", key: "dm-1", title: "DM" };
       await gateway!.message(place, out, "/model openrouter/nope");
@@ -236,12 +242,19 @@ test("the disabled describer rejects so the router can note it", async () => {
   await expect(describe([{ type: "image", data: "a", mimeType: "image/png" } as ImageContent])).rejects.toThrow("no image-capable vision model");
 });
 
-test("a platform start failure exits 1 with its message", async () => {
+test("a messaging platform that fails to start is logged and serve keeps running without it", async () => {
   process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
   try {
-    const r = await run(base(`default = "${TEXT_ONLY}"`), { createPlatform: fakePlatform(async () => { throw new Error("An invalid token was provided."); }) });
-    expect(r.code).toBe(1);
-    expect(r.err).toEqual(["rho: discord failed to start: An invalid token was provided."]);
+    const r = await captureStderr(async () => {
+      const stop = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
+        createPlatforms: fakePlatforms(async () => { throw new Error("An invalid token was provided."); }),
+      });
+      await stop();
+    });
+    expect(r.error).toBeUndefined();
+    expect(r.text).toContain("discord failed to start: An invalid token was provided.; serving without it");
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
@@ -250,7 +263,7 @@ test("a bad rules.toml beside the config exits 1 with 'rho: rules.toml: ...' bef
   writeFileSync(join(home, "rules.toml"), "allow = [\n");
   let created = false;
   try {
-    const r = await run(base(`default = "${TEXT_ONLY}"`), { createPlatform: () => { created = true; return fakePlatform(async () => {})!({} as never); } });
+    const r = await run(base(`default = "${TEXT_ONLY}"`), { createPlatforms: () => { created = true; return fakePlatforms(async () => {})!({} as never); } });
     expect(r.code).toBe(1);
     expect(r.err.join("\n")).toMatch(/^rho: rules\.toml: /);
     expect(created).toBe(false);
@@ -274,7 +287,7 @@ test("a good config registers 16 command names (aliases included), approval, den
     const r = await captureStderr(async () => {
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
-        createPlatform: (a) => { names = a.commands.list().flatMap((c) => [c.name, ...c.aliases]); return fakePlatform(async () => {})!(a); },
+        createPlatforms: (a) => { names = a.commands.list().flatMap((c) => [c.name, ...c.aliases]); return fakePlatforms(async () => {})!(a); },
       });
       await stop();
     });
@@ -298,7 +311,7 @@ test("with noPlatforms the same config registers the same commands minus cron", 
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
         noPlatforms: true,
-        createPlatform: (a) => { names = a.commands.list().flatMap((c) => [c.name, ...c.aliases]); return fakePlatform(async () => {})!(a); },
+        createPlatforms: (a) => { names = a.commands.list().flatMap((c) => [c.name, ...c.aliases]); return fakePlatforms(async () => {})!(a); },
       });
       await stop();
     });
@@ -330,7 +343,7 @@ test("a normal serve runs a due one-off entry", async () => {
     const r = await captureStderr(async () => {
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
-        createPlatform: fakePlatform(async () => {}),
+        createPlatforms: fakePlatforms(async () => {}),
       });
       // A tick at most every second; give it two before giving up on the claim.
       for (let i = 0; i < 20 && history() === 0; i++) await sleep(100);
@@ -353,7 +366,7 @@ test("the private engine never runs cron: a due one-off entry is left untouched"
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
         noPlatforms: true, noTuiSocket: true,
-        createPlatform: fakePlatform(async () => {}),
+        createPlatforms: fakePlatforms(async () => {}),
       });
       // Absence has no event to await: a real 2.5s window — several 1s ticks — in which a healthy
       // scheduler would certainly have claimed the entry. This is the one place real time is needed.
@@ -375,7 +388,7 @@ test("serve releases the lock on stop", async () => {
   const data = join(home, "d"), work = join(home, "w");
   writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\nwork_dir = "${work}"\n${base(`default = "${TEXT_ONLY}"`)}`);
   try {
-    const io = (): ServeIo => ({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) });
+    const io = (): ServeIo => ({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatforms: fakePlatforms(async () => {}) });
     const stop = await startGateway(io());
     expect(readFileSync(join(data, "rho.lock"), "utf8")).toBe(`serve ${process.pid}`);
     expect(await startGateway(io()).then(() => undefined, (e: Error) => e.message)).toBe(`rho serve is running on this data dir (pid ${process.pid})`);
@@ -388,7 +401,7 @@ test("serve releases the lock on stop", async () => {
 test("a failed startup releases the lock", async () => {
   const data = join(home, "d");
   writeFileSync(join(home, "config.toml"), `[general]\ndata_dir = "${data}"\n${base(`default = "nope/none"`)}`);
-  const io: ServeIo = { env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatform: fakePlatform(async () => {}) };
+  const io: ServeIo = { env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatforms: fakePlatforms(async () => {}) };
   await expect(startGateway(io)).rejects.toThrow();
   expect(existsSync(join(data, "rho.lock"))).toBe(false);
 });
@@ -399,7 +412,7 @@ test("serve starts with the subagent and plan wiring (the tools reach the Router
     const r = await captureStderr(async () => {
       const stop = await startGateway({
         env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {},
-        createPlatform: fakePlatform(async () => {}),
+        createPlatforms: fakePlatforms(async () => {}),
       });
       await stop();
     });
@@ -487,7 +500,7 @@ test("v6 Part 3: setupLog writes to <data_dir>/logs/rho.log, honours TTY tee, an
     const dataDir = join(home, "logdata");
     writeFileSync(
       join(home, "config.toml"),
-      `[general]\ndata_dir = "${dataDir}"\nwork_dir = "${join(home, "work")}"\n[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[web]\nlisten = "127.0.0.1:0"\n[roles]\ndefault = "${TEXT_ONLY}"\n[log]\nlevel = "warn"\nmax_size_mb = 5\nkeep = 2\n`,
+      `[general]\ndata_dir = "${dataDir}"\nwork_dir = "${join(home, "work")}"\n[platforms.discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[web]\nlisten = "127.0.0.1:0"\n[roles]\ndefault = "${TEXT_ONLY}"\n[log]\nlevel = "warn"\nmax_size_mb = 5\nkeep = 2\n`,
     );
 
     // Non-TTY: nothing goes to process.stderr, file gets warn+ (and not info).
@@ -499,7 +512,7 @@ test("v6 Part 3: setupLog writes to <data_dir>/logs/rho.log, honours TTY tee, an
         setupLog: true,
         stdoutIsTty: false,
         stderrIsTty: false,
-        createPlatform: fakePlatform(async () => {}),
+        createPlatforms: fakePlatforms(async () => {}),
       });
       log.info("should-be-filtered-info", "test");
       log.warn("visible-warn-line", "test");
@@ -522,7 +535,7 @@ test("v6 Part 3: setupLog writes to <data_dir>/logs/rho.log, honours TTY tee, an
         logLevel: "debug",
         stdoutIsTty: false,
         stderrIsTty: true,
-        createPlatform: fakePlatform(async () => {}),
+        createPlatforms: fakePlatforms(async () => {}),
       });
       log.debug("cli-override-debug", "test");
       log.warn("tty-warn-line", "test");
@@ -554,9 +567,70 @@ test("v6 Part 1: serve starts with experimental.approval_decision and a decision
       env: testEnv(),
       exit: () => { throw new Error("exit"); },
       stderr: () => {},
-      createPlatform: fakePlatform(async () => {}),
+      createPlatforms: fakePlatforms(async () => {}),
     });
     await stop();
+  } finally {
+    delete process.env.OPENROUTER_API_KEY;
+  }
+});
+
+test("v7 Plan 1: multiple platforms start together, route outgoingFor by prefix, and a failing one is left out", async () => {
+  process.env.OPENROUTER_API_KEY = "k";
+  writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
+  try {
+    const started: string[] = [];
+    const stopped: string[] = [];
+    const outgoingCalls: string[] = [];
+    let gw: Gateway | undefined;
+    const mk = (name: string, failStart = false) => ({
+      name,
+      start: async (g: Gateway) => {
+        if (failStart) throw new Error(`${name} boom`);
+        started.push(name);
+        gw = g;
+      },
+      stop: async () => { stopped.push(name); },
+      messageTools: () => [],
+      outgoing: (id: string) => {
+        outgoingCalls.push(`${name}:${id}`);
+        return recorder();
+      },
+    });
+
+    const stop = await startGateway({
+      env: testEnv(),
+      exit: () => { throw new Error("exit"); },
+      stderr: () => {},
+      noWeb: true,
+      createPlatforms: () => [mk("alpha"), mk("beta")],
+    });
+    expect(started).toEqual(["alpha", "beta"]);
+    expect(gw).toBeDefined();
+    // Both platforms are registered and reachable through the router's outgoingFor when moving/redirecting or listing.
+    const rAlpha = recorder();
+    await gw!.message({ platform: "alpha", key: "dm-1", title: "DM" }, rAlpha, "/status");
+    const rBeta = recorder();
+    await gw!.message({ platform: "beta", key: "dm-2", title: "DM" }, rBeta, "/status");
+    await stop();
+    expect(stopped).toEqual(["beta", "alpha"]);
+
+    // A failing second platform is logged and left out; the first keeps running, and only it is stopped at the end.
+    started.length = 0;
+    stopped.length = 0;
+    outgoingCalls.length = 0;
+    const r = await captureStderr(async () => {
+      const stop2 = await startGateway({
+        env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, noWeb: true,
+        createPlatforms: () => [mk("alpha"), mk("beta", true)],
+      });
+      await gw!.message({ platform: "alpha", key: "dm-1", title: "DM" }, recorder(), "/status");
+      await stop2();
+    });
+    expect(r.error).toBeUndefined();
+    expect(r.text).toContain("beta failed to start: beta boom; serving without it");
+    expect(started).toEqual(["alpha"]);
+    expect(stopped).toEqual(["beta", "alpha"]); // beta's partial start is cleaned up at once; alpha at shutdown
   } finally {
     delete process.env.OPENROUTER_API_KEY;
   }

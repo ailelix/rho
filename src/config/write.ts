@@ -18,7 +18,10 @@ export interface SetupAnswers {
   roles?: Record<string, string>;
   /** Optional fallback list for `roles.default`: non-empty writes `{ model, fallback }`; empty array clears fallback to plain string. */
   defaultFallback?: string[];
-  discord?: { tokenEnv: string; ownerId: string; channels: string[] };
+  /** Per-platform `[platforms.<name>]` tables to write or merge; `null` removes that platform's table. */
+  platforms?: Record<string, Record<string, unknown> | null>;
+  /** Removes a legacy top-level `[discord]` table (used when setup migrates it to `[platforms.discord]`). */
+  removeLegacyDiscord?: boolean;
   search?: { provider: SearchProvider; apiKeyEnv?: string; baseUrl?: string };
   timezone?: string;
   /** `policy: ""` clears the policy; undefined leaves it alone. */
@@ -90,12 +93,35 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
     }
     doc.roles = roles;
   }
-  if (a.discord) {
-    const discord = table("discord");
-    discord.token_env = a.discord.tokenEnv;
-    discord.owner_id = a.discord.ownerId;
-    discord.channels = a.discord.channels;
-    doc.discord = discord;
+  if (a.removeLegacyDiscord) {
+    delete doc.discord;
+  }
+  if (a.platforms) {
+    const existingPlatforms = table("platforms");
+    const merged: Table = { ...existingPlatforms };
+    for (const [name, val] of Object.entries(a.platforms)) {
+      if (val === null) {
+        delete merged[name];
+      } else {
+        const cur = merged[name];
+        const base = cur !== null && typeof cur === "object" && !Array.isArray(cur) ? { ...(cur as Table) } : {};
+        const next: Table = { ...base };
+        for (const [k, v] of Object.entries(val)) {
+          if (v === undefined) delete next[k];
+          else next[k] = v;
+        }
+        merged[name] = next;
+      }
+    }
+    const ordered: Table = {};
+    for (const name of ["discord", "telegram", "slack", "matrix"]) {
+      if (name in merged) ordered[name] = merged[name];
+    }
+    for (const [name, val] of Object.entries(merged)) {
+      if (!(name in ordered)) ordered[name] = val;
+    }
+    if (Object.keys(ordered).length > 0) doc.platforms = ordered;
+    else delete doc.platforms;
   }
   if (a.search) {
     const search = table("search");

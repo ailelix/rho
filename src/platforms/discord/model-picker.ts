@@ -5,19 +5,9 @@
  *
  * The view is built here, without a client, so it can be tested; the platform keeps each picker's state.
  */
-import type { CatalogModel, CatalogProvider } from "../../models/catalog.ts";
+import { bareRef, formatModelFacts, pageCount, type PickerState } from "../shared/model-list.ts";
 
 export const PICKER_PAGE = 25;
-/** A picker stops answering after this; its message says to run /model again. */
-export const PICKER_TTL_MS = 15 * 60_000;
-
-export interface PickerState {
-  current: string;
-  providers: CatalogProvider[];
-  /** Index into providers. */
-  provider: number;
-  page: number;
-}
 
 export type PickerAction = "prov" | "model" | "prev" | "next" | "type" | "refresh" | "reset";
 const ACTIONS: readonly PickerAction[] = ["prov", "model", "prev", "next", "type", "refresh", "reset"];
@@ -31,43 +21,12 @@ export function parsePickerId(customId: string): { id: string; action: PickerAct
   return { id: m[1]!, action: m[2] as PickerAction };
 }
 
-/** A ref without its thinking level (`:high`), as the lists name models. */
-export const bareRef = (ref: string): string => ref.replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/, "");
-
 const cut = (s: string, max = 100): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
-
-function tokens(n: number): string {
-  if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(2))}M`;
-  if (n >= 1_000) return `${Number((n / 1_000).toFixed(n >= 100_000 ? 0 : 1))}K`;
-  return String(n);
-}
-
-/** A model's one-line facts for its option: context window and vision. */
-function facts(m: CatalogModel): string | undefined {
-  const parts = [m.contextWindow ? `${tokens(m.contextWindow)} context` : "", m.vision ? "vision" : "", m.reasoning ? "reasoning" : ""].filter(Boolean);
-  return parts.length ? parts.join(" · ") : undefined;
-}
-
-export function pageCount(p: CatalogProvider | undefined): number {
-  return Math.max(1, Math.ceil((p?.models.length ?? 0) / PICKER_PAGE));
-}
-
-/** The model a select value names: its index in the provider's whole list. */
-export function modelAt(s: PickerState, value: string): CatalogModel | undefined {
-  const i = Number(value);
-  return Number.isInteger(i) ? s.providers[s.provider]?.models[i] : undefined;
-}
-
-/** A provider picked again by id after a refresh, so the owner stays where they were. */
-export function keepProvider(next: CatalogProvider[], prevId: string | undefined): number {
-  const i = prevId ? next.findIndex((p) => p.id === prevId) : -1;
-  return i >= 0 ? i : 0;
-}
 
 /** The message: what is in use, then the selects and the buttons (raw component JSON, as discord.js takes it). */
 export function pickerMessage(id: string, s: PickerState): { content: string; components: unknown[] } {
   const prov = s.providers[s.provider];
-  const pages = pageCount(prov);
+  const pages = pageCount(prov, PICKER_PAGE);
   const page = Math.min(Math.max(0, s.page), pages - 1);
   const lines = [`🤖 Model: **${s.current}**`];
   if (!s.providers.length) lines.push("No provider with credentials has models to list. Type one, or set a provider up first.");
@@ -100,7 +59,7 @@ export function pickerMessage(id: string, s: PickerState): { content: string; co
         // A select needs an option even when disabled.
         options: models.length
           ? models.map((m, i) => {
-            const d = facts(m);
+            const d = formatModelFacts(m);
             return {
               label: cut(m.id),
               value: String(page * PICKER_PAGE + i),

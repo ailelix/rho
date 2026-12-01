@@ -170,7 +170,7 @@ export class RouterSessionOps {
     this.core.pushStatus(key);
     let text = `Loaded ${title} (${s.short}) here.`;
     if (old && isRunning(old)) text += ` ${store.get(old.id)?.title ?? UNTITLED} (${old.short}) keeps running in the background.`;
-    if (place.platform === "discord" && !here.history) {
+    if (!here.history && !here.showsHistory) {
       const recap = formatResumeRecap(hist);
       if (recap) text += `\n\n${recap}`;
     }

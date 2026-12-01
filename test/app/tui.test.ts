@@ -35,19 +35,19 @@ describe("rho tui", () => {
         // The private engine must shut cron off: no scheduler, no /cron, no cron tools.
         expect(io.noPlatforms).toBe(true);
         expect(io.noTuiSocket).toBe(true);
-        const platform = io.createPlatform!({
-          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+        const [platform] = io.createPlatforms!({
+          platforms: {}, runs, commands: { list: () => [], match: () => null } as never,
           inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
         });
-        expect(platform.name).toBe("tui");
+        expect(platform!.name).toBe("tui");
         const gateway: Gateway = {
           message: async (_p: Place, _o: Outgoing, text: string) => { received.push(text); },
           answerApproval: async () => true, complete: (t: string) => [{ value: `${t}b`, label: "ab" }],
           commandList: () => ["help", "new", "skill", "mcp"].map((name) => ({ name, description: name, usage: "" })),
           status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
         };
-        await platform.start(gateway);
-        expect(platform.messageTools(TUI_PLACE, {} as Outgoing).map((t) => t.name)).toEqual(["send_file"]);
+        await platform!.start(gateway);
+        expect(platform!.messageTools(TUI_PLACE, {} as Outgoing).map((t) => t.name)).toEqual(["send_file"]);
         return async () => { stopped++; };
       },
       render: async (view: TuiView, frames: ServerFrame[]) => {
@@ -76,11 +76,11 @@ describe("rho tui", () => {
     await runTui({
       env, stderr() {},
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
-        const platform = io.createPlatform!({
-          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+        const [platform] = io.createPlatforms!({
+          platforms: {}, runs, commands: { list: () => [], match: () => null } as never,
           inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
         });
-        await platform.start({
+        await platform!.start({
           message: async () => {}, answerApproval: async () => true, complete: () => [], commandList: () => [],
           status: (key: string) => (key === "tui:tui" ? known : { model: "other", contextTokens: null, contextWindow: null }),
           history: (key: string) => (key === "tui:tui" ? hist : undefined),
@@ -101,11 +101,11 @@ describe("rho tui", () => {
     await runTui({
       env, stderr() {},
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
-        const platform = io.createPlatform!({
-          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+        const [platform] = io.createPlatforms!({
+          platforms: {}, runs, commands: { list: () => [], match: () => null } as never,
           inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
         });
-        await platform.start({
+        await platform!.start({
           // false is what a settled prompt answers: it timed out, or was answered elsewhere.
           message: async () => {}, answerApproval: async () => false, complete: () => [], commandList: () => [],
           status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
@@ -119,19 +119,19 @@ describe("rho tui", () => {
       },
     });
   });
-  test("a [discord] section without its token does not stop the private engine", async () => {
+  test("a [platforms.discord] section without its token does not stop the private engine", async () => {
     const { env, path } = config();
-    writeFileSync(path, `[discord]\ntoken_env = "RHO_UNSET_TOKEN"\nowner_id = "1"\n`, { flag: "a" });
+    writeFileSync(path, `[platforms.discord]\ntoken_env = "RHO_UNSET_TOKEN"\nowner_id = "1"\n`, { flag: "a" });
     let started = 0;
     await runTui({
       env,
       stderr() {},
       startGateway: async (io: ServeIo): Promise<() => Promise<void>> => {
-        const platform = io.createPlatform!({
-          discord: undefined, runs, commands: { list: () => [], match: () => null } as never,
+        const [platform] = io.createPlatforms!({
+          platforms: {}, runs, commands: { list: () => [], match: () => null } as never,
           inbox: join(dir, "work", "inbox"), isNewPlace: () => true,
         });
-        await platform.start({
+        await platform!.start({
           message: async () => {}, answerApproval: async () => true, complete: () => [],
           commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
         } as unknown as Gateway);
@@ -242,7 +242,7 @@ test("v6 Part 3: rho tui writes logs to <data_dir>/logs/rho.log and leaves old <
         commandList: () => [],
         status: () => ({ model: "openrouter/x", contextTokens: null, contextWindow: null }),
       };
-      await io.createPlatform!({ discord: undefined, runs, commands: {} as never, inbox: "", isNewPlace: () => true }).start(fake);
+      await io.createPlatforms!({ platforms: {}, runs, commands: {} as never, inbox: "", isNewPlace: () => true })[0]!.start(fake);
       return async () => {};
     },
     render: async () => {

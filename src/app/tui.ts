@@ -1,7 +1,7 @@
 /**
  * `rho tui`: the terminal client. It attaches to a running `rho serve` over `<data_dir>/rho.sock`; with no
  * serve running it starts a private gateway in-process for this one terminal — same agent, same place, same
- * session, no Discord and no socket — and says so.
+ * session, no messaging platforms and no socket — and says so.
  */
 import { join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -159,12 +159,12 @@ async function runPrivate(
     noPlatforms: true,
     // The private engine binds no socket: the data dir lock keeps a serve (or a second engine) out while it runs.
     noTuiSocket: true,
-    createPlatform: () => new LoopbackPlatform({
+    createPlatforms: () => [new LoopbackPlatform({
       workspace: cfg.paths.workDir,
       commands: { match: () => null },
       onGateway: (g) => { gateway = g; },
       out: () => out,
-    }),
+    })],
   };
   let stop: () => Promise<void>;
   try {

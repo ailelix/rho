@@ -58,7 +58,8 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
         { tool: "install", detail, reasons: ["Continue installing?"] },
         { ...(signal ? { signal } : {}), ...(runless ? { runless } : {}) },
       ),
-    secret: (name, signal) => out.secret?.(name, signal) ?? Promise.resolve(undefined),
+    ...(out.secret ? { secret: (name: string, signal?: AbortSignal) => out.secret!(name, signal) } : {}),
+    canAskSecret: () => (out.canAskSecret ? out.canAskSecret() : Boolean(out.secret)),
     ...(o.reservedEnv ? { reservedEnv: o.reservedEnv } : {}),
     attended: () => (runless ? true : (o.approvals.attended?.(key) ?? true)),
   });

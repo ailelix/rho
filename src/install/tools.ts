@@ -25,7 +25,15 @@ import { createStageTool, createStagingSession, type SpawnLike, type StagingSess
 const REFRESH_NOTICE = "Not enabled in this session yet. To enable it, use /refresh (this may break the cache).";
 const DENIED = "The owner did not approve.";
 const SECRET_TIMEOUT = "A value for <name> was not entered in time.";
+const SECRET_UNSUPPORTED = "🔑 <name> is needed, and this platform cannot take secrets. Run the install from the WebUI settings (MCP) or from rho tui, where it can be entered.";
 const RESERVED_OS_ENV = new Set(["PWD", "OLDPWD"]);
+const RESERVED_PLATFORM_ENV = new Set([
+  "DISCORD_BOT_TOKEN",
+  "TELEGRAM_BOT_TOKEN",
+  "SLACK_BOT_TOKEN",
+  "SLACK_APP_TOKEN",
+  "MATRIX_ACCESS_TOKEN",
+]);
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 export interface InstallSkillProposal {
@@ -62,7 +70,10 @@ export interface InstallContext {
   searchTools: ToolDefinition[];
   runInstallSubagent(task: string, o: { stagingDir: string; stageTool: ToolDefinition; searchTools: ToolDefinition[]; signal?: AbortSignal }): Promise<string>;
   ask(detail: string, signal?: AbortSignal): Promise<boolean>;
-  secret(name: string, signal?: AbortSignal): Promise<string | undefined>;
+  /** Undefined when the platform cannot safely ask for a secret (Telegram, Slack, Matrix). */
+  secret?(name: string, signal?: AbortSignal): Promise<string | undefined>;
+  /** Whether a secret can be asked right now. */
+  canAskSecret?(): boolean;
   reservedEnv?: () => string[];
   attended?: () => boolean;
   fetch?: typeof fetch;
@@ -84,7 +95,7 @@ export function envCollision(ctx: Pick<InstallContext, "configDir" | "reservedEn
     || RESERVED_OS_ENV.has(name)
     || name.startsWith("RHO_")
     || name.startsWith("PI_")
-    || name === "DISCORD_BOT_TOKEN"
+    || RESERVED_PLATFORM_ENV.has(name)
     || reserved.includes(name)
     || fromDotenv.includes(name)
     || process.env[name] !== undefined;
@@ -536,6 +547,7 @@ async function attemptInstall(request: string, ctx: InstallContext, signal?: Abo
 
     const secretValues: Record<string, string> = {};
     for (const s of prepared.secretNames) {
+      if (!ctx.secret || ctx.canAskSecret?.() === false) return { text: SECRET_UNSUPPORTED.replace("<name>", s), isError: true };
       const val = await ctx.secret(s, signal);
       if (signal?.aborted) return { text: STOPPED, isError: true };
       if (val === undefined) return { text: SECRET_TIMEOUT.replace("<name>", s), isError: true };

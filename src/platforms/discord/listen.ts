@@ -1,3 +1,5 @@
+import { shouldHandle as sharedShouldHandle } from "../shared/place-rules.ts";
+
 export interface IncomingMeta {
   authorId: string;
   authorIsBot: boolean;
@@ -8,9 +10,13 @@ export interface IncomingMeta {
 }
 
 export function shouldHandle(m: IncomingMeta, ownerId: string, channels: readonly string[]): boolean {
-  if (m.authorIsBot || m.authorId !== ownerId) return false;
-  if (m.isDM || m.mentionsBot) return true;
-  return channels.includes(m.channelId) || (m.parentChannelId !== null && channels.includes(m.parentChannelId));
+  return sharedShouldHandle({
+    fromOwner: m.authorId === ownerId,
+    fromBot: m.authorIsBot,
+    direct: m.isDM,
+    addressed: m.mentionsBot,
+    listed: channels.includes(m.channelId) || (m.parentChannelId !== null && channels.includes(m.parentChannelId)),
+  });
 }
 
 export function placeKey(m: IncomingMeta): string {

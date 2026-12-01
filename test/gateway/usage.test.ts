@@ -151,6 +151,7 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
     const cfg: RhoConfig = {
       paths: { configFile: join(configDir, "config.toml"), configDir, dataDir, workDir: workspace },
       timezone: "UTC",
+      platforms: {},
       web: { enabled: false, listen: "127.0.0.1:7300", hostname: "127.0.0.1", port: 7300, trustedLan: [], trustedProxies: [], hosts: [] },
       search: { provider: "off" },
       runs: { maxTurns: 10, maxMinutes: 1, progressEvery: 0, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true },

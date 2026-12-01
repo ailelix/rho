@@ -1,6 +1,6 @@
 # rho
 
-A personal agent gateway built on the pi SDK. One compiled executable; Discord is the first platform.
+A personal agent gateway built on the pi SDK. One compiled executable; runs on Discord, Telegram, Slack, Matrix, the terminal (`rho tui`) and the WebUI chat.
 
 ## Install
 
@@ -23,7 +23,7 @@ rho setup --yes      # take every default and write without asking
 The wizard walks four sections in order:
 
 1. **Provider, model and roles:** the provider (a browser sign-in or an API key through pi's own login; optionally a custom endpoint, written as `[providers.<id>]`), then the `default` model, an optional fallback model for `default` from configured providers, the `smol` model (type to filter the list; a model that reasons asks its thinking level), and optionally the other roles. A failed login offers to try again, to use an API key, or to skip (rho serve then needs the key in `.env`);
-2. **Platform:** your Discord user ID, the channels, the token's variable name, and the bot token (asked only when no token is set in the environment or in `.env`; Enter leaves it for later: `rho tui` runs without it, and `rho serve` refuses to start until it is set);
+2. **Platforms:** choose which messaging platforms to configure (Discord, Telegram, Slack, Matrix — already configured ones are pre-checked), then answer each platform's questions in order (Esc inside one platform skips only that platform; unchecking a configured platform asks before removing it). Token values are asked only when not already set in the environment or `.env` (Enter leaves them for later: `rho tui` runs without them, and `rho serve` refuses to start an enabled platform until its token is set). If your config still has a legacy top-level `[discord]` table, `rho setup` migrates it to `[platforms.discord]` automatically;
 3. **Web search:** the `web_search` provider (`brave`, `searxng`, `tavily`, `exa`, `duckduckgo`, or `off`; defaults to the current provider or `duckduckgo`), plus its API key variable and secret in `.env` (for `brave`, `tavily`, `exa`) or `base_url` (for `searxng`);
 4. **Custom MCP:** see the configured servers, add one as `name: command args` or `name: https://…`, pick which environment variables it needs (stored in `.env` through masked input if not already set, or reused), or remove one.
 
@@ -31,7 +31,7 @@ Pressing `Esc` at any question skips the section it is in, drops that section's 
 
 The time zone (`[general] timezone`, default: the system's), the approval mode (`[approval] mode`, default: `ask`) and the approval role's extra guidance (`[approval] policy`) are set in `config.toml` directly rather than in setup.
 
-It only writes files, and it writes them whole: `config.toml`, `.env` and, when servers changed, `agent/mcp.json`, each through a temporary and a rename, with `.env` at mode 0600. A symlinked file is written through, so the link stays. Re-running is safe and is the normal way to change something: every question's default is the current value, and pressing Enter through all of them leaves the files as they were. A `config.toml` that is missing `[roles]` or `[discord]` is not refused: the wizard asks for those values and repairs them.
+It only writes files, and it writes them whole: `config.toml`, `.env` and, when servers changed, `agent/mcp.json`, each through a temporary and a rename, with `.env` at mode 0600. A symlinked file is written through, so the link stays. Re-running is safe and is the normal way to change something: every question's default is the current value, and pressing Enter through all of them leaves the files as they were. A `config.toml` that is missing `[roles]` or has a legacy `[discord]` table is not refused: the wizard repairs or migrates it.
 
 It keeps every setting it does not ask about (`[general] timezone`, `[approval] mode` and `policy`, `[runs]`, `[sessions]`, `[models]`, `[providers]`, the approval rules and anything else you added), but it does not keep comments, because it rewrites the file. `rho setup` needs a terminal; `--yes` does not.
 
@@ -44,7 +44,7 @@ rho reads `config.toml` from the file named by the `RHO_CONFIG` environment vari
 1. `config.toml` next to the `rho` executable;
 2. `$XDG_CONFIG_HOME/rho/config.toml` (default `~/.config/rho/config.toml`).
 
-Start from `example.toml` and set `discord.owner_id` and your roles. Secrets go in `.env` in the same directory as the config file, for example `DISCORD_BOT_TOKEN=...` and your model provider's key (`OPENROUTER_API_KEY=...`, etc.).
+Start from `example.toml`, configure one or more platforms under `[platforms.<name>]` (or leave `[web]` enabled), and set your roles. Secrets go in `.env` in the same directory as the config file, for example `DISCORD_BOT_TOKEN=...`, `TELEGRAM_BOT_TOKEN=...`, `SLACK_BOT_TOKEN=...`, `SLACK_APP_TOKEN=...`, `MATRIX_ACCESS_TOKEN=...`, and your model provider's key (`OPENROUTER_API_KEY=...`, etc.). A legacy top-level `[discord]` table is rejected by `rho serve` with a message pointing at `[platforms.discord]`; run `rho setup` (or `rho setup --yes`) to migrate it.
 
 The `[general]` section holds:
 
@@ -54,7 +54,7 @@ The `[general]` section holds:
 
 `~` expands to your home directory; relative paths resolve against the config file's directory. rho creates the data and work directories itself.
 
-The `[runs]` section controls limits and progress display: `progress = "default"` (the turn counter) or `"detailed"` (shows every succeeded tool call, led by an emoji for the kind of tool, such as 📖 read, 💻 bash, 🔌 MCP tools, 🔧 anything else, which the default turn line shows too; in the terminal dim lines stay in the transcript, on Discord they grow in one message up to the last 15 lines with `… N earlier` above and honour `cleanup_progress`).
+The `[runs]` section controls limits and progress display: `progress = "default"` (the turn counter) or `"detailed"` (shows every succeeded tool call, led by an emoji for the kind of tool, such as 📖 read, 💻 bash, 🔌 MCP tools, 🔧 anything else, which the default turn line shows too; in the terminal dim lines stay in the transcript, on messaging platforms they grow in one edited message up to the last 15 lines with `… N earlier` above and honour `cleanup_progress`).
 
 ### Providers and models
 
@@ -71,7 +71,19 @@ The `[runs]` section controls limits and progress display: `progress = "default"
 - **`web_fetch(url, max_chars?)`** fetches any `http://` or `https://` page (including loopback and private addresses) and returns readable text (Markdown for HTML), bounded in download size (2 MiB), time (20 s) and output length (default 20,000, max 50,000 characters). It is registered even when search is `off`.
 - Both tools are read-only, never ask for approval, and are available in main sessions, subagents and cron tasks.
 
-## Discord bot
+## Platforms
+
+Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`) and connects outbound only (no public webhook URL needed). Every enabled platform runs at once inside a single `rho serve`; set `enabled = false` to keep a platform's config table while turning it off. A platform that fails to start (a wrong token, its service unreachable) is logged and left out until the next start; `rho serve` keeps running on the others, and the WebUI and `rho tui` stay usable even when every messaging platform failed. All platforms can also be configured in the WebUI under **Settings → Platforms**.
+
+Common rules across all messaging platforms:
+
+- **Owner only:** only messages from `owner_id` are acted on; everyone else is ignored.
+- **Places:** a direct conversation handles every message; a group conversation handles only mentions (or replies to rho on Telegram) unless listed in `channels` / `chats` / `rooms`. Threads and forum topics are places of their own.
+- **Home channel:** `home_channel` (`"dm"` or a channel / chat / room ID) is where rho posts notices of its own, such as `⚠️ rho is shutting down...`.
+- **Formatting:** replies convert Markdown to each platform's format (Telegram HTML, Slack mrkdwn, Matrix HTML + plain `body`) and automatically fall back to plain text if rejected.
+- **Secrets:** only Discord, the terminal (`rho tui`) and the WebUI have masked secret prompts. An `/install` that needs a secret on Telegram, Slack or Matrix directs you to enter it in the WebUI settings or `rho tui`.
+
+### Discord (`[platforms.discord]`)
 
 In the Discord developer portal:
 
@@ -79,9 +91,37 @@ In the Discord developer portal:
 2. Enable the **Message Content** privileged intent.
 3. Invite it with the scopes `bot` and `applications.commands`, and the permissions View Channels, Send Messages, Read Message History, Add Reactions, Attach Files.
 
-Only the account in `discord.owner_id` is heard. In DMs every message is handled; in a guild channel only `@mentions` are, unless the channel is listed in `discord.channels`.
+Only `platforms.discord.owner_id` (digits) is heard. Guild channels require an `@mention` unless listed in `platforms.discord.channels`. `platforms.discord.home_channel` is `"dm"` or a channel ID.
 
-`discord.home_channel` is Discord's **home channel**: where rho posts notices of its own, such as `⚠️ rho is shutting down...`. Set it to `"dm"` for your DM with the bot, or to a channel id; leave it out for none. Each platform that can post unprompted may have one; today that is Discord.
+### Telegram (`[platforms.telegram]`)
+
+1. Message `@BotFather` (`/newbot`) to create a bot and store its token in `.env` as `TELEGRAM_BOT_TOKEN`.
+2. Message `@userinfobot` to find your numeric `owner_id`.
+3. Open your bot in Telegram and send `/start` once so rho can message you first (required for `home_channel = "dm"` and cron posts).
+
+rho connects via long polling (`getUpdates`) and clears any existing webhook on startup. In groups, BotFather's default privacy mode already delivers commands, `@mentions`, and replies to rho, matching rho's place rules (no `/setprivacy` change needed unless you want rho to read every message in a listed chat in `platforms.telegram.chats`). Forum topics are places of their own. Approvals use inline keyboard buttons, `/model` opens a paged button picker, and `/` commands are registered via `setMyCommands`. Limits: 4096 characters per message (long replies attach `reply.md`), 20 MB bot download limit for incoming files.
+
+### Slack (`[platforms.slack]`)
+
+rho connects to one Slack workspace via **Socket Mode** (no public URL):
+
+1. Run `rho setup platform` (or open **Settings → Platforms → Slack → Show app manifest** in the WebUI) to copy the app manifest JSON.
+2. At [api.slack.com/apps](https://api.slack.com/apps), choose **Create New App → From a manifest**, paste it, and **Install to Workspace**.
+3. Under **Basic Information → App-Level Tokens**, create a token with scope `connections:write` (`xapp-…`) and save it as `SLACK_APP_TOKEN`.
+4. Under **OAuth & Permissions**, copy the Bot User OAuth Token (`xoxb-…`) and save it as `SLACK_BOT_TOKEN`.
+5. Set `owner_id` to your Slack member ID (Profile → `⋯` → Copy member ID, starting with `U` or `W`).
+
+Invite the bot to any channel you list in `platforms.slack.channels` or set as `home_channel`. Slash commands use `/rho <command> [args]` (for example `/rho new`, `/rho session list`, `/rho model`); note that Slack slash commands carry no thread context, so `/rho` acts on the channel's place even when typed in a thread. Approvals use Block Kit buttons; bare `/rho model` posts a numbered list. Slack bots have no typing indicator outside the Assistants API, so the edited progress message shows live status.
+
+### Matrix (`[platforms.matrix]`)
+
+rho connects via `/sync` long polling and supports **unencrypted rooms only** in v7:
+
+1. Create a bot account on your `homeserver` (e.g. `https://matrix.org` or your own Synapse/Conduit instance).
+2. In `rho setup`, either paste an access token or log in once with the bot's username and password (the password is never saved; the token goes to `.env` as `MATRIX_ACCESS_TOKEN` and the device ID is kept in `<data_dir>/matrix/state.json`).
+3. Set `owner_id` to your MXID (`@you:server`).
+
+rho joins rooms only on invites from `owner_id` and declines other invites. In an encrypted room, rho logs a warning and posts a one-time notice asking for an unencrypted room. To create an unencrypted room in Element, turn encryption off under **Security & Privacy** before inviting rho — or set `home_channel = "dm"` and let rho create an unencrypted DM and invite you. Use `!` commands (`!new`, `!status`, `!model`) because Element intercepts unknown `/` commands (`/` is accepted too). Approvals pre-react with `✅` once, `🔁` session, `♾️` always, and `❌` deny — tap a reaction (or use `!approval` / `!deny`). Bare `!model` posts a numbered list.
 
 ## Run
 
@@ -89,7 +129,7 @@ Only the account in `discord.owner_id` is heard. In DMs every message is handled
 rho serve                   # add --log-level debug for more output
 ```
 
-**Restarts.** When `rho serve` stops (Ctrl+C, `SIGTERM`, or a restart from the web UI's settings), it first posts `⚠️ rho is shutting down...` to every platform's home channel (see [Discord bot](#discord-bot)); a crash posts nothing. Runs in flight are cut off without a message in their places. On the next start rho resumes them: it gives every tool call the run left unanswered an "interrupted by a restart" result, says `Resuming <title> (<short>) after restart…` in the session's place, and prompts the session to continue from where it stopped. It does not send your message again. A resumed run is still judged against what you asked: approvals see the words you sent in that run, not rho's "continue" prompt. A run is resumed automatically at most once; if it is cut off again, rho says it was interrupted twice and leaves it for you. Set `auto_resume = false` under `[runs]` to turn this off: on the next start nothing is resumed or posted, and a cron task cut off mid-run is recorded as `interrupted`. A restart from the web UI's settings does not interrupt anything: it waits for runs to finish first.
+**Restarts.** When `rho serve` stops (Ctrl+C, `SIGTERM`, or a restart from the web UI's settings), it first posts `⚠️ rho is shutting down...` to every platform's home channel (see [Platforms](#platforms)); a crash posts nothing. Runs in flight are cut off without a message in their places. On the next start rho resumes them: it gives every tool call the run left unanswered an "interrupted by a restart" result, says `Resuming <title> (<short>) after restart…` in the session's place, and prompts the session to continue from where it stopped. It does not send your message again. A resumed run is still judged against what you asked: approvals see the words you sent in that run, not rho's "continue" prompt. A run is resumed automatically at most once; if it is cut off again, rho says it was interrupted twice and leaves it for you. Set `auto_resume = false` under `[runs]` to turn this off: on the next start nothing is resumed or posted, and a cron task cut off mid-run is recorded as `interrupted`. A restart from the web UI's settings does not interrupt anything: it waits for runs to finish first.
 
 ### Logs
 
@@ -178,9 +218,9 @@ deny = ["Bash(rm -rf ~*)"]
 - Never run, whatever the mode or rules: `rm -rf` on `/` or `~`, fork bombs, `mkfs` or `dd` on disks, and anything your `deny` rules match.
 - Always ask, with only "Allow once" and "Deny" offered: writing **or reading** `config.toml`, `.env` or `rules.toml` (reading one hands the agent every secret in it), **reading** pi's credentials (`<data_dir>/agent/auth.json` and `mcp-auth.json`), writing rho's `<data_dir>/agent/` outside `skills/` and unlinked `mcp.json` / `MEMORY.md` / `USER.md`, writing `~/.ssh`, killing rho, and anything your `ask` rules match.
 
-### On Discord
+### On messaging platforms
 
-A prompt shows the call, why it needs approval, and four buttons: Allow once, Allow for session, Always allow, Deny. When there is no rule rho could save for the call (for example `find * -delete`, or a command with a `$(…)` substitution), only Allow once and Deny are offered. You can also answer with `/approval [once|session|always]`, or `/deny`. Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
+A prompt shows the call, why it needs approval, and the offered choices: Allow once, Allow for session, Always allow, Deny (buttons on Discord, Telegram and Slack; pre-reacted `✅`, `🔁`, `♾️`, `❌` reactions on Matrix). When there is no rule rho could save for the call (for example `find * -delete`, or a command with a `$(…)` substitution), only Allow once and Deny are offered. You can also answer with `/approval [once|session|always]` or `/deny` (`!approval` / `!deny` on Matrix; `/rho approval` / `/rho deny` on Slack). Any other message steers the run and leaves the prompt open. With no answer within `timeout_seconds` the call is denied and the prompt says `⌛ Timed out; not run`. A denied call is not run; the agent is told why and not to work around it.
 
 Approval is not a sandbox (ADR 0002): it catches common mistakes, not a determined or injected agent. You are responsible for the security of the machine rho runs on.
 
@@ -282,13 +322,13 @@ The agent has the same power through tools: `cron_add`, `cron_edit`, and `cron_c
 
 Command replies lead with an emoji so they stand apart in a channel (📊 `/status`, ⏰ `/cron`, 🔄 `/refresh`, 🆕 `/new`, 🤖 `/model`, 🗜️ `/compact`, ❓ `/help`, ⏹️ `/stop`, ✅ a successful `/install`).
 
-A session is a conversation with its history; a place (a Discord DM or channel, the terminal) only shows one. A place has at most one *attached* session, the one its messages go to. A session with no place is *detached*: it keeps running, and its reply is posted to its *report place* with a `**<title>** (<short>)` header. Each session has an id; any prefix of at least 4 characters that is unique works wherever an id is asked for.
+A session is a conversation with its history; a place (a DM, channel, group, room, thread, the terminal, or the web chat) only shows one. A place has at most one *attached* session, the one its messages go to. A session with no place is *detached*: it keeps running, and its reply is posted to its *report place* with a `**<title>** (<short>)` header. Each session has an id; any prefix of at least 4 characters that is unique works wherever an id is asked for.
 
 - `/new` (same as `/session offload`) detaches the current session, running or not, and the next message starts a fresh one.
 - `/bg <text>` runs the text in a new background session that reports here.
-- `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` (and `/resume <id>`) attaches it here (moving it from another place, which is told; on Discord it appends a clipped recap of the last 5 owner/rho exchanges); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
+- `/session list` shows every session with where it is and its state; `/session info <id>` describes one; `/session load <id>` (and `/resume <id>`) attaches it here (moving it from another place, which is told; on every messaging platform without a session transcript view it appends a clipped recap of the last 5 owner/rho exchanges); `/session redirect <id>` makes it report here; `/session delete <id>` deletes it after a confirmation.
 - Detached runs are attended: the same limits apply, but there is no progress display and no typing indicator.
-- On Discord, a prompt for approval names its session when it is not the attached one; in the terminal, every prompt names its session. A button answers its own prompt. `/approval [scope] [id]` and `/deny [id]` answer session `<id>`'s oldest prompt; without an id they answer the attached session's (in the terminal, the prompt the popup is showing, and a running subagent's prompts count as its own).
+- On messaging platforms, a prompt for approval names its session when it is not the attached one; in the terminal, every prompt names its session. A button or reaction answers its own prompt. `/approval [scope] [id]` and `/deny [id]` answer session `<id>`'s oldest prompt; without an id they answer the attached session's (in the terminal, the prompt the popup is showing, and a running subagent's prompts count as its own).
 - One engine per data directory: `<data_dir>/rho.lock` holds the owner's pid. `rho serve` refuses to start while a private `rho tui` engine is running (`a private rho tui is running on this data dir (pid <n>)`), and a private engine refuses while serve runs. A lock left by a dead process is replaced.
 
 ## Commands
@@ -345,4 +385,4 @@ MCP servers configured in `<data_dir>/agent/mcp.json` default to `exposure = "de
 
 rho does not sandbox anything. The agent's shell commands and MCP servers run with every right of the Linux user rho runs as. Run rho as a dedicated user, on a machine you are prepared to have the agent use freely.
 
-The agent's shell does not see the values in `.env`: rho removes every variable `.env` defines, every provider's `api_key_env`, the variable pi reads each provider's key from, and `discord.token_env` from the environment of the commands the agent runs, and stdio MCP servers receive only the OS allowlist and their declared `env` entries through rho's transport filter. The agent's shell also omits `<agentDir>/bin` from `$PATH` and loses `RHO_CODING_AGENT_DIR`, `PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`, which rho sets for pi in its own process, and the shell rules read `$PI_CODING_AGENT_DIR`/`$RHO_CODING_AGENT_DIR` (braced too) as the agent dir, as they read `$HOME`. A script that needs one must be given it explicitly. rho itself still reads them. A session also loads no pi extensions, skills or prompt templates from the workspace (`<workspace>/.pi`) or from `~/.agents/skills`; only the agent dir's resources load.
+The agent's shell does not see the values in `.env`: rho removes every variable `.env` defines, every provider's `api_key_env`, the variable pi reads each provider's key from, and every configured platform's token variables (enabled or disabled) from the environment of the commands the agent runs, and stdio MCP servers receive only the OS allowlist and their declared `env` entries through rho's transport filter. The agent's shell also omits `<agentDir>/bin` from `$PATH` and loses `RHO_CODING_AGENT_DIR`, `PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`, which rho sets for pi in its own process, and the shell rules read `$PI_CODING_AGENT_DIR`/`$RHO_CODING_AGENT_DIR` (braced too) as the agent dir, as they read `$HOME`. A script that needs one must be given it explicitly. rho itself still reads them. A session also loads no pi extensions, skills or prompt templates from the workspace (`<workspace>/.pi`) or from `~/.agents/skills`; only the agent dir's resources load.

@@ -55,11 +55,15 @@ export interface Outgoing {
   status?(view: StatusView): void;
   /** Replaces the place's TUI transcript with an attached session's history when loaded/resumed. */
   history?(entries: HistoryEntry[]): void;
+  /** True when the platform displays full session history itself (like the web chat) and needs no text recap on `/session load`. */
+  showsHistory?: boolean;
   /**
    * Asks the owner for a secret an MCP server needs (a masked field in the TUI, a modal on Discord).
    * Resolves undefined when it is not entered or the platform cannot ask; the value never enters a model's context.
    */
   secret?(name: string, signal?: AbortSignal): Promise<string | undefined>;
+  /** Whether a secret can be asked right now. */
+  canAskSecret?(): boolean;
   approval(view: ApprovalView): Promise<ApprovalHandle>;
 }
 

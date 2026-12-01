@@ -5,6 +5,7 @@ import { parseRule } from "./rule-syntax.ts";
 import { isValidCidr, isValidIp, parseListenAddress } from "../utils/net.ts";
 import type { Level } from "../log.ts";
 import { ConfigError } from "./error.ts";
+import { parsePlatforms, type PlatformsConfig } from "./platforms.ts";
 
 export { ConfigError };
 
@@ -38,12 +39,8 @@ export interface RhoPaths { configFile: string; configDir: string; dataDir: stri
 export interface RhoConfig {
   paths: RhoPaths;
   timezone: string;
-  /** `token` is absent when its variable is unset: only `rho serve`, which starts Discord, refuses then. */
-  discord?: {
-    tokenEnv: string; token?: string; ownerId: string; channels: string[];
-    /** Where rho posts its own notices (the shutdown notice): "dm" (the owner's DM) or a channel id. */
-    homeChannel?: string;
-  };
+  /** Configured messaging platforms under `[platforms.*]`. Tokens may be absent here; `rho serve` checks enabled ones. */
+  platforms: PlatformsConfig;
   web: WebConfig;
   search: SearchConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
@@ -127,23 +124,6 @@ function parseTimezone(v: unknown): string {
     throw new ConfigError(`general.timezone "${tz}" is not a valid IANA time zone`);
   }
   return tz!;
-}
-
-function parseDiscord(raw: unknown, env: Env): RhoConfig["discord"] {
-  if (raw === undefined) return undefined;
-  const d = table(raw, "discord");
-  const tokenEnv = str(d.token_env, "discord.token_env") ?? "DISCORD_BOT_TOKEN";
-  const ownerId = str(d.owner_id, "discord.owner_id");
-  if (!ownerId || !/^\d+$/.test(ownerId)) throw new ConfigError("discord.owner_id must be a string of digits");
-  const token = env[tokenEnv];
-  const homeChannel = str(d.home_channel, "discord.home_channel");
-  if (homeChannel !== undefined && homeChannel !== "dm" && !/^\d+$/.test(homeChannel)) {
-    throw new ConfigError('discord.home_channel must be "dm" or a channel id (a string of digits)');
-  }
-  return {
-    tokenEnv, ...(token ? { token } : {}), ownerId, channels: strList(d.channels, "discord.channels"),
-    ...(homeChannel !== undefined ? { homeChannel } : {}),
-  };
 }
 
 function parseSearch(raw: unknown, env: Env): SearchConfig {
@@ -358,6 +338,9 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     throw new ConfigError(`config.toml is not valid TOML: ${(e as Error).message}`);
   }
   if (doc.timezone !== undefined) throw new ConfigError("timezone must be under [general]");
+  if (doc.discord !== undefined) {
+    throw new ConfigError("[discord] has moved to [platforms.discord]; run rho setup to move it, or rename the table");
+  }
   const general = table(doc.general, "general");
   const configDir = dirname(configFile);
   const xdgData = env.XDG_DATA_HOME || join(env.HOME ?? "", ".local", "share");
@@ -380,7 +363,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
   return {
     paths,
     timezone: parseTimezone(general.timezone),
-    discord: parseDiscord(doc.discord, env),
+    platforms: parsePlatforms(doc.platforms, env),
     web: parseWebSection(doc.web, env),
     search: parseSearch(doc.search, env),
     runs: {

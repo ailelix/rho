@@ -10,6 +10,7 @@ import { isUnlinkedMemoryFile } from "../approval/policy.ts";
 import { RuleFile } from "../approval/rules.ts";
 import { Approvals } from "../approval/service.ts";
 import { ConfigError, findConfigFile, loadConfig, loadDotenv, type RhoConfig } from "../config/load.ts";
+import { hasEnabledPlatform, type PlatformsConfig } from "../config/platforms.ts";
 import { Scheduler } from "../cron/scheduler.ts";
 import { CronStore } from "../cron/store.ts";
 import { cronCommand, cronHistoryTool, cronTools, findEntry } from "../cron/tools.ts";
@@ -41,7 +42,7 @@ import { ModelCatalog } from "../models/catalog.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
 import { createModelRuntime, findModel, knownProviderIds, supportsImages, writeModelsJson } from "../models/runtime.ts";
-import { DiscordPlatform } from "../platforms/discord/platform.ts";
+import { buildPlatforms, checkPlatformTokens } from "./platforms.ts";
 import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
 import { webFetchTool } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
@@ -65,8 +66,8 @@ export interface ServeIo {
   env: Record<string, string | undefined>;
   exit(code: number): never;
   stderr(line: string): void;
-  /** Platform factory, replaceable so tests need not connect to Discord. */
-  createPlatform?(a: { discord: NonNullable<ReturnType<typeof loadConfig>["discord"]> | undefined; runs: ReturnType<typeof loadConfig>["runs"]; commands: CommandRegistry; inbox: string; isNewPlace(key: string): boolean }): Platform;
+  /** Platform factory, replaceable so tests need not connect to real messaging platforms. */
+  createPlatforms?(a: { platforms: PlatformsConfig; runs: ReturnType<typeof loadConfig>["runs"]; commands: CommandRegistry; inbox: string; isNewPlace(key: string): boolean }): Platform[];
   /** Build only the platform the factory makes, and run no cron: `rho tui`'s private engine is this terminal's agent alone. */
   noPlatforms?: boolean;
   /** Skip the tui socket: the private engine talks to its renderer in-process. */
@@ -103,11 +104,10 @@ export function visionDescriber(
 export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
   const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
   const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
-  // serve is the gateway for Discord or WebUI; the private `rho tui` engine supplies its own platform instead.
-  if (!cfg.discord && !webOn && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
-  // Discord starts only when no platform is supplied (the private `rho tui` engine supplies its own), so only then
-  // is its token needed.
-  if (cfg.discord && !cfg.discord.token && !io.createPlatform) throw new ConfigError(`${cfg.discord.tokenEnv} is not set (discord.token_env)`);
+  // serve is the gateway for messaging platforms or the WebUI; the private `rho tui` engine supplies its own platform instead.
+  if (!hasEnabledPlatform(cfg.platforms) && !webOn && !io.createPlatforms && !io.noTuiSocket) throw new ConfigError("no platform configured");
+  // Messaging platforms start only when no factory is supplied and `noPlatforms` is not set, so only then are their tokens checked.
+  if (!io.createPlatforms && !io.noPlatforms) checkPlatformTokens(cfg.platforms);
   if (webOn) validateWebStartup(cfg.web, log);
   // One engine per data dir: the lock is taken before anything else touches it and released on every way out.
   mkdirSync(cfg.paths.dataDir, { recursive: true });
@@ -328,7 +328,6 @@ export function buildRouter(d: RouterDeps): Router {
           : {}),
       });
     },
-    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
     openSubagent: (r, _parent, sub) => {
       // Install subagent reads files an outsider wrote: confined readers, stage, and web search/fetch only.
       if (sub?.install) {
@@ -372,7 +371,7 @@ export function buildRouter(d: RouterDeps): Router {
         subagent: true,
       });
     },
-    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    // Detached sessions and moves post to a place no message came from, routed by the place's platform prefix.
     outgoingFor,
   });
   return router;
@@ -523,11 +522,11 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   commands.register(helpCommand(commands));
 
   const isNewPlace = (k: string) => !store.attached(k)?.file;
-  const discord: Platform | undefined = io.createPlatform
-    ? io.createPlatform({ discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace })
-    : cfg.discord?.token
-      ? new DiscordPlatform({ ...cfg.discord, token: cfg.discord.token }, cfg.runs, commands, inbox, isNewPlace, cronStore, cfg.approval.timeoutSeconds * 1000)
-      : undefined;
+  const messaging: Platform[] = io.createPlatforms
+    ? io.createPlatforms({ platforms: cfg.platforms, runs: cfg.runs, commands, inbox, isNewPlace })
+    : io.noPlatforms
+      ? []
+      : [...buildPlatforms(cfg, { commands, inbox, isNewPlace, cronStore, secretTimeoutMs: cfg.approval.timeoutSeconds * 1000, dataDir }).values()];
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
     secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
@@ -541,9 +540,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
       })
     : undefined;
+  const platforms = new Map<string, Platform>();
+  for (const p of messaging) platforms.set(p.name, p);
+  if (tui) platforms.set(tui.name, tui);
+  if (webPlatform) platforms.set(webPlatform.name, webPlatform);
   /** The platform a place lives on, by its name; undefined for one not running here (or a non-platform place such as `cron:upkeep`). */
-  const platformNamed = (name: string): Platform | undefined =>
-    name === "tui" ? tui : name === "web" ? webPlatform : name === "discord" ? discord : undefined;
+  const platformNamed = (name: string): Platform | undefined => platforms.get(name);
   const platformFor = (place: Place): Platform | undefined => platformNamed(place.platform);
   const toolsFor = (place: Place, out: Outgoing): ToolDefinition[] =>
     platformFor(place)?.messageTools(place, out) ?? [];
@@ -624,19 +626,42 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     : undefined;
 
   await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
+  // The web chat and the WebUI server are rho's own: a failure there stops serve. A messaging platform that cannot
+  // start (a bad token, its service unreachable) is logged and left out; rho keeps serving on the rest, and the
+  // WebUI and the terminal stay usable even when every messaging platform failed.
+  const started: Platform[] = [];
+  let webServerStarted = false;
+  let startingName = "the platform";
   try {
-    await webPlatform?.start(router);
-    webServer?.start();
-    await discord?.start(router);
+    if (webPlatform) {
+      startingName = webPlatform.name;
+      await webPlatform.start(router);
+      started.push(webPlatform);
+    }
+    if (webServer) {
+      startingName = "web";
+      webServer.start();
+      webServerStarted = true;
+    }
   } catch (e) {
     await router.shutdown().catch(() => {});
-    await webPlatform?.stop().catch(() => {});
-    await webServer?.stop().catch(() => {});
-    await discord?.stop().catch(() => {});
+    if (webServerStarted) await webServer?.stop().catch(() => {});
+    for (const p of [...started].reverse()) {
+      await p.stop().catch(() => {});
+    }
     await tui?.stop().catch(() => {});
     db.close();
     await runtime.settleCredentialWrites().catch(() => {});
-    throw new StartupError(`${discord?.name ?? "the platform"} failed to start: ${e instanceof Error ? e.message : String(e)}`);
+    throw new StartupError(`${startingName} failed to start: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  for (const p of messaging) {
+    try {
+      await p.start(router);
+    } catch (e) {
+      log.error(`${p.name} failed to start: ${e instanceof Error ? e.message : String(e)}; serving without it`, "serve");
+      platforms.delete(p.name);
+      await p.stop().catch(() => {});
+    }
   }
 
   const scheduler = cronOn
@@ -671,15 +696,19 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   stopAll = async () => {
     log.info("rho is shutting down", "serve");
     // Before anything stops: the platforms are still connected.
-    await postToHomeChannels([discord, webPlatform, tui], SHUTDOWN_NOTICE);
+    await postToHomeChannels([...platforms.values()], SHUTDOWN_NOTICE);
     clearInterval(sweep);
     scheduler?.stopTicking();
     await router.shutdown();
     await scheduler?.stop();
-    await webPlatform?.stop().catch(() => {});
     await webServer?.stop().catch(() => {});
-    await discord?.stop();
-    await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
+    for (const p of [...platforms.values()].reverse()) {
+      if (p === tui) {
+        await p.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
+      } else {
+        await p.stop().catch((e) => log.warn(`stopping ${p.name} failed: ${(e as Error).message}`, "serve"));
+      }
+    }
     db.close();
     await runtime.settleCredentialWrites();
   };

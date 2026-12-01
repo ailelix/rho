@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, findConfigFile, loadConfig, parseConfig } from "../../src/config/load.ts";
+import { platformSecretEnvNames } from "../../src/config/platforms.ts";
 
 const base = `[general]\ntimezone = "UTC"\n[roles]\ndefault = "a/b"\n`;
 const parse = (toml: string, env: Record<string, string> = {}) => parseConfig(toml, { HOME: "/u", ...env }, "/h/config.toml");
@@ -14,7 +15,7 @@ describe("config", () => {
     expect(c.timezone).toBe("UTC");
     expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true });
     expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
-    expect(c.discord).toBeUndefined();
+    expect(c.platforms).toEqual({});
     expect(c.web).toEqual({
       enabled: true,
       listen: "127.0.0.1:7300",
@@ -50,19 +51,82 @@ describe("config", () => {
     expect(c.providers.p).toEqual({ api: "openai-completions", apiKeyEnv: "K", headers: { X: "1" } });
   });
 
-  test("discord section needs owner_id digits; a missing token is left for serve to refuse", () => {
-    const d = (id: string) => `${base}[discord]\nowner_id = "${id}"\nchannels = ["c1"]\n`;
-    // Only `rho serve` needs the token (it starts Discord); `rho tui` and the wizard read the same file without it.
-    expect(parse(d("123")).discord).toEqual({ tokenEnv: "DISCORD_BOT_TOKEN", ownerId: "123", channels: ["c1"] });
-    expect(() => parse(d("abc"))).toThrow(/discord\.owner_id/);
-    expect(() => parse(d("abc"), { DISCORD_BOT_TOKEN: "t" })).toThrow(/discord\.owner_id/);
+  test("[platforms.discord] parses, validates owner_id/home_channel, handles enabled=false, rejects legacy [discord] and unknown platforms", () => {
+    const d = (id: string) => `${base}[platforms.discord]\nowner_id = "${id}"\nchannels = ["c1"]\n`;
+    expect(parse(d("123")).platforms.discord).toEqual({ enabled: true, tokenEnv: "DISCORD_BOT_TOKEN", ownerId: "123", channels: ["c1"] });
+    expect(() => parse(d("abc"))).toThrow(/platforms\.discord\.owner_id/);
+    expect(() => parse(d("abc"), { DISCORD_BOT_TOKEN: "t" })).toThrow(/platforms\.discord\.owner_id/);
     const c = parse(d("123"), { DISCORD_BOT_TOKEN: "t" });
-    expect(c.discord).toEqual({ tokenEnv: "DISCORD_BOT_TOKEN", token: "t", ownerId: "123", channels: ["c1"] });
-    expect(parse(`${base}[discord]\ntoken_env = "X"\nowner_id = "1"\n`, { X: "y" }).discord?.token).toBe("y");
-    const home = (v: string) => parse(`${base}[discord]\nowner_id = "1"\nhome_channel = "${v}"\n`).discord?.homeChannel;
+    expect(c.platforms.discord).toEqual({ enabled: true, tokenEnv: "DISCORD_BOT_TOKEN", token: "t", ownerId: "123", channels: ["c1"] });
+    expect(parse(`${base}[platforms.discord]\ntoken_env = "X"\nowner_id = "1"\n`, { X: "y" }).platforms.discord?.token).toBe("y");
+    const home = (v: string) => parse(`${base}[platforms.discord]\nowner_id = "1"\nhome_channel = "${v}"\n`).platforms.discord?.homeChannel;
     expect(home("dm")).toBe("dm");
     expect(home("987654321")).toBe("987654321");
-    expect(() => home("#general")).toThrow(/discord\.home_channel/);
+    expect(() => home("#general")).toThrow(/platforms\.discord\.home_channel/);
+
+    // Legacy top-level [discord] is refused with a migration hint.
+    expect(() => parse(`${base}[discord]\nowner_id = "1"\n`)).toThrow(/\[discord\] has moved to \[platforms\.discord\]/);
+
+    // Unknown platform errors naming known platforms.
+    expect(() => parse(`${base}[platforms.irc]\nowner_id = "1"\n`)).toThrow(/unknown platform "platforms\.irc".*discord/);
+
+    // [platforms.telegram] parses and validates owner_id, chats (including negative group IDs), and home_channel.
+    const tg = parse(`${base}[platforms.telegram]\nowner_id = "12345"\nchats = ["-100999"]\nhome_channel = "dm"\n`, { TELEGRAM_BOT_TOKEN: "tg-tok" });
+    expect(tg.platforms.telegram).toEqual({
+      enabled: true,
+      tokenEnv: "TELEGRAM_BOT_TOKEN",
+      token: "tg-tok",
+      ownerId: "12345",
+      chats: ["-100999"],
+      homeChannel: "dm",
+    });
+    expect(() => parse(`${base}[platforms.telegram]\nowner_id = "alice"\n`)).toThrow(/platforms\.telegram\.owner_id must be a Telegram user ID/);
+    expect(() => parse(`${base}[platforms.telegram]\nowner_id = "123"\nchats = ["bad"]\n`)).toThrow(/platforms\.telegram\.chats\[0\]/);
+    expect(() => parse(`${base}[platforms.telegram]\nowner_id = "123"\nhome_channel = "general"\n`)).toThrow(/platforms\.telegram\.home_channel/);
+
+    // [platforms.slack] parses and validates owner_id, bot/app token env vars, and home_channel.
+    const sl = parse(
+      `${base}[platforms.slack]\nowner_id = "U012345"\nchannels = ["C111"]\nhome_channel = "dm"\n`,
+      { SLACK_BOT_TOKEN: "xoxb-1", SLACK_APP_TOKEN: "xapp-1" },
+    );
+    expect(sl.platforms.slack).toEqual({
+      enabled: true,
+      botTokenEnv: "SLACK_BOT_TOKEN",
+      botToken: "xoxb-1",
+      appTokenEnv: "SLACK_APP_TOKEN",
+      appToken: "xapp-1",
+      ownerId: "U012345",
+      channels: ["C111"],
+      homeChannel: "dm",
+    });
+    expect(platformSecretEnvNames(sl.platforms)).toEqual(["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"]);
+    expect(() => parse(`${base}[platforms.slack]\nowner_id = "123"\n`)).toThrow(/platforms\.slack\.owner_id/);
+    expect(() => parse(`${base}[platforms.slack]\nowner_id = "U1"\nhome_channel = "bad"\n`)).toThrow(/platforms\.slack\.home_channel/);
+
+    // [platforms.matrix] parses and validates homeserver, owner_id MXID, rooms, and home_channel.
+    const mx = parse(
+      `${base}[platforms.matrix]\nhomeserver = "https://matrix.example.org/"\nowner_id = "@you:example.org"\nrooms = ["!r1:example.org", "#ops:example.org"]\nhome_channel = "dm"\n`,
+      { MATRIX_ACCESS_TOKEN: "mx-tok" },
+    );
+    expect(mx.platforms.matrix).toEqual({
+      enabled: true,
+      homeserver: "https://matrix.example.org",
+      accessTokenEnv: "MATRIX_ACCESS_TOKEN",
+      accessToken: "mx-tok",
+      ownerId: "@you:example.org",
+      rooms: ["!r1:example.org", "#ops:example.org"],
+      homeChannel: "dm",
+    });
+    expect(platformSecretEnvNames(mx.platforms)).toEqual(["MATRIX_ACCESS_TOKEN"]);
+    expect(() => parse(`${base}[platforms.matrix]\nhomeserver = "ftp://bad"\nowner_id = "@u:ex"\n`)).toThrow(/platforms\.matrix\.homeserver/);
+    expect(() => parse(`${base}[platforms.matrix]\nhomeserver = "https://m.ex"\nowner_id = "notmxid"\n`)).toThrow(/platforms\.matrix\.owner_id/);
+    expect(() => parse(`${base}[platforms.matrix]\nhomeserver = "https://m.ex"\nowner_id = "@u:ex"\nrooms = ["bad"]\n`)).toThrow(/platforms\.matrix\.rooms\[0\]/);
+
+    // enabled = false needs no token, and platformSecretEnvNames still lists disabled platforms' tokens.
+    const disabled = parse(`${base}[platforms.discord]\nenabled = false\ntoken_env = "MY_DISC"\nowner_id = "1"\n`);
+    expect(disabled.platforms.discord?.enabled).toBe(false);
+    expect(disabled.platforms.discord?.token).toBeUndefined();
+    expect(platformSecretEnvNames(disabled.platforms)).toEqual(["MY_DISC"]);
   });
 
   test("rejects bad values, naming the key", () => {
@@ -117,12 +181,12 @@ describe("config", () => {
 
   test("loadConfig reads config.toml and .env without overwriting process.env", () => {
     const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
-    writeFileSync(join(home, "config.toml"), `${base}[discord]\ntoken_env = "RHO_T_TOK"\nowner_id = "1"\n`);
+    writeFileSync(join(home, "config.toml"), `${base}[platforms.discord]\ntoken_env = "RHO_T_TOK"\nowner_id = "1"\n`);
     writeFileSync(join(home, ".env"), `# c\nRHO_T_TOK="fromfile"\nRHO_T_KEEP='new'\nexport RHO_T_X=plain\n`);
     process.env.RHO_T_KEEP = "old";
     delete process.env.RHO_T_TOK;
     const c = loadConfig(join(home, "config.toml"));
-    expect(c.discord?.token).toBe("fromfile");
+    expect(c.platforms.discord?.token).toBe("fromfile");
     expect(process.env.RHO_T_KEEP).toBe("old");
     expect(process.env.RHO_T_X).toBe("plain");
     expect(c.paths.configDir).toBe(home);
@@ -130,11 +194,11 @@ describe("config", () => {
 
   test("loadConfig loads .env into the env it is given and parses with it", () => {
     const home = mkdtempSync(join(tmpdir(), "rho-cfg-"));
-    writeFileSync(join(home, "config.toml"), `${base}[discord]\ntoken_env = "TOK"\nowner_id = "1"\n`);
+    writeFileSync(join(home, "config.toml"), `${base}[platforms.discord]\ntoken_env = "TOK"\nowner_id = "1"\n`);
     writeFileSync(join(home, ".env"), `TOK=fromfile\n`);
     const env: Record<string, string | undefined> = { HOME: "/u" };
     const c = loadConfig(join(home, "config.toml"), env);
-    expect(c.discord?.token).toBe("fromfile");
+    expect(c.platforms.discord?.token).toBe("fromfile");
     expect(env.TOK).toBe("fromfile");
     expect(c.paths.dataDir).toBe("/u/.local/share/rho/data");
   });

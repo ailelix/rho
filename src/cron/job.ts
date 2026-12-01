@@ -49,7 +49,7 @@ export interface RunJobOptions {
   workspace: string;
   timeoutSeconds: number;
   env: Record<string, string | undefined>;
-  /** Variable names the script must not see (secrets from .env, provider keys, the Discord token): the same list as the agent's shell. */
+  /** Variable names the script must not see (secrets from .env, provider keys, platform tokens): the same list as the agent's shell. */
   hiddenEnv?: readonly string[] | (() => readonly string[]);
   signal?: AbortSignal;
 }

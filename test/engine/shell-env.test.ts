@@ -8,12 +8,12 @@ const runtime = (envLabels: string[]) => ({
 }) as unknown as ModelRuntime;
 
 describe("hiddenEnvNames", () => {
-  test("names .env variables, api_key_env, the provider key pi uses, and the Discord token variable", () => {
+  test("names .env variables, api_key_env, the provider key pi uses, and configured platform token variables (including disabled platforms)", () => {
     const names = hiddenEnvNames(
       {
         dotenvNames: ["FROM_DOTENV"],
         providers: { x: { apiKeyEnv: "X_KEY" }, y: {} },
-        discord: { tokenEnv: "DISC_TOK", token: "t", ownerId: "1", channels: [] },
+        platforms: { discord: { enabled: false, tokenEnv: "DISC_TOK", token: "t", ownerId: "1", channels: [] } },
         search: { provider: "brave", apiKeyEnv: "BRAVE_API_KEY", apiKey: "k" },
       },
       runtime(["ANTHROPIC_API_KEY", "not a name"]),
@@ -68,7 +68,7 @@ describe("re-fix2 (I-0): rho's agent-dir variables", () => {
     process.env.PI_PACKAGE_DIR = "/home/o/rho/pkg";
     process.env.RHO_T_VISIBLE = "seen";
     try {
-      const hidden = hiddenEnvNames({ dotenvNames: [], providers: {}, discord: undefined }, runtime([]));
+      const hidden = hiddenEnvNames({ dotenvNames: [], providers: {}, platforms: {} }, runtime([]));
       const tool = agentBashTool(process.cwd(), () => hidden);
       const r = await (tool.execute as (...a: unknown[]) => Promise<{ content: { type: string; text?: string }[] }>)(
         "id", { command: "env | cut -d= -f1" }, undefined, undefined, undefined,

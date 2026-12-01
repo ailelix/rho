@@ -3,11 +3,35 @@ timezone = "Asia/Shanghai"
 # data_dir = "~/.local/share/rho/data"
 # work_dir = "~/.local/share/rho/workspace"
 
-[discord]
+[platforms.discord]
+enabled   = true
 token_env = "DISCORD_BOT_TOKEN"
 owner_id  = "123456789012345678"
 channels  = []                 # guild channels answered without an @mention
 # home_channel = "dm"          # where rho posts its own notices (shutdown): "dm" or a channel id
+
+# [platforms.telegram]
+# enabled      = true
+# token_env    = "TELEGRAM_BOT_TOKEN"
+# owner_id     = "123456789"
+# chats        = []            # group chat IDs answered without a mention or reply (groups are negative)
+# home_channel = "dm"          # "dm" (after sending the bot /start once) or a chat ID
+
+# [platforms.slack]
+# enabled       = true
+# bot_token_env = "SLACK_BOT_TOKEN"   # xoxb-...
+# app_token_env = "SLACK_APP_TOKEN"   # xapp-... (connections:write)
+# owner_id      = "U01234567"
+# channels      = []                  # channel IDs answered without an @mention
+# home_channel  = "dm"                # "dm" or a channel ID
+
+# [platforms.matrix]
+# enabled          = true
+# homeserver       = "https://matrix.org"
+# access_token_env = "MATRIX_ACCESS_TOKEN"
+# owner_id         = "@you:matrix.org"
+# rooms            = []               # unencrypted room IDs (!id:server) or aliases (#alias:server)
+# home_channel     = "dm"             # "dm" (rho creates an unencrypted DM), a room ID, or an alias
 
 [web]
 enabled         = true
