@@ -1,7 +1,8 @@
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildWeb } from "./scripts/build-web.ts";
+import { writeNotices } from "./scripts/notices.ts";
 
 buildWeb();
 
@@ -16,6 +17,11 @@ const version = JSON.parse(readFileSync("package.json", "utf8")).version;
 const pkg = JSON.parse(readFileSync("pkg/package.json", "utf8"));
 pkg.version = version;
 writeFileSync("pkg/package.json", JSON.stringify(pkg) + "\n");
+
+const NOTICES = "dist/THIRD_PARTY_NOTICES.md";
+mkdirSync("dist", { recursive: true });
+writeNotices(".", NOTICES);
+console.log(NOTICES);
 
 for (const target of targets) {
   const suffix = target.replace(/^bun-/, "");
@@ -42,7 +48,8 @@ for (const target of targets) {
       copyFileSync(out, bin);
       chmodSync(bin, 0o755);
       copyFileSync("example.toml", join(stage, "example.toml"));
-      const tar = Bun.spawnSync(["tar", "-czf", tarball, "-C", stage, "rho", "example.toml"]);
+      copyFileSync("LICENSE", join(stage, "LICENSE"));
+      const tar = Bun.spawnSync(["tar", "-czf", tarball, "-C", stage, "rho", "example.toml", "LICENSE"]);
       if (tar.exitCode !== 0) {
         console.error(tar.stderr.toString());
         process.exit(tar.exitCode || 1);
