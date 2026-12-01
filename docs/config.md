@@ -1,0 +1,99 @@
+# Configuration Guide
+Start from `example.toml`, configure one or more platforms under `[platforms.<name>]`, and set your roles
+
+Secrets go in `.env` in the same directory as the config file, for example `DISCORD_BOT_TOKEN=...` and your model provider's key (`OPENROUTER_API_KEY=...`, etc.)
+
+The `[general]` section holds:
+
+- `timezone`: an IANA zone (default: the system's)
+- `data_dir`: where rho keeps `rho.db`, `agent/`, `sessions/` and `logs/` (default `$XDG_DATA_HOME/rho/data`, i.e. `~/.local/share/rho/data`).
+- `work_dir`: the agent's workspace, with received files in `inbox/` (default `$XDG_DATA_HOME/rho/workspace`).
+
+`~` expands to your home directory; relative paths resolve against the config file's directory
+
+## Providers and models
+
+- `[providers.<id>]` with an id pi knows (e.g. `openrouter`) changes that provider, such as its `base_url`
+- You can override model metadata within`[models."<provider>/<model>"]` (e.g. `context_window`, `vision`)
+- `[providers.<id>]` with a new id adds a custom provider; it needs `api` and `base_url`. You also have to list every model you want to use under `[models."<provider>/<model>"]`
+- You can also define a fallback chain for each role
+
+## Web search
+
+- `web_search(query, max_results?)` searches using the single provider in `[search] provider`: `brave`, `searxng`, `tavily`, `exa`, `duckduckgo`, or `off`
+  - `duckduckgo` needs no key and runs locally
+  - `brave`, `tavily` and `exa` read their API key from `.env` (defaulting `api_key_env` to `BRAVE_API_KEY`, `TAVILY_API_KEY` or `EXA_API_KEY`)
+  - `searxng` takes `base_url = "http://..."` (with JSON search output enabled on the instance)
+- `web_fetch(url, max_chars?)` fetches any `http://` or `https://` page (including loopback and private addresses)
+
+## Platforms
+
+Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`)
+
+Common rules across all platforms:
+
+- **Owner only:** only messages from `owner_id` are acted on; everyone else is ignored.
+- **Places:** a direct chat handles every message; a group chat handles only mentions unless listed in `channels` / `chats` / `rooms`. Threads and forum topics are places of their own.
+- **Home channel:** `home_channel` (`"dm"` or a channel / chat / room ID) is where rho actively send messages
+
+### Discord (`[platforms.discord]`)
+
+In the [Discord developer portal](https://discord.com/developers/applications):
+
+1. Create an application and a bot; copy the token into `.env` as `DISCORD_BOT_TOKEN`
+2. Enable the **Message Content** privileged intent
+3. Invite it with the scopes `bot` and `applications.commands`, and the permissions View Channels, Send Messages, Read Message History, Add Reactions, Attach Files
+
+Only `platforms.discord.owner_id` (digits) is heard Guild channels require an `@mention` unless listed in `platforms.discord.channels` `platforms.discord.home_channel` is `"dm"` or a channel ID
+
+### Telegram (`[platforms.telegram]`)
+
+1. Message `@BotFather` (`/newbot`) to create a bot and store its token in `.env` as `TELEGRAM_BOT_TOKEN`
+2. Message `@userinfobot` to find your numeric `owner_id`
+3. Open your bot in Telegram and send `/start` once so rho can message you first (required for `home_channel = "dm"` and cron posts)
+
+### Slack (`[platforms.slack]`)
+
+rho connects to one Slack workspace via **Socket Mode**
+
+1. Run `rho setup platform` (or open **Settings → Platforms → Slack → Show app manifest** in the WebUI) to copy the app manifest JSON
+2. At [api.slack.com/apps](https://api.slack.com/apps), choose **Create New App → From a manifest**, paste it, and **Install to Workspace**
+3. Under **Basic Information → App-Level Tokens**, create a token with scope `connections:write` (`xapp-…`) and save it as `SLACK_APP_TOKEN`
+4. Under **OAuth & Permissions**, copy the Bot User OAuth Token (`xoxb-…`) and save it as `SLACK_BOT_TOKEN`
+5. Set `owner_id` to your Slack member ID (Profile → `⋯` → Copy member ID, starting with `U` or `W`)
+
+Invite the bot to any channel you list in `platforms.slack.channels` or set as `home_channel`. Slash commands use `/rho <command> [args]` (for example `/rho new`, `/rho session list`, `/rho model`)
+
+### Matrix (`[platforms.matrix]`)
+
+rho connects via `/sync` long polling and currently supports **unencrypted rooms only**:
+
+1. Create a bot account on your `homeserver` (e.g. `https://matrix.org` or your own Synapse/Conduit instance)
+2. In `rho setup`, either paste an access token or log in once with the bot's username and password (the password is never saved; the token goes to `.env` as `MATRIX_ACCESS_TOKEN` and the device ID is kept in `<data_dir>/matrix/state.json`)
+3. Set `owner_id` to your MXID (`@you:server`)
+
+rho joins rooms only on invites from `owner_id` and declines other invites
+
+## Approval
+
+rho asks before the agent does something risky, such as deleting files, writing outside the workspace, or calling an MCP tool that changes things
+
+`[approval] mode` sets who decides:
+
+- `ask` (default): rho asks you
+- `auto`: the `approval` role decides, and asks you when unsure; `policy` is extra guidance for it
+
+You answer with the buttons on the prompt, or with `/approval` and `/deny`
+
+```toml
+[approval]
+mode   = "ask"
+policy = ""
+allow  = ["Bash(git push*)"]   # never ask
+ask    = []                    # always ask
+deny   = ["Bash(rm -rf ~*)"]   # never run
+```
+
+"Always allow" saves the rule to `rules.toml` next to `config.toml`
+
+> Approval catches common mistakes. It is not a sandbox

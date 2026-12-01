@@ -7,22 +7,22 @@ timezone = "Asia/Shanghai"
 enabled   = true
 token_env = "DISCORD_BOT_TOKEN"
 owner_id  = "123456789012345678"
-channels  = []                 # guild channels answered without an @mention
-# home_channel = "dm"          # where rho posts its own notices (shutdown): "dm" or a channel id
+channels  = []                 # channels answered without an @mention
+# home_channel = "dm"          # where rho posts on its own: "dm" or a channel ID
 
 # [platforms.telegram]
 # enabled      = true
 # token_env    = "TELEGRAM_BOT_TOKEN"
 # owner_id     = "123456789"
-# chats        = []            # group chat IDs answered without a mention or reply (groups are negative)
-# home_channel = "dm"          # "dm" (after sending the bot /start once) or a chat ID
+# chats        = []            # group chats answered without a mention
+# home_channel = "dm"          # "dm" (send the bot /start first) or a chat ID
 
 # [platforms.slack]
 # enabled       = true
 # bot_token_env = "SLACK_BOT_TOKEN"   # xoxb-...
-# app_token_env = "SLACK_APP_TOKEN"   # xapp-... (connections:write)
+# app_token_env = "SLACK_APP_TOKEN"   # xapp-...
 # owner_id      = "U01234567"
-# channels      = []                  # channel IDs answered without an @mention
+# channels      = []                  # channels answered without an @mention
 # home_channel  = "dm"                # "dm" or a channel ID
 
 # [platforms.matrix]
@@ -30,66 +30,66 @@ channels  = []                 # guild channels answered without an @mention
 # homeserver       = "https://matrix.org"
 # access_token_env = "MATRIX_ACCESS_TOKEN"
 # owner_id         = "@you:matrix.org"
-# rooms            = []               # unencrypted room IDs (!id:server) or aliases (#alias:server)
-# home_channel     = "dm"             # "dm" (rho creates an unencrypted DM), a room ID, or an alias
+# rooms            = []               # rooms answered without a mention (unencrypted only)
+# home_channel     = "dm"             # "dm", a room ID or an alias
 
 [web]
 enabled         = true
 listen          = "127.0.0.1:7300"
-trusted_lan     = []           # CIDRs allowed without login when RHO_WEB_USER/RHO_WEB_PASSWORD are set
-trusted_proxies = []           # reverse-proxy IPs whose X-Forwarded-For / X-Forwarded-Proto are honoured
-hosts           = []           # extra allowed Host headers (e.g. a reverse proxy domain)
+trusted_lan     = []           # CIDRs that skip the login
+trusted_proxies = []           # reverse proxies to trust
+hosts           = []           # extra hostnames, e.g. your proxy's domain
 
 # [search]
-# provider    = "duckduckgo"   # brave | searxng | tavily | exa | duckduckgo | off (absent = off)
-# api_key_env = "BRAVE_API_KEY"          # for brave, tavily, exa
-# base_url    = "http://localhost:8080"  # required for searxng
+# provider    = "duckduckgo"   # brave | searxng | tavily | exa | duckduckgo | off
+# api_key_env = "BRAVE_API_KEY"          # brave, tavily, exa
+# base_url    = "http://localhost:8080"  # searxng
 
 [runs]
 max_turns        = 200         # 0 = unlimited
 max_minutes      = 20          # 0 = unlimited
 progress_every   = 10          # turns between progress updates
 progress         = "default"   # default | detailed
-cleanup_progress = false       # delete the progress message after a successful reply
-busy_input       = "steer"     # steer | queue
-auto_resume      = true        # resume a run cut off by a restart (once) when rho starts again
+cleanup_progress = false       # delete the progress message after replying
+busy_input       = "steer"     # a message during a run: steer | queue
+auto_resume      = true        # resume runs cut off by a restart
 
 [sessions]
-idle_dispose_minutes = 30
+idle_dispose_minutes = 30     # unload idle sessions from memory
 compact_at_tokens    = 120000
 
 [approval]
 mode            = "ask"        # ask | auto
-policy          = ""           # extra guidance for the approval role
+policy          = ""           # guidance for the approval role in auto mode
 timeout_seconds = 300
-allow = []
+allow = []                     # e.g. "Bash(git push*)"
 ask   = []
 deny  = []
 
 [cron]
-enabled            = true   # cron entries fire into their place
-job_timeout_seconds = 300   # a job script is killed after this
-tick_seconds       = 30     # how often the scheduler checks for due entries
+enabled             = true
+job_timeout_seconds = 300
+tick_seconds        = 30
 
 [memory]
-enabled              = true  # two files rho maintains: MEMORY.md and USER.md
+enabled              = true  # MEMORY.md and USER.md
 memory_bytes         = 8192
 user_bytes           = 4096
-nudge_every_turns    = 20    # 0 turns the nudge off
+nudge_every_turns    = 20    # remind rho to save memories; 0 = off
 nudge_every_minutes  = 0
 idle_refresh_minutes = 5
 
 [reflect]
-max_chars         = 12000  # the run view's budget; the oldest tool calls are dropped first
-withheld_results  = []     # tool names whose results the reviewer must not see
+max_chars         = 12000  # how much of a run the reviewer reads
+withheld_results  = []     # tools whose results the reviewer must not see
 timeout_seconds   = 20
 
 [log]
-level       = "info"       # debug | info | warn | error (--log-level wins over this)
-max_size_mb = 10           # rotate rho.log when it reaches this size
-keep        = 5            # number of rotated files kept (rho.log.1 .. rho.log.N)
+level       = "info"       # debug | info | warn | error
+max_size_mb = 10           # rotate rho.log at this size
+keep        = 5            # rotated files to keep
 
-[roles]
+[roles]                        # a model per job; "@name" reuses another role
 default  = "openai/gpt-6.1-sol"
 smol     = "openai/gpt-6-luna"
 plan     = "anthropic/claude-fable-5-2"
@@ -101,22 +101,21 @@ cron     = "@default"
 reflect  = "anthropic/claude-opus-5-5"
 approval = "@smol"
 
-# [roles.research]
-# model    = "anthropic/claude-opus-5-5:high"
-# fallback = ["openrouter/anthropic/claude-opus-5-5:high", "@default"]
+# write a role as a table to add fallbacks, tried in order when a model fails:
+# default = { model = "openai/gpt-6.1-sol", fallback = ["openrouter/openai/gpt-6.1-sol"] }
 
-# [models."myllm/qwen3:32b"]           # a custom provider's models must all be listed like this
+# [models."myllm/qwen3:32b"]           # list every model of a custom provider
 # context_window = 32_768
 # vision         = false
 
-# [providers.openrouter]               # a known provider: change its endpoint (e.g. a self-hosted relay)
+# [providers.openrouter]               # a known provider: override its endpoint
 # base_url    = "https://relay.example.com/api/v1"
-# api_key_env = "OPENROUTER_API_KEY"   # optional; defaults to the variable pi uses for this provider
+# api_key_env = "OPENROUTER_API_KEY"   # optional
 
-# [providers.myllm]                    # an unknown id: a new provider (base_url and api are required)
+# [providers.myllm]                    # a new provider
 # base_url    = "https://llm.example.com/v1"
 # api         = "openai-completions"   # openai-completions | openai-responses | anthropic-messages | google-generative-ai
 # api_key_env = "MYLLM_API_KEY"
 
 # [experimental]
-# approval_decision = false            # use OpenRouter-compatible Decisions API for roles.approval
+# approval_decision = false            # roles.approval is a decision model
