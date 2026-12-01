@@ -395,7 +395,7 @@ describe("auto mode", () => {
     const { svc, decider } = setup("auto");
     svc.noteOwnerMessage(P, "also dist");
     await svc.check(P, rmrf, {});
-    expect(decider.reqs[0]).toMatchObject({ ownerMessages: ["clean up", "also dist"], tool: "bash", detail: "rm -rf build", policy: "" });
+    expect(decider.reqs[0]).toMatchObject({ ownerMessages: ["clean up", "also dist"], tool: "bash", detail: "rm -rf build", policy: "", workspace: join(dir, "ws") });
     expect(decider.reqs[0]!.reasons.length).toBeGreaterThan(0);
   });
 });

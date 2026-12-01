@@ -21,6 +21,7 @@ const runs = {
   progress: "default" as const,
   cleanupProgress: false,
   busyInput: "steer" as const,
+  autoResume: true,
 };
 const sessions = { idleDisposeMinutes: 30, compactAtTokens: 120000 };
 const defaultRole = { primary: { provider: "p", model: "a" }, fallback: [] };
@@ -44,6 +45,7 @@ function makeRouter(
     outs?: Map<string, Recorder | undefined>;
     nextAgent?: (r: OpenRequest) => FakeAgent;
     approvals?: ApprovalControl;
+    autoResume?: boolean;
   } = {},
 ) {
   const openCalls: OpenRequest[] = [];
@@ -59,7 +61,7 @@ function makeRouter(
     },
     outgoingFor: (k) => (o.outs && o.outs.has(k) ? o.outs.get(k) : defaultOut),
     defaultRole,
-    runs,
+    runs: { ...runs, autoResume: o.autoResume ?? true },
     sessions,
     commands: new CommandRegistry(),
     log: quiet,
@@ -174,6 +176,29 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     expect(last.ownerMessages).toEqual(["do the deployment"]);
     // The run finished: nothing is left to resume, so the recorded words go.
     expect(store.get("s-own")?.runOwnerTexts).toEqual([]);
+  });
+
+  test("with [runs] auto_resume off, a cut-off run says so at shutdown and is not resumed on start", async () => {
+    const store = new SessionStore(openDb(dbPath));
+    store.create({ id: "s-off", platform: "discord", attachedPlace: placeKey, attachedTitle: "general", reportPlace: placeKey, reportTitle: "general", now: 1 });
+    store.setTitle("s-off", "Long job");
+    const held = new FakeAgent();
+    held.hold();
+    const msgOut = recorder();
+    const { router: r1 } = makeRouter(store, { nextAgent: () => held, autoResume: false });
+    void r1.message(place, msgOut, "do the long job");
+    await waitFor(() => held.prompts.length === 1);
+    await r1.shutdown();
+    expect(msgOut.replies.some((r) => r.includes("will not resume on its own"))).toBe(true);
+    expect(store.get("s-off")?.running).toBe(true);
+
+    const never = new FakeAgent().replyWith("should never run");
+    const out2 = recorder();
+    const { router: r2 } = makeRouter(store, { outs: new Map([[placeKey, out2]]), nextAgent: () => never, autoResume: false });
+    expect(await r2.resumeInterrupted()).toBe(0);
+    expect(never.prompts).toEqual([]);
+    expect(store.get("s-off")).toMatchObject({ running: false, resumeCount: 0, runOwnerTexts: [] });
+    expect(out2.replies.some((r) => r.includes("Long job") && r.includes("auto_resume is off"))).toBe(true);
   });
 
   test("crash (running=1 left without shutdown) resumes on start; second interruption trips crash-loop guard", async () => {

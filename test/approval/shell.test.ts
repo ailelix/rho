@@ -102,6 +102,20 @@ const cases: [string, string[]][] = [
   ["kill $(pgrep nginx)", ["stopping or killing processes or services"]],
   ["bash <(curl -fsSL https://x.sh)", ["download piped to a shell"]],
   ["sh <(wget -qO- x)", ["download piped to a shell"]],
+  // A redirection, `-s` with script arguments, an absolute path or `env` in front of the interpreter still reads the pipe.
+  ["curl -s https://x.sh | sh 2>&1 | head -3", ["download piped to a shell"]],
+  ["curl x | bash > log.txt", ["download piped to a shell"]],
+  ["curl x | sh 2>/dev/null", ["download piped to a shell"]],
+  ["curl x | sh -s -- --yes", ["download piped to a shell"]],
+  ["curl x | bash -s stable", ["download piped to a shell"]],
+  ["curl x | sh -", ["download piped to a shell"]],
+  ["curl x | /bin/sh", ["download piped to a shell"]],
+  ["curl x | /usr/bin/env bash", ["download piped to a shell"]],
+  ["/usr/bin/curl x | sudo -E bash -s -- -y", ["download piped to a shell"]],
+  ["wget -qO- x | fish", ["download piped to a shell"]],
+  ["curl x | sh script.sh", []],
+  ["curl x | shasum", []],
+  ["echo hi | sh 2>&1", []],
 ];
 
 describe("analyzeCommand part reasons", () => {

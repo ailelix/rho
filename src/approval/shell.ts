@@ -911,7 +911,7 @@ const BLOCK_DEV =
   "/dev/(?:(?:sd|hd|vd|xvd)[a-z]+\\d*|nvme\\d+n\\d+(?:p\\d+)?|mmcblk\\d+(?:p\\d+)?|disk\\d+(?:s\\d+)?|disk/by-\\S+|mapper/\\S+|dm-\\d+|md\\d+|loop\\d+)(?!\\w)";
 const ETC = "['\"]?/etc(?:/|(?=[\\s'\";|&]|$))";
 const NOT_SEP = "[^|;&\\n]";
-const INTERPRETERS = "(?:sh|bash|zsh|dash|python3?|perl|ruby|node)";
+const INTERPRETERS = "(?:sh|bash|zsh|dash|ksh|ash|fish|python3?|perl|ruby|node|bun|php|lua)";
 
 const PART_PATTERNS: [string, RegExp][] = [
   ["recursive deletion", /\brm\s+(?:\S+\s+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?=\s|$|['")])/],
@@ -993,7 +993,15 @@ const DOWNLOADER = /^(?:sudo\s+(?:-\S+\s+)*)?(?:curl|wget)\b/;
 const PROCESS_SUBSTITUTED_DOWNLOAD = new RegExp(
   `^(?:sudo\\s+(?:-\\S+\\s+)*)?${INTERPRETERS}(?:\\s+-\\S*)*\\s+(?:<\\s*)?<\\(\\s*(?:curl|wget)\\b`,
 );
-const READS_STDIN = new RegExp(`^(?:sudo\\s+(?:-\\S+\\s+)*)?${INTERPRETERS}(?:\\s+-\\S*)*$`);
+/**
+ * An interpreter that runs its standard input: no script operand, or `-s` (whose operands are the script's
+ * arguments). Redirections are dropped first, so `sh 2>&1` and `bash >log` still read the pipe.
+ */
+const READS_STDIN = new RegExp(
+  `^(?:sudo\\s+(?:-\\S+\\s+)*)?${INTERPRETERS}(?:(?:\\s+-\\S*)*|(?:\\s+-\\S*)*\\s+-[a-zA-Z]*s[a-zA-Z]*(?:\\s.*)?)$`,
+);
+/** A redirection with its target: `2>&1`, `>/dev/null`, `>> log`, `&>out`, `<in`. */
+const REDIRECTION = /\s+(?:\d+|&)?(?:>>?|<|>&|<&)\|?\s*(?:&?\d+-?|-|"[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
 
 function partReasons(parts: RawPart[], texts: string[], canons: string[], i: number): string[] {
   const text = texts[i] as string;
@@ -1003,9 +1011,9 @@ function partReasons(parts: RawPart[], texts: string[], canons: string[], i: num
   if (!reasons.includes("inline interpreter script") && awkPartExecutes(text)) reasons.push("inline interpreter script");
   if (hasDeleteWithoutWhere(text)) reasons.push("SQL DELETE without WHERE");
   if (PROCESS_SUBSTITUTED_DOWNLOAD.test(text)) reasons.push("download piped to a shell");
-  else if (READS_STDIN.test(text)) {
+  else if (READS_STDIN.test(normalizeCommand(text.replace(REDIRECTION, "")))) {
     for (let j = i; j > 0 && /^\|&?$/.test((parts[j] as RawPart).sep); j--) {
-      if (DOWNLOADER.test(texts[j - 1] as string)) {
+      if (DOWNLOADER.test(normalizeCommand(texts[j - 1] as string))) {
         reasons.push("download piped to a shell");
         break;
       }

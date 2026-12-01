@@ -615,11 +615,14 @@ export class Router implements Gateway, RouterApi {
     await Promise.all(closing);
   }
 
-  /** A run already resumed once is not resumed again (the crash-loop guard), so its notice says so. */
+  /**
+   * A run is not resumed when `[runs] auto_resume` is off, or when it was already resumed once (the crash-loop
+   * guard), so its notice says so.
+   */
   private restartNotice(s: SessionState): string {
     const rec = this.core.o.store.get(s.id);
     const what = `${rec?.title ?? UNTITLED}, ${s.short}`;
-    return (rec?.resumeCount ?? 0) >= 1
+    return !this.core.o.runs.autoResume || (rec?.resumeCount ?? 0) >= 1
       ? `rho is restarting; this run was interrupted again and will not resume on its own (${what}).`
       : `rho is restarting; this run was interrupted and will continue when rho is back (${what}).`;
   }
@@ -633,7 +636,8 @@ export class Router implements Gateway, RouterApi {
 
   /**
    * Resumes persisted sessions left marked `running = 1` in `rho.db` after a restart or crash.
-   * Each session is automatically resumed at most once (crash-loop guard); a second interruption posts a notice instead.
+   * Each session is automatically resumed at most once (crash-loop guard); a second interruption posts a notice
+   * instead, as does every cut-off run when `[runs] auto_resume` is off.
    */
   async resumeInterrupted(): Promise<number> {
     const { store } = this.core.o;
@@ -646,17 +650,20 @@ export class Router implements Gateway, RouterApi {
       const title = rec.title ?? UNTITLED;
       const targetKey = rec.attachedPlace ?? rec.reportPlace;
       const targetOut = this.core.o.outgoingFor(targetKey);
-      if (rec.resumeCount >= 1) {
+      const why = !this.core.o.runs.autoResume
+        ? "was interrupted by a restart and was not resumed ([runs] auto_resume is off)"
+        : rec.resumeCount >= 1 ? "was interrupted twice and was not resumed" : undefined;
+      if (why) {
         store.setRunning(rec.id, false);
         store.setResumeCount(rec.id, 0);
         store.setRunOwnerTexts(rec.id, null);
-        this.core.log.warn(`session ${short} (${title}) was interrupted twice; not resuming`, targetKey);
+        this.core.log.warn(`session ${short} (${title}) ${why}`, targetKey);
         if (targetOut) {
-          const msg = `${title} (${short}) was interrupted twice and was not resumed.`;
+          const msg = `${title} (${short}) ${why}.`;
           const send = rec.attachedPlace
             ? (targetOut.notice ? targetOut.notice(msg) : targetOut.reply(msg))
             : targetOut.reply(`**${title}** (${short})\n\n${msg}`);
-          await send.catch((e) => this.core.log.warn(`crash-loop notice failed: ${errMsg(e)}`, targetKey));
+          await send.catch((e) => this.core.log.warn(`not-resumed notice failed: ${errMsg(e)}`, targetKey));
         }
         continue;
       }

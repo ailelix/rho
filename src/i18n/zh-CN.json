@@ -195,6 +195,7 @@
         "progressEvery": "每隔 N 轮汇报进度",
         "progressMode": "进度模式",
         "cleanupProgress": "成功后清理进度消息",
+        "autoResume": "重启后自动继续被打断的运行",
         "busyInput": "运行中收到新消息",
         "sessions": "会话管理",
         "idleDisposeMinutes": "空闲释放（分钟）",

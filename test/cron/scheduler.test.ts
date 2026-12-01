@@ -29,9 +29,10 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
-function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger, opts?: RunTaskOptions) => Promise<TaskOutcome> } = {}) {
+function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger, opts?: RunTaskOptions) => Promise<TaskOutcome>; autoResume?: boolean } = {}) {
   return new Scheduler({
     store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet,
+    ...(o.autoResume === undefined ? {} : { autoResume: o.autoResume }),
     now: () => o.now ?? NOW,
     runTask: o.runTask ?? (async (e) => { taskCalls.push({ entry: e, trigger: {} as CronTrigger }); return o.reply?.(e) ?? "the reply"; }),
   });
@@ -363,6 +364,24 @@ describe("v6 Part 2: cron trigger recovery after restart", () => {
     expect(posts.some((p) => p.text.includes('Resuming cron task "Nightly check"'))).toBe(true);
     expect(posts.some((p) => p.text === "cron resumed reply")).toBe(true);
     expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", output: "cron resumed reply" });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("with auto_resume off, a running task is recorded as interrupted and not resumed", async () => {
+    const e = entry({ nextAt: new Date("2026-11-20T10:00:00Z"), name: "Off task" });
+    const t = store.claim(e, e.nextAt!, NOW, TZ);
+    store.finish(t.id, { status: "running" });
+    const file = join(dir, "off.jsonl");
+    writeFileSync(file, "");
+    store.setSessionFile(t.id, file);
+
+    let ran = false;
+    const s = scheduler({ autoResume: false, runTask: async () => { ran = true; return "nope"; } });
+    s.start();
+    await s.stop();
+
+    expect(ran).toBe(false);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "interrupted", output: "interrupted by a restart; [runs] auto_resume is off" });
     expect(existsSync(file)).toBe(false);
   });
 

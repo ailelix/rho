@@ -12,7 +12,7 @@ describe("config", () => {
     const c = parse(base);
     expect(c.paths).toEqual({ configFile: "/h/config.toml", configDir: "/h", dataDir: "/u/.local/share/rho/data", workDir: "/u/.local/share/rho/workspace" });
     expect(c.timezone).toBe("UTC");
-    expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" });
+    expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true });
     expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
     expect(c.discord).toBeUndefined();
     expect(c.web).toEqual({
@@ -64,6 +64,8 @@ describe("config", () => {
   test("rejects bad values, naming the key", () => {
     expect(() => parse(`[general]\ntimezone = "Mars/Base"\n[roles]\ndefault = "a/b"`)).toThrow(/timezone/);
     expect(() => parse(`${base}[runs]\nbusy_input = "x"\n`)).toThrow(/runs\.busy_input/);
+    expect(parse(`${base}[runs]\nauto_resume = false\n`).runs.autoResume).toBe(false);
+    expect(() => parse(`${base}[runs]\nauto_resume = "no"\n`)).toThrow(/runs\.auto_resume/);
     expect(() => parse(`${base}[runs]\nmax_turns = -1\n`)).toThrow(/runs\.max_turns/);
     expect(parse(`${base}[runs]\nmax_turns = 0\n`).runs.maxTurns).toBe(0);
     expect(() => parse(`${base}[runs]\nmax_minutes = "5"\n`)).toThrow(/runs\.max_minutes/);

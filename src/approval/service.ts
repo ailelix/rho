@@ -219,7 +219,7 @@ export class Approvals implements ApprovalControl {
     let d: Decision;
     try {
       d = await this.o.decider.decide(
-        { ownerMessages: [...run.ownerMessages], ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }), ...(run.info.sessionId ? { sessionId: run.info.sessionId } : {}), tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy },
+        { ownerMessages: [...run.ownerMessages], ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }), ...(run.info.sessionId ? { sessionId: run.info.sessionId } : {}), tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy, workspace: this.o.workspace },
         o.signal,
       );
     } catch (e) {

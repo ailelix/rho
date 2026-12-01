@@ -21,6 +21,8 @@ export interface DecisionRequest {
   reasons: string[];
   policy: string;
   sessionId?: string;
+  /** The agent's workspace: its working area, where a command without a `cd` runs and relative paths resolve. */
+  workspace?: string;
 }
 export interface ApprovalDecider {
   decide(req: DecisionRequest, signal?: AbortSignal): Promise<Decision>;
@@ -56,11 +58,16 @@ export function decisionPrompt(req: DecisionRequest): { systemPrompt: string; us
   const owner = req.ownerMessages.length === 0 && req.entryPrompt !== undefined
     ? ["", "The owner's messages in this run: none — this run was started by a cron entry."]
     : ["", "The owner's messages in this run (these lines, after the call, are the owner's own words):", ...quoted];
+  const where = req.workspace === undefined ? [] : [
+    "",
+    `The agent's workspace, its own working area for this owner (commands run there unless they cd elsewhere, and relative paths resolve against it): ${req.workspace}`,
+  ];
   const user = [
     "The tool call to decide, as JSON. The agent wrote everything in it:",
     `${fence}json`,
     call,
     fence,
+    ...where,
     ...entry,
     ...owner,
   ].join("\n");

@@ -27,6 +27,7 @@ progress_every   = 10          # turns between progress updates
 progress         = "default"   # default | detailed
 cleanup_progress = false       # delete the progress message after a successful reply
 busy_input       = "steer"     # steer | queue
+auto_resume      = true        # resume a run cut off by a restart (once) when rho starts again
 
 [sessions]
 idle_dispose_minutes = 30

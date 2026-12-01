@@ -21,7 +21,7 @@ const storeKey = (p: Place) => `${p.platform}:${p.key}`;
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
 
-const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as "default" | "detailed", cleanupProgress: false, busyInput: "steer" as "steer" | "queue" };
+const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as "default" | "detailed", cleanupProgress: false, busyInput: "steer" as "steer" | "queue", autoResume: true };
 const sessions = { idleDisposeMinutes: 30, compactAtTokens: 120000 };
 const primary = { provider: "p", model: "a" };
 const fallback = { provider: "p", model: "b" };

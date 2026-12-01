@@ -377,6 +377,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           if (typeof body.runs.progress === "string") runs.progress = body.runs.progress;
           if (typeof body.runs.cleanupProgress === "boolean") runs.cleanup_progress = body.runs.cleanupProgress;
           if (typeof body.runs.busyInput === "string") runs.busy_input = body.runs.busyInput;
+          if (typeof body.runs.autoResume === "boolean") runs.auto_resume = body.runs.autoResume;
         }
         if (body.sessions) {
           const sess = ensureTable(toml, "sessions");

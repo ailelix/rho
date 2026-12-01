@@ -42,7 +42,7 @@ export interface RhoConfig {
   discord?: { tokenEnv: string; token?: string; ownerId: string; channels: string[] };
   web: WebConfig;
   search: SearchConfig;
-  runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue" };
+  runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
   sessions: { idleDisposeMinutes: number; compactAtTokens: number };
   roles: Record<string, RoleSpec>;
   models: Record<string, ModelOverride>;
@@ -379,6 +379,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
       progress,
       cleanupProgress: bool(runs.cleanup_progress, "runs.cleanup_progress", false),
       busyInput: busy,
+      autoResume: bool(runs.auto_resume, "runs.auto_resume", true),
     },
     sessions: {
       idleDisposeMinutes: count(sessions.idle_dispose_minutes, "sessions.idle_dispose_minutes", 30),

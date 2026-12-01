@@ -195,6 +195,7 @@
         "progressEvery": "Progress every N turns",
         "progressMode": "Progress mode",
         "cleanupProgress": "Clean up progress message on success",
+        "autoResume": "Resume runs cut off by a restart",
         "busyInput": "Input while running",
         "sessions": "Sessions",
         "idleDisposeMinutes": "Idle dispose (minutes)",

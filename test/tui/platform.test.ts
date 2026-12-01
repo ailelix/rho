@@ -10,7 +10,7 @@ const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
 let dir: string;
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
-const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as const, cleanupProgress: false, busyInput: "steer" as const };
+const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as const, cleanupProgress: false, busyInput: "steer" as const, autoResume: true };
 const commands = { list: () => [], match: () => null } as unknown as CommandRegistry;
 const gateway = { message: async () => {}, answerApproval: async () => false, complete: () => [], commandList: () => [], status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }) } satisfies Gateway;
 const out = {} as Outgoing;

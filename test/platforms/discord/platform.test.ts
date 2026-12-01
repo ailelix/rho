@@ -8,7 +8,7 @@ import { DiscordPlatform } from "../../../src/platforms/discord/platform.ts";
 // The platform's discord.js handlers, driven with fake messages, channels and interactions (no connection).
 const OWNER = "1";
 const BOT = "99";
-const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as const, cleanupProgress: false, busyInput: "steer" as const };
+const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as const, cleanupProgress: false, busyInput: "steer" as const, autoResume: true };
 
 function fakeChannel(o: { dm?: boolean; thread?: boolean; starter?: string } = {}) {
   const sent: string[] = [];

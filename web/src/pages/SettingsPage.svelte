@@ -51,6 +51,7 @@
     progress: "default" as "default" | "detailed",
     cleanupProgress: false,
     busyInput: "steer" as "steer" | "queue",
+    autoResume: true,
   });
   let genSessions = $state({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
   let genLog = $state({ level: "info" as "debug" | "info" | "warn" | "error", maxSizeMb: 10, keep: 5 });
@@ -707,6 +708,10 @@
           <label class="check-row">
             <input type="checkbox" bind:checked={genRuns.cleanupProgress} />
             <span>{i18n.t("app.settings.general.cleanupProgress")}</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" bind:checked={genRuns.autoResume} />
+            <span>{i18n.t("app.settings.general.autoResume")}</span>
           </label>
         </div>
 

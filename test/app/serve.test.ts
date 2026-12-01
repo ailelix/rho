@@ -487,7 +487,7 @@ test("v6 Part 3: setupLog writes to <data_dir>/logs/rho.log, honours TTY tee, an
     const dataDir = join(home, "logdata");
     writeFileSync(
       join(home, "config.toml"),
-      `[general]\ndata_dir = "${dataDir}"\nwork_dir = "${join(home, "work")}"\n[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "${TEXT_ONLY}"\n[log]\nlevel = "warn"\nmax_size_mb = 5\nkeep = 2\n`,
+      `[general]\ndata_dir = "${dataDir}"\nwork_dir = "${join(home, "work")}"\n[discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[web]\nlisten = "127.0.0.1:0"\n[roles]\ndefault = "${TEXT_ONLY}"\n[log]\nlevel = "warn"\nmax_size_mb = 5\nkeep = 2\n`,
     );
 
     // Non-TTY: nothing goes to process.stderr, file gets warn+ (and not info).

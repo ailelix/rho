@@ -653,6 +653,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         everyMs: cfg.cron.tickSeconds * 1000,
         env: io.env,
         hiddenEnv: openCommon().hiddenEnv,
+        autoResume: cfg.runs.autoResume,
       })
     : undefined;
   cronScheduler.current = scheduler;

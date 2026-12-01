@@ -42,6 +42,8 @@ export interface SchedulerOptions {
   env?: Record<string, string | undefined>;
   /** Removed from a job script's environment, as from the agent's shell. */
   hiddenEnv: readonly string[] | (() => readonly string[]);
+  /** `[runs] auto_resume`: false records a task cut off mid-run as interrupted rather than resuming it. Default true. */
+  autoResume?: boolean;
 }
 
 const DEFAULT_TICK_MS = 30_000;
@@ -101,6 +103,12 @@ export class Scheduler {
         if (!silent) {
           void this.post(entry.place, `⚠️ cron (${entryName(entry)}): interrupted twice and was not resumed.`, t.id).catch(() => []);
         }
+        continue;
+      }
+      if (this.o.autoResume === false) {
+        this.o.store.finish(t.id, { status: "interrupted", output: "interrupted by a restart; [runs] auto_resume is off" });
+        this.cleanupSessionFile(t);
+        this.log.warn(`cron entry ${entry.id} (${entryName(entry)}) was interrupted by a restart; not resuming (auto_resume is off)`, "cron");
         continue;
       }
       if (entry.kind === "task" && t.sessionFile && existsSync(t.sessionFile)) {
