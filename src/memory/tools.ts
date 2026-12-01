@@ -28,7 +28,7 @@ export function recallTool(o: RecallOptions): ToolDefinition<typeof recallParams
       const hits = recall(args.query, { ...o, ...(args.limit !== undefined ? { limit: args.limit } : {}) });
       if (!hits.length) return result(`Nothing in past sessions matches ${JSON.stringify(args.query)}.`);
       return result(hits.map((h) => {
-        const who = h.role === "owner" ? "owner" : "rho";
+        const who = h.role === "owner" ? "user" : "rho";
         const where = h.sessionFile.split("/").slice(-1)[0]!.replace(/\.jsonl$/, "");
         return `${h.at.toISOString()} ${who} (${where}): ${h.snippet}`;
       }).join("\n"));

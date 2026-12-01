@@ -41,7 +41,7 @@ describe("SOUL.md", () => {
   test("the section names the file and says it is the owner's own instruction", () => {
     const s = soulSection(agentDir, "Be kind.");
     expect(s).toContain(soulPath(agentDir));
-    expect(s).toContain("owner's own instructions");
+    expect(s).toContain("user's own instructions");
     expect(s.endsWith("Be kind.")).toBe(true);
   });
 });

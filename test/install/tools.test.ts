@@ -300,7 +300,7 @@ describe("v3 install outcomes", () => {
         expect(prompt.detail).toContain("Runs curl | sh inside scripts/init.sh");
         expect(await w.router.answerApproval(prompt.id, "deny")).toBe(true);
         await p;
-        expect(out.replies.at(-1)).toBe("⚠️ Nothing was installed. The owner did not approve.");
+        expect(out.replies.at(-1)).toBe("⚠️ Nothing was installed. The user did not approve.");
         expect(existsSync(join(w.dirs.agentDir, "skills", "risky"))).toBe(false);
 
         // Timeout counts as no, even in auto mode
@@ -309,7 +309,7 @@ describe("v3 install outcomes", () => {
         await waitFor(() => outTimeout.approvals.length === 1);
         w.timers.at(-1)!.fn();
         await pTimeout;
-        expect(outTimeout.replies.at(-1)).toBe("⚠️ Nothing was installed. The owner did not approve.");
+        expect(outTimeout.replies.at(-1)).toBe("⚠️ Nothing was installed. The user did not approve.");
         expect(existsSync(join(w.dirs.agentDir, "skills", "risky"))).toBe(false);
 
         // Approving ("once") installs cleanly
@@ -485,7 +485,7 @@ describe("npx/uvx pinning and secrets", () => {
     try {
       const r = await hUn.run("install", { request: "anything" });
       expect(r.isError).toBe(true);
-      expect(hUn.text(r)).toContain("owner is present");
+      expect(hUn.text(r)).toContain("user is present");
     } finally { rmSync(hUn.root, { recursive: true, force: true }); }
 
     const hTimeout = harness({

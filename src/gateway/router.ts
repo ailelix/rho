@@ -42,7 +42,7 @@ import { RouterViews } from "./views.ts";
 export type { OpenRequest, RouterOptions, SubagentOptions } from "./router-core.ts";
 
 /** What the approval run is told when the owner replies to a cron output; the output itself is never shown to it. */
-const CRON_REPLY_NOTE = "(The owner is replying to an earlier cron trigger's output, not shown here.)";
+const CRON_REPLY_NOTE = "(The user is replying to an earlier cron trigger's output, not shown here.)";
 
 /** /refresh with nothing loaded: the next message opens the agent, which loads skills and MCP servers then. */
 const NOTHING_LOADED = "No session is open here yet; your next message loads the current skills and MCP servers.";

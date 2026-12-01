@@ -14,7 +14,7 @@ import type { RuleFile } from "./rules.ts";
 import type { ApprovalChoice, ApprovalHandle, ApprovalOut, ApprovalView } from "./view.ts";
 
 export const denialMessage = (why: string): string =>
-  `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.`;
+  `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the user what you wanted to do and why.`;
 
 export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
 export interface RunInfo {
@@ -261,7 +261,7 @@ export class Approvals implements ApprovalControl {
       try {
         handle = await out.approval(view);
       } catch (e) {
-        return deny(`could not ask the owner: ${errMsg(e)}`);
+        return deny(`could not ask the user: ${errMsg(e)}`);
       }
       let entry: Shown | undefined; // the shown entry outlives wait(); a move changes its handle
       const settle = (line: string) =>
@@ -286,7 +286,7 @@ export class Approvals implements ApprovalControl {
             outcome = allow("always allowed");
             // A compound command can save many rules; the prompt caps its own text, and so does this.
             line = `✅ Always allowed; saved to rules.toml: ${view.alwaysRules.join(", ").slice(0, 400)}`; break;
-          case "deny": outcome = deny("the owner denied it", "denied by the owner"); line = "🚫 Denied."; break;
+          case "deny": outcome = deny("the user denied it", "denied by the owner"); line = "🚫 Denied."; break;
           case "timeout":
             outcome = deny(`no answer within ${this.o.config.timeoutSeconds} seconds`, "timed out"); line = "⌛ Timed out; not run"; break;
           default: outcome = stopped; line = "⏹️ Not run: the run was stopped.";

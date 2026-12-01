@@ -11,7 +11,7 @@ export interface Titler {
 
 const MAX_TITLE = 60;
 
-const SYSTEM_PROMPT = `You name conversations. The owner sent a message and the agent replied. Answer with a title of at most six words that says what the conversation is about: no quotes, no trailing period, no preamble.`;
+const SYSTEM_PROMPT = `You name conversations. The user sent a message and the agent replied. Answer with a title of at most six words that says what the conversation is about: no quotes, no trailing period, no preamble.`;
 
 /** C0 and C1 control characters and DEL; whitespace among them is made a space first. */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
@@ -64,7 +64,7 @@ export class RoleTitler implements Titler {
         timeout.abort();
       }, this.timeoutMs);
       const user = [
-        "The owner's message:",
+        "The user's message:",
         input.ownerText.slice(0, 2000),
         "",
         "The agent's reply:",

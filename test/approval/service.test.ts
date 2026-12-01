@@ -118,7 +118,7 @@ describe("ask mode", () => {
     const p = svc.check(P, rmrf, { sessionFile: SF });
     await tick();
     await svc.answer(P, "deny");
-    expect(await p).toEqual({ allow: false, why: "the owner denied it", endRun: false });
+    expect(await p).toEqual({ allow: false, why: "the user denied it", endRun: false });
     expect(out.settled).toEqual(["🚫 Denied."]);
     expect(lines[0]).toBe(`${P} approval bash: denied by the owner`);
   });
@@ -245,7 +245,7 @@ describe("choices and stale answers", () => {
     await tick();
     expect(out.approvals).toHaveLength(2);
     await svc.answer(P, "deny");
-    expect(await b).toMatchObject({ allow: false, why: "the owner denied it" });
+    expect(await b).toMatchObject({ allow: false, why: "the user denied it" });
     expect(out.settled).toEqual(["✅ Allowed once.", "🚫 Denied."]);
     expect(live(timers)).toBe(0);
   });
@@ -440,7 +440,7 @@ describe("fail closed", () => {
   test("a platform that cannot ask", async () => {
     const { svc, out } = setup();
     (out as Recorder).approval = async () => { throw new Error("discord down"); };
-    expect(await svc.check(P, rmrf, {})).toEqual({ allow: false, why: "could not ask the owner: discord down", endRun: false });
+    expect(await svc.check(P, rmrf, {})).toEqual({ allow: false, why: "could not ask the user: discord down", endRun: false });
     expect(svc.pending(P)).toBe(false);
   });
   test("a bad rules.toml makes always fail closed and settles the handle", async () => {
@@ -457,8 +457,8 @@ describe("fail closed", () => {
 });
 
 test("denialMessage", () => {
-  expect(denialMessage("the owner denied it")).toBe(
-    "Not run: the owner denied it. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.",
+  expect(denialMessage("the user denied it")).toBe(
+    "Not run: the user denied it. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the user what you wanted to do and why.",
   );
 });
 

@@ -17,7 +17,7 @@ const HEADER: Record<MemoryName, string> = {
   memory:
     "# rho's notes\n\nDurable facts and lessons worth keeping (one dated fact per line, e.g. `(2026-11-27)`). Never store rho config/state, secrets, or one-off task progress; fix or delete stale notes.\n\n",
   user:
-    "# What rho knows about the owner\n\nDurable preferences, habits, and context about the owner (one dated fact per line, e.g. `(2026-11-27)`). Never store secrets.\n\n",
+    "# What rho knows about the user\n\nDurable preferences, habits, and context about the user (one dated fact per line, e.g. `(2026-11-27)`). Never store secrets.\n\n",
 };
 
 export function memoryPaths(agentDir: string): MemoryPaths {

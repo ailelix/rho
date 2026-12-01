@@ -2051,7 +2051,7 @@ describe("a message that arrives while a run is between its turn and its reply",
 });
 
 describe("Router approval keys and quoted cron output", () => {
-  const NOTE = "(The owner is replying to an earlier cron trigger's output, not shown here.)";
+  const NOTE = "(The user is replying to an earlier cron trigger's output, not shown here.)";
 
   test("a reply to cron output gives the approval run only the owner's words and a fixed line", async () => {
     const f = fakeApprovals();

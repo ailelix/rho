@@ -96,7 +96,7 @@ describe("serve's router and Approvals", () => {
     await router.message(place, recorder(), "/deny");
     await router.whenIdle(place);
     expect(ran).toEqual([]);
-    expect(reasons).toEqual(["the owner denied it"]);
+    expect(reasons).toEqual(["the user denied it"]);
     expect(out.settled).toEqual(["🚫 Denied."]);
   });
 

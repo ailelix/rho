@@ -51,7 +51,7 @@ export function mcpHintExtension(configured: () => boolean): ExtensionFactory {
     pi.on("before_agent_start", (event) => {
       if (!configured()) return;
       event.systemPromptOptions.sections.mcphint =
-        "rho connects the MCP servers and supplies their secrets: call their tools directly (through tool_search for deferred ones) and don't inspect .env, mcp.json or process environments to use or debug them; /mcp list shows their state.";
+        "rho connects the MCP servers and supplies their secrets: call their tools directly (through tool_search for deferred ones) and don't inspect .env, mcp.json or process environments to use or debug them.";
     });
   };
 }
@@ -60,7 +60,7 @@ export function mcpHintExtension(configured: () => boolean): ExtensionFactory {
 export function subagentExtension(): ExtensionFactory {
   return (pi) => {
     pi.on("before_agent_start", (event) => {
-      event.systemPromptOptions.sections.subagent = "You are running as a subagent inside rho. Your final message is your report to the parent agent; it is not shown to the owner.";
+      event.systemPromptOptions.sections.subagent = "You are running as a subagent inside rho. Your final message is your report to the parent agent; it is not shown to the user.";
     });
   };
 }

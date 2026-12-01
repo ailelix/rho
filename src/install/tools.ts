@@ -23,7 +23,7 @@ import { type FetchLike, pinCommand } from "./pin.ts";
 import { createStageTool, createStagingSession, type SpawnLike, type StagingSession } from "./stage.ts";
 
 const REFRESH_NOTICE = "Not enabled in this session yet. To enable it, use /refresh (this may break the cache).";
-const DENIED = "The owner did not approve.";
+const DENIED = "The user did not approve.";
 const SECRET_TIMEOUT = "A value for <name> was not entered in time.";
 const SECRET_UNSUPPORTED = "🔑 <name> is needed, and this platform cannot take secrets. Run the install from the WebUI settings (MCP) or from rho tui, where it can be entered.";
 const RESERVED_OS_ENV = new Set(["PWD", "OLDPWD"]);
@@ -161,17 +161,17 @@ export async function writeEnv(
 
 export function buildInstallTask(request: string): string {
   return [
-    "Install request from the owner:",
+    "Install request from the user:",
     request,
     "",
     "Instructions:",
     "- You have `web_search` (when enabled), `web_fetch`, `stage(source)`, and staging-confined `read`, `ls`, `grep`, `find`.",
-    "- If the owner names a source (a local path, a URL, a git repository, or a package), install from that source only. If `stage` refuses it or it cannot be fetched, do not search for or stage any other source in its place, even one with the same name: set `outcome` to `unclear` and say why in `summary`.",
+    "- If the user names a source (a local path, a URL, a git repository, or a package), install from that source only. If `stage` refuses it or it cannot be fetched, do not search for or stage any other source in its place, even one with the same name: set `outcome` to `unclear` and say why in `summary`.",
     "- Find the requested skill(s) or MCP server, call `stage(source)` to fetch code/packages into staging, and inspect all relevant files thoroughly (`SKILL.md`, scripts, `package.json`, server code, configs).",
     "- For any `npx` or `uvx` MCP server, you MUST call `stage()` on the runner command (e.g. `npx -y pkg` or `uvx pkg`) so rho pins it to the current registry version and fetches the package into staging for you to inspect. Put the exact pinned command and args returned by `stage()` in your proposal.",
     "- Never execute staged code or install system prerequisites (`docker`, `go`, binaries, OS packages); instead list any external prerequisites in `prerequisites`.",
     "- If the source is a Claude plugin or multi-skill repo: propose multiple skills when the request clearly covers them (or it is a small plugin bundle); if the request is too broad/ambiguous (e.g. a huge repo with many unrelated skills and no hint), set outcome to `unclear` and summarize what is there.",
-    "- Values the owner must give (API keys, tokens, and settings such as a server URL): do NOT invent them. Name each environment variable in `secrets` (the owner is asked for it) and reference it as `${VAR_NAME}` in `env` or `headers`.",
+    "- Values the user must give (API keys, tokens, and settings such as a server URL): do NOT invent them. Name each environment variable in `secrets` (the user is asked for it) and reference it as `${VAR_NAME}` in `env` or `headers`.",
     "- Safety vetting: set `outcome` to `ok` if nothing dangerous or suspicious was found; set `outcome` to `risks` and list concrete `risks` if you find malicious/exfiltrating behavior, obfuscated code, unexpected network/credential access, `!command` hooks, or concerning permissions; set `outcome` to `unclear` if you cannot resolve what to install or hit an unrecoverable issue.",
     "",
     "End your final reply with a single ```json block using this exact schema:",
@@ -493,7 +493,7 @@ export async function runInstall(request: string, ctx: InstallContext, signal?: 
 async function attemptInstall(request: string, ctx: InstallContext, signal?: AbortSignal): Promise<{ text: string; isError?: boolean; installed?: boolean }> {
   const trimmed = request.trim();
   if (!trimmed) return { text: "Give a skill, MCP server, URL, package name, or description to install.", isError: true };
-  if (ctx.attended && !ctx.attended()) return { text: "Installing is only available when the owner is present.", isError: true };
+  if (ctx.attended && !ctx.attended()) return { text: "Installing is only available when the user is present.", isError: true };
 
   const id = crypto.randomUUID().slice(0, 12);
   const stagingDir = join(ctx.dataDir, "staging", id);
@@ -592,7 +592,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     name: "install",
     label: "Install skill or MCP server",
     description:
-      "Install a skill or MCP server from a URL, git repo, package name, or plain-language request. Spawns a vetting subagent to stage and inspect it; clean items install immediately, ambiguous ones report back, and risky ones ask the owner.",
+      "Install a skill or MCP server from a URL, git repo, package name, or plain-language request. Spawns a vetting subagent to stage and inspect it; clean items install immediately, ambiguous ones report back, and risky ones ask the user.",
     parameters: Type.Object({
       request: Type.String({ description: "URL, package name, command, or description of what to install" }),
     }),

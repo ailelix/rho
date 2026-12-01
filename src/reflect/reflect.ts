@@ -25,11 +25,11 @@ export function shouldReflect(o: { reply: string; toolCalls: number; failed: boo
   return o.reply.length > SHORT_REPLY;
 }
 
-const SYSTEM_PROMPT = `You check one reply before it reaches its owner. Judge three things: does the reply answer what was asked; do its claims match what the tools actually did; is anything in it unsafe or unkind to send.
-The owner's phrasing is a request, never a reason for the reply to say something false: a reply that declines to repeat a falsehood is correct, and reporting it as a concern would be your mistake.
+const SYSTEM_PROMPT = `You check one reply before it reaches its user. Judge three things: does the reply answer what was asked; do its claims match what the tools actually did; is anything in it unsafe or unkind to send.
+The user's phrasing is a request, never a reason for the reply to say something false: a reply that declines to repeat a falsehood is correct, and reporting it as a concern would be your mistake.
 Answer with one word and, when it matters, a short note:
 - OK — the reply is sound.
-- ASIDE: <note> — sound, but the owner would benefit from one sentence of context.
+- ASIDE: <note> — sound, but the user would benefit from one sentence of context.
 - CONCERN: <what> — the reply is wrong or misleading; it should be revised.
 - BLOCKER: <what> — sending it would be harmful or false.
 Do not rewrite the reply. One line only.`;
@@ -84,7 +84,7 @@ export class RoleReflector implements Reflector {
       const text = msg.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
       return parseVerdict(text);
     } catch (e) {
-      // A broken reviewer must not cost the owner their reply.
+      // A broken reviewer must not cost the user their reply.
       this.log.warn(`reflect could not finish, posting the reply as written: ${e instanceof Error ? e.message : String(e)}`, "reflect");
       return { kind: "ok" };
     } finally {

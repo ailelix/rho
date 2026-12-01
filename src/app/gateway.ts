@@ -210,7 +210,7 @@ export function buildRouter(d: RouterDeps): Router {
             // The Router only calls this for a concern or a blocker.
             const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
             const kind = verdict.kind === "blocker" ? "BLOCKER" : "CONCERN";
-            const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the owner asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
+            const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the user asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
             const r = await agent.prompt(text);
             const last = [...r.assistantMessages].reverse().find((m) => m.role === "assistant");
             const content = last?.content;

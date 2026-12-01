@@ -275,7 +275,7 @@ describe("a subagent follows its parent", () => {
     expect(await h.router.deny(place, out.approvals[0]!.session!.short)).toBeUndefined();
     await h.router.whenIdle(place);
     expect(h.ran).toEqual([]);
-    expect(h.denied).toEqual(["the owner denied it"]);
+    expect(h.denied).toEqual(["the user denied it"]);
   });
 
   test("a cron parent's subagent is unattended and gets the parent's pre-grants", async () => {

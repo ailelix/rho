@@ -17,7 +17,7 @@ import {
 } from "./router-core.ts";
 
 /** What the approval run is told when a background subagent's report wakes or steers its parent session. */
-const SUBAGENT_WAKE_NOTE = "(Notification from a background subagent, not a direct message from the owner.)";
+const SUBAGENT_WAKE_NOTE = "(Notification from a background subagent, not a direct message from the user.)";
 
 export interface SubagentRunOps {
   runLoop(s: SessionState, o: RunInput): Promise<RunResult>;

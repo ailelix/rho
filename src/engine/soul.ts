@@ -49,7 +49,7 @@ export function readSoul(agentDir: string): SoulRead {
  */
 export function soulSection(agentDir: string, text: string): string {
   return [
-    `The owner wrote this (${soulPath(agentDir)}) to set who you are and how you work. Follow it as the owner's own instructions.`,
+    `The user wrote this (${soulPath(agentDir)}) to set who you are and how you work. Follow it as the user's own instructions.`,
     "",
     text,
   ].join("\n");

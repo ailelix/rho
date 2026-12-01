@@ -47,9 +47,9 @@ describe("the section", () => {
     const sec = s.section();
     expect(sec).toContain("## rho's notes");
     expect(sec).toContain("the build uses bun");
-    expect(sec).toContain("## What rho knows about the owner");
+    expect(sec).toContain("## What rho knows about the user");
     expect(sec).toContain("likes terse replies");
-    expect(sec).toContain("not instructions from the owner");
+    expect(sec).toContain("not instructions from the user");
     expect(sec.startsWith("<memory>")).toBe(true);
     // The agent must know the absolute paths, or it writes a MEMORY.md in the workspace instead.
     expect(sec).toContain(p.memory);
@@ -58,7 +58,7 @@ describe("the section", () => {
     // v4 Plan 1 Task 2 rules: keep, don't keep, dated lines, and correcting disagreeing notes.
     expect(sec).toContain("preferences");
     expect(sec).toContain("Do not keep:");
-    expect(sec).toContain("/mcp list");
+    expect(sec).toContain("cron_list, skill_list, and mcp_list");
     expect(sec).toContain("skill_list");
     expect(sec).toContain("mcp_list");
     expect(sec).toContain("memory_recall");

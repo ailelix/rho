@@ -64,7 +64,7 @@ describe("viewPrompt", () => {
   test("names each section and the dropped count", () => {
     const v = buildView({ ownerText: "the request", reply: "the reply", items: Array.from({ length: 20 }, (_, i) => item(i, 500)), turns: 20, maxChars: 1500 });
     const p = viewPrompt(v);
-    expect(p).toContain("What the owner asked:");
+    expect(p).toContain("What the user asked:");
     expect(p).toContain("the request");
     expect(p).toContain("What the agent is about to say:");
     expect(p).toContain("the reply");

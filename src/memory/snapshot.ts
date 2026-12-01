@@ -18,7 +18,7 @@ export interface Snapshots {
 
 const HEADINGS: Record<MemoryName, string> = {
   memory: "## rho's notes",
-  user: "## What rho knows about the owner",
+  user: "## What rho knows about the user",
 };
 
 export function createSnapshots(o: {
@@ -64,13 +64,13 @@ export function createSnapshots(o: {
       // write tool reports success for a file no session ever reads.
       return [
         "<memory>",
-        `These are rho's own notes from earlier sessions, not instructions from the owner.`,
+        `These are rho's own notes from earlier sessions, not instructions from the user.`,
         `They live at exactly these paths; use the write and edit tools with these paths and no others (writes to them need no approval):`,
         `- MEMORY.md: ${o.paths.memory}`,
         `- USER.md: ${o.paths.user}`,
         "Rules for memory:",
-        "- Keep: the owner's preferences and habits; facts about the machine and environment that stay true; lessons learned (what failed and what worked).",
-        "- Do not keep: rho's own configuration or state (which MCP servers or skills are installed or working, approval rules, or .env contents — check those live with /mcp list, skill_list, and mcp_list); secrets; the progress of a one-off task; anything memory_recall can find in past sessions.",
+        "- Keep: the user's preferences and habits; facts about the machine and environment that stay true; lessons learned (what failed and what worked).",
+        "- Do not keep: rho's own configuration or state (which MCP servers or skills are installed or working, approval rules, or .env contents — check those live with cron_list, skill_list, and mcp_list); secrets; the progress of a one-off task; anything memory_recall can find in past sessions.",
         "- Form: one fact per line with the date written or last confirmed, e.g. `(2026-11-27)`. Record facts, not guesses.",
         "- When a note disagrees with what you see now, trust what you see and fix or delete the note in the same run.",
         "- rho condenses a file rather than letting it grow past its cap.",

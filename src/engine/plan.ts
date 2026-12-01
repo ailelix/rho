@@ -28,7 +28,7 @@ export function updatePlanTool(o: { get(): PlanStep[] | undefined; set(steps: Pl
   return {
     name: "update_plan",
     label: "Update the plan",
-    description: "Replace the plan of steps for the current work. The owner sees it in the progress line and /session info.",
+    description: "Replace the plan of steps for the current work. The user sees it in the progress line and /session info.",
     parameters: params,
     async execute(_id, args, _signal, _onUpdate, _ctx) {
       const problem = planProblem(args.steps);

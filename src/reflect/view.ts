@@ -91,7 +91,7 @@ export function buildView(o: {
 
 export function viewPrompt(v: RunView): string {
   const lines = [
-    "What the owner asked:",
+    "What the user asked:",
     v.ownerText || "(empty)",
     "",
     `What the agent did (${v.turns} turn${v.turns === 1 ? "" : "s"}${v.dropped ? `, ${v.dropped} earlier tool call(s) left out to fit` : ""}):`,

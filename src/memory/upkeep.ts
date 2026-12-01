@@ -15,7 +15,7 @@ export const UPKEEP_PROMPT = [
   "Maintain rho's memory files (MEMORY.md and USER.md) using the recent conversation material below and the current contents shown in <memory>.",
   "",
   "What to do:",
-  "- Add durable facts worth keeping: the owner's preferences and habits, stable machine/environment facts, and lessons learned (what worked and what failed).",
+  "- Add durable facts worth keeping: the user's preferences and habits, stable machine/environment facts, and lessons learned (what worked and what failed).",
   "- Do not keep rho's own configuration or state (installed or working MCP servers, skills, approval rules, or .env contents), secrets, one-off task progress, or details easily found via memory_recall.",
   "- Merge duplicates, condense verbose lines, and delete notes that are stale or contradicted by the material.",
   "- Write one fact per line, dated e.g. `(2026-11-27)`. Record facts, not guesses.",

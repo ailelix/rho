@@ -25,7 +25,7 @@ describe("ensureFiles", () => {
     const p = memoryPaths(join(dir, "agent"));
     ensureFiles(p);
     expect(readFileSync(p.memory, "utf8")).toContain("rho's notes");
-    expect(readFileSync(p.user, "utf8")).toContain("knows about the owner");
+    expect(readFileSync(p.user, "utf8")).toContain("knows about the user");
     writeFileSync(p.memory, "my own notes\n");
     ensureFiles(p);
     expect(readFileSync(p.memory, "utf8")).toBe("my own notes\n");

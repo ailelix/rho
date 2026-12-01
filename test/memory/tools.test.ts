@@ -35,7 +35,7 @@ describe("memory_recall", () => {
     const tool = recallTool({ root });
     const hit = await run(tool, { query: "部署" });
     expect(hit.content[0]!.text).toContain("部署失败");
-    expect(hit.content[0]!.text).toContain("owner");
+    expect(hit.content[0]!.text).toContain("user");
     const miss = await run(tool, { query: "nothinglikethis" });
     expect(miss.content[0]!.text).toContain("Nothing in past sessions");
   });

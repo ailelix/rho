@@ -91,7 +91,7 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       if (s.includes("context summarization assistant")) {
         return fauxAssistantMessage("Compacted summary");
       }
-      if (s.includes("Install request from the owner:")) {
+      if (s.includes("Install request from the user:")) {
         return fauxAssistantMessage('```json\n{"outcome":"unclear","summary":"nothing clear"}\n```');
       }
       if (s.includes("fg work") && s.includes("running as a subagent")) {
