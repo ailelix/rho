@@ -428,18 +428,28 @@
     }
   }
 
+  /**
+   * Files on the clipboard (a screenshot, a copied image) attach wherever the paste lands on the chat page, not only
+   * in the composer: after a screenshot the focus is often elsewhere. A paste into another field (a secret) is left alone.
+   */
   function handlePaste(e: ClipboardEvent): void {
-    const files: File[] = [];
-    for (const item of Array.from(e.clipboardData?.items ?? [])) {
-      if (item.kind === "file") {
+    if (e.defaultPrevented) return;
+    const target = e.target as HTMLElement | null;
+    const otherField = target !== textareaEl && (target?.isContentEditable || target?.tagName === "INPUT" || target?.tagName === "TEXTAREA");
+    if (otherField) return;
+    const data = e.clipboardData;
+    let files: File[] = Array.from(data?.files ?? []);
+    if (!files.length) {
+      for (const item of Array.from(data?.items ?? [])) {
+        if (item.kind !== "file") continue;
         const f = item.getAsFile();
         if (f) files.push(f);
       }
     }
-    if (files.length) {
-      e.preventDefault();
-      void uploadFiles(files);
-    }
+    if (!files.length) return;
+    e.preventDefault();
+    textareaEl?.focus();
+    void uploadFiles(files);
   }
 
   function handleDrop(e: DragEvent): void {
@@ -512,7 +522,7 @@
   });
 </script>
 
-<svelte:window onkeydown={(e) => { if (modelDialogOpen && e.key === "Escape") modelDialogOpen = false; }} />
+<svelte:window onkeydown={(e) => { if (modelDialogOpen && e.key === "Escape") modelDialogOpen = false; }} onpaste={handlePaste} />
 
 <div class="chat-shell">
   {#if drawerOpen}
@@ -907,7 +917,6 @@
           placeholder={i18n.t("app.chat.placeholder")}
           bind:value={composerText}
           oninput={(e) => updateCompletions(e.currentTarget.value)}
-          onpaste={handlePaste}
           onkeydown={handleKeyDown}
         ></textarea>
 

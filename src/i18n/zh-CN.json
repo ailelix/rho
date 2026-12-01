@@ -62,7 +62,7 @@
       "queued": "已加入队列等待执行",
       "approval": {
         "title": "需要审批",
-        "escalated": "审批模型已升级交由你决定",
+        "escalated": "审批模型拿不准，交由你决定",
         "once": "仅本次允许",
         "session": "本会话允许",
         "always": "始终允许",

@@ -62,7 +62,7 @@
       "queued": "Queued for next run",
       "approval": {
         "title": "Approval needed",
-        "escalated": "Escalated by approval model",
+        "escalated": "The approval model left this to you",
         "once": "Allow once",
         "session": "Allow for session",
         "always": "Always allow",
