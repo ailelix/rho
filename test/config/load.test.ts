@@ -59,12 +59,17 @@ describe("config", () => {
     const c = parse(d("123"), { DISCORD_BOT_TOKEN: "t" });
     expect(c.discord).toEqual({ tokenEnv: "DISCORD_BOT_TOKEN", token: "t", ownerId: "123", channels: ["c1"] });
     expect(parse(`${base}[discord]\ntoken_env = "X"\nowner_id = "1"\n`, { X: "y" }).discord?.token).toBe("y");
+    const home = (v: string) => parse(`${base}[discord]\nowner_id = "1"\nhome_channel = "${v}"\n`).discord?.homeChannel;
+    expect(home("dm")).toBe("dm");
+    expect(home("987654321")).toBe("987654321");
+    expect(() => home("#general")).toThrow(/discord\.home_channel/);
   });
 
   test("rejects bad values, naming the key", () => {
     expect(() => parse(`[general]\ntimezone = "Mars/Base"\n[roles]\ndefault = "a/b"`)).toThrow(/timezone/);
     expect(() => parse(`${base}[runs]\nbusy_input = "x"\n`)).toThrow(/runs\.busy_input/);
     expect(parse(`${base}[runs]\nauto_resume = false\n`).runs.autoResume).toBe(false);
+
     expect(() => parse(`${base}[runs]\nauto_resume = "no"\n`)).toThrow(/runs\.auto_resume/);
     expect(() => parse(`${base}[runs]\nmax_turns = -1\n`)).toThrow(/runs\.max_turns/);
     expect(parse(`${base}[runs]\nmax_turns = 0\n`).runs.maxTurns).toBe(0);

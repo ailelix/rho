@@ -74,6 +74,11 @@ export interface Platform {
    */
   post?(place: string, text: string): Promise<string[]>;
   /**
+   * The platform's home channel, as a Router place id: where rho posts notices of its own (the shutdown notice)
+   * through `post`. Undefined when the owner configured none, it cannot be reached, or the platform has none.
+   */
+  homePlace?(): Promise<string | undefined>;
+  /**
    * An Outgoing for a place by its Router id, so a session's output can reach a place other than the one the
    * message came from. Undefined when the place is not this platform's or cannot be reached.
    */

@@ -57,7 +57,7 @@
   let genLog = $state({ level: "info" as "debug" | "info" | "warn" | "error", maxSizeMb: 10, keep: 5 });
   let genExperimental = $state({ approvalDecision: false });
   let genSearch = $state({ provider: "off", apiKeyEnv: "", apiKeyValue: "", baseUrl: "" });
-  let genDiscord = $state<{ ownerId: string; channels: string; tokenEnv: string; tokenValue: string } | null>(null);
+  let genDiscord = $state<{ ownerId: string; channels: string; homeChannel: string; tokenEnv: string; tokenValue: string } | null>(null);
 
   // Web draft
   let webDraft = $state({
@@ -115,6 +115,7 @@
       ? {
           ownerId: s.general.discord.ownerId,
           channels: s.general.discord.channels.join(", "),
+          homeChannel: s.general.discord.homeChannel,
           tokenEnv: s.general.discord.tokenEnv,
           tokenValue: "",
         }
@@ -268,6 +269,7 @@
           ? {
               ownerId: genDiscord.ownerId.trim(),
               channels: genDiscord.channels.split(",").map((x) => x.trim()).filter(Boolean),
+              homeChannel: genDiscord.homeChannel.trim(),
               tokenEnv: genDiscord.tokenEnv.trim(),
               ...(genDiscord.tokenValue ? { tokenValue: genDiscord.tokenValue } : {}),
             }
@@ -803,6 +805,10 @@
             <div class="field">
               <label for="dc-ch">channels</label>
               <input id="dc-ch" class="input mono" bind:value={genDiscord.channels} />
+            </div>
+            <div class="field">
+              <label for="dc-home">home_channel</label>
+              <input id="dc-home" class="input mono" placeholder={i18n.t("app.settings.general.homeChannelHint")} bind:value={genDiscord.homeChannel} />
             </div>
             <div class="field">
               <label for="dc-env">token_env</label>

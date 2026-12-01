@@ -293,6 +293,20 @@ describe("web settings I API", () => {
     expect(parsed2.models["myllm/plain"]?.vision).toBeUndefined();
   });
 
+  test("general.discord.homeChannel round-trips to [discord] home_channel and clears when empty", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+    const put = (homeChannel: string) => fetch(`${h.server.url}/api/settings/general`, {
+      method: "PUT", headers, body: JSON.stringify({ discord: { ownerId: "123", channels: [], homeChannel, tokenEnv: "DISCORD_BOT_TOKEN" } }),
+    });
+    expect((await put("dm")).status).toBe(200);
+    const snap = (await (await fetch(`${h.server.url}/api/settings`, { headers })).json()) as { general: { discord: { homeChannel: string } } };
+    expect(snap.general.discord.homeChannel).toBe("dm");
+    expect(parseConfig(readFileSync(h.configFile, "utf8"), { HOME: h.root }, h.configFile).discord?.homeChannel).toBe("dm");
+    expect((await put("")).status).toBe(200);
+    expect(readFileSync(h.configFile, "utf8")).not.toContain("home_channel");
+  });
+
   test("PUT /api/settings/web prevents lockout and validates CIDRs/IPs", async () => {
     const h = setupHarness();
     const headers = { Origin: h.server.url, "Content-Type": "application/json" };

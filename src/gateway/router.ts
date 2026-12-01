@@ -615,18 +615,6 @@ export class Router implements Gateway, RouterApi {
     await Promise.all(closing);
   }
 
-  /**
-   * A run is not resumed when `[runs] auto_resume` is off, or when it was already resumed once (the crash-loop
-   * guard), so its notice says so.
-   */
-  private restartNotice(s: SessionState): string {
-    const rec = this.core.o.store.get(s.id);
-    const what = `${rec?.title ?? UNTITLED}, ${s.short}`;
-    return !this.core.o.runs.autoResume || (rec?.resumeCount ?? 0) >= 1
-      ? `rho is restarting; this run was interrupted again and will not resume on its own (${what}).`
-      : `rho is restarting; this run was interrupted and will continue when rho is back (${what}).`;
-  }
-
   /** Stops accepting new runs and waits for all in-flight runs to finish naturally before shutdown. */
   async drain(): Promise<void> {
     this.core.shuttingDown = true;
@@ -637,7 +625,7 @@ export class Router implements Gateway, RouterApi {
   /**
    * Resumes persisted sessions left marked `running = 1` in `rho.db` after a restart or crash.
    * Each session is automatically resumed at most once (crash-loop guard); a second interruption posts a notice
-   * instead, as does every cut-off run when `[runs] auto_resume` is off.
+   * instead. With `[runs] auto_resume` off nothing is resumed or posted: the marks are cleared and logged.
    */
   async resumeInterrupted(): Promise<number> {
     const { store } = this.core.o;
@@ -650,15 +638,17 @@ export class Router implements Gateway, RouterApi {
       const title = rec.title ?? UNTITLED;
       const targetKey = rec.attachedPlace ?? rec.reportPlace;
       const targetOut = this.core.o.outgoingFor(targetKey);
-      const why = !this.core.o.runs.autoResume
+      const off = !this.core.o.runs.autoResume;
+      const why = off
         ? "was interrupted by a restart and was not resumed ([runs] auto_resume is off)"
         : rec.resumeCount >= 1 ? "was interrupted twice and was not resumed" : undefined;
       if (why) {
         store.setRunning(rec.id, false);
         store.setResumeCount(rec.id, 0);
         store.setRunOwnerTexts(rec.id, null);
-        this.core.log.warn(`session ${short} (${title}) ${why}`, targetKey);
-        if (targetOut) {
+        if (off) this.core.log.info(`session ${short} (${title}) ${why}`, targetKey);
+        else this.core.log.warn(`session ${short} (${title}) ${why}`, targetKey);
+        if (targetOut && !off) {
           const msg = `${title} (${short}) ${why}.`;
           const send = rec.attachedPlace
             ? (targetOut.notice ? targetOut.notice(msg) : targetOut.reply(msg))
@@ -708,9 +698,8 @@ export class Router implements Gateway, RouterApi {
         s.interruptedByShutdown = true;
       }
     }
-    // A subagent's run is a tool call of its parent's: the parent's notice covers it.
-    await Promise.all(states.filter((s) => s.running && s.persist).map((s) =>
-      s.sink.reply(this.restartNotice(s)).catch((e) => this.core.log.warn(`restart notice failed: ${errMsg(e)}`, this.core.ctx(s)))));
+    // The runs' places hear nothing now: the home channels get the one shutdown notice, and a run that will be
+    // resumed says so in its place when rho is back.
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
     await Promise.all(states.filter((s) => s.persist).map((s) => this.subs.disposeSubagents(s)));

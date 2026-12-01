@@ -81,13 +81,15 @@ In the Discord developer portal:
 
 Only the account in `discord.owner_id` is heard. In DMs every message is handled; in a guild channel only `@mentions` are, unless the channel is listed in `discord.channels`.
 
+`discord.home_channel` is Discord's **home channel**: where rho posts notices of its own, such as `⚠️ rho is shutting down...`. Set it to `"dm"` for your DM with the bot, or to a channel id; leave it out for none. Each platform that can post unprompted may have one; today that is Discord.
+
 ## Run
 
 ```bash
 rho serve                   # add --log-level debug for more output
 ```
 
-**Restarts.** Stopping `rho serve` (Ctrl+C, `SIGTERM`, or a crash) cuts off runs in flight; each one is told `rho is restarting; this run was interrupted and will continue when rho is back`. On the next start rho resumes them: it gives every tool call the run left unanswered an "interrupted by a restart" result, says `Resuming <title> (<short>) after restart…` in the session's place, and prompts the session to continue from where it stopped. It does not send your message again. A resumed run is still judged against what you asked: approvals see the words you sent in that run, not rho's "continue" prompt. A run is resumed automatically at most once; if it is cut off again, rho says it was interrupted twice and leaves it for you. Set `auto_resume = false` under `[runs]` to turn this off: a cut-off run is then only reported, at shutdown and again in its place on the next start, and a cron task cut off mid-run is recorded as `interrupted`. A restart from the web UI's settings does not interrupt anything: it waits for runs to finish first.
+**Restarts.** When `rho serve` stops (Ctrl+C, `SIGTERM`, or a restart from the web UI's settings), it first posts `⚠️ rho is shutting down...` to every platform's home channel (see [Discord bot](#discord-bot)); a crash posts nothing. Runs in flight are cut off without a message in their places. On the next start rho resumes them: it gives every tool call the run left unanswered an "interrupted by a restart" result, says `Resuming <title> (<short>) after restart…` in the session's place, and prompts the session to continue from where it stopped. It does not send your message again. A resumed run is still judged against what you asked: approvals see the words you sent in that run, not rho's "continue" prompt. A run is resumed automatically at most once; if it is cut off again, rho says it was interrupted twice and leaves it for you. Set `auto_resume = false` under `[runs]` to turn this off: on the next start nothing is resumed or posted, and a cron task cut off mid-run is recorded as `interrupted`. A restart from the web UI's settings does not interrupt anything: it waits for runs to finish first.
 
 ### Logs
 

@@ -196,6 +196,7 @@
         "progressMode": "Progress mode",
         "cleanupProgress": "Clean up progress message on success",
         "autoResume": "Resume runs cut off by a restart",
+        "homeChannelHint": "dm, or a channel id (where rho posts its own notices)",
         "busyInput": "Input while running",
         "sessions": "Sessions",
         "idleDisposeMinutes": "Idle dispose (minutes)",

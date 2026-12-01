@@ -110,7 +110,7 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     await router1.shutdown();
     expect(store1.get("s-1")?.running).toBe(true);
     expect(store1.get("s-1")?.resumeCount).toBe(0);
-    expect(msgOut.replies.some((r) => r.includes("rho is restarting; this run was interrupted and will continue when rho is back"))).toBe(true);
+    expect(msgOut.replies).toEqual([]);
     db1.close();
 
     // Restart with a fresh DB handle and fresh Router.
@@ -178,7 +178,7 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     expect(store.get("s-own")?.runOwnerTexts).toEqual([]);
   });
 
-  test("with [runs] auto_resume off, a cut-off run says so at shutdown and is not resumed on start", async () => {
+  test("with [runs] auto_resume off, a cut-off run is stopped silently and not resumed on start", async () => {
     const store = new SessionStore(openDb(dbPath));
     store.create({ id: "s-off", platform: "discord", attachedPlace: placeKey, attachedTitle: "general", reportPlace: placeKey, reportTitle: "general", now: 1 });
     store.setTitle("s-off", "Long job");
@@ -189,7 +189,7 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     void r1.message(place, msgOut, "do the long job");
     await waitFor(() => held.prompts.length === 1);
     await r1.shutdown();
-    expect(msgOut.replies.some((r) => r.includes("will not resume on its own"))).toBe(true);
+    expect(msgOut.replies.some((r) => r.includes("rho is restarting"))).toBe(false);
     expect(store.get("s-off")?.running).toBe(true);
 
     const never = new FakeAgent().replyWith("should never run");
@@ -198,7 +198,7 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     expect(await r2.resumeInterrupted()).toBe(0);
     expect(never.prompts).toEqual([]);
     expect(store.get("s-off")).toMatchObject({ running: false, resumeCount: 0, runOwnerTexts: [] });
-    expect(out2.replies.some((r) => r.includes("Long job") && r.includes("auto_resume is off"))).toBe(true);
+    expect(out2.replies).toEqual([]);
   });
 
   test("crash (running=1 left without shutdown) resumes on start; second interruption trips crash-loop guard", async () => {
@@ -220,7 +220,6 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     await r1.shutdown();
     expect(store.get("s-crash")?.running).toBe(true);
     expect(store.get("s-crash")?.resumeCount).toBe(1);
-    expect(out1.replies.some((r) => r.includes("interrupted again and will not resume on its own"))).toBe(true);
 
     // Second restart: crash-loop guard stops automatic resume and posts notice.
     const agent2 = new FakeAgent().replyWith("should never run");

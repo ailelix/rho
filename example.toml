@@ -7,6 +7,7 @@ timezone = "Asia/Shanghai"
 token_env = "DISCORD_BOT_TOKEN"
 owner_id  = "123456789012345678"
 channels  = []                 # guild channels answered without an @mention
+# home_channel = "dm"          # where rho posts its own notices (shutdown): "dm" or a channel id
 
 [web]
 enabled         = true

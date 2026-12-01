@@ -70,6 +70,8 @@ export interface SettingsSnapshot {
     discord: {
       ownerId: string;
       channels: string[];
+      /** `[discord] home_channel`: "dm", a channel id, or "" when unset. */
+      homeChannel: string;
       tokenEnv: string;
       hasToken: boolean;
     } | null;
@@ -226,6 +228,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           ? {
               ownerId: cfg.discord?.ownerId ?? (typeof rawDiscord.owner_id === "string" ? rawDiscord.owner_id : ""),
               channels: cfg.discord?.channels ?? [],
+              homeChannel: cfg.discord?.homeChannel ?? (typeof rawDiscord.home_channel === "string" ? rawDiscord.home_channel : ""),
               tokenEnv: discordTokenEnv,
               hasToken: Boolean(env[discordTokenEnv]),
             }
@@ -360,7 +363,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         log?: Record<string, unknown>;
         experimental?: Record<string, unknown>;
         search?: { provider?: unknown; baseUrl?: unknown; apiKeyEnv?: unknown; apiKeyValue?: unknown };
-        discord?: { ownerId?: unknown; channels?: unknown; tokenEnv?: unknown; tokenValue?: unknown } | null;
+        discord?: { ownerId?: unknown; channels?: unknown; homeChannel?: unknown; tokenEnv?: unknown; tokenValue?: unknown } | null;
       } | null;
       if (!body) return json({ error: "Invalid JSON" }, 400);
 
@@ -430,6 +433,11 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           if (typeof body.discord.ownerId === "string") dc.owner_id = body.discord.ownerId.trim();
           if (Array.isArray(body.discord.channels)) {
             dc.channels = body.discord.channels.map((c) => String(c).trim()).filter(Boolean);
+          }
+          if (typeof body.discord.homeChannel === "string") {
+            const home = body.discord.homeChannel.trim();
+            if (home) dc.home_channel = home;
+            else delete dc.home_channel;
           }
           const tokenEnv =
             typeof body.discord.tokenEnv === "string" && body.discord.tokenEnv.trim()

@@ -31,6 +31,7 @@ import { writtenEnvNames } from "../install/tools.ts";
 import { installWiring } from "../install/wiring.ts";
 import { log, type Level } from "../log.ts";
 import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
+import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
 import { ensureFiles, memoryPaths } from "../memory/files.ts";
 import { memoryCapDenial } from "../memory/guard.ts";
 import { createSnapshots } from "../memory/snapshot.ts";
@@ -668,6 +669,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");
 
   stopAll = async () => {
+    log.info("rho is shutting down", "serve");
+    // Before anything stops: the platforms are still connected.
+    await postToHomeChannels([discord, webPlatform, tui], SHUTDOWN_NOTICE);
     clearInterval(sweep);
     scheduler?.stopTicking();
     await router.shutdown();

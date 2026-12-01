@@ -39,7 +39,11 @@ export interface RhoConfig {
   paths: RhoPaths;
   timezone: string;
   /** `token` is absent when its variable is unset: only `rho serve`, which starts Discord, refuses then. */
-  discord?: { tokenEnv: string; token?: string; ownerId: string; channels: string[] };
+  discord?: {
+    tokenEnv: string; token?: string; ownerId: string; channels: string[];
+    /** Where rho posts its own notices (the shutdown notice): "dm" (the owner's DM) or a channel id. */
+    homeChannel?: string;
+  };
   web: WebConfig;
   search: SearchConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
@@ -132,7 +136,14 @@ function parseDiscord(raw: unknown, env: Env): RhoConfig["discord"] {
   const ownerId = str(d.owner_id, "discord.owner_id");
   if (!ownerId || !/^\d+$/.test(ownerId)) throw new ConfigError("discord.owner_id must be a string of digits");
   const token = env[tokenEnv];
-  return { tokenEnv, ...(token ? { token } : {}), ownerId, channels: strList(d.channels, "discord.channels") };
+  const homeChannel = str(d.home_channel, "discord.home_channel");
+  if (homeChannel !== undefined && homeChannel !== "dm" && !/^\d+$/.test(homeChannel)) {
+    throw new ConfigError('discord.home_channel must be "dm" or a channel id (a string of digits)');
+  }
+  return {
+    tokenEnv, ...(token ? { token } : {}), ownerId, channels: strList(d.channels, "discord.channels"),
+    ...(homeChannel !== undefined ? { homeChannel } : {}),
+  };
 }
 
 function parseSearch(raw: unknown, env: Env): SearchConfig {

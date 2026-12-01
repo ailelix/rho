@@ -59,7 +59,7 @@ describe("decisionPrompt", () => {
   test("the workspace is named after the call, before the owner's messages", () => {
     const { user } = decisionPrompt({ ...req, ownerMessages: ["tidy up"], workspace: "/home/o/ws" });
     const at = user.indexOf("The agent's workspace");
-    expect(user).toContain("relative paths resolve against it): /home/o/ws");
+    expect(user).toContain("The agent's workspace is /home/o/ws: the scratch directory rho gives the agent for its own working files.");
     expect(at).toBeGreaterThan(user.indexOf("```json"));
     expect(at).toBeLessThan(user.indexOf("The owner's messages"));
     expect(decisionPrompt(req).user).not.toContain("The agent's workspace");

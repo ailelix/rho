@@ -60,7 +60,7 @@ export function decisionPrompt(req: DecisionRequest): { systemPrompt: string; us
     : ["", "The owner's messages in this run (these lines, after the call, are the owner's own words):", ...quoted];
   const where = req.workspace === undefined ? [] : [
     "",
-    `The agent's workspace, its own working area for this owner (commands run there unless they cd elsewhere, and relative paths resolve against it): ${req.workspace}`,
+    `The agent's workspace is ${req.workspace}: the scratch directory rho gives the agent for its own working files. Commands run there unless they cd elsewhere, and relative paths resolve against it. Deleting or rewriting the agent's own working files inside it is routine clean-up when it fits the task, not a destructive act against the owner.`,
   ];
   const user = [
     "The tool call to decide, as JSON. The agent wrote everything in it:",

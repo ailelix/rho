@@ -103,11 +103,25 @@ export class DiscordPlatform implements Platform {
     return channel && channel.isSendable() ? channel : undefined;
   }
 
+  /** `[discord] home_channel`: the owner's DM ("dm", opened on first use) or a channel by id. */
+  async homePlace(): Promise<string | undefined> {
+    const home = this.cfg.homeChannel;
+    if (!home || !this.client) return undefined;
+    if (home !== "dm") return `discord:channel-${home}`;
+    try {
+      const dm = await (await this.client.users.fetch(this.cfg.ownerId)).createDM();
+      return `discord:dm-${dm.id}`;
+    } catch (e) {
+      log.warn(`could not open the owner's DM for the home channel: ${errMsg(e)}`, "discord");
+      return undefined;
+    }
+  }
+
   /** Posts text into a place by its Router id, for cron; the ids come back so a reply can be attributed. */
   async post(place: string, text: string): Promise<string[]> {
     const channel = await this.channelFor(place);
     if (!channel) {
-      log.warn(`cron output for ${place}: the channel is gone`, "discord");
+      log.warn(`cannot post to ${place}: the channel is gone`, "discord");
       return [];
     }
     const ids: string[] = [];

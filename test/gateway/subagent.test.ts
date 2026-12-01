@@ -309,14 +309,13 @@ describe("a subagent follows its parent", () => {
     expect(h.sub.agent!.aborted).toBeGreaterThan(0);
   });
 
-  test("shutdown posts no restart notice for a subagent", async () => {
+  test("shutdown posts nothing for the parent or its subagent", async () => {
     const h = withApprovals({ calls: 0 });
     const out = h.outFor("discord:c1");
     await h.router.message(place, out, "go");
     await waitFor(() => h.sub.agent !== undefined && h.sub.agent.isStreaming);
     await h.router.shutdown();
-    const notices = out.replies.filter((r) => r.includes("restarting"));
-    expect(notices).toHaveLength(1); // the parent's own, not a second one for the subagent
+    expect(out.replies.filter((r) => r.includes("restarting") || r.includes("interrupted"))).toEqual([]);
   });
 });
 

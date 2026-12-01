@@ -600,7 +600,7 @@ describe("Router", () => {
     expect(out.acks).toEqual(["steered", "queued"]);
   });
 
-  test("shutdown posts the restart notice where a run is active", async () => {
+  test("shutdown aborts the active run and posts nothing in its place", async () => {
     const h = setup();
     const a = h.next();
     a.hold();
@@ -612,7 +612,7 @@ describe("Router", () => {
     await h.router.whenIdle(other);
     await waitFor(() => a.isStreaming);
     await h.router.shutdown();
-    expect(out.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back ((untitled), ${shortIds(h.store.ids()).get(h.sid())}).`]);
+    expect(out.replies).toEqual([]);
     expect(idleOut.replies).toEqual(["ok"]);
     expect(a.aborted).toBe(1);
     expect(a.disposed && b.disposed).toBe(true);
@@ -717,7 +717,7 @@ describe("Router", () => {
     release();
     await done;
     expect(a.prompts).toEqual([]);
-    expect(out.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back ((untitled), ${shortIds(h.store.ids()).get(h.sid())}).`]);
+    expect(out.replies).toEqual([]);
   });
 
   test("the fallback model does not stick to later runs", async () => {
@@ -1020,7 +1020,7 @@ describe("sessions", () => {
     expect(b.disposed).toBe(true);
   });
 
-  test("shutdown posts the restart notice with the session", async () => {
+  test("shutdown posts nothing in any session's place", async () => {
     const h = setup();
     h.next("c1").hold();
     h.next("c2").hold();
@@ -1032,8 +1032,8 @@ describe("sessions", () => {
     h.store.setTitle(h.sid(other), "Tidy the repo");
     await h.router.shutdown();
     const shorts = shortIds(h.store.ids());
-    expect(o1.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back ((untitled), ${shorts.get(h.sid(place))}).`]);
-    expect(o2.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back (Tidy the repo, ${shorts.get(h.sid(other))}).`]);
+    expect(o1.replies).toEqual([]);
+    expect(o2.replies).toEqual([]);
   });
 
   test("a session marked to reopen closes its agent once the run ends, and the next run opens it again", async () => {
