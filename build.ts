@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { buildWeb } from "./scripts/build-web.ts";
 import { writeNotices } from "./scripts/notices.ts";
 
-buildWeb();
+// Packagers pass --no-web to use the committed WebUI build instead of running Vite (and its native bindings).
+if (!process.argv.includes("--no-web")) buildWeb();
 
 type CompileOptions = NonNullable<Parameters<typeof Bun.build>[0]>["compile"];
 

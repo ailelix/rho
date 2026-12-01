@@ -1,0 +1,41 @@
+# Maintainer: Felix Chen
+
+pkgname=rho
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A personal general-purpose agent harness built with pi"
+arch=('x86_64' 'aarch64')
+url="https://github.com/ailelix/rho"
+license=('MIT')
+# Arch's bun links the system ICU and libstdc++, and the executable is a copy of it
+depends=('glibc' 'gcc-libs' 'icu' 'bash')
+makedepends=('bun' 'git')
+optdepends=('git: install skills from git repositories'
+            'nodejs: MCP servers run with npx'
+            'uv: MCP servers run with uvx')
+# The executable is Bun with rho appended to it: stripping it would cut that payload off.
+options=('!strip' '!debug')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+_target() {
+  [[ $CARCH == aarch64 ]] && echo arm64 || echo x64
+}
+
+prepare() {
+  cd "$pkgname"
+  bun install --frozen-lockfile --ignore-scripts --no-progress
+}
+
+build() {
+  cd "$pkgname"
+  bun scripts/check-pi.ts
+  TARGET="bun-linux-$(_target)" bun build.ts --no-web
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 "dist/rho-linux-$(_target)" "$pkgdir/usr/bin/rho"
+  install -Dm644 LICENSE dist/THIRD_PARTY_NOTICES.md -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 example.toml -t "$pkgdir/usr/share/doc/$pkgname"
+}

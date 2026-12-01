@@ -1,0 +1,9 @@
+.git
+node_modules
+dist
+.env
+config.toml
+rules.toml
+.idea
+.claude
+.superpowers
