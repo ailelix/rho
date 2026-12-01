@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { authTypesOf, loginProvider, type Prompts } from "../setup/login.ts";
+import { authTypesOf, loginProvider, type Prompts } from "../models/login.ts";
 
 export interface OAuthPromptView {
   promptId: string;

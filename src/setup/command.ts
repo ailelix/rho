@@ -7,10 +7,10 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ConfigError, loadDotenv } from "../config/load.ts";
+import { defaultConfigPath, readConfigText } from "../config/write.ts";
+import type { Prompts } from "../models/login.ts";
 import { createModelRuntime, writeModelsJson } from "../models/runtime.ts";
-import type { Prompts } from "./login.ts";
 import { currentConfig, isSetupSection, SETUP_SECTIONS, setup, type SetupSection } from "./wizard.ts";
-import { defaultConfigPath, readConfigText } from "./write.ts";
 
 /** The runtime for the config the wizard is about to write, or for the default data dir when there is none yet. */
 export async function setupRuntime(env: Record<string, string | undefined>, execPath: string): Promise<ModelRuntime> {

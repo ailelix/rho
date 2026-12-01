@@ -155,4 +155,30 @@ describe("ModelCatalog", () => {
     await catalog.fresh();
     expect(fetches).toBe(3);
   });
+
+  test("decisionModels queries /models?output_modalities=decisions and caches the result", async () => {
+    const urls: string[] = [];
+    let t = 0;
+    const { catalog } = await setup((async (url: string) => {
+      urls.push(url);
+      return Response.json({
+        data: [
+          { id: "typesafe/jev-1.14", name: "Jev 1.14", context_length: 32768 },
+          { id: "cloudflare/clef-flash", name: "Clef Flash" },
+        ],
+      });
+    }) as unknown as typeof fetch, () => t);
+
+    const first = await catalog.decisionModels();
+    expect(urls).toEqual(["http://relay.test/v1/models?output_modalities=decisions"]);
+    expect(first).toHaveLength(1);
+    expect(first[0]!.models.map((m) => m.ref)).toEqual(["relay/typesafe/jev-1.14", "relay/cloudflare/clef-flash"]);
+
+    // Cached until stale or forced
+    t = 60_000;
+    await catalog.decisionModels();
+    expect(urls).toHaveLength(1);
+    await catalog.decisionModels({ force: true });
+    expect(urls).toHaveLength(2);
+  });
 });

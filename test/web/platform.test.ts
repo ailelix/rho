@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { ApprovalChoice, ApprovalHandle, ApprovalView, Gateway, Outgoing, Place, StatusView } from "../../src/gateway/platform.ts";
+import type { ApprovalChoice, ApprovalHandle, ApprovalView } from "../../src/approval/view.ts";
+import type { Gateway, Outgoing, Place, StatusView } from "../../src/gateway/platform.ts";
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import type { WebConfig } from "../../src/config/load.ts";
 import { openDb, WebSessionStore } from "../../src/store/db.ts";
@@ -129,6 +130,7 @@ describe("WebPlatform", () => {
     const answers: { id: string; choice: ApprovalChoice }[] = [];
     const approvalHandles = new Map<string, ApprovalHandle>();
     let messageHandler: ((place: Place, out: Outgoing, text: string, images?: unknown[]) => Promise<void>) | undefined;
+    let historyGate: Promise<void> | undefined;
 
     const platform = new WebPlatform({
       workspace,
@@ -163,7 +165,8 @@ describe("WebPlatform", () => {
       status() {
         return activeStatus;
       },
-      history() {
+      async history() {
+        await historyGate;
         return [{ kind: "you", text: "hi" }, { kind: "rho", text: "hello" }];
       },
     };
@@ -197,6 +200,12 @@ describe("WebPlatform", () => {
       },
       setStatus(s: StatusView) {
         activeStatus = s;
+      },
+      /** Holds every history read until the returned release is called. */
+      holdHistory(): () => void {
+        let release!: () => void;
+        historyGate = new Promise<void>((r) => { release = r; });
+        return () => { historyGate = undefined; release(); };
       },
     };
   }
@@ -270,6 +279,29 @@ describe("WebPlatform", () => {
     tab1.ws.send(JSON.stringify({ type: "complete", text: "/s", seq: 42 }));
     const comp = await tab1.waitFor("completions", (f) => f.seq === 42);
     expect(comp.items[0]?.value).toBe("/session");
+  });
+
+  test("a reply broadcast while a tab's welcome is being built arrives after the welcome, not lost", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab1 = await connectWs(h.server.url);
+    cleanups.push(() => tab1.ws.close());
+    await tab1.waitFor("welcome");
+
+    const release = h.holdHistory();
+    const tab2 = await connectWs(h.server.url);
+    cleanups.push(() => tab2.ws.close());
+    h.setMessageHandler(async (_place, out) => { await out.reply("landed mid-welcome"); });
+    tab1.ws.send(JSON.stringify({ type: "message", text: "go" }));
+    await tab1.waitFor("reply", (f) => f.text === "landed mid-welcome");
+    expect(tab2.frames.some((f) => f.type === "welcome" || f.type === "reply")).toBe(false);
+
+    release();
+    await tab2.waitFor("reply", (f) => f.text === "landed mid-welcome");
+    const types = tab2.frames.map((f) => f.type);
+    expect(types.indexOf("welcome")).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf("welcome")).toBeLessThan(types.indexOf("reply"));
   });
 
   test("handles uploads to inbox, send_file downloads within workspace, and cron posts", async () => {

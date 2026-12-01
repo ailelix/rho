@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import type { ApprovalChoice, ApprovalView } from "../../src/gateway/platform.ts";
+import type { ApprovalChoice, ApprovalView } from "../../src/approval/view.ts";
 import { ARM_MS, classifyKey, DETAIL_LINES, POPUP_LINES, PopupModel, popupLines, SEND_ARM_MS } from "../../src/tui/screen/popup.ts";
 
 const ALL: ApprovalChoice[] = ["once", "session", "always", "deny"];

@@ -300,8 +300,8 @@ describe("usage queries", () => {
     const cronRow = bySource.find((r) => r.source === "cron")!;
     expect(cronRow).toMatchObject({ source: "cron", input: 140, output: 70, calls: 2 });
     expect(cronRow.entries).toEqual([
-      { cronEntryId: entry.id, label: "Disk check", input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.1, calls: 1 },
-      { cronEntryId: "gone-id", label: "(deleted entry)", input: 40, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.04, calls: 1 },
+      { cronEntryId: entry.id, name: "Disk check", body: "Check disk usage", input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.1, calls: 1 },
+      { cronEntryId: "gone-id", name: null, body: null, input: 40, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.04, calls: 1 },
     ]);
 
     const upkeepRow = bySource.find((r) => r.source === "upkeep")!;

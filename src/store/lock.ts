@@ -1,6 +1,7 @@
 import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { StartupError } from "../serve.ts";
+
+export class DataDirLockedError extends Error {}
 
 const alive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; }
@@ -27,11 +28,11 @@ export function acquireDataDirLock(dataDir: string, who: "serve" | "tui", pid: n
     const holder = m?.[1];
     const holderPid = m ? Number(m[2]) : 0;
     if (holder && holderPid > 0 && alive(holderPid)) {
-      throw new StartupError(holder === "tui"
+      throw new DataDirLockedError(holder === "tui"
         ? `a private rho tui is running on this data dir (pid ${holderPid})`
         : `rho serve is running on this data dir (pid ${holderPid})`);
     }
     try { unlinkSync(path); } catch { /* raced */ }
   }
-  throw new StartupError("could not take the data dir lock");
+  throw new DataDirLockedError("could not take the data dir lock");
 }

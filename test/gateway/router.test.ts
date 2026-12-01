@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RuleFile } from "../../src/approval/rules.ts";
 import { Approvals, type AnswerResult, type ApprovalControl } from "../../src/approval/service.ts";
-import type { ApprovalChoice } from "../../src/gateway/platform.ts";
-import { approvalCommands, CommandRegistry, helpCommand, v1Commands } from "../../src/gateway/commands.ts";
+import type { ApprovalChoice } from "../../src/approval/view.ts";
+import { approvalCommands, CommandRegistry, helpCommand, coreCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import type { Agent } from "../../src/engine/agent.ts";
 import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
@@ -53,7 +53,7 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
   const clock = { t: 1_000_000 };
   const gate = { open: Promise.resolve() as Promise<void> };
   const commands = new CommandRegistry();
-  for (const c of v1Commands()) commands.register(c);
+  for (const c of coreCommands()) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
   commands.register(helpCommand(commands));
@@ -612,7 +612,7 @@ describe("Router", () => {
     await h.router.whenIdle(other);
     await waitFor(() => a.isStreaming);
     await h.router.shutdown();
-    expect(out.replies).toEqual([`rho is restarting; this run was interrupted ((untitled), ${shortIds(h.store.ids()).get(h.sid())}).`]);
+    expect(out.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back ((untitled), ${shortIds(h.store.ids()).get(h.sid())}).`]);
     expect(idleOut.replies).toEqual(["ok"]);
     expect(a.aborted).toBe(1);
     expect(a.disposed && b.disposed).toBe(true);
@@ -717,7 +717,7 @@ describe("Router", () => {
     release();
     await done;
     expect(a.prompts).toEqual([]);
-    expect(out.replies).toEqual([`rho is restarting; this run was interrupted ((untitled), ${shortIds(h.store.ids()).get(h.sid())}).`]);
+    expect(out.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back ((untitled), ${shortIds(h.store.ids()).get(h.sid())}).`]);
   });
 
   test("the fallback model does not stick to later runs", async () => {
@@ -1032,8 +1032,8 @@ describe("sessions", () => {
     h.store.setTitle(h.sid(other), "Tidy the repo");
     await h.router.shutdown();
     const shorts = shortIds(h.store.ids());
-    expect(o1.replies).toEqual([`rho is restarting; this run was interrupted ((untitled), ${shorts.get(h.sid(place))}).`]);
-    expect(o2.replies).toEqual([`rho is restarting; this run was interrupted (Tidy the repo, ${shorts.get(h.sid(other))}).`]);
+    expect(o1.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back ((untitled), ${shorts.get(h.sid(place))}).`]);
+    expect(o2.replies).toEqual([`rho is restarting; this run was interrupted and will continue when rho is back (Tidy the repo, ${shorts.get(h.sid(other))}).`]);
   });
 
   test("a session marked to reopen closes its agent once the run ends, and the next run opens it again", async () => {
@@ -2688,7 +2688,7 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
       { kind: "tool", line: "📖 read: f.ts" },
       { kind: "rho", text: "Old A" },
     ]]);
-    expect(h.router.history(storeKey(place))).toEqual([
+    expect(await h.router.history(storeKey(place))).toEqual([
       { kind: "you", text: "Old Q" },
       { kind: "tool", line: "📖 read: f.ts" },
       { kind: "rho", text: "Old A" },

@@ -4,19 +4,18 @@ import { basename, extname, isAbsolute, join, relative, resolve } from "node:pat
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ServerWebSocket } from "bun";
+import type { ApprovalHandle, ApprovalView } from "../approval/view.ts";
 import type { CommandRegistry } from "../gateway/commands.ts";
 import {
   placeId,
-  type ApprovalHandle,
-  type ApprovalView,
   type Gateway,
   type Outgoing,
   type Place,
   type Platform,
 } from "../gateway/platform.ts";
 import { log } from "../log.ts";
-import { inboxName } from "../platforms/discord/listen.ts";
-import { sendFileTool } from "../platforms/discord/send-file.ts";
+import { inboxName } from "../platforms/shared/inbox.ts";
+import { sendFileTool } from "../platforms/shared/send-file.ts";
 import {
   parseWebClientFrame,
   stringifyWebFrame,
@@ -106,6 +105,8 @@ export class WebPlatform implements Platform {
   readonly name = "web";
   private gateway: Gateway | null = null;
   private readonly clients = new Set<ServerWebSocket<WebSocketData>>();
+  /** Sockets waiting for their welcome (history is read asynchronously), each with the broadcasts held for after it. */
+  private readonly welcoming = new Map<ServerWebSocket<WebSocketData>, string[]>();
   private readonly pendingApprovals = new Map<string, WebApprovalRequest>();
   private readonly pendingSecrets = new Map<string, PendingSecret>();
   private readonly downloads = new Map<string, DownloadEntry>();
@@ -276,6 +277,11 @@ export class WebPlatform implements Platform {
   private broadcast(frame: WebServerFrame): void {
     const wire = stringifyWebFrame(frame);
     for (const ws of this.clients) {
+      const held = this.welcoming.get(ws);
+      if (held) {
+        held.push(wire);
+        continue;
+      }
       try {
         ws.send(wire);
       } catch {
@@ -302,28 +308,51 @@ export class WebPlatform implements Platform {
     this.broadcast({ type: "sessions", sessions: this.sessionsSnapshot() });
   }
 
-  private sendWelcome(ws: ServerWebSocket<WebSocketData>): void {
-    if (!this.gateway) return;
-    this.send(ws, {
-      type: "welcome",
-      status: this.gateway.status(WEB_PLACE_ID),
-      history: this.gateway.history?.(WEB_PLACE_ID) ?? [],
-      sessions: this.sessionsSnapshot(),
-      commands: this.gateway.commandList(),
-      ...(this.activeProgress !== undefined ? { activeProgress: this.activeProgress } : {}),
-      activeDetails: [...this.activeDetails],
-      pendingApprovals: [...this.pendingApprovals.values()],
-      pendingSecrets: [...this.pendingSecrets.values()].map((p) => p.request),
-    });
+  /**
+   * The welcome is a snapshot; broadcasts made while it is being built are held and sent after it, so a reply or
+   * notice that lands during the history read is not lost (and state frames still arrive newer than the snapshot).
+   */
+  private async sendWelcome(ws: ServerWebSocket<WebSocketData>): Promise<void> {
+    if (!this.welcoming.has(ws)) this.welcoming.set(ws, []);
+    try {
+      if (!this.gateway) return;
+      const history = (await this.gateway.history?.(WEB_PLACE_ID)) ?? [];
+      if (!this.clients.has(ws)) return;
+      this.send(ws, {
+        type: "welcome",
+        status: this.gateway.status(WEB_PLACE_ID),
+        history,
+        sessions: this.sessionsSnapshot(),
+        commands: this.gateway.commandList(),
+        ...(this.activeProgress !== undefined ? { activeProgress: this.activeProgress } : {}),
+        activeDetails: [...this.activeDetails],
+        pendingApprovals: [...this.pendingApprovals.values()],
+        pendingSecrets: [...this.pendingSecrets.values()].map((p) => p.request),
+      });
+    } finally {
+      const held = this.welcoming.get(ws) ?? [];
+      this.welcoming.delete(ws);
+      if (this.clients.has(ws)) {
+        for (const wire of held) {
+          try {
+            ws.send(wire);
+          } catch {
+            this.clients.delete(ws);
+            break;
+          }
+        }
+      }
+    }
   }
 
   readonly wsHandlers = {
     open: (ws: ServerWebSocket<WebSocketData>) => {
       this.clients.add(ws);
-      this.sendWelcome(ws);
+      void this.sendWelcome(ws);
     },
     close: (ws: ServerWebSocket<WebSocketData>) => {
       this.clients.delete(ws);
+      this.welcoming.delete(ws);
     },
     message: (ws: ServerWebSocket<WebSocketData>, raw: string | Buffer) => {
       const str = typeof raw === "string" ? raw : raw.toString("utf8");
@@ -347,7 +376,7 @@ export class WebPlatform implements Platform {
 
     switch (frame.type) {
       case "hello":
-        this.sendWelcome(ws);
+        await this.sendWelcome(ws);
         return;
 
       case "sessions":
@@ -410,7 +439,8 @@ export class WebPlatform implements Platform {
       if (cmdName && !RUN_COMMANDS.has(cmdName)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "web"));
         if (isHistorySwitchCommand(cmdName, matched?.args ?? "")) {
-          this.broadcast({ type: "history", history: this.gateway.history?.(WEB_PLACE_ID) ?? [] });
+          const history = (await this.gateway.history?.(WEB_PLACE_ID)) ?? [];
+          this.broadcast({ type: "history", history });
         }
         this.broadcastStatusAndSessions();
       }

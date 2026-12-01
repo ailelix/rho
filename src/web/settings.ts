@@ -1,9 +1,9 @@
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
-import { providerChoices, modelChoices } from "../setup/steps.ts";
-import { readConfigText, renderEnv, validateConfig, writeSetup } from "../setup/write.ts";
-import { KNOWN_ROLES } from "../models/roles.ts";
+import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
+import { modelChoices, providerChoices } from "../models/choices.ts";
+import { KNOWN_ROLES, validateConfig } from "../models/roles.ts";
 import { writeModelsJson } from "../models/runtime.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
 import { validateWebStartup } from "./auth.ts";
@@ -59,6 +59,8 @@ export interface SettingsSnapshot {
     timezone: string;
     runs: RhoConfig["runs"];
     sessions: RhoConfig["sessions"];
+    log: RhoConfig["log"];
+    experimental: RhoConfig["experimental"];
     search: {
       provider: string;
       baseUrl: string;
@@ -94,8 +96,11 @@ export interface SettingsHandlerDeps {
   envFile: string;
   agentDir: string;
   runtime: ModelRuntime;
-  /** The providers' model lists, for the model pickers (`GET /api/models`). */
-  catalog?: { fresh(o?: { force?: boolean }): Promise<CatalogProvider[]> };
+  /** The providers' model lists, for the model pickers (`GET /api/models` and `GET /api/models/decisions`). */
+  catalog?: {
+    fresh(o?: { force?: boolean }): Promise<CatalogProvider[]>;
+    decisionModels?(o?: { force?: boolean }): Promise<CatalogProvider[]>;
+  };
   env: Record<string, string | undefined>;
   onRestart?: () => Promise<void>;
   settings2?: Settings2Options;
@@ -209,6 +214,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         timezone: cfg.timezone,
         runs: cfg.runs,
         sessions: cfg.sessions,
+        log: cfg.log,
+        experimental: cfg.experimental,
         search: {
           provider: cfg.search?.provider ?? (rawSearch.provider === "off" ? "off" : "off"),
           baseUrl: cfg.search?.baseUrl ?? (typeof rawSearch.base_url === "string" ? rawSearch.base_url : ""),
@@ -278,7 +285,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
     const hasEnvChanges = Object.keys(secrets).length > 0;
     const nextEnvText = hasEnvChanges ? renderEnv(existingEnv, secrets) : existingEnv;
 
-    writeSetup({
+    writeConfig({
       configFile: deps.configFile,
       envFile: deps.envFile,
       config: nextConfig,
@@ -330,6 +337,13 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       return json({ providers });
     }
 
+    if (url.pathname === "/api/models/decisions" && req.method === "GET") {
+      const providers = deps.catalog?.decisionModels
+        ? await deps.catalog.decisionModels({ force: url.searchParams.get("refresh") === "1" })
+        : [];
+      return json({ providers });
+    }
+
     if (url.pathname === "/api/settings" && req.method === "GET") {
       try {
         return json(buildSnapshot());
@@ -343,6 +357,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         timezone?: unknown;
         runs?: Record<string, unknown>;
         sessions?: Record<string, unknown>;
+        log?: Record<string, unknown>;
+        experimental?: Record<string, unknown>;
         search?: { provider?: unknown; baseUrl?: unknown; apiKeyEnv?: unknown; apiKeyValue?: unknown };
         discord?: { ownerId?: unknown; channels?: unknown; tokenEnv?: unknown; tokenValue?: unknown } | null;
       } | null;
@@ -369,6 +385,18 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           }
           if (typeof body.sessions.compactAtTokens === "number") {
             sess.compact_at_tokens = body.sessions.compactAtTokens;
+          }
+        }
+        if (body.log) {
+          const lg = ensureTable(toml, "log");
+          if (typeof body.log.level === "string") lg.level = body.log.level;
+          if (typeof body.log.maxSizeMb === "number") lg.max_size_mb = body.log.maxSizeMb;
+          if (typeof body.log.keep === "number") lg.keep = body.log.keep;
+        }
+        if (body.experimental) {
+          const exp = ensureTable(toml, "experimental");
+          if (typeof body.experimental.approvalDecision === "boolean") {
+            exp.approval_decision = body.experimental.approvalDecision;
           }
         }
         if (body.search) {

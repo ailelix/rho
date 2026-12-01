@@ -1,0 +1,40 @@
+import { expect, test } from "bun:test";
+import { RESUME_PROMPT } from "../../src/gateway/router-core.ts";
+import type { Place } from "../../src/gateway/platform.ts";
+import type { CronEntry, CronStore, CronTrigger } from "../../src/cron/store.ts";
+import { cronTaskRunner } from "../../src/cron/wiring.ts";
+
+const role = { primary: { provider: "p", model: "a" }, fallback: [] };
+const entry: CronEntry = {
+  id: "e1", kind: "task", body: "summarise the inbox", schedule: { kind: "cron", expr: "0 9 * * *" },
+  place: "discord:c1", preGrants: [], paused: false, nextAt: undefined, timeoutSeconds: 60, createdAt: new Date(0),
+};
+const trigger: CronTrigger = { id: "t1", entryId: "e1", at: new Date(0), status: "running", output: "", messageIds: [], sessionFile: "/x/s.jsonl" };
+
+function runner() {
+  const calls: { prompt: string; meta: { ownerText?: string; sessionFile?: string } }[] = [];
+  const run = cronTaskRunner({
+    cronStore: {} as CronStore,
+    roles: new Map(),
+    cronRole: role,
+    runUpkeep: async () => "",
+    runUnattended: async (_p: Place, prompt, _g, _r, meta) => { calls.push({ prompt, meta }); return "ok"; },
+  });
+  return { run, calls };
+}
+
+test("a fresh cron trigger is prompted with, and judged against, the entry's body", async () => {
+  const { run, calls } = runner();
+  await run(entry, trigger);
+  expect(calls[0]!.prompt).toBe("summarise the inbox");
+  expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
+  expect(calls[0]!.meta.sessionFile).toBeUndefined();
+});
+
+test("a resumed cron trigger is prompted with RESUME_PROMPT but still judged against the entry's body", async () => {
+  const { run, calls } = runner();
+  await run(entry, trigger, { resume: true });
+  expect(calls[0]!.prompt).toBe(RESUME_PROMPT);
+  expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
+  expect(calls[0]!.meta.sessionFile).toBe("/x/s.jsonl");
+});

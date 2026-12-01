@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import Icon from "../components/Icon.svelte";
+  import LogsTab from "../components/LogsTab.svelte";
   import SettingsTwoTabs from "../components/SettingsTwoTabs.svelte";
   import { apiGet, apiPost, apiPut } from "../lib/api.ts";
   import { formatTokens } from "../lib/format.ts";
   import ModelPicker from "../components/ModelPicker.svelte";
+  import { decisionModelLists, modelLists } from "../lib/models.svelte.ts";
   import { initFonts } from "../lib/fonts.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import { theme, type ThemeMode } from "../lib/theme.svelte.ts";
@@ -12,9 +14,9 @@
   import type { OAuthSessionState } from "../../../src/web/oauth.ts";
   import type { SettingsSnapshot } from "../../../src/web/settings.ts";
 
-  type TabId = "providers" | "roles" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval";
+  type TabId = "providers" | "roles" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
 
-  const TABS: TabId[] = ["providers", "roles", "general", "web", "mcp", "skills", "cron", "memory", "approval"];
+  const TABS: TabId[] = ["providers", "roles", "general", "web", "mcp", "skills", "cron", "memory", "approval", "logs"];
 
   let tab = $state<TabId>("providers");
   let loading = $state(true);
@@ -51,6 +53,8 @@
     busyInput: "steer" as "steer" | "queue",
   });
   let genSessions = $state({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
+  let genLog = $state({ level: "info" as "debug" | "info" | "warn" | "error", maxSizeMb: 10, keep: 5 });
+  let genExperimental = $state({ approvalDecision: false });
   let genSearch = $state({ provider: "off", apiKeyEnv: "", apiKeyValue: "", baseUrl: "" });
   let genDiscord = $state<{ ownerId: string; channels: string; tokenEnv: string; tokenValue: string } | null>(null);
 
@@ -98,6 +102,8 @@
     genTimezone = s.general.timezone;
     genRuns = { ...s.general.runs };
     genSessions = { ...s.general.sessions };
+    genLog = { ...s.general.log };
+    genExperimental = { ...s.general.experimental };
     genSearch = {
       provider: s.general.search.provider || "off",
       apiKeyEnv: s.general.search.apiKeyEnv,
@@ -254,6 +260,8 @@
         timezone: genTimezone.trim(),
         runs: genRuns,
         sessions: genSessions,
+        log: genLog,
+        experimental: genExperimental,
         search: genSearch,
         discord: genDiscord
           ? {
@@ -629,12 +637,19 @@
         <h2>{i18n.t("app.settings.roles.title")}</h2>
         <div class="roles-list">
           {#each rolesDraft as r (r.name)}
+            {@const isDecisionApproval = Boolean(snapshot?.general.experimental.approvalDecision && r.name === "approval")}
+            {@const roleExtras = isDecisionApproval
+              ? []
+              : rolesDraft
+                  .filter((o) => o.name !== r.name && !(snapshot?.general.experimental.approvalDecision && o.name === "approval"))
+                  .map((o) => `@${o.name}`)}
             <div class="role-row">
               <div class="role-name mono">{r.name}</div>
               <ModelPicker
                 mode="combo"
                 bind:value={r.model}
-                extras={rolesDraft.filter((o) => o.name !== r.name).map((o) => `@${o.name}`)}
+                lists={isDecisionApproval ? decisionModelLists : modelLists}
+                extras={roleExtras}
                 placeholder={i18n.t("app.settings.roles.model")}
               />
               <input
@@ -741,6 +756,38 @@
           </div>
         </div>
 
+        <h3>{i18n.t("app.settings.general.log")}</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="lg-lvl">{i18n.t("app.settings.general.logLevel")}</label>
+            <select id="lg-lvl" class="input" bind:value={genLog.level}>
+              <option value="debug">debug</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="lg-mb">{i18n.t("app.settings.general.logMaxSizeMb")}</label>
+            <input id="lg-mb" type="number" min="1" class="input mono" bind:value={genLog.maxSizeMb} />
+          </div>
+          <div class="field">
+            <label for="lg-keep">{i18n.t("app.settings.general.logKeep")}</label>
+            <input id="lg-keep" type="number" min="0" class="input mono" bind:value={genLog.keep} />
+          </div>
+        </div>
+
+        <h3>{i18n.t("app.settings.general.experimental")}</h3>
+        <div class="form-grid">
+          <div class="field span-2">
+            <label class="check-row">
+              <input type="checkbox" bind:checked={genExperimental.approvalDecision} />
+              <span>{i18n.t("app.settings.general.approvalDecision")}</span>
+            </label>
+            <span class="muted" style="font-size: var(--text-xs)">{i18n.t("app.settings.general.approvalDecisionHint")}</span>
+          </div>
+        </div>
+
         {#if genDiscord}
           <h3>Discord</h3>
           <div class="form-grid">
@@ -833,6 +880,8 @@
           {/if}
         </div>
       </section>
+    {:else if tab === "logs"}
+      <LogsTab />
     {:else}
       <SettingsTwoTabs
         {tab}

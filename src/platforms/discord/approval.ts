@@ -1,5 +1,5 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
-import type { ApprovalChoice, ApprovalView } from "../../gateway/platform.ts";
+import type { ApprovalChoice, ApprovalView } from "../../approval/view.ts";
 
 const LIMIT = 2000;
 const PREFIX = "rho-approval";

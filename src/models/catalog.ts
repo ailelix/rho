@@ -81,6 +81,9 @@ export class ModelCatalog {
   private readonly errors = new Map<string, string>();
   private lastRefresh: number | undefined;
   private inflight: Promise<void> | undefined;
+  private cachedDecisions: CatalogProvider[] | undefined;
+  private lastDecisionRefresh: number | undefined;
+  private decisionInflight: Promise<CatalogProvider[]> | undefined;
 
   constructor(private readonly o: ModelCatalogOptions) {
     this.discovered = readDiscovered(o.agentDir);
@@ -220,6 +223,84 @@ export class ModelCatalog {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
     return parseModelsResponse(await res.json());
+  }
+
+  /** Lists decision models (`GET {baseUrl}/models?output_modalities=decisions`) for OpenRouter and OpenAI-style custom providers. */
+  async decisionModels(o: { force?: boolean; waitMs?: number } = {}): Promise<CatalogProvider[]> {
+    const stale =
+      this.lastDecisionRefresh === undefined ||
+      this.now - this.lastDecisionRefresh >= (this.o.maxAgeMs ?? CATALOG_MAX_AGE_MS);
+    if (!o.force && !stale && this.cachedDecisions) return this.cachedDecisions;
+    if (!this.decisionInflight) {
+      this.decisionInflight = this.fetchDecisionModels().finally(() => {
+        this.decisionInflight = undefined;
+      });
+    }
+    const done = this.decisionInflight.catch(() => this.cachedDecisions ?? []);
+    const waited = await Promise.race([
+      done,
+      new Promise<CatalogProvider[] | null>((r) => setTimeout(() => r(null), o.waitMs ?? 8_000)),
+    ]);
+    return waited ?? this.cachedDecisions ?? [];
+  }
+
+  private async fetchDecisionModels(): Promise<CatalogProvider[]> {
+    const log = this.o.log ?? defaultLog;
+    const rt = this.o.runtime;
+    this.lastDecisionRefresh = this.now;
+
+    const candidates: { id: string; name: string; baseUrl: string; custom: boolean }[] = [];
+    const seen = new Set<string>();
+
+    // Custom OpenAI-style providers first (in config order).
+    for (const id of this.customIds()) {
+      const p = this.o.providers[id]!;
+      if (!p.baseUrl || !OPENAI_STYLE.has(p.api ?? "openai-completions")) continue;
+      seen.add(id);
+      candidates.push({ id, name: rt.getProvider(id)?.name ?? id, baseUrl: p.baseUrl, custom: true });
+    }
+
+    // Built-in openrouter (or any configured openrouter override).
+    if (!seen.has("openrouter") && rt.getProviderAuthStatus("openrouter").configured) {
+      const rp = rt.getProvider("openrouter");
+      const baseUrl = this.o.providers.openrouter?.baseUrl ?? rp?.baseUrl;
+      if (baseUrl) {
+        candidates.push({ id: "openrouter", name: rp?.name ?? "OpenRouter", baseUrl, custom: false });
+      }
+    }
+
+    const providers = await Promise.all(
+      candidates.map(async (c): Promise<CatalogProvider> => {
+        const url = `${c.baseUrl.replace(/\/+$/, "")}/models?output_modalities=decisions`;
+        try {
+          const auth = await rt.getAuth(c.id);
+          const key = auth?.auth.apiKey;
+          const res = await (this.o.fetch ?? fetch)(url, {
+            headers: {
+              accept: "application/json",
+              ...(key ? { authorization: `Bearer ${key}` } : {}),
+              ...(auth?.auth.headers ?? {}),
+            },
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+          const models = parseModelsResponse(await res.json()).map((m): CatalogModel => ({
+            id: m.id,
+            ref: `${c.id}/${m.id}`,
+            ...(m.name ? { name: m.name } : {}),
+            ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+          }));
+          return { id: c.id, name: c.name, custom: c.custom, models, fetchedAt: this.now };
+        } catch (e) {
+          const why = (e as Error).message;
+          log.warn(`listing ${c.id}'s decision models failed: ${why}`, "models");
+          return { id: c.id, name: c.name, custom: c.custom, models: [], error: why };
+        }
+      }),
+    );
+
+    this.cachedDecisions = providers;
+    return providers;
   }
 }
 

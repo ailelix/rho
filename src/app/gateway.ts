@@ -1,0 +1,682 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { realish, resolveToolPath } from "../approval/call.ts";
+import { RoleDecider } from "../approval/decider.ts";
+import { DecisionDecider } from "../approval/decision-decider.ts";
+import { isUnlinkedMemoryFile } from "../approval/policy.ts";
+import { RuleFile } from "../approval/rules.ts";
+import { Approvals } from "../approval/service.ts";
+import { ConfigError, findConfigFile, loadConfig, loadDotenv, type RhoConfig } from "../config/load.ts";
+import { Scheduler } from "../cron/scheduler.ts";
+import { CronStore } from "../cron/store.ts";
+import { cronCommand, cronHistoryTool, cronTools, findEntry } from "../cron/tools.ts";
+import { ensureUpkeepEntry } from "../cron/upkeep-entry.ts";
+import { cronTarget, cronTaskRunner } from "../cron/wiring.ts";
+import { modelProblem, openAgent, setPiAgentDir, type OpenAgentOptions } from "../engine/agent.ts";
+import { planSlot, updatePlanTool } from "../engine/plan.ts";
+import { hiddenEnvNames } from "../engine/shell.ts";
+import { soulWarning } from "../engine/soul.ts";
+import { subagentSendTool, subagentTool } from "../engine/subagent.ts";
+import { makeImageDescriber } from "../engine/vision.ts";
+import { CommandRegistry, approvalCommands, coreCommands, helpCommand } from "../gateway/commands.ts";
+import type { Outgoing, Place, Platform } from "../gateway/platform.ts";
+import { Router, type OpenRequest } from "../gateway/router.ts";
+import { sessionCommands } from "../gateway/session-commands.ts";
+import { RoleTitler, type Titler } from "../gateway/title.ts";
+import { installedMcp } from "../install/inventory.ts";
+import { writtenEnvNames } from "../install/tools.ts";
+import { installWiring } from "../install/wiring.ts";
+import { log, type Level } from "../log.ts";
+import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
+import { ensureFiles, memoryPaths } from "../memory/files.ts";
+import { memoryCapDenial } from "../memory/guard.ts";
+import { createSnapshots } from "../memory/snapshot.ts";
+import { memoryStatusTool, recallTool } from "../memory/tools.ts";
+import { runManualUpkeep, runUpkeepTask } from "../memory/upkeep-run.ts";
+import { ModelCatalog } from "../models/catalog.ts";
+import { parseModelRef, type ModelRef } from "../models/ref.ts";
+import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
+import { createModelRuntime, findModel, knownProviderIds, supportsImages, writeModelsJson } from "../models/runtime.ts";
+import { DiscordPlatform } from "../platforms/discord/platform.ts";
+import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
+import { webFetchTool } from "../search/fetch.ts";
+import { webSearchTool } from "../search/search.ts";
+import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
+import { acquireDataDirLock } from "../store/lock.ts";
+import { recordUsageEvent, type UsageSink } from "../store/usage.ts";
+import { TuiPlatform } from "../tui/platform.ts";
+import { validateWebStartup } from "../web/auth.ts";
+import { WEB_PLACE, WebPlatform } from "../web/platform.ts";
+import { WebServer } from "../web/server.ts";
+import { createSettingsHandler } from "../web/settings.ts";
+import { handleLogsApi } from "../web/logs.ts";
+import { handleUsageApi } from "../web/stats.ts";
+import { restartServe } from "./restart.ts";
+
+/** A startup failure that is not a config problem (for example a platform refusing to connect). */
+export class StartupError extends Error {}
+
+export interface ServeIo {
+  /** The environment config lookup, .env loading and config parsing use; process.env outside tests. */
+  env: Record<string, string | undefined>;
+  exit(code: number): never;
+  stderr(line: string): void;
+  /** Platform factory, replaceable so tests need not connect to Discord. */
+  createPlatform?(a: { discord: NonNullable<ReturnType<typeof loadConfig>["discord"]> | undefined; runs: ReturnType<typeof loadConfig>["runs"]; commands: CommandRegistry; inbox: string; isNewPlace(key: string): boolean }): Platform;
+  /** Build only the platform the factory makes, and run no cron: `rho tui`'s private engine is this terminal's agent alone. */
+  noPlatforms?: boolean;
+  /** Skip the tui socket: the private engine talks to its renderer in-process. */
+  noTuiSocket?: boolean;
+  /** Skip starting the WebUI HTTP server (used by tests when needed). */
+  noWeb?: boolean;
+  /** Skip the signal handlers (tests). */
+  signals?: boolean;
+  /** CLI `--log-level` override (wins over `[log].level`). */
+  logLevel?: string;
+  /** Install `<data_dir>/logs/rho.log` rotating file sink and apply `[log].level` (enabled by `serve()`). */
+  setupLog?: boolean;
+  /** Whether stdout/stderr are terminals (controls terminal log tee under `setupLog`). */
+  stdoutIsTty?: boolean;
+  stderrIsTty?: boolean;
+}
+
+/** The vision role's image describer; a text-only vision model only disables image description (with a warning), it does not block startup. */
+export function visionDescriber(
+  runtime: ModelRuntime,
+  refOrRole: ModelRef | Pick<ResolvedRole, "primary" | "fallback">,
+  onUsage?: UsageSink,
+): (images: ImageContent[], o?: { sessionId?: string }) => Promise<string> {
+  try {
+    return makeImageDescriber(runtime, refOrRole, undefined, undefined, onUsage);
+  } catch (e) {
+    if (!(e instanceof ConfigError) || !/cannot see images/.test(e.message)) throw e;
+    log.warn(`${e.message}; image description disabled`, "serve");
+    return () => Promise.reject(new Error("no image-capable vision model"));
+  }
+}
+
+/** Builds and starts the gateway; throws ConfigError / NoModelError on startup problems. Returns a stop function. */
+export async function startGateway(io: ServeIo): Promise<() => Promise<void>> {
+  const cfg = loadConfig(findConfigFile(io.env, process.execPath), io.env);
+  const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
+  // serve is the gateway for Discord or WebUI; the private `rho tui` engine supplies its own platform instead.
+  if (!cfg.discord && !webOn && !io.createPlatform && !io.noTuiSocket) throw new ConfigError("no platform configured");
+  // Discord starts only when no platform is supplied (the private `rho tui` engine supplies its own), so only then
+  // is its token needed.
+  if (cfg.discord && !cfg.discord.token && !io.createPlatform) throw new ConfigError(`${cfg.discord.tokenEnv} is not set (discord.token_env)`);
+  if (webOn) validateWebStartup(cfg.web, log);
+  // One engine per data dir: the lock is taken before anything else touches it and released on every way out.
+  mkdirSync(cfg.paths.dataDir, { recursive: true });
+  const release = acquireDataDirLock(cfg.paths.dataDir, io.noPlatforms ? "tui" : "serve");
+  if (io.logLevel) log.setLevel(io.logLevel as Level);
+  else if (io.setupLog) log.setLevel(cfg.log.level);
+  const clearLogSink = io.setupLog
+    ? (() => {
+        const sink = new RotatingFileSink({
+          dir: join(cfg.paths.dataDir, "logs"),
+          maxBytes: cfg.log.maxSizeMb * 1024 * 1024,
+          keep: cfg.log.keep,
+          tee: terminalTee({
+            ...(io.stdoutIsTty !== undefined ? { stdoutIsTty: io.stdoutIsTty } : {}),
+            ...(io.stderrIsTty !== undefined ? { stderrIsTty: io.stderrIsTty } : {}),
+          }),
+        });
+        log.setSink(sink.write);
+        return () => log.setSink(undefined);
+      })()
+    : () => {};
+  let stop: () => Promise<void>;
+  try {
+    stop = await buildGateway(io, cfg, release);
+  } catch (e) {
+    clearLogSink();
+    release();
+    throw e;
+  }
+  return async () => {
+    try { await stop(); } finally { clearLogSink(); release(); }
+  };
+}
+
+/** What the Router's wiring is made of: the gateway's pieces, so a test can build the same Router with fakes. */
+export interface RouterDeps {
+  cfg: ReturnType<typeof loadConfig>;
+  runtime: ModelRuntime;
+  envFile: string;
+  store: SessionStore;
+  plans: PlanStore;
+  commands: CommandRegistry;
+  roles: ReturnType<typeof resolveRoles>;
+  defaultRole: ResolvedRole;
+  reflector: Reflector | undefined;
+  titler?: Titler;
+  /** The real service: the Router begins each run on it and answers its prompts, and every session's tool hook asks it. */
+  approvals: Approvals;
+  describeImages: (images: ImageContent[], o?: { sessionId?: string }) => Promise<string>;
+  /** Replaceable so a test need not open pi. */
+  openAgent: typeof openAgent;
+  /** The openAgent common options, computed per open so hidden env names stay fresh. */
+  common(): Pick<OpenAgentOptions, "agentDir" | "envFile" | "workspace" | "timezone" | "runtime" | "compactModel" | "hiddenEnv">;
+  sessionDirFor(platform: string): string;
+  toolsFor(place: Place, out: Outgoing): ToolDefinition[];
+  cronOn: boolean;
+  cronCtx: Omit<Parameters<typeof cronTools>[0], "ownPlace">;
+  cronStore: CronStore;
+  memPaths: ReturnType<typeof memoryPaths>;
+  memLimits: { memoryBytes: number; userBytes: number };
+  snapshotFor(r: OpenRequest): ReturnType<typeof createSnapshots>;
+  dataDir: string;
+  workspace: string;
+  home: string;
+  /** A session's install tools, built when it opens; they ask and vet through that session. */
+  installToolsFor(r: OpenRequest): ToolDefinition[];
+  outgoingFor(placeId: string): Outgoing | undefined;
+  configuredMcpNames?: () => string[];
+  recordUsage?: UsageSink;
+  /** The providers' model lists, for the model pickers. */
+  catalog?: ModelCatalog;
+}
+
+/** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
+export function searchToolsFor(search?: RhoConfig["search"]): ToolDefinition[] {
+  return !search || search.provider === "off"
+    ? [webFetchTool()]
+    : [webSearchTool(search), webFetchTool()];
+}
+
+/** The Router with serve's wiring. */
+export function buildRouter(d: RouterDeps): Router {
+  const {
+    cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
+    openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
+    dataDir, workspace, home, outgoingFor,
+  } = d;
+  const openCommon = commonAt;
+  const searchTools = searchToolsFor(cfg.search);
+  const usageFor = (r: OpenRequest): Partial<Pick<OpenAgentOptions, "usage">> =>
+    d.recordUsage && r.usageContext ? { usage: { context: r.usageContext, record: d.recordUsage } } : {};
+  const router: Router = new Router({
+    ...(reflector
+      ? {
+        reflect: {
+          reflector,
+          maxChars: cfg.reflect.maxChars,
+          withheld: cfg.reflect.withheldResults,
+          revise: async (agent, view, verdict) => {
+            // The Router only calls this for a concern or a blocker.
+            const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
+            const kind = verdict.kind === "blocker" ? "BLOCKER" : "CONCERN";
+            const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the owner asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
+            const r = await agent.prompt(text);
+            const last = [...r.assistantMessages].reverse().find((m) => m.role === "assistant");
+            const content = last?.content;
+            if (typeof content === "string") return content.trim() || undefined;
+            if (!Array.isArray(content)) return undefined;
+            const joined = content.filter((p): p is { type: "text"; text: string } => (p as { type?: string }).type === "text").map((p) => p.text).join("\n").trim();
+            return joined || undefined;
+          },
+        },
+      }
+      : {}),
+    store,
+    ...(d.configuredMcpNames ? { configuredMcpNames: d.configuredMcpNames } : {}),
+    ...(titler ? { titler } : {}),
+    defaultRole,
+    roles,
+    plans,
+    runs: cfg.runs,
+    sessions: cfg.sessions,
+    commands,
+    approvals,
+    describeImages,
+    agentSeesImages: (agent) => {
+      try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
+    },
+    contextWindow: (ref) => {
+      try { return findModel(runtime, parseModelRef(ref)).contextWindow; } catch { return null; }
+    },
+    checkModel: (arg) => modelProblem(runtime, parseModelRef(arg), envFile),
+    ...(d.catalog ? { models: (o) => d.catalog!.fresh(o) } : {}),
+    open: (r) => {
+      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      if (r.upkeep) {
+        const memList = Object.values(memPaths);
+        return openAgent({
+          ...openCommon(),
+          ...usageFor(r),
+          sessionDir: sessionDirFor(r.platform),
+          model: r.model,
+          ephemeral: true,
+          upkeep: true,
+          customTools: snap ? [memoryStatusTool(snap, { paths: memPaths, limits: memLimits })] : [],
+          approval: {
+            check: async (call, o) => {
+              if (call.tool === "write" || call.tool === "edit") {
+                const capDenied = memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home });
+                if (capDenied) return capDenied;
+                const raw = typeof call.input.path === "string" ? call.input.path : "";
+                const resolved = raw ? resolveToolPath(raw, { workspace, home }) : "";
+                if (!resolved || !isUnlinkedMemoryFile(resolved, realish(resolved), memList)) {
+                  return { allow: false, why: "upkeep may only write MEMORY.md or USER.md", endRun: false };
+                }
+                return approvals.check(r.approvalKey, call, o);
+              }
+              if (call.tool === "read" || call.tool === "memory_status") {
+                return approvals.check(r.approvalKey, call, o);
+              }
+              return { allow: false, why: `${call.tool} is not an upkeep tool`, endRun: false };
+            },
+          },
+          ...(snap ? { memory: { snap, idleRefreshMinutes: cfg.memory.idleRefreshMinutes } } : {}),
+        });
+      }
+      const cronSessionDir = () => {
+        const d = join(dataDir, "cron", "sessions");
+        mkdirSync(d, { recursive: true });
+        return d;
+      };
+      return openAgent({
+        ...openCommon(),
+        ...usageFor(r),
+        sessionDir: r.persist ? sessionDirFor(r.platform) : r.persistFile || r.file ? cronSessionDir() : sessionDirFor(r.platform),
+        model: r.model,
+        sessionFile: r.file,
+        ephemeral: !r.persist && !r.persistFile && !r.file,
+        // Main, detached and cron sessions carry the owner's SOUL.md; subagents and upkeep open elsewhere, without it.
+        soul: true,
+        customTools: [
+          ...toolsFor(r.place(), r.sink),
+          ...(cronOn
+            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
+            : []),
+          ...(snap
+            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
+            : []),
+          updatePlanTool(planSlot(plans, r.sessionId, r.persist)),
+          ...searchTools,
+          ...d.installToolsFor(r),
+          subagentTool({
+            run: (task, role, background) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background),
+            roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
+          }),
+          subagentSendTool({
+            send: (id, message, background) => router.sendToSubagent(router.sessionState(r.sessionId), id, message, background),
+          }),
+        ],
+        liveSubagents: () => router.subagentInfos(r.sessionId),
+        approval: {
+          check: async (call, o) => {
+            // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+            return denied ?? approvals.check(r.approvalKey, call, o);
+          },
+        },
+        ...(snap
+          ? {
+            memory: {
+              snap,
+              idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
+              ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
+                ? { nudge: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }
+                : {}),
+            },
+          }
+          : {}),
+      });
+    },
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    openSubagent: (r, _parent, sub) => {
+      // Install subagent reads files an outsider wrote: confined readers, stage, and web search/fetch only.
+      if (sub?.install) {
+        return openAgent({
+          ...openCommon(),
+          ...usageFor(r),
+          sessionDir: sessionDirFor(r.platform),
+          model: r.model,
+          ephemeral: true,
+          approval: { check: (call, o) => approvals.check(r.approvalKey, call, o) },
+          subagent: true,
+          install: sub.install,
+        });
+      }
+      const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      // A subagent gets the parent's tools minus the subagent tool (no nesting), the platform's message tools and
+      // the install tools (it cannot install); its plan lives in memory only, as long as it does.
+      return openAgent({
+        ...openCommon(),
+        ...usageFor(r),
+        sessionDir: sessionDirFor(r.platform),
+        model: r.model,
+        ephemeral: true,
+        customTools: [
+          ...(cronOn
+            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
+            : []),
+          ...(snap
+            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
+            : []),
+          updatePlanTool(planSlot(plans, r.sessionId, false)),
+          ...searchTools,
+        ],
+        approval: {
+          check: async (call, o) => {
+            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+            return denied ?? approvals.check(r.approvalKey, call, o);
+          },
+        },
+        ...(snap ? { memory: { snap, idleRefreshMinutes: cfg.memory.idleRefreshMinutes } } : {}),
+        subagent: true,
+      });
+    },
+    // Detached sessions and moves post to a place no message came from: the TUI has its own platform, the rest is Discord's.
+    outgoingFor,
+  });
+  return router;
+}
+
+function validateRoleModels(
+  runtime: ModelRuntime,
+  roles: ReturnType<typeof resolveRoles>,
+  opts: { approvalDecision?: boolean; providers?: Record<string, { baseUrl?: string }> } = {},
+): void {
+  for (const [name, r] of roles) {
+    if (!r) continue;
+    const isDecisionRole = Boolean(opts.approvalDecision && name === "approval");
+    for (const ref of [r.primary, ...r.fallback]) {
+      if (isDecisionRole) {
+        const baseUrl = opts.providers?.[ref.provider]?.baseUrl ?? runtime.getProvider(ref.provider)?.baseUrl;
+        if (!baseUrl) {
+          throw new ConfigError(`roles.${name}: unknown provider "${ref.provider}" (no base URL for Decisions API)`);
+        }
+      } else {
+        try { findModel(runtime, ref); } catch (e) { throw new ConfigError(`roles.${name}: ${(e as Error).message}`); }
+      }
+    }
+    for (const ref of r.fallback) {
+      if (!runtime.getProviderAuthStatus(ref.provider).configured)
+        log.warn(`roles.${name}: fallback ${ref.provider}/${ref.model} has no credentials for provider ${ref.provider}; it will be skipped`, "serve");
+    }
+  }
+}
+
+async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, releaseLock?: () => void): Promise<() => Promise<void>> {
+  const { dataDir, workDir } = cfg.paths;
+  const db = openDb(join(dataDir, "rho.db"));
+  const rulesFile = join(cfg.paths.configDir, "rules.toml");
+  const ruleFile = new RuleFile(rulesFile, log, new SavedRuleStore(db));
+  try { ruleFile.load(); } catch (e) { db.close(); throw e; }
+
+  const agentDir = join(dataDir, "agent");
+  const soulProblem = soulWarning(agentDir);
+  if (soulProblem) log.warn(soulProblem, "serve");
+  const sessionDirFor = (platform: string) => {
+    const d = join(dataDir, "sessions", platform);
+    mkdirSync(d, { recursive: true });
+    return d;
+  };
+  const workspace = workDir;
+  const inbox = join(workspace, "inbox");
+  for (const d of [agentDir, inbox]) mkdirSync(d, { recursive: true });
+  process.env.TZ = cfg.timezone;
+  setPiAgentDir(agentDir);
+
+  await writeModelsJson(agentDir, cfg.providers, cfg.models);
+  const runtime = await createModelRuntime(agentDir);
+  const catalog = new ModelCatalog({
+    runtime,
+    providers: cfg.providers,
+    agentDir,
+    builtinIds: await knownProviderIds(agentDir),
+    rewriteModelsJson: () => writeModelsJson(agentDir, cfg.providers, cfg.models),
+  });
+  void catalog.refresh().catch(() => {});
+
+  const roles = resolveRoles(cfg.roles, { approvalDecision: cfg.experimental.approvalDecision });
+  validateRoleModels(runtime, roles, { approvalDecision: cfg.experimental.approvalDecision, providers: cfg.providers });
+  const defaultRole = roles.get("default");
+  const compactRole = roles.get("compact");
+  const visionRole = roles.get("vision");
+  const cronRole = roles.get("cron");
+  if (!defaultRole || !compactRole || !visionRole || !cronRole) throw new ConfigError("roles.default is required");
+
+  const recordUsage: UsageSink = (ev) => recordUsageEvent(db, ev);
+  const describeImages = visionDescriber(runtime, visionRole, recordUsage);
+  const envFile = join(cfg.paths.configDir, ".env");
+  const hiddenEnv = () => {
+    const fresh = loadDotenv(envFile, {});
+    return hiddenEnvNames({ ...cfg, dotenvNames: [...new Set([...cfg.dotenvNames, ...fresh, ...writtenEnvNames()])] }, runtime);
+  };
+  const openCommon = () => ({ agentDir, envFile, workspace, timezone: cfg.timezone, runtime, compactModel: compactRole.primary, hiddenEnv });
+
+  const denyAll = { check: async () => ({ allow: false as const, why: "this session runs no tools", endRun: true }) };
+  const probe = await openAgent({ ...openCommon(), sessionDir: sessionDirFor("probe"), ephemeral: true, model: defaultRole.primary, approval: denyAll, noMcp: true });
+  await probe.dispose();
+
+  const store = new SessionStore(db);
+  const plans = new PlanStore(db);
+  const cronStore = new CronStore(db);
+  const metaStore = new MetaStore(db);
+  const webSessions = new WebSessionStore(db);
+  webSessions.prune();
+
+  const home = io.env.HOME ?? homedir();
+  const ownerVars: Record<string, string> = {};
+  for (const n of ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "RHO_CONFIG"]) if (io.env[n]) ownerVars[n] = io.env[n]!;
+  const memPaths = memoryPaths(agentDir);
+  const memLimits = { memoryBytes: cfg.memory.memoryBytes, userBytes: cfg.memory.userBytes };
+  const approvalDecider = cfg.experimental.approvalDecision
+    ? new DecisionDecider({
+        runtime,
+        role: roles.get("approval")!,
+        providers: cfg.providers,
+        onUsage: recordUsage,
+      })
+    : new RoleDecider(runtime, roles.get("approval")!, undefined, undefined, undefined, recordUsage);
+  const approvals = new Approvals({
+    config: cfg.approval,
+    ruleFile,
+    grants: new GrantStore(db),
+    decider: approvalDecider,
+    workspace, home,
+    protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
+    rhoPid: process.pid,
+    ownerVars,
+    cronHasPreGrants: (id) => (findEntry(cronStore, id)?.preGrants.length ?? 0) > 0,
+    installPaths: { agentDir, dataDir },
+    agentExempt: Object.values(memPaths),
+  });
+  log.info(
+    `approval mode ${cfg.approval.mode}${cfg.experimental.approvalDecision ? " (experimental decision model)" : ""}`,
+    "serve",
+  );
+
+  const commands = new CommandRegistry();
+  for (const c of coreCommands({ models: catalog })) commands.register(c);
+  for (const c of sessionCommands()) commands.register(c);
+  for (const c of approvalCommands()) commands.register(c);
+
+  const memSnaps = new Map<string, ReturnType<typeof createSnapshots>>();
+  const snapshotFor = (r: OpenRequest) => {
+    let snap = memSnaps.get(r.sessionId);
+    if (!snap) {
+      snap = createSnapshots({ paths: memPaths, limits: memLimits });
+      if (r.persist) memSnaps.set(r.sessionId, snap);
+    }
+    return snap;
+  };
+  if (cfg.memory.enabled) ensureFiles(memPaths);
+
+  const cronScheduler: { current?: Scheduler } = {};
+  const cronCtx = {
+    store: cronStore,
+    timeZone: cfg.timezone,
+    timeoutSeconds: cfg.cron.jobTimeoutSeconds,
+    now: () => new Date(),
+    scheduler: { nudge: () => cronScheduler.current?.nudge() },
+  };
+  const cronOn = cfg.cron.enabled && !io.noPlatforms;
+  if (cronOn) commands.register(cronCommand(cronCtx));
+  commands.register(helpCommand(commands));
+
+  const isNewPlace = (k: string) => !store.attached(k)?.file;
+  const discord: Platform | undefined = io.createPlatform
+    ? io.createPlatform({ discord: cfg.discord, runs: cfg.runs, commands, inbox, isNewPlace })
+    : cfg.discord?.token
+      ? new DiscordPlatform({ ...cfg.discord, token: cfg.discord.token }, cfg.runs, commands, inbox, isNewPlace, cronStore, cfg.approval.timeoutSeconds * 1000)
+      : undefined;
+  const tui = io.noTuiSocket ? undefined : new TuiPlatform({
+    path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
+    secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
+  });
+  const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
+  const webPlatform = webOn
+    ? new WebPlatform({
+        workspace, inbox, commands,
+        listSessions: (k) => router.sessionList(k),
+        cleanupProgress: cfg.runs.cleanupProgress,
+        secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
+      })
+    : undefined;
+  /** The platform a place lives on, by its name; undefined for one not running here (or a non-platform place such as `cron:upkeep`). */
+  const platformNamed = (name: string): Platform | undefined =>
+    name === "tui" ? tui : name === "web" ? webPlatform : name === "discord" ? discord : undefined;
+  const platformFor = (place: Place): Platform | undefined => platformNamed(place.platform);
+  const toolsFor = (place: Place, out: Outgoing): ToolDefinition[] =>
+    platformFor(place)?.messageTools(place, out) ?? [];
+
+  const reflectRole = roles.get("reflect");
+  const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage) : undefined;
+  const titleRole = roles.get("title");
+  const router = buildRouter({
+    cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, approvals,
+    ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
+    describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
+    memPaths, memLimits, snapshotFor, dataDir, workspace, home,
+    installToolsFor: (r) => install.toolsFor(r),
+    outgoingFor: (id) => platformNamed(id.slice(0, Math.max(0, id.indexOf(":"))))?.outgoing(id),
+    configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
+    recordUsage,
+    catalog,
+  });
+
+  const install = installWiring({
+    agentDir, dataDir, configDir: cfg.paths.configDir, localRoots: [workspace],
+    searchTools: searchToolsFor(cfg.search), approvals, reservedEnv: hiddenEnv,
+    router: () => router,
+  });
+  for (const c of install.commands()) commands.register(c);
+
+  const UPKEEP_PLACE: Place = { platform: "cron", key: "upkeep", title: "upkeep" };
+  const runUpkeep = (o: Parameters<typeof runUpkeepTask>[2]) =>
+    runUpkeepTask(dataDir, (prompt, u) => {
+      const role = roles.get(u.roleName) ?? roles.get("memory") ?? cronRole;
+      return router.unattended(UPKEEP_PLACE, prompt, u.preGrants, role, {
+        upkeep: true,
+        ...(u.cronEntryId ? { cronEntryId: u.cronEntryId } : {}),
+        roleName: u.roleName,
+      });
+    }, o);
+
+  let stopAll: (() => Promise<void>) | undefined;
+  const settingsHandler = webPlatform
+    ? createSettingsHandler({
+        configFile: cfg.paths.configFile, envFile, agentDir, runtime, catalog, env: io.env,
+        settings2: {
+          dataDir, workspace, cronStore, metaStore,
+          get scheduler() { return cronScheduler.current; },
+          timeZone: cfg.timezone, cronTimeoutSeconds: cfg.cron.jobTimeoutSeconds,
+          memPaths, memLimits, ruleFile, rulesPath: rulesFile,
+          runInstall: (request, callbacks, signal) => install.runWeb(request, WEB_PLACE, callbacks, signal),
+          runUpkeepNow: async () => {
+            const upkeep = cronStore.list().find((e) => e.upkeep);
+            if (upkeep && cronScheduler.current) {
+              const res = cronScheduler.current.runNow(upkeep.id);
+              if (!res.ok) throw new Error(res.error);
+              return res;
+            }
+            return runManualUpkeep({ metaStore, run: (since) => runUpkeep({ since }) });
+          },
+          refreshLive: () => router.refresh(WEB_PLACE),
+        },
+        onRestart: () => restartServe({
+          stopCron: async () => { await cronScheduler.current?.stop(); },
+          drain: () => router.drain(),
+          stopAll: async () => { await stopAll?.(); },
+          releaseLock: () => { releaseLock?.(); },
+          exit: io.exit,
+        }),
+      })
+    : undefined;
+
+  const webServer = webPlatform
+    ? new WebServer({
+        web: cfg.web, sessions: webSessions, ws: webPlatform.wsHandlers,
+        onApi: async (ctx) =>
+          (await webPlatform.handleApi(ctx)) ??
+          handleUsageApi(ctx, db, cfg.timezone) ??
+          (await handleLogsApi(ctx, join(dataDir, "logs"))) ??
+          (await settingsHandler?.(ctx)),
+      })
+    : undefined;
+
+  await tui?.start(router).catch((e) => log.warn(`the tui socket is not available: ${(e as Error).message}`, "serve"));
+  try {
+    await webPlatform?.start(router);
+    webServer?.start();
+    await discord?.start(router);
+  } catch (e) {
+    await router.shutdown().catch(() => {});
+    await webPlatform?.stop().catch(() => {});
+    await webServer?.stop().catch(() => {});
+    await discord?.stop().catch(() => {});
+    await tui?.stop().catch(() => {});
+    db.close();
+    await runtime.settleCredentialWrites().catch(() => {});
+    throw new StartupError(`${discord?.name ?? "the platform"} failed to start: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  const scheduler = cronOn
+    ? new Scheduler({
+        store: cronStore,
+        target: cronTarget((p) => {
+          const plat = platformFor(p);
+          return plat?.post ? (place, text) => plat.post!(place, text) : undefined;
+        }),
+        runTask: cronTaskRunner({
+          cronStore, roles, cronRole, runUpkeep,
+          runUnattended: (place, prompt, preGrants, role, meta) => router.unattended(place, prompt, preGrants, role, meta),
+        }),
+        dataDir, workspace, timeZone: cfg.timezone,
+        everyMs: cfg.cron.tickSeconds * 1000,
+        env: io.env,
+        hiddenEnv: openCommon().hiddenEnv,
+      })
+    : undefined;
+  cronScheduler.current = scheduler;
+  if (cfg.memory.enabled && cronOn) {
+    ensureUpkeepEntry(cronStore, metaStore, { now: new Date(), timeZone: cfg.timezone, timeoutSeconds: cfg.cron.jobTimeoutSeconds });
+  }
+  scheduler?.start();
+  if (!io.noPlatforms) {
+    await router.resumeInterrupted();
+  }
+  const sweep = setInterval(() => { router.sweepIdle().catch((e) => log.error(`idle sweep failed: ${e}`, "serve")); }, 60_000);
+  log.info(`rho serving from ${cfg.paths.configFile} (data ${dataDir}, work ${workDir})`, "serve");
+
+  stopAll = async () => {
+    clearInterval(sweep);
+    scheduler?.stopTicking();
+    await router.shutdown();
+    await scheduler?.stop();
+    await webPlatform?.stop().catch(() => {});
+    await webServer?.stop().catch(() => {});
+    await discord?.stop();
+    await tui?.stop().catch((e) => log.warn(`could not close the tui socket: ${(e as Error).message}`, "serve"));
+    db.close();
+    await runtime.settleCredentialWrites();
+  };
+  return stopAll;
+}

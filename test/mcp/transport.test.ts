@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openAgent } from "../../src/engine/agent.ts";
-import { buildStdioEnv, filterMcpEnv, formatMcpReport, McpStatusTracker, resolveMcpConfigValue } from "../../src/mcp/transport.ts";
+import { AsyncResolvingTransport, buildStdioEnv, filterMcpEnv, formatMcpReport, McpStatusTracker, resolveMcpConfigValue } from "../../src/mcp/transport.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
 import { createModelRuntime } from "../../src/models/runtime.ts";
 
@@ -64,7 +64,7 @@ rl.on("line", (line) => {
 `;
 
 describe("stdio env filtering", () => {
-  test("filterMcpEnv and buildStdioEnv keep only OS allowlist plus server-declared env", () => {
+  test("filterMcpEnv and buildStdioEnv keep only OS allowlist plus server-declared env", async () => {
     const hostEnv = {
       PATH: "/usr/bin",
       HOME: "/home/u",
@@ -79,7 +79,7 @@ describe("stdio env filtering", () => {
       LC_ALL: "en_US.UTF-8",
       MY_MCP_TOKEN: "tok-123",
     });
-    expect(buildStdioEnv("s", { TOKEN: "${MY_MCP_TOKEN}", MODE: "live" }, hostEnv)).toEqual({
+    expect(await buildStdioEnv("s", { TOKEN: "${MY_MCP_TOKEN}", MODE: "live" }, hostEnv)).toEqual({
       PATH: "/usr/bin",
       HOME: "/home/u",
       LC_ALL: "en_US.UTF-8",
@@ -88,9 +88,21 @@ describe("stdio env filtering", () => {
     });
   });
 
-  test("missing env template variable throws a clear error naming server and variable", () => {
-    expect(() => buildStdioEnv("docs", { API_KEY: "${MISSING_VAR}" }, { PATH: "/bin" }))
-      .toThrow('MCP server "docs" env "API_KEY" from environment variable: MISSING_VAR');
+  test("missing env template variable throws a clear error naming server and variable", async () => {
+    await expect(buildStdioEnv("docs", { API_KEY: "${MISSING_VAR}" }, { PATH: "/bin" }))
+      .rejects.toThrow('MCP server "docs" env "API_KEY" from environment variable: MISSING_VAR');
+  });
+
+  test("slow !command runs asynchronously without blocking concurrent timers", async () => {
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 50);
+    try {
+      const value = await resolveMcpConfigValue("!sleep 0.35; echo x", "slow", { PATH: process.env.PATH ?? "/usr/bin" });
+      expect(value).toBe("x");
+      expect(ticks).toBeGreaterThanOrEqual(2);
+    } finally {
+      clearInterval(timer);
+    }
   });
 });
 
@@ -165,8 +177,8 @@ describe("MCP runtime integration via openAgent", () => {
     expect(childEnv.SECRET_DISCORD).toBeUndefined();
     expect(childEnv.SECRET_PROCESS).toBeUndefined();
     // !command resolution sees only the OS allowlist, not rho or host secrets.
-    expect(() => resolveMcpConfigValue('!test -n "$SECRET_DISCORD" && echo leaked', "test", { PATH: process.env.PATH ?? "/usr/bin", SECRET_DISCORD: "secret" })).toThrow();
-    expect(resolveMcpConfigValue('!test -n "$HOME" && echo ok', "test", { PATH: process.env.PATH ?? "/usr/bin", HOME: "/tmp" })).toBe("ok");
+    await expect(resolveMcpConfigValue('!test -n "$SECRET_DISCORD" && echo leaked', "test", { PATH: process.env.PATH ?? "/usr/bin", SECRET_DISCORD: "secret" })).rejects.toThrow();
+    expect(await resolveMcpConfigValue('!test -n "$HOME" && echo ok', "test", { PATH: process.env.PATH ?? "/usr/bin", HOME: "/tmp" })).toBe("ok");
   });
 
   test("omitted exposure defaults to deferred and keeps tool_search active", async () => {
@@ -273,5 +285,30 @@ rl.on("line", (line) => {
     const tracker = new McpStatusTracker();
     tracker.beginSession({ servers: [], errors: [] });
     expect(formatMcpReport(tracker.snapshot())).toBeUndefined();
+  });
+});
+
+describe("AsyncResolvingTransport", () => {
+  test("a listener unsubscribed before or after start() stops hearing the inner transport", async () => {
+    const handlers: ((m: unknown) => void)[] = [];
+    const inner = {
+      start: async () => {}, send: async () => {}, close: async () => {},
+      onMessage: (l: (m: unknown) => void) => { handlers.push(l); return () => {}; },
+      onError: () => () => {}, onClose: () => () => {},
+    };
+    const obs = { failImmediately() {}, handleBeforeClose() {} };
+    const t = new AsyncResolvingTransport(async () => inner as never, obs as never);
+    const early: unknown[] = [];
+    const late: unknown[] = [];
+    const unsubEarly = t.onMessage((m) => early.push(m));
+    await t.start();
+    const unsubLate = t.onMessage((m) => late.push(m));
+    const emit = (m: unknown) => { for (const h of handlers) h(m); };
+    emit({ id: 1 });
+    unsubEarly();
+    unsubLate();
+    emit({ id: 2 });
+    expect(early).toEqual([{ id: 1 }]);
+    expect(late).toEqual([{ id: 1 }]);
   });
 });

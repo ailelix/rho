@@ -117,7 +117,7 @@ export interface ModelLists {
   refreshIfStale(): void;
 }
 
-export function v1Commands(o: { models?: ModelLists } = {}): Command[] {
+export function coreCommands(o: { models?: ModelLists } = {}): Command[] {
   const commands: Command[] = [
     {
       name: "stop", icon: "⏹️", aliases: [], usage: "[id]", description: "Stop the current run",

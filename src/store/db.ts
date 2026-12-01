@@ -53,6 +53,13 @@ const MIGRATIONS: string[] = [
   // v5: a short name per cron entry, shown in place of its body; the seeded upkeep entry gets its name.
   `ALTER TABLE cron_entries ADD COLUMN name TEXT`,
   `UPDATE cron_entries SET name = 'Memory upkeep' WHERE upkeep = 1`,
+  // v6 plan 2: persist running state and crash-loop guard across restarts for sessions and cron triggers.
+  `ALTER TABLE sessions ADD COLUMN running INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sessions ADD COLUMN resume_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE cron_triggers ADD COLUMN session_file TEXT`,
+  `ALTER TABLE cron_triggers ADD COLUMN resume_count INTEGER NOT NULL DEFAULT 0`,
+  // v6 plan 2: the owner's own words in the running run (JSON array), so a resumed run's approvals see them.
+  `ALTER TABLE sessions ADD COLUMN run_owner_texts TEXT`,
 ];
 
 export function openDb(path: string): Database {
@@ -110,6 +117,10 @@ export interface SessionRecord {
   modelOverride: string | null;
   createdAt: number;
   lastActive: number;
+  running: boolean;
+  resumeCount: number;
+  /** The owner's messages in the run left running (its prompt, then any steers); [] when none were recorded. */
+  runOwnerTexts: string[];
 }
 
 interface SessionRow {
@@ -124,6 +135,9 @@ interface SessionRow {
   model_override: string | null;
   created_at: number;
   last_active: number;
+  running: number;
+  resume_count: number;
+  run_owner_texts: string | null;
 }
 
 const toSession = (r: SessionRow): SessionRecord => ({
@@ -138,7 +152,20 @@ const toSession = (r: SessionRow): SessionRecord => ({
   modelOverride: r.model_override,
   createdAt: r.created_at,
   lastActive: r.last_active,
+  running: r.running === 1,
+  resumeCount: r.resume_count,
+  runOwnerTexts: parseOwnerTexts(r.run_owner_texts),
 });
+
+function parseOwnerTexts(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((t): t is string => typeof t === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 /** Sessions, each attached to at most one place (and a place holds at most one session) or detached. */
 export class SessionStore {
@@ -196,6 +223,30 @@ export class SessionStore {
 
   touch(id: string, now: number): void {
     this.db.query("UPDATE sessions SET last_active = ? WHERE id = ?").run(now, id);
+  }
+
+  setRunning(id: string, running: boolean): void {
+    this.db.query("UPDATE sessions SET running = ? WHERE id = ?").run(running ? 1 : 0, id);
+  }
+
+  setResumeCount(id: string, count: number): void {
+    this.db.query("UPDATE sessions SET resume_count = ? WHERE id = ?").run(count, id);
+  }
+
+  /** Records the owner's messages in the running run; null clears them when the run ends. */
+  setRunOwnerTexts(id: string, texts: string[] | null): void {
+    this.db.query("UPDATE sessions SET run_owner_texts = ? WHERE id = ?").run(texts === null ? null : JSON.stringify(texts), id);
+  }
+
+  /** Appends an owner message steered into the running run. */
+  appendRunOwnerText(id: string, text: string): void {
+    const texts = [...(this.get(id)?.runOwnerTexts ?? []), text];
+    this.setRunOwnerTexts(id, texts);
+  }
+
+  /** Sessions still marked running from before a restart or crash. */
+  runningSessions(): SessionRecord[] {
+    return (this.db.query("SELECT * FROM sessions WHERE running = 1 ORDER BY last_active DESC, rowid DESC").all() as SessionRow[]).map(toSession);
   }
 
   /** Newest last_active first. */

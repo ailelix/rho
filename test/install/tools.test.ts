@@ -8,10 +8,10 @@ import { Approvals } from "../../src/approval/service.ts";
 import { loadDotenv } from "../../src/config/load.ts";
 import type { loadConfig } from "../../src/config/load.ts";
 import type { Agent } from "../../src/engine/agent.ts";
-import { CommandRegistry, approvalCommands, helpCommand, v1Commands } from "../../src/gateway/commands.ts";
+import { CommandRegistry, approvalCommands, helpCommand, coreCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import { resolveMcpHeaders, type McpStatusSnapshot } from "../../src/mcp/transport.ts";
-import { buildRouter } from "../../src/serve.ts";
+import { buildRouter } from "../../src/app/gateway.ts";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
 import { applyMcp } from "../../src/install/apply.ts";
 import { buildInstallTask, installTools, type InstallContext, writeEnv, writtenEnvNames } from "../../src/install/tools.ts";
@@ -77,7 +77,7 @@ function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subage
     newId: () => `p${++n}`,
   });
   const commands = new CommandRegistry();
-  for (const c of v1Commands()) commands.register(c);
+  for (const c of coreCommands()) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
   const cfg = {
@@ -426,7 +426,7 @@ describe("npx/uvx pinning and secrets", () => {
       expect(mcp.mcpServers.api.headers).toEqual({ Authorization: "Bearer ${API_TOK}" });
       const env: Record<string, string | undefined> = {};
       loadDotenv(join(httpH.dirs.configDir, ".env"), env);
-      expect(resolveMcpHeaders("api", mcp.mcpServers.api.headers, env)).toEqual({ Authorization: "Bearer val-API_TOK" });
+      expect(await resolveMcpHeaders("api", mcp.mcpServers.api.headers, env)).toEqual({ Authorization: "Bearer val-API_TOK" });
     } finally {
       delete process.env.API_TOK;
       rmSync(httpH.root, { recursive: true, force: true });

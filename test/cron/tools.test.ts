@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tierOf } from "../../src/approval/policy.ts";
-import { CommandRegistry, v1Commands } from "../../src/gateway/commands.ts";
+import { CommandRegistry, coreCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import { cronCommand, cronHistoryTool, cronTools, describeEntry, findEntry, scheduleOf } from "../../src/cron/tools.ts";
 import { CronStore, SILENT_PLACE, type CronEntry } from "../../src/cron/store.ts";
@@ -260,10 +260,10 @@ describe("cron_edit", () => {
   });
 });
 
-describe("the command is not in v1Commands", () => {
+describe("the command is not in coreCommands", () => {
   test("/cron is registered separately, as the cron plan adds it", () => {
     const reg = new CommandRegistry();
-    for (const c of v1Commands()) reg.register(c);
+    for (const c of coreCommands()) reg.register(c);
     expect(reg.match("/cron")).toBeNull();
     reg.register(cronCommand({ store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, scheduler: { nudge: () => {} } }));
     expect(reg.match("/cron")?.command.name).toBe("cron");

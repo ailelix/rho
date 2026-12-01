@@ -49,7 +49,7 @@ Start from `example.toml` and set `discord.owner_id` and your roles. Secrets go 
 The `[general]` section holds:
 
 - `timezone`: an IANA zone (default: the system's).
-- `data_dir`: where rho keeps `rho.db`, `agent/` and `sessions/` (default `$XDG_DATA_HOME/rho/data`, i.e. `~/.local/share/rho/data`).
+- `data_dir`: where rho keeps `rho.db`, `agent/`, `sessions/` and `logs/` (default `$XDG_DATA_HOME/rho/data`, i.e. `~/.local/share/rho/data`).
 - `work_dir`: the agent's workspace, with received files in `inbox/` (default `$XDG_DATA_HOME/rho/workspace`).
 
 `~` expands to your home directory; relative paths resolve against the config file's directory. rho creates the data and work directories itself.
@@ -87,6 +87,19 @@ Only the account in `discord.owner_id` is heard. In DMs every message is handled
 rho serve                   # add --log-level debug for more output
 ```
 
+**Restarts.** Stopping `rho serve` (Ctrl+C, `SIGTERM`, or a crash) cuts off runs in flight; each one is told `rho is restarting; this run was interrupted and will continue when rho is back`. On the next start rho resumes them: it gives every tool call the run left unanswered an "interrupted by a restart" result, says `Resuming <title> (<short>) after restart…` in the session's place, and prompts the session to continue from where it stopped. It does not send your message again. A resumed run is still judged against what you asked: approvals see the words you sent in that run, not rho's "continue" prompt. A run is resumed automatically at most once; if it is cut off again, rho says it was interrupted twice and leaves it for you. A restart from the web UI's settings does not interrupt anything: it waits for runs to finish first.
+
+### Logs
+
+rho writes its log to `<data_dir>/logs/rho.log` and rotates it by size: at `max_size_mb` the file becomes `rho.log.1` (the older ones shift up) and at most `keep` rotated files are kept. When stdout or stderr is a terminal the lines go there too, so `rho serve` under systemd or `nohup` writes each line once. The web UI's Settings has a read-only **Logs** tab: it follows the newest lines, filters by level and text, loads earlier lines, and opens rotated files.
+
+```toml
+[log]
+level       = "info"       # debug | info | warn | error; --log-level wins over this
+max_size_mb = 10
+keep        = 5
+```
+
 ## Terminal
 
 ```bash
@@ -113,7 +126,7 @@ An approval prompt is a box above the status line: the tool and the session that
 
 A terminal cannot be handed a file, so `send_file` and received images are named by path instead.
 
-Each session gets a short title from the `title` role after its first run, shown in the status line and stored in `rho.db`. A title that cannot be produced leaves it unset and never delays the reply. While the terminal owns the screen, rho's log lines go to `rho.log` beside `config.toml`.
+Each session gets a short title from the `title` role after its first run, shown in the status line and stored in `rho.db`. A title that cannot be produced leaves it unset and never delays the reply. While the terminal owns the screen, rho's log lines go only to `<data_dir>/logs/rho.log` (see [Logs](#logs)).
 
 ## Approval
 
@@ -121,6 +134,16 @@ rho asks you before the agent does something risky. `[approval] mode` in `config
 
 - `ask` (default): rho asks you.
 - `auto`: the `approval` role (falls back to `default`) decides; `policy` is extra text it is given. It can approve, deny or escalate to you.
+
+**Decision models (experimental).** With `approval_decision = true` under `[experimental]`, `roles.approval` (and its fallbacks) names a decision model rather than a chat model, called through an OpenRouter-compatible Decisions API (`POST <provider base URL without /v1>/alpha/decisions`). `roles.approval` must then be set, cannot be an `@role` reference, and no other role may refer to `@approval`. rho asks two yes/no questions, whether the call is plainly in scope of what you asked and whether it is destructive, and maps the two probabilities with fixed thresholds: approve when in scope is at least 0.9 and destructive below 0.3; deny when in scope is at most 0.1, or destructive is at least 0.9 with in scope below 0.5; anything else escalates to you (and, unattended, is denied). A refusal, an error or no answer within 30 seconds also escalates; errors try the next fallback first. `policy` is passed to both questions. Costs are recorded under the `approval` role.
+
+```toml
+[experimental]
+approval_decision = true
+
+[roles]
+approval = "openrouter/<decision-model>"
+```
 
 What needs approval:
 
@@ -249,7 +272,7 @@ The agent has the same power through tools: `cron_add`, `cron_edit`, and `cron_c
 
 **Output stays out of sessions.** A job's output is posted as a message. It enters a session only when you reply to that message, and then only for that run.
 
-**Unattended runs.** A cron run has its own approval run, separate from your chat in the same place: its pre-grants, prompts and denial count never touch yours, and the reverse. It has nobody watching: in `ask` mode every call that needs approval is denied, and in `auto` mode the approval role decides (an escalation is a denial). A trigger that was interrupted by a restart is recorded as `interrupted` and never retried silently; a repeating entry that missed its time while rho was down records a skip and moves to the next time; a one-off that missed its time fires at startup.
+**Unattended runs.** A cron run has its own approval run, separate from your chat in the same place: its pre-grants, prompts and denial count never touch yours, and the reverse. It has nobody watching: in `ask` mode every call that needs approval is denied, and in `auto` mode the approval role decides (an escalation is a denial). A task trigger that was running when rho stopped is resumed once on the next start, in its own session file, and its approvals still see the entry's prompt; one cut off a second time is recorded as `interrupted` and you are told. A trigger that was claimed but had not started fires on the next start. The nightly memory upkeep is not resumed: an interrupted upkeep is recorded as `interrupted` and the next night's run covers the same material. A job (script) that was cut off is recorded as `interrupted` and not re-run; a repeating entry that missed its time while rho was down records a skip and moves to the next time; a one-off that missed its time fires at startup.
 
 **Scripts are not sandboxed** (ADR 0002). A job has every right rho has.
 

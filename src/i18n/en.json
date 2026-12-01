@@ -144,7 +144,8 @@
         "skills": "Skills",
         "cron": "Cron",
         "memory": "Memory",
-        "approval": "Approval"
+        "approval": "Approval",
+        "logs": "Logs"
       },
       "appearance": {
         "title": "Appearance & Language",
@@ -202,7 +203,14 @@
         "searchProvider": "Provider",
         "searchApiKeyEnv": "API key env var",
         "searchSecret": "API key value (write-only)",
-        "searchBaseUrl": "Base URL"
+        "searchBaseUrl": "Base URL",
+        "log": "Logging",
+        "logLevel": "Log level",
+        "logMaxSizeMb": "Max file size (MiB)",
+        "logKeep": "Rotated files to keep",
+        "experimental": "Experimental",
+        "approvalDecision": "Use decision models for approval (Decisions API)",
+        "approvalDecisionHint": "Calls the OpenRouter-compatible Decisions API for roles.approval. Requires roles.approval to be set directly (no @role)."
       },
       "web": {
         "enabled": "Enable WebUI",
@@ -282,6 +290,16 @@
         "policy": "Approval policy",
         "savedRulesTitle": "Saved allow rules (rules.toml)",
         "noSavedRules": "No saved allow rules."
+      },
+      "logs": {
+        "file": "Log file",
+        "level": "Level",
+        "allLevels": "All levels",
+        "search": "Filter text",
+        "searchPlaceholder": "Search log lines…",
+        "follow": "Follow",
+        "loadEarlier": "Load earlier lines",
+        "empty": "No matching log lines."
       }
     },
     "models": {

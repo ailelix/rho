@@ -1,8 +1,9 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ApprovalChoice, ApprovalHandle, ApprovalView } from "../approval/view.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
 import type { PlanStep } from "../store/db.ts";
-import type { HistoryEntry } from "../tui/history.ts";
+import type { HistoryEntry } from "./history.ts";
 
 export interface Place {
   /** The platform's name, e.g. "discord". */
@@ -17,26 +18,6 @@ export interface Place {
 }
 
 export const placeId = (p: Place) => `${p.platform}:${p.key}`;
-
-export type ApprovalChoice = "once" | "session" | "always" | "deny";
-export interface ApprovalView {
-  id: string;
-  tool: string;
-  detail: string;
-  /** The complete detail (whole rho's list and full report) when `detail` is a compact summary. */
-  fullDetail?: string;
-  reasons: string[];
-  /** What "Always allow" saves; [] when not offered. */
-  alwaysRules: string[];
-  choices: ApprovalChoice[];
-  /** The approval model's reason when it escalated. */
-  escalated?: string;
-  /** The session that raised it. Set by that session's sink, on every platform. */
-  session?: { short: string; title: string };
-  /** Whether that session was attached to the place the prompt is shown in. Set by the sink. */
-  attached?: boolean;
-}
-export interface ApprovalHandle { settle(outcome: string): Promise<void> }
 
 /** What a place's status line shows. */
 export interface StatusView {
@@ -114,5 +95,5 @@ export interface Gateway {
   /** A place's status line, by Router id ("tui:tui"). */
   status(placeKey: string): StatusView;
   /** The attached session's persisted transcript history, for TUI startup or reconnect. */
-  history?(placeKey: string): HistoryEntry[] | undefined;
+  history?(placeKey: string): Promise<HistoryEntry[] | undefined> | HistoryEntry[] | undefined;
 }

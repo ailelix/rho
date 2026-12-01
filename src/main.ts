@@ -4,7 +4,7 @@ import { Command, Option } from "@commander-js/extra-typings";
 import tab from "@bomb.sh/tab/commander";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { serve } from "./serve.ts";
+import { serve } from "./app/serve.ts";
 
 // Read the embedded pkg/package.json via PI_PACKAGE_DIR (set by the preamble); a JSON import would collide with the preamble's file import.
 const pkg = JSON.parse(readFileSync(join(process.env.PI_PACKAGE_DIR!, "package.json"), "utf8")) as { version: string };
@@ -16,9 +16,9 @@ export function buildProgram(): Command {
     .command("serve")
     .description("run the rho gateway")
     .addHelpText("after", "\nConfig: $RHO_CONFIG when set; otherwise the first config.toml found next to the rho executable or in $XDG_CONFIG_HOME/rho (default ~/.config/rho). Secrets are read from the .env beside it.")
-    .addOption(new Option("--log-level <level>", "log level").choices(["debug", "info", "warn", "error"]).default("info"))
+    .addOption(new Option("--log-level <level>", "log level (overrides [log].level)").choices(["debug", "info", "warn", "error"]))
     .action(async (opts) => {
-      await serve({ logLevel: opts.logLevel });
+      await serve({ ...(opts.logLevel ? { logLevel: opts.logLevel } : {}) });
     });
 
   program
@@ -45,13 +45,13 @@ export function buildProgram(): Command {
     .command("tui")
     .description("terminal UI (a client of a running serve)")
     .addHelpText("after", "\nConnects to a running `rho serve` over <data_dir>/rho.sock; with none running it starts a private engine for this terminal.")
-    .addOption(new Option("--log-level <level>", "log level").choices(["debug", "info", "warn", "error"]).default("info"))
+    .addOption(new Option("--log-level <level>", "log level (overrides [log].level)").choices(["debug", "info", "warn", "error"]))
     .action(async (opts) => {
       // The screen is loaded here and nowhere else: serve, setup and completion never load rho-tui's code.
-      const [{ runTui }, { runApp }] = await Promise.all([import("./tui/run.ts"), import("./tui/screen/app.ts")]);
+      const [{ runTui }, { runApp }] = await Promise.all([import("./app/tui.ts"), import("./tui/screen/app.ts")]);
       try {
         await runTui({
-          logLevel: opts.logLevel,
+          ...(opts.logLevel ? { logLevel: opts.logLevel } : {}),
           render: (view, frames) => runApp({ view, frames }),
         });
       } catch (e) {

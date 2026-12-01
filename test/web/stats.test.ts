@@ -72,6 +72,37 @@ describe("web usage stats API", () => {
     expect(cronRow?.entries?.[0]?.label).toBe("Check backups");
   });
 
+  test("buildUsageReport labels named cron entries by name and deleted entries as (deleted entry)", () => {
+    const db = openDb(":memory:");
+    cleanups.push(() => db.close());
+    const now = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const cron = new CronStore(db);
+    const entry = cron.add({
+      kind: "task",
+      name: "Disk check",
+      body: "Check disk usage",
+      schedule: { kind: "cron", expr: "0 9 * * *" },
+      place: "discord:dm-1",
+      preGrants: [],
+      paused: false,
+      timeoutSeconds: 60,
+      now: new Date(now - 3600_000),
+      timeZone: "UTC",
+    });
+
+    recordUsage(db, { at: now - 2000, provider: "p", model: "m", source: "cron", cronEntryId: entry.id, input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.1 });
+    recordUsage(db, { at: now - 1000, provider: "p", model: "m", source: "cron", cronEntryId: "gone-id", input: 40, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.04 });
+
+    const report = buildUsageReport(db, { range: "7d", by: "provider", timeZone: "UTC", now });
+    expect("error" in report).toBe(false);
+    if ("error" in report) return;
+    const cronRow = report.bySource.find((s) => s.source === "cron")!;
+    expect(cronRow.entries).toEqual([
+      { cronEntryId: entry.id, label: "Disk check", input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.1, calls: 1 },
+      { cronEntryId: "gone-id", label: "(deleted entry)", input: 40, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.04, calls: 1 },
+    ]);
+  });
+
   test("rejects invalid range or by parameter", () => {
     const db = openDb(":memory:");
     cleanups.push(() => db.close());

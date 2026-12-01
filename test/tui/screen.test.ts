@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { getTerminalColorMode, parseColor, stripTerminalSequences, styleText, type Terminal, visibleWidth } from "@earendil-works/pi-tui";
-import type { ApprovalView, StatusView } from "../../src/gateway/platform.ts";
+import type { ApprovalView } from "../../src/approval/view.ts";
+import type { StatusView } from "../../src/gateway/platform.ts";
 import { log } from "../../src/log.ts";
 import type { ServerFrame } from "../../src/tui/protocol.ts";
 import type { CommandInfo } from "../../src/gateway/platform.ts";
-import type { TuiView } from "../../src/tui/run.ts";
+import type { TuiView } from "../../src/tui/protocol.ts";
 import { type Screen, startScreen } from "../../src/tui/screen/app.ts";
 
 /** pi-tui's Terminal with nothing behind it: input is fed by the test and writes are kept. */

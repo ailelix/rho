@@ -3,8 +3,28 @@
  * Parsing is total and strict — an unknown type, a wrong field type or an oversized line is an error,
  * never a coercion — because the other end of a socket is untrusted input.
  */
-import type { ApprovalChoice, ApprovalView, CommandInfo, StatusView } from "../gateway/platform.ts";
-import type { HistoryEntry } from "./history.ts";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ApprovalChoice, ApprovalView } from "../approval/view.ts";
+import type { CommandInfo, StatusView } from "../gateway/platform.ts";
+import type { HistoryEntry } from "../gateway/history.ts";
+
+/** What the renderer drives: send what the owner typed, answer a prompt, and stop. */
+export interface TuiView {
+  send(text: string, images?: ImageContent[]): void;
+  answer(id: string, choice: ApprovalChoice): void;
+  /** Answers a secret ask (null = left empty); the value never enters the model's context. */
+  answerSecret(id: string, value: string | null): void;
+  quit(): void;
+  /** The gateway's commands, for the editor's autocomplete; over the socket they arrive with the hello, so read it when used. */
+  readonly commands: CommandInfo[];
+  /**
+   * Receives every frame from now on. The renderer draws `frames` already received and then subscribes:
+   * without this, everything after the mount (replies, approvals, progress) never reaches the screen.
+   */
+  subscribe(fn: (f: ServerFrame) => void): void;
+  /** Completions for the command line being typed; `value` is the full argument text the command would receive. */
+  complete(text: string): Promise<{ value: string; label: string }[]>;
+}
 
 export const PROTOCOL_VERSION = 6;
 /** A line longer than this is refused before it is parsed. */

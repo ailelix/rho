@@ -4,12 +4,13 @@
  * - Resolves `${VAR}`, `$VAR`, and `!command` config values against process env merged with fresh `.env`.
  * - Observes `initialize`, paginated `tools/list`, errors, auth challenges, stderr tails, and closes cleanly.
  */
-import { execSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   type AuthProvider, isJsonRpcRequest, isJsonRpcResponse, type JsonRpcId, type JsonRpcMessage,
-  McpAuthRequiredError, McpHttpError, type McpTransport, type McpTransportSendOptions,
+  McpAuthRequiredError, McpHttpError, type McpTransport, type McpTransportCloseListener,
+  type McpTransportErrorListener, type McpTransportMessageListener, type McpTransportSendOptions,
   StdioTransport, StreamableHttpTransport,
 } from "@earendil-works/pi-mcp";
 import type { LoadedMcpConfig, McpServerEntry } from "@earendil-works/pi-coding-agent";
@@ -86,16 +87,53 @@ function resolveTemplateValue(raw: string, env: Record<string, string | undefine
   return missing.length > 0 ? { missing: [...new Set(missing)] } : { value: out, missing: [] };
 }
 
+const CMD_TIMEOUT_MS = 10_000;
+
+function runShellCommand(cmd: string, env: Record<string, string>): Promise<string> {
+  return new Promise((resolveOut, rejectOut) => {
+    const detached = process.platform !== "win32";
+    const child = spawn(cmd, {
+      shell: true,
+      detached,
+      env,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const killGroup = (sig: NodeJS.Signals) => {
+      if (detached && child.pid !== undefined) {
+        try { process.kill(-child.pid, sig); return; } catch { /* fall back to direct child */ }
+      }
+      try { child.kill(sig); } catch { /* already gone */ }
+    };
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) rejectOut(err);
+      else resolveOut(Buffer.concat(chunks).toString("utf8").trim());
+    };
+    const timer = setTimeout(() => {
+      killGroup("SIGTERM");
+      setTimeout(() => killGroup("SIGKILL"), 200).unref();
+      finish(new Error("timed out"));
+    }, CMD_TIMEOUT_MS);
+    child.stdout?.on("data", (d: Buffer | string) => {
+      chunks.push(typeof d === "string" ? Buffer.from(d) : d);
+    });
+    child.on("error", (e) => finish(e));
+    child.on("close", (code, signal) => {
+      if (code === 0 && !signal) finish();
+      else finish(new Error(`exited ${code ?? signal}`));
+    });
+  });
+}
+
 /** Resolves a header or env string (`!command`, `${VAR}`, `$VAR`, or literal) against `env`. */
-export function resolveMcpConfigValue(raw: string, description: string, env: Record<string, string | undefined> = process.env): string {
+export async function resolveMcpConfigValue(raw: string, description: string, env: Record<string, string | undefined> = process.env): Promise<string> {
   if (raw.startsWith("!")) {
     try {
-      const out = execSync(raw.slice(1), {
-        encoding: "utf8",
-        timeout: 10_000,
-        env: filterMcpEnv(env, []),
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
+      const out = await runShellCommand(raw.slice(1), filterMcpEnv(env, []));
       if (out !== "") return out;
     } catch { /* throw standard message below */ }
     throw new Error(`Failed to resolve ${description} from shell command: ${raw.slice(1)}`);
@@ -108,27 +146,27 @@ export function resolveMcpConfigValue(raw: string, description: string, env: Rec
 }
 
 /** Builds a filtered stdio env: OS allowlist plus resolved `configEnv` entries (with `inheritEnv: false`). */
-export function buildStdioEnv(
+export async function buildStdioEnv(
   name: string,
   configEnv: Record<string, string> | undefined,
   baseEnv: Record<string, string | undefined> = process.env,
-): Record<string, string> {
+): Promise<Record<string, string>> {
   const out = filterMcpEnv(baseEnv, []);
   for (const [k, v] of Object.entries(configEnv ?? {})) {
-    out[k] = resolveMcpConfigValue(v, `MCP server "${name}" env "${k}"`, baseEnv);
+    out[k] = await resolveMcpConfigValue(v, `MCP server "${name}" env "${k}"`, baseEnv);
   }
   return out;
 }
 
-export function resolveMcpHeaders(
+export async function resolveMcpHeaders(
   name: string,
   headers: Record<string, string> | undefined,
   baseEnv: Record<string, string | undefined> = process.env,
-): Record<string, string> | undefined {
+): Promise<Record<string, string> | undefined> {
   if (!headers) return undefined;
   const resolved: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
-    resolved[k] = resolveMcpConfigValue(v, `MCP server "${name}" header "${k}"`, baseEnv);
+    resolved[k] = await resolveMcpConfigValue(v, `MCP server "${name}" header "${k}"`, baseEnv);
   }
   return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
@@ -357,12 +395,12 @@ export class McpStatusTracker {
       },
     });
 
-    try {
+    return new AsyncResolvingTransport(async () => {
       if ("url" in entry.config) {
-        const headers = resolveMcpHeaders(entry.name, entry.config.headers, env);
+        const headers = await resolveMcpHeaders(entry.name, entry.config.headers, env);
         return new MonitoredHttpTransport({ url: entry.config.url, headers, authProvider }, obs);
       }
-      const stdioEnv = buildStdioEnv(entry.name, entry.config.env, env);
+      const stdioEnv = await buildStdioEnv(entry.name, entry.config.env, env);
       return new MonitoredStdioTransport(
         {
           command: expandHome(entry.config.command),
@@ -374,10 +412,7 @@ export class McpStatusTracker {
         },
         obs,
       );
-    } catch (e) {
-      obs.failImmediately(errorMessage(e));
-      throw e;
-    }
+    }, obs);
   }
 }
 
@@ -558,5 +593,77 @@ class MonitoredHttpTransport extends StreamableHttpTransport {
   override async close(): Promise<void> {
     this.obs.handleBeforeClose();
     await super.close();
+  }
+}
+
+/** Resolves async env/header `!command` values during `start()` without blocking the event loop in `createTransport()`. */
+export class AsyncResolvingTransport implements McpTransport {
+  private inner: McpTransport | undefined;
+  private closed = false;
+  private protocolVersion: string | undefined;
+  private readonly messageListeners = new Set<McpTransportMessageListener>();
+  private readonly errorListeners = new Set<McpTransportErrorListener>();
+  private readonly closeListeners = new Set<McpTransportCloseListener>();
+
+  constructor(
+    private readonly build: () => Promise<McpTransport>,
+    private readonly obs: AttemptObserver,
+  ) {}
+
+  async start(): Promise<void> {
+    let built: McpTransport;
+    try {
+      built = await this.build();
+    } catch (e) {
+      this.obs.failImmediately(errorMessage(e));
+      throw e;
+    }
+    if (this.closed) {
+      await built.close().catch(() => {});
+      throw new Error("Connection closed");
+    }
+    this.inner = built;
+    if (this.protocolVersion !== undefined) built.setProtocolVersion?.(this.protocolVersion);
+    // One forwarder per kind: the inner transport never holds a caller's listener, so unsubscribing (before or
+    // after start) is only a set delete.
+    built.onMessage((m) => { for (const l of [...this.messageListeners]) l(m); });
+    built.onError((e) => { for (const l of [...this.errorListeners]) l(e); });
+    built.onClose(() => { for (const l of [...this.closeListeners]) l(); });
+    await built.start();
+  }
+
+  async send(message: JsonRpcMessage, options?: McpTransportSendOptions): Promise<void> {
+    if (!this.inner) throw new Error("Transport not started");
+    await this.inner.send(message, options);
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    if (this.inner) {
+      await this.inner.close();
+    } else {
+      this.obs.handleBeforeClose();
+      for (const l of this.closeListeners) l();
+    }
+  }
+
+  onMessage(listener: McpTransportMessageListener): () => void {
+    this.messageListeners.add(listener);
+    return () => { this.messageListeners.delete(listener); };
+  }
+
+  onError(listener: McpTransportErrorListener): () => void {
+    this.errorListeners.add(listener);
+    return () => { this.errorListeners.delete(listener); };
+  }
+
+  onClose(listener: McpTransportCloseListener): () => void {
+    this.closeListeners.add(listener);
+    return () => { this.closeListeners.delete(listener); };
+  }
+
+  setProtocolVersion(version: string): void {
+    this.protocolVersion = version;
+    this.inner?.setProtocolVersion?.(version);
   }
 }

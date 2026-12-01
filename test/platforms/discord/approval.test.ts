@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ApprovalView } from "../../../src/gateway/platform.ts";
+import type { ApprovalView } from "../../../src/approval/view.ts";
 import { approvalButtonId, approvalButtons, approvalText, fullDetailMessages, parseApprovalButton } from "../../../src/platforms/discord/approval.ts";
 
 const view = (o: Partial<ApprovalView> = {}): ApprovalView => ({

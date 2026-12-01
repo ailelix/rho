@@ -8,7 +8,7 @@ import { closeSession, installApproval, modelProblem, NoModelError, openAgent, o
 import type { ApprovalHook } from "../../src/engine/extensions.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../../src/models/runtime.ts";
-import { readerTools } from "../../src/install/reader-tools.ts";
+import { readerTools } from "../../src/engine/reader-tools.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
 
 // pi reads its agent dir (MCP config and logs, crash logs) from the environment and falls back to HOME:

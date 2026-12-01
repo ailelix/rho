@@ -15,8 +15,9 @@
     WebServerFrame,
     WebSessionItem,
   } from "../../../src/web/protocol.ts";
-  import type { ApprovalChoice, CommandInfo, StatusView } from "../../../src/gateway/platform.ts";
-  import type { HistoryEntry } from "../../../src/tui/history.ts";
+  import type { ApprovalChoice } from "../../../src/approval/view.ts";
+  import type { CommandInfo, StatusView } from "../../../src/gateway/platform.ts";
+  import type { HistoryEntry } from "../../../src/gateway/history.ts";
 
   type TranscriptItem =
     | { id: string; kind: "compacted" }

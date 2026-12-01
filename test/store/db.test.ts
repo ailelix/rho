@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 21 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 26 });
   db.close();
 });
 
@@ -26,7 +26,7 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 21 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 26 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
 });
@@ -37,8 +37,13 @@ test("the cron name migration names an upkeep entry seeded before names existed"
     VALUES(?, 'task', 'prompt', 'cron', '0 3 * * *', '', 60, 0, ?)`;
   db.query(insert).run("up", 1);
   db.query(insert).run("other", 0);
-  // Back to the version before names: the column goes and the migrations re-run.
+  // Back to the version before names: the later columns go and the migrations re-run.
   db.run("ALTER TABLE cron_entries DROP COLUMN name");
+  db.run("ALTER TABLE sessions DROP COLUMN running");
+  db.run("ALTER TABLE sessions DROP COLUMN resume_count");
+  db.run("ALTER TABLE cron_triggers DROP COLUMN session_file");
+  db.run("ALTER TABLE cron_triggers DROP COLUMN resume_count");
+  db.run("ALTER TABLE sessions DROP COLUMN run_owner_texts");
   db.run("PRAGMA user_version = 19");
   db.close();
   const reopened = openDb(path);
@@ -124,6 +129,42 @@ test("recent orders by last_active and limits", () => {
   expect(s.ids().sort()).toEqual(["A", "B", "C"]);
   s.delete("A");
   expect(s.get("A")).toBeUndefined();
+});
+
+test("running state and resume_count persist and query via runningSessions", () => {
+  const db = openDb(path);
+  const s = new SessionStore(db);
+  s.create(mk("A", "discord:dm-1", 1));
+  s.create(mk("B", null, 2));
+  expect(s.runningSessions()).toEqual([]);
+
+  s.setRunning("A", true);
+  s.setResumeCount("A", 1);
+  s.setRunning("B", true);
+  db.close();
+
+  const s2 = new SessionStore(openDb(path));
+  expect(s2.runningSessions().map((r) => ({ id: r.id, running: r.running, resumeCount: r.resumeCount }))).toEqual([
+    { id: "B", running: true, resumeCount: 0 },
+    { id: "A", running: true, resumeCount: 1 },
+  ]);
+  s2.setRunning("A", false);
+  s2.setResumeCount("A", 0);
+  expect(s2.runningSessions().map((r) => r.id)).toEqual(["B"]);
+});
+
+test("run owner texts persist, append, and clear", () => {
+  const db = openDb(path);
+  const s = new SessionStore(db);
+  s.create(mk("A", "discord:dm-1", 1));
+  expect(s.get("A")?.runOwnerTexts).toEqual([]);
+  s.setRunOwnerTexts("A", ["fix the build"]);
+  s.appendRunOwnerText("A", "and run the tests\nafter");
+  db.close();
+  const s2 = new SessionStore(openDb(path));
+  expect(s2.get("A")?.runOwnerTexts).toEqual(["fix the build", "and run the tests\nafter"]);
+  s2.setRunOwnerTexts("A", null);
+  expect(s2.get("A")?.runOwnerTexts).toEqual([]);
 });
 
 describe("PlanStore", () => {

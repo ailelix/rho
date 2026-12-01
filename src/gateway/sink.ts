@@ -1,5 +1,6 @@
-import type { HistoryEntry } from "../tui/history";
-import type { ApprovalHandle, ApprovalView, Outgoing, StatusView } from "./platform";
+import type { HistoryEntry } from "./history.ts";
+import type { ApprovalHandle, ApprovalView } from "../approval/view.ts";
+import type { Outgoing, StatusView } from "./platform";
 
 export type SinkMode =
   | { kind: "attached"; out: Outgoing }

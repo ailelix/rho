@@ -5,7 +5,7 @@ import { dirname, join, sep } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { buildProgram } from "../src/main.ts";
 import { setupCommand, setupRuntime } from "../src/setup/command.ts";
-import type { Prompts } from "../src/setup/login.ts";
+import type { Prompts } from "../src/models/login.ts";
 
 test("--version prints the package version", async () => {
   const out: string[] = [];

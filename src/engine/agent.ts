@@ -13,7 +13,7 @@ import type { Snapshots } from "../memory/snapshot.ts";
 import { readSoul, soulSection } from "./soul.ts";
 import type { PlanStep } from "../store/db.ts";
 import { nudgeLine } from "../memory/nudge.ts";
-import { readerTools } from "../install/reader-tools.ts";
+import { readerTools } from "./reader-tools.ts";
 import { log } from "../log.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { McpStatusTracker, type McpStatusSnapshot } from "../mcp/transport.ts";

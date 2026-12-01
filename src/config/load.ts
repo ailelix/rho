@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { parseRule } from "../approval/rules.ts";
-import { isValidCidr, isValidIp, parseListenAddress } from "../web/net.ts";
+import { parseRule } from "./rule-syntax.ts";
+import { isValidCidr, isValidIp, parseListenAddress } from "../utils/net.ts";
+import type { Level } from "../log.ts";
 import { ConfigError } from "./error.ts";
 
 export { ConfigError };
@@ -30,6 +31,9 @@ export interface WebConfig {
   hosts: string[];
   credentials?: { user: string; password: string };
 }
+export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
+export interface LogConfig { level: Level; maxSizeMb: number; keep: number }
+export interface ExperimentalConfig { approvalDecision: boolean }
 export interface RhoPaths { configFile: string; configDir: string; dataDir: string; workDir: string }
 export interface RhoConfig {
   paths: RhoPaths;
@@ -47,6 +51,8 @@ export interface RhoConfig {
   cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
   memory: { enabled: boolean; memoryBytes: number; userBytes: number; nudgeEveryTurns: number; nudgeEveryMinutes: number; idleRefreshMinutes: number };
   reflect: { maxChars: number; withheldResults: string[]; timeoutSeconds: number };
+  log: LogConfig;
+  experimental: ExperimentalConfig;
   /** The variable names `.env` defines, whether or not the process already had them: the agent's shell must not see these. */
   dotenvNames: string[];
 }
@@ -232,6 +238,25 @@ function ruleList(v: unknown, key: string): string[] {
   return list;
 }
 
+function parseExperimentalSection(raw: unknown): ExperimentalConfig {
+  const e = table(raw, "experimental");
+  return {
+    approvalDecision: bool(e.approval_decision, "experimental.approval_decision", false),
+  };
+}
+
+function parseLogSection(raw: unknown): LogConfig {
+  const l = table(raw, "log");
+  const level = l.level ?? "info";
+  if (typeof level !== "string" || !(LOG_LEVELS as readonly string[]).includes(level)) {
+    throw new ConfigError('log.level must be "debug", "info", "warn", or "error"');
+  }
+  const maxSizeMb = count(l.max_size_mb, "log.max_size_mb", 10);
+  if (maxSizeMb <= 0) throw new ConfigError("log.max_size_mb must be a positive integer");
+  const keep = count(l.keep, "log.keep", 5);
+  return { level: level as Level, maxSizeMb, keep };
+}
+
 function parseReflectSection(raw: unknown): RhoConfig["reflect"] {
   const r = table(raw, "reflect");
   return {
@@ -366,6 +391,8 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     cron: parseCronSection(doc.cron),
     memory: parseMemorySection(doc.memory),
     reflect: parseReflectSection(doc.reflect),
+    log: parseLogSection(doc.log),
+    experimental: parseExperimentalSection(doc.experimental),
     dotenvNames: [],
   };
 }

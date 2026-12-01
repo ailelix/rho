@@ -11,11 +11,12 @@ import type { RhoConfig } from "../../config/load.ts";
 import { type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
-import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
+import { placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "./listen.ts";
+import { inboxName } from "../shared/inbox.ts";
 import { approvalButtons, approvalText, fullDetailPosts, parseApprovalButton } from "./approval.ts";
 import { ProgressMessage } from "./progress.ts";
 import { bareRef, keepProvider, modelAt, pageCount, parsePickerId, pickerMessage, pickerModalId, PICKER_TTL_MS, type PickerState } from "./model-picker.ts";
-import { sendFileTool } from "./send-file.ts";
+import { sendFileTool } from "../shared/send-file.ts";
 import { planReply, type LongReply } from "./split.ts";
 
 const NO_PING = { parse: [] as never[] };

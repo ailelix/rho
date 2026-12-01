@@ -7,7 +7,7 @@ import type { Gateway, Outgoing, Place, Platform } from "../gateway/platform.ts"
 import type { CommandRegistry } from "../gateway/commands.ts";
 import type { RhoConfig } from "../config/load.ts";
 import { log, type Logger } from "../log.ts";
-import { sendFileTool } from "../platforms/discord/send-file.ts";
+import { sendFileTool } from "../platforms/shared/send-file.ts";
 import { listenTui, type TuiServer } from "./server.ts";
 
 /** The terminal has one place; its key carries no platform prefix, which the Router adds. */

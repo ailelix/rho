@@ -12,15 +12,16 @@ import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ConfigError, loadDotenv, parseConfig, SEARCH_KEY_ENV, SEARCH_PROVIDERS, type RhoConfig, type SearchProvider } from "../config/load.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
-import { KNOWN_ROLES, resolveRoles } from "../models/roles.ts";
-import { loginProvider, type Prompts } from "./login.ts";
+import { modelChoices, modelLevels, providerChoices } from "../models/choices.ts";
+import { loginProvider, type Prompts } from "../models/login.ts";
+import { KNOWN_ROLES, resolveRoles, validateConfig } from "../models/roles.ts";
 import {
-  defaultRoles, modelChoices, modelLevels, parseChannels, parseEnvVars, parseMcpServer, parseOwnerId, providerChoices,
+  defaultRoles, parseChannels, parseEnvVars, parseMcpServer, parseOwnerId,
   validateChannels, validateEnvName, validateEnvVars, validateHttpUrl,
 } from "./steps.ts";
 import {
-  defaultConfigPath, readConfigText, renderConfig, renderEnv, validateConfig, writeSetup, type SetupAnswers,
-} from "./write.ts";
+  defaultConfigPath, readConfigText, renderConfig, renderEnv, writeConfig, type SetupAnswers,
+} from "../config/write.ts";
 
 export const SETUP_SECTIONS = ["provider", "platform", "search", "mcp"] as const;
 export type SetupSection = (typeof SETUP_SECTIONS)[number];
@@ -718,7 +719,7 @@ export async function setup(io: SetupIo, o: { interactive?: boolean; section?: S
   }
   let written: string[];
   try {
-    written = writeSetup({
+    written = writeConfig({
       configFile: collected.configFile, envFile: collected.envFile, config: collected.config, env: collected.env,
       ...(collected.mcp ? { mcp: collected.mcp } : {}),
     });

@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeCall, resolveToolPath, type ToolCall } from "../../src/approval/call.ts";
-import { matchesCall, matchesPart, matchesPartStrict, matchesTool, parseRule, RuleFile } from "../../src/approval/rules.ts";
+import { parseRule } from "../../src/config/rule-syntax.ts";
+import { matchesCall, matchesPart, matchesPartStrict, matchesTool, RuleFile } from "../../src/approval/rules.ts";
 import { ConfigError } from "../../src/config/load.ts";
 
 const env = { workspace: "/w", home: "/home/o" };

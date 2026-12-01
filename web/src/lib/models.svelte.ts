@@ -7,12 +7,14 @@ import { apiGet } from "./api.ts";
 
 export type { CatalogModel, CatalogProvider };
 
-class ModelLists {
+export class ModelLists {
   providers = $state<CatalogProvider[]>([]);
   loading = $state(false);
   error = $state("");
   private loaded = false;
   private pending: Promise<void> | undefined;
+
+  constructor(private readonly endpoint = "/api/models") {}
 
   /** Loads once per page (or again when forced); concurrent callers share the request. */
   load(force = false): Promise<void> {
@@ -20,7 +22,7 @@ class ModelLists {
     if (this.loaded && !force) return Promise.resolve();
     this.loading = true;
     this.error = "";
-    this.pending = apiGet<{ providers: CatalogProvider[] }>(`/api/models${force ? "?refresh=1" : ""}`)
+    this.pending = apiGet<{ providers: CatalogProvider[] }>(`${this.endpoint}${force ? "?refresh=1" : ""}`)
       .then((r) => {
         this.providers = r.providers;
         this.loaded = true;
@@ -36,7 +38,8 @@ class ModelLists {
   }
 }
 
-export const modelLists = new ModelLists();
+export const modelLists = new ModelLists("/api/models");
+export const decisionModelLists = new ModelLists("/api/models/decisions");
 
 /** Every typed word must appear in the ref (case aside); refs that start with the text come first. */
 export function filterModels(providers: CatalogProvider[], query: string): { provider: CatalogProvider; models: CatalogModel[] }[] {

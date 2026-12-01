@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SessionSink } from "../../src/gateway/sink";
-import type { ApprovalView } from "../../src/gateway/platform";
+import type { ApprovalView } from "../../src/approval/view.ts";
 import { recorder } from "../fakes";
 
 const label = () => ({ short: "a3f9", title: "整理日程" });

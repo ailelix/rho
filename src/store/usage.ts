@@ -1,6 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { Database } from "bun:sqlite";
-import { entryName } from "../cron/store.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 
 /** All model-call sources recorded in the usage ledger. */
@@ -118,7 +117,8 @@ export interface UsageModelRow {
 
 export interface UsageCronBreakdown {
   cronEntryId: string | null;
-  label: string;
+  name: string | null;
+  body: string | null;
   input: number;
   output: number;
   cacheRead: number;
@@ -278,9 +278,6 @@ function aggCols(alias?: string): string {
   COUNT(*) AS calls`;
 }
 
-/** A cron entry's usage outlives the entry; once it is deleted its rows are labelled this. */
-const DELETED_ENTRY_LABEL = "(deleted entry)";
-
 function aggOrder(alias?: string): string {
   const p = alias ? `${alias}.` : "";
   return `(SUM(${p}input) + SUM(${p}output) + SUM(${p}cache_read) + SUM(${p}cache_write)) DESC, COUNT(*) DESC`;
@@ -355,7 +352,8 @@ export function usageBySource(db: Database, range: UsageRange): UsageSourceRow[]
     const list = byEntrySource.get(b.source) ?? [];
     list.push({
       cronEntryId: b.cron_entry_id,
-      label: b.body === null ? DELETED_ENTRY_LABEL : entryName({ ...(b.name ? { name: b.name } : {}), body: b.body }),
+      name: b.name,
+      body: b.body,
       input: b.input,
       output: b.output,
       cacheRead: b.cache_read,

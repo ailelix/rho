@@ -4,20 +4,28 @@
  * the approval-role decider in auto mode. Any error blocks the call.
  */
 import type { RhoConfig } from "../config/load.ts";
-import type { ApprovalChoice, ApprovalHandle, ApprovalView, Outgoing } from "../gateway/platform.ts";
-import { memoryPaths } from "../memory/files.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
 import { describeCall, type ToolCall } from "./call.ts";
 import type { ApprovalDecider, Decision } from "./decider.ts";
 import { evaluate, piCredentialFiles, type PolicyContext } from "./policy.ts";
-import { parseRule, preGrantProblem, type Rule, type RuleFile } from "./rules.ts";
+import { parseRule, preGrantProblem, type Rule } from "../config/rule-syntax.ts";
+import type { RuleFile } from "./rules.ts";
+import type { ApprovalChoice, ApprovalHandle, ApprovalOut, ApprovalView } from "./view.ts";
 
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the owner what you wanted to do and why.`;
 
 export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
-export interface RunInfo { out: Outgoing | undefined; ownerText: string; attended: boolean; preGrants?: string[]; sessionId?: string }
+export interface RunInfo {
+  out: ApprovalOut | undefined;
+  ownerText: string;
+  attended: boolean;
+  preGrants?: string[];
+  sessionId?: string;
+  /** An attended run's owner messages so far, when they are not just `ownerText` (a run resumed after a restart). */
+  ownerMessages?: string[];
+}
 export type AnswerResult = "answered" | "nothing" | "not-offered";
 export interface ApprovalControl {
   beginRun(place: string, run: RunInfo): void;
@@ -30,9 +38,9 @@ export interface ApprovalControl {
   answerById(id: string, choice: ApprovalChoice): Promise<boolean>;
   clearSession(sessionFile: string): void;
   /** Settles the key's shown prompt with `line`, posts the same view through `out`, and keeps the call waiting. False when nothing is shown. */
-  move(key: string, out: Outgoing, line: string): Promise<boolean>;
+  move(key: string, out: ApprovalOut, line: string): Promise<boolean>;
   /** An owner-only yes/no prompt under `key`: queued, timed out and answered like any prompt; true only on "once". */
-  confirm(key: string, out: Outgoing, view: { tool: string; detail: string; fullDetail?: string; reasons: string[] }, o?: { signal?: AbortSignal; runless?: boolean }): Promise<boolean>;
+  confirm(key: string, out: ApprovalOut, view: { tool: string; detail: string; fullDetail?: string; reasons: string[] }, o?: { signal?: AbortSignal; runless?: boolean }): Promise<boolean>;
   /** Whether the place's current run is attended (true when no run is active). */
   attended?(place: string): boolean;
 }
@@ -41,6 +49,8 @@ export interface ApprovalsOptions {
   workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
   /** The always-ask agent dir (for writes outside skills/, mcp.json, and memory files, plus credential reads) and portable data dir. */
   installPaths: { agentDir: string; dataDir?: string };
+  /** Paths under agentDir exempt from the always-ask rule (e.g. MEMORY.md and USER.md). */
+  agentExempt?: string[];
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
   ownerVars?: Readonly<Record<string, string>>;
   /** Whether a cron entry named by id/prefix currently has pre-grants (for `cron_edit` body checks). */
@@ -80,7 +90,7 @@ export class Approvals implements ApprovalControl {
   beginRun(place: string, run: RunInfo): void {
     // A run still registered under this key is over: settle its prompt rather than leave it live.
     this.abortOf(place, this.runs.get(place));
-    this.runs.set(place, { info: run, ownerMessages: run.attended ? [run.ownerText] : [], denials: 0, warned: new Set() });
+    this.runs.set(place, { info: run, ownerMessages: run.attended ? [...(run.ownerMessages ?? [run.ownerText])] : [], denials: 0, warned: new Set() });
   }
   noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
   endRun(place: string): void {
@@ -105,7 +115,7 @@ export class Approvals implements ApprovalControl {
     s.resolve(choice);
     return "answered";
   }
-  async move(key: string, out: Outgoing, line: string): Promise<boolean> {
+  async move(key: string, out: ApprovalOut, line: string): Promise<boolean> {
     const s = this.shown.get(key);
     if (!s?.handle) return false;
     const old = s.handle;
@@ -128,7 +138,7 @@ export class Approvals implements ApprovalControl {
     return true;
   }
 
-  async confirm(key: string, out: Outgoing, view: { tool: string; detail: string; fullDetail?: string; reasons: string[] }, o: { signal?: AbortSignal; runless?: boolean } = {}): Promise<boolean> {
+  async confirm(key: string, out: ApprovalOut, view: { tool: string; detail: string; fullDetail?: string; reasons: string[] }, o: { signal?: AbortSignal; runless?: boolean } = {}): Promise<boolean> {
     // A command's prompt (runless) belongs to no run: no run's end or start touches it.
     const outcome = await this.prompt(key, o.runless ? undefined : this.runs.get(key), out, o, { ...view, alwaysRules: [], choices: ["once", "deny"] });
     return outcome.result.allow;
@@ -144,7 +154,7 @@ export class Approvals implements ApprovalControl {
         workspace: this.o.workspace, home: this.o.home, protectedFiles: this.o.protectedFiles, rhoPid: this.o.rhoPid,
         ...(this.o.installPaths.dataDir ? { dataDir: this.o.installPaths.dataDir } : {}),
         agentDir: this.o.installPaths.agentDir,
-        agentExempt: Object.values(memoryPaths(this.o.installPaths.agentDir)),
+        agentExempt: this.o.agentExempt ?? [],
         credentialFiles: piCredentialFiles(this.o.installPaths.agentDir),
         ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
         ...(this.o.cronHasPreGrants ? { cronHasPreGrants: this.o.cronHasPreGrants } : {}),
@@ -190,13 +200,13 @@ export class Approvals implements ApprovalControl {
     const base = { tool: call.tool, detail: describeCall(call), reasons: v.reasons };
     if (!run) return deny(NOBODY);
     if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
-    if (v.onceOnly) return this.prompt(place, run, out as Outgoing, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
+    if (v.onceOnly) return this.prompt(place, run, out as ApprovalOut, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
     // With no rule to save there is nothing to remember: a session grant stores the same rules as "always".
     const choices: ApprovalChoice[] = v.alwaysRules.length === 0
       ? ["once", "deny"]
       : o.sessionFile ? ["once", "session", "always", "deny"] : ["once", "always", "deny"];
     const view = { ...base, alwaysRules: v.alwaysRules, choices };
-    if (this.o.config.mode === "ask") return this.prompt(place, run, out as Outgoing, o, view);
+    if (this.o.config.mode === "ask") return this.prompt(place, run, out as ApprovalOut, o, view);
 
     // auto mode
     if (run.denials >= MAX_AUTO_DENIALS) return out ? this.prompt(place, run, out, o, view) : deny(NOBODY, undefined, true);
@@ -231,7 +241,7 @@ export class Approvals implements ApprovalControl {
 
   /** Shows the view and waits for the owner, the timeout or the abort; one prompt at a time per place. */
   private async prompt(
-    place: string, run: RunState | undefined, out: Outgoing, o: { sessionFile?: string; signal?: AbortSignal },
+    place: string, run: RunState | undefined, out: ApprovalOut, o: { sessionFile?: string; signal?: AbortSignal },
     fields: Omit<ApprovalView, "id">,
   ): Promise<Outcome> {
     const stopped = deny("the run was stopped", "stopped");

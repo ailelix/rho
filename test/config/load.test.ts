@@ -220,4 +220,24 @@ describe("config", () => {
     expect(() => parse(`${base}[web]\ntrusted_lan = ["192.168.1.1"]\n`)).toThrow(/web\.trusted_lan/);
     expect(() => parse(`${base}[web]\ntrusted_proxies = ["192.168.1.0/24"]\n`)).toThrow(/web\.trusted_proxies/);
   });
+
+  test("reads [log] defaults and validates level, max_size_mb, keep", () => {
+    expect(parse(base).log).toEqual({ level: "info", maxSizeMb: 10, keep: 5 });
+    expect(parse(`${base}[log]\nlevel = "debug"\nmax_size_mb = 25\nkeep = 0\n`).log).toEqual({
+      level: "debug",
+      maxSizeMb: 25,
+      keep: 0,
+    });
+    expect(() => parse(`${base}[log]\nlevel = "verbose"\n`)).toThrow(/log\.level/);
+    expect(() => parse(`${base}[log]\nmax_size_mb = 0\n`)).toThrow(/log\.max_size_mb/);
+    expect(() => parse(`${base}[log]\nkeep = -1\n`)).toThrow(/log\.keep/);
+  });
+
+  test("reads [experimental] approval_decision default and validates boolean", () => {
+    expect(parse(base).experimental).toEqual({ approvalDecision: false });
+    expect(parse(`${base}[experimental]\napproval_decision = true\n`).experimental).toEqual({
+      approvalDecision: true,
+    });
+    expect(() => parse(`${base}[experimental]\napproval_decision = "yes"\n`)).toThrow(/experimental\.approval_decision/);
+  });
 });

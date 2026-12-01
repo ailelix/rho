@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Scheduler, type CronTarget, type TaskOutcome } from "../../src/cron/scheduler.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { Scheduler, type CronTarget, type RunTaskOptions, type TaskOutcome } from "../../src/cron/scheduler.ts";
 import { CronStore, SILENT_PLACE, type CronEntry, type CronTrigger } from "../../src/cron/store.ts";
+import { RunInterruptedError } from "../../src/gateway/router-core.ts";
 import { openDb } from "../../src/store/db.ts";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
@@ -27,7 +29,7 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
-function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger) => Promise<TaskOutcome> } = {}) {
+function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger, opts?: RunTaskOptions) => Promise<TaskOutcome> } = {}) {
   return new Scheduler({
     store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet,
     now: () => o.now ?? NOW,
@@ -299,5 +301,108 @@ describe("silent tasks and skipped outcomes", () => {
     await new Promise((r) => setTimeout(r, 15));
     expect(posts).toEqual([]);
     expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "skipped", output: "no new messages" });
+  });
+});
+
+describe("v6 Part 2: cron trigger recovery after restart", () => {
+  test("a leftover claimed trigger fires once again on start without shifting nextAt", async () => {
+    const e = entry({ nextAt: new Date("2026-11-20T10:00:00Z") });
+    store.claim(e, e.nextAt!, NOW, TZ);
+    const nextAfterClaim = store.get(e.id)!.nextAt!.toISOString();
+    const calls: { resume: boolean | undefined }[] = [];
+    const s = scheduler({
+      runTask: async (_e, _t, opts) => {
+        calls.push({ resume: opts?.resume });
+        return "ran after restart";
+      },
+    });
+    s.start();
+    await s.stop();
+
+    expect(calls).toEqual([{ resume: false }]);
+    expect(store.get(e.id)!.nextAt!.toISOString()).toBe(nextAfterClaim);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", output: "ran after restart" });
+    expect(posts.some((p) => p.text === "ran after restart")).toBe(true);
+  });
+
+  test("a leftover running task with a session file repairs dangling tool calls, resumes with opts.resume=true, and cleans up the session file on completion", async () => {
+    const e = entry({ nextAt: new Date("2026-11-20T10:00:00Z"), name: "Nightly check" });
+    const t = store.claim(e, e.nextAt!, NOW, TZ);
+    store.finish(t.id, { status: "running" });
+
+    const sm = SessionManager.create(dir, dir);
+    const file = sm.getSessionFile()!;
+    sm.appendMessage({ role: "user", content: "summarise", timestamp: 1 });
+    sm.appendMessage({
+      role: "assistant",
+      content: [{ type: "toolCall", id: "cron-tc-1", name: "read", arguments: { path: "README.md" } }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    store.setSessionFile(t.id, file);
+
+    let sawResume = false;
+    let sawRepaired = false;
+    const s = scheduler({
+      runTask: async (_e, trig, opts) => {
+        sawResume = Boolean(opts?.resume);
+        const ctx = SessionManager.open(trig.sessionFile!).buildSessionContext();
+        sawRepaired = ctx.messages.some((m) => m.role === "toolResult" && (m as { toolCallId: string }).toolCallId === "cron-tc-1");
+        return "cron resumed reply";
+      },
+    });
+    s.start();
+    await s.stop();
+
+    expect(sawResume).toBe(true);
+    expect(sawRepaired).toBe(true);
+    expect(posts.some((p) => p.text.includes('Resuming cron task "Nightly check"'))).toBe(true);
+    expect(posts.some((p) => p.text === "cron resumed reply")).toBe(true);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", output: "cron resumed reply" });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("a running cron task interrupted twice trips the crash-loop guard and is not resumed", async () => {
+    const e = entry({ nextAt: new Date("2026-11-20T10:00:00Z"), name: "Looping task" });
+    const t = store.claim(e, e.nextAt!, NOW, TZ);
+    store.finish(t.id, { status: "running" });
+    const file = join(dir, "loop.jsonl");
+    writeFileSync(file, "");
+    store.setSessionFile(t.id, file);
+    store.setResumeCount(t.id, 1);
+
+    let ran = false;
+    const s = scheduler({ runTask: async () => { ran = true; return "nope"; } });
+    s.start();
+    await s.stop();
+
+    expect(ran).toBe(false);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "interrupted", output: "interrupted twice; not resumed" });
+    expect(posts.some((p) => p.text.includes("interrupted twice and was not resumed"))).toBe(true);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("RunInterruptedError leaves a running trigger in running state and preserves its session file", async () => {
+    const e = entry({ nextAt: NOW });
+    const file = join(dir, "keep-me.jsonl");
+    writeFileSync(file, "");
+    const s = scheduler({
+      runTask: async (_e, _t, opts) => {
+        opts?.onSessionFile?.(file);
+        throw new RunInterruptedError();
+      },
+    });
+    await s.tick();
+    await s.stop();
+
+    const [t] = store.history({ entryId: e.id });
+    expect(t!.status).toBe("running");
+    expect(t!.sessionFile).toBe(file);
+    expect(existsSync(file)).toBe(true);
+    expect(posts).toEqual([]);
   });
 });

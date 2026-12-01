@@ -391,4 +391,64 @@ describe("web settings I API", () => {
     for (let i = 0; i < 20 && h.getRestarted() === 0; i++) await Bun.sleep(10);
     expect(h.getRestarted()).toBe(1);
   });
+
+  test("v6 Part 1: general.experimental.approvalDecision validates roles.approval and persists to config.toml", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    // Initially false
+    const snap0 = (await (await fetch(`${h.server.url}/api/settings`)).json()) as {
+      general: { experimental: { approvalDecision: boolean } };
+    };
+    expect(snap0.general.experimental).toEqual({ approvalDecision: false });
+
+    // Enabling without roles.approval set fails validation
+    const badEnable = await fetch(`${h.server.url}/api/settings/general`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ experimental: { approvalDecision: true } }),
+    });
+    expect(badEnable.status).toBe(400);
+
+    // Set roles.approval directly, then enable experimental.approvalDecision
+    const setRole = await fetch(`${h.server.url}/api/settings/roles`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        roles: {
+          default: "anthropic/claude-sonnet-4-5",
+          approval: "openrouter/typesafe/jev-1.14",
+        },
+      }),
+    });
+    expect(setRole.status).toBe(200);
+
+    const goodEnable = await fetch(`${h.server.url}/api/settings/general`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ experimental: { approvalDecision: true } }),
+    });
+    expect(goodEnable.status).toBe(200);
+    const snap1 = (await goodEnable.json()) as { general: { experimental: { approvalDecision: boolean } } };
+    expect(snap1.general.experimental.approvalDecision).toBe(true);
+
+    // While enabled, changing another role to @approval is rejected
+    const badRef = await fetch(`${h.server.url}/api/settings/roles`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        roles: {
+          default: "anthropic/claude-sonnet-4-5",
+          approval: "openrouter/typesafe/jev-1.14",
+          smol: "@approval",
+        },
+      }),
+    });
+    expect(badRef.status).toBe(400);
+
+    // /api/models/decisions answers cleanly
+    const decRes = await fetch(`${h.server.url}/api/models/decisions`);
+    expect(decRes.status).toBe(200);
+    expect(await decRes.json()).toEqual({ providers: [] });
+  });
 });

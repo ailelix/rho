@@ -1,5 +1,5 @@
 import { isKeyRelease, isKeyRepeat, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import type { ApprovalChoice, ApprovalView } from "../../gateway/platform.ts";
+import type { ApprovalChoice, ApprovalView } from "../../approval/view.ts";
 import { plainCut, visible } from "./status-line.ts";
 
 /**

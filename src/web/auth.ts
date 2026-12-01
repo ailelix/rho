@@ -3,7 +3,7 @@ import type { WebConfig } from "../config/load.ts";
 import { ConfigError } from "../config/error.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { WebSessionStore } from "../store/db.ts";
-import { ipInCidr, isLoopbackHost, isValidIp, sameIp } from "./net.ts";
+import { ipInCidr, isLoopbackHost, isValidIp, sameIp } from "../utils/net.ts";
 
 export { isLoopbackHost };
 

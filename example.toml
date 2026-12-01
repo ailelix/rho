@@ -58,6 +58,11 @@ max_chars         = 12000  # the run view's budget; the oldest tool calls are dr
 withheld_results  = []     # tool names whose results the reviewer must not see
 timeout_seconds   = 20
 
+[log]
+level       = "info"       # debug | info | warn | error (--log-level wins over this)
+max_size_mb = 10           # rotate rho.log when it reaches this size
+keep        = 5            # number of rotated files kept (rho.log.1 .. rho.log.N)
+
 [roles]
 default  = "openai/gpt-6.1-sol"
 smol     = "openai/gpt-6-luna"
@@ -86,3 +91,6 @@ approval = "@smol"
 # base_url    = "https://llm.example.com/v1"
 # api         = "openai-completions"   # openai-completions | openai-responses | anthropic-messages | google-generative-ai
 # api_key_env = "MYLLM_API_KEY"
+
+# [experimental]
+# approval_decision = false            # use OpenRouter-compatible Decisions API for roles.approval

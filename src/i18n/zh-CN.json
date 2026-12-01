@@ -144,7 +144,8 @@
         "skills": "技能",
         "cron": "定时任务",
         "memory": "记忆",
-        "approval": "审批"
+        "approval": "审批",
+        "logs": "日志"
       },
       "appearance": {
         "title": "外观与语言",
@@ -202,7 +203,14 @@
         "searchProvider": "搜索提供商",
         "searchApiKeyEnv": "API Key 环境变量名",
         "searchSecret": "API Key 值（仅写不读）",
-        "searchBaseUrl": "Base URL"
+        "searchBaseUrl": "Base URL",
+        "log": "日志管理",
+        "logLevel": "日志级别",
+        "logMaxSizeMb": "单文件上限（MiB）",
+        "logKeep": "保留轮转文件数",
+        "experimental": "实验性功能",
+        "approvalDecision": "使用决策模型进行审批（Decisions API）",
+        "approvalDecisionHint": "为 roles.approval 调用 OpenRouter 兼容的 Decisions API。启用时必须直接设置 roles.approval（不能使用 @role）。"
       },
       "web": {
         "enabled": "启用 WebUI",
@@ -282,6 +290,16 @@
         "policy": "审批策略",
         "savedRulesTitle": "已保存的允许规则 (rules.toml)",
         "noSavedRules": "暂无已保存的允许规则。"
+      },
+      "logs": {
+        "file": "日志文件",
+        "level": "级别",
+        "allLevels": "全部级别",
+        "search": "筛选文本",
+        "searchPlaceholder": "搜索日志内容…",
+        "follow": "实时跟踪",
+        "loadEarlier": "加载更早日志",
+        "empty": "没有匹配的日志行。"
       }
     },
     "models": {

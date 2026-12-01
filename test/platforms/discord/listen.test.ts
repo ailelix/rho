@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { inboxName, placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "../../../src/platforms/discord/listen.ts";
+import { placeKey, shouldHandle, stripBotMention, type IncomingMeta } from "../../../src/platforms/discord/listen.ts";
+import { inboxName } from "../../../src/platforms/shared/inbox.ts";
 
 const base: IncomingMeta = { authorId: "1", authorIsBot: false, isDM: false, channelId: "10", parentChannelId: null, mentionsBot: false };
 const meta = (o: Partial<IncomingMeta>): IncomingMeta => ({ ...base, ...o });

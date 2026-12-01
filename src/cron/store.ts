@@ -40,6 +40,8 @@ export interface CronTrigger {
   status: TriggerStatus;
   output: string;
   messageIds: string[];
+  sessionFile?: string;
+  resumeCount?: number;
 }
 
 interface EntryRow {
@@ -50,6 +52,7 @@ interface EntryRow {
 
 interface TriggerRow {
   id: string; entry_id: string; at: number; status: string; output: string; message_ids: string;
+  session_file: string | null; resume_count: number;
 }
 
 const entryOf = (r: EntryRow): CronEntry => ({
@@ -77,6 +80,8 @@ const triggerOf = (r: TriggerRow): CronTrigger => ({
   status: r.status as TriggerStatus,
   output: r.output,
   messageIds: JSON.parse(r.message_ids) as string[],
+  ...(r.session_file ? { sessionFile: r.session_file } : {}),
+  ...(r.resume_count > 0 ? { resumeCount: r.resume_count } : {}),
 });
 
 const NAME_FALLBACK_CHARS = 40;
@@ -169,6 +174,19 @@ export class CronStore {
   finish(triggerId: string, o: { status: TriggerStatus; output?: string; messageIds?: string[] }): void {
     this.db.query("UPDATE cron_triggers SET status = ?, output = COALESCE(?, output), message_ids = COALESCE(?, message_ids) WHERE id = ?")
       .run(o.status, o.output ?? null, o.messageIds ? JSON.stringify(o.messageIds) : null, triggerId);
+  }
+
+  setSessionFile(triggerId: string, sessionFile: string | null): void {
+    this.db.query("UPDATE cron_triggers SET session_file = ? WHERE id = ?").run(sessionFile, triggerId);
+  }
+
+  setResumeCount(triggerId: string, count: number): void {
+    this.db.query("UPDATE cron_triggers SET resume_count = ? WHERE id = ?").run(count, triggerId);
+  }
+
+  /** Triggers left `claimed` or `running` by a restart or crash, oldest first. */
+  pendingRecovery(): CronTrigger[] {
+    return (this.db.query("SELECT * FROM cron_triggers WHERE status IN ('claimed', 'running') ORDER BY at ASC, rowid ASC").all() as TriggerRow[]).map(triggerOf);
   }
 
   /** Triggers left claimed or running by a crash become interrupted. Returns how many. */

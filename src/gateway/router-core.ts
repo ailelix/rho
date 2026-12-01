@@ -1,0 +1,388 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ApprovalControl } from "../approval/service.ts";
+import type { RhoConfig } from "../config/load.ts";
+import type { Agent, OpenAgentUsageContext } from "../engine/agent.ts";
+import { log as defaultLog, type Logger } from "../log.ts";
+import type { CatalogProvider } from "../models/catalog.ts";
+import type { ModelRef } from "../models/ref.ts";
+import type { ResolvedRole } from "../models/roles.ts";
+import type { Reflector } from "../reflect/reflect.ts";
+import type { Verdict } from "../reflect/verdict.ts";
+import type { RunView } from "../reflect/view.ts";
+import type { PlanStore, SessionStore } from "../store/db.ts";
+import type { CommandRegistry } from "./commands.ts";
+import { newSessionId, resolveId, shortIds } from "./ids.ts";
+import { placeId, type Outgoing, type Place, type StatusView } from "./platform.ts";
+import { SessionSink, type SinkMode } from "./sink.ts";
+import type { Titler } from "./title.ts";
+
+/** How a subagent is opened beyond its role: an install run gets only confined readers, stage, and search tools. */
+export interface SubagentOptions {
+  install?: { stagingDir: string; stageTool?: ToolDefinition; searchTools?: ToolDefinition[] };
+  signal?: AbortSignal;
+}
+
+export interface OpenRequest {
+  sessionId: string;
+  platform: string;
+  /** Where cron entries made in this session fire, and the Place given to messageTools: the attached place, else the report place. */
+  place(): Place;
+  file: string | undefined;
+  model: ModelRef;
+  sink: Outgoing;
+  approvalKey: string;
+  /** false for cron tasks: an in-memory session. */
+  persist: boolean;
+  /** true for a cron task that writes a temporary JSONL file so it can resume across a restart. */
+  persistFile?: boolean;
+  /** true for the built-in silent memory upkeep run. */
+  upkeep?: boolean;
+  /** Live usage attribution for calls made by this agent. */
+  usageContext?(): OpenAgentUsageContext;
+}
+
+export interface RouterOptions {
+  store: SessionStore;
+  /** Opens a session's agent: its message tools and approval prompts go through `sink`, its tool calls are checked under `approvalKey`. */
+  open(r: OpenRequest): Promise<Agent>;
+  /** An Outgoing for a place by its Router id, for detached sessions and moves; undefined when the platform cannot post there. */
+  outgoingFor(placeId: string): Outgoing | undefined;
+  defaultRole: ResolvedRole;
+  runs: RhoConfig["runs"];
+  sessions: RhoConfig["sessions"];
+  commands: CommandRegistry;
+  approvals?: ApprovalControl;
+  /** Describes images as text for agents whose model cannot see them. */
+  describeImages?(images: ImageContent[], o?: { sessionId?: string }): Promise<string>;
+  agentSeesImages?(agent: Agent): boolean;
+  /** Why a `/model` argument cannot be used (error text), or undefined when it can; checked even with no agent open. */
+  checkModel?(ref: string): string | undefined;
+  /** The providers' model lists for a picker, refreshed first when stale or forced. */
+  models?(o?: { force?: boolean }): Promise<CatalogProvider[]>;
+  /** The context window of a model ref, for a session with no open agent; null when unknown. */
+  contextWindow?(model: string): number | null;
+  /** Names the run's session once, after its first successful run; never delays the reply. */
+  titler?: Titler;
+  /** The resolved roles, for the subagent tool's role parameter; serve passes resolveRoles' result. */
+  roles?: Map<string, ResolvedRole | null>;
+  /** The session plans, for the progress line and /session info. */
+  plans?: PlanStore;
+  /** Names of MCP servers configured in `<agentDir>/mcp.json`, for `/status` before a session opens. */
+  configuredMcpNames?: () => string[];
+  /**
+   * Opens a subagent's agent: the parent's tools minus the subagent tool (no nesting) and the platform's
+   * message tools. Absent when no session can spawn one (tests that do not exercise it).
+   */
+  openSubagent?(r: OpenRequest, parent: SessionState, o?: SubagentOptions): Promise<Agent>;
+  now?(): number;
+  /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
+  reflect?: {
+    reflector: Reflector;
+    maxChars: number;
+    withheld: readonly string[];
+    /**
+     * One more prompt in the same session, given the concern, returning the revised text. Because it prompts
+     * the agent, the revision is what the session's next turn sees as the last assistant message; a caller
+     * that returns text without prompting would post a reply the session never holds.
+     */
+    revise(agent: Agent, view: RunView, verdict: Verdict, turn: number): Promise<string | undefined>;
+  };
+  /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
+  after?(fn: () => void, ms: number): () => void;
+  log?: Logger;
+}
+
+/** One session's run state. Where it is (attached, or where it reports) lives in the store, not here. */
+export interface SessionState {
+  id: string;
+  /** The id as the owner sees it: the shortest unique prefix among the stored sessions. */
+  short: string;
+  /** The session's one Outgoing: its agent's message tools, approval prompts and replies all go through it. */
+  sink: SessionSink;
+  /** The platform the agent opens on: its session directory and message tools. */
+  platform: string;
+  /** false for a cron task's session: in memory only, never stored. */
+  persist: boolean;
+  /** The agent closes once the current run ends, so the next run opens it again (with the new platform's tools). */
+  reopenAfterRun: boolean;
+  /** /refresh came during a run: reload before the next queued message, or when the run ends. */
+  reloadWanted: boolean;
+  agent: Agent | undefined;
+  chain: Promise<void>;
+  pending: number;
+  running: boolean;
+  /** /stop (or /new, or shutdown) asked to stop the current run. */
+  stopRequested: boolean;
+  /** Set by `Router.shutdown()` on active runs so `rho.db` keeps them marked running for resume on next start. */
+  interruptedByShutdown?: boolean;
+  /** rho asked pi to abort the current run (a stop or a limit); pi keeps streaming until it settles. */
+  abortRequested: boolean;
+  /** Turns taken by the current (or last) run, for /session list and info. */
+  turns: number;
+  /** Timestamp when the active run started (`undefined` when idle), for `/status`. */
+  runStartedAt: number | undefined;
+  lastActive: number;
+  /** The subagents this session's run has going: their prompts follow it, and /approval answers them. */
+  subagents: Set<SessionState>;
+  /** Recorded from the current run, so a subagent it starts is attended exactly when it is, with its grants. */
+  attended: boolean;
+  preGrants: string[] | undefined;
+  /** Where a session that is not stored (a cron task) belongs, for the tools its subagents are given. */
+  place: Place | undefined;
+  /** Non-undefined for a subagent session: its parent, resolved role, short task label, and run mode flags. */
+  subagent?: {
+    parent: SessionState;
+    role: ResolvedRole;
+    task: string;
+    background: boolean;
+    bgStopped: boolean;
+  };
+  /** Usage attribution metadata for non-persisted / subagent / fallback runs. */
+  upkeep?: boolean;
+  cronEntryId?: string;
+  isSubagent?: boolean;
+  isInstall?: boolean;
+  parentSessionId?: string;
+  roleName?: string;
+  usedFallback?: boolean;
+}
+
+/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, a parent's tool call, or a post-restart resume. */
+export type Trigger = "message" | "steer" | "queue" | "cron" | "subagent" | "resume";
+
+/** Continuation message sent when a cut-off run resumes after a restart or crash. */
+export const RESUME_PROMPT =
+  "rho restarted while you were working on this run. Carry on from where you stopped. Before redoing any action that changes state, check the current state first so you do not repeat work that already took effect.";
+
+/** Thrown by `Router.unattended` when `Router.shutdown()` interrupts an active cron task so the scheduler keeps its trigger `running` for resume. */
+export class RunInterruptedError extends Error {
+  constructor() {
+    super("run interrupted by shutdown");
+    this.name = "RunInterruptedError";
+  }
+}
+
+export interface RunInput {
+  text: string;
+  images?: ImageContent[];
+  /** The model the agent opens on (unless the session has an override), and the fallback chain. */
+  role: ResolvedRole;
+  /** false only for a cron task: plan 3's unattended approval rules apply. */
+  attended: boolean;
+  preGrants?: string[];
+  trigger: Trigger;
+  /** What the approval run is told the owner said; the prompt text when absent. */
+  ownerText?: string;
+  /** An attended run's owner messages so far, overriding `[ownerText]`: a resumed run's recorded words. */
+  ownerMessages?: string[];
+  /** Emits a succeeded-tool line when `[runs] progress = "detailed"`. */
+  onDetail?(line: string): void;
+  /** Subagent short id prefix passed through to `detailLine`. */
+  subagentShort?: string;
+  /** Skip Reflect for internal runs whose output is not posted to the owner (upkeep, subagents). */
+  skipReflect?: boolean;
+}
+
+export interface RunResult {
+  rendered: string;
+  ok: boolean;
+  outcome: string;
+  /** The reply's text when the run succeeded. */
+  replyText?: string;
+  /** The text the agent was prompted with, after any image description. */
+  prompted: string;
+}
+
+export const TYPING_MS = 8000;
+export const UNTITLED = "(untitled)";
+export const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
+export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function isRunning(s: SessionState | undefined): boolean {
+  return !!s && (s.running || s.pending > 0 || !!s.agent?.isStreaming);
+}
+
+/** The key a command's prompts in a place are asked under: the place's own, whatever session is attached; no run owns it and no move takes it. */
+export function placeApprovalKey(place: Place): string {
+  return `place:${placeId(place)}`;
+}
+
+/**
+ * Shared internal state and minimal helpers used across Router, RouterSubagents, RouterSessionOps and RouterViews.
+ */
+export class RouterCore {
+  readonly sessions = new Map<string, SessionState>();
+  /** The throwaway parents of in-flight command subagents (an /install): what /status and the status line count at their place. */
+  readonly commandRuns = new Set<SessionState>();
+  readonly now: () => number;
+  readonly after: (fn: () => void, ms: number) => () => void;
+  readonly log: Logger;
+  shuttingDown = false;
+  private statusProvider?: (placeKey: string) => StatusView;
+
+  constructor(readonly o: RouterOptions) {
+    this.now = o.now ?? Date.now;
+    this.after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
+    this.log = o.log ?? defaultLog;
+  }
+
+  setStatusProvider(fn: (placeKey: string) => StatusView): void {
+    this.statusProvider = fn;
+  }
+
+  newState(id: string, short: string, platform: string, persist: boolean, follow?: () => SinkMode | undefined): SessionState {
+    const state: SessionState = {
+      id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
+      agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined,
+      lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, place: undefined,
+    };
+    return state;
+  }
+
+  stateOf(id: string, platform: string): SessionState {
+    let s = this.sessions.get(id);
+    if (!s) {
+      s = this.newState(id, shortIds(this.o.store.ids()).get(id) ?? id, platform, true);
+      this.sessions.set(id, s);
+    }
+    return s;
+  }
+
+  /**
+   * The place's attached session, or a new one attached there. Each call keeps the record current: the
+   * place's title (a channel can be renamed) and the session's last activity.
+   */
+  sessionFor(place: Place): SessionState {
+    const { store } = this.o;
+    const key = placeId(place);
+    const now = this.now();
+    const rec = store.attached(key);
+    if (rec) {
+      store.attach(rec.id, key, place.title);
+      store.touch(rec.id, now);
+      return this.stateOf(rec.id, rec.platform);
+    }
+    const id = newSessionId();
+    store.create({ id, platform: place.platform, attachedPlace: key, attachedTitle: place.title, reportPlace: key, reportTitle: place.title, now });
+    this.refreshShorts();
+    return this.stateOf(id, place.platform);
+  }
+
+  /** A new id can lengthen the short ids of the sessions it shares a prefix with. */
+  refreshShorts(): void {
+    const liveSubs = [...this.sessions.values()].filter((s) => !s.persist && s.subagent).map((s) => s.id);
+    const shorts = shortIds([...this.o.store.ids(), ...liveSubs]);
+    for (const s of this.sessions.values()) if (s.persist || s.subagent) s.short = shorts.get(s.id) ?? s.short;
+  }
+
+  /** The state of the session attached to a place, when it has one in memory. */
+  attachedState(place: Place): SessionState | undefined {
+    const rec = this.o.store.attached(placeId(place));
+    return rec && this.sessions.get(rec.id);
+  }
+
+  /** A stored session's place: the one it is attached to, else the one it reports to. */
+  placeOf(id: string): Place {
+    const r = this.o.store.get(id);
+    if (!r) throw new Error(`session ${id} is not stored`);
+    const [key, title] = r.attachedPlace ? [r.attachedPlace, r.attachedTitle ?? r.reportTitle] : [r.reportPlace, r.reportTitle];
+    const i = key.indexOf(":");
+    return { platform: key.slice(0, i), key: key.slice(i + 1), title };
+  }
+
+  /** What a session's log lines carry: its place, or for a session never stored (a cron task) its short id. */
+  ctx(s: SessionState): string {
+    const r = this.o.store.get(s.id);
+    return r ? (r.attachedPlace ?? r.reportPlace) : s.short;
+  }
+
+  ownerSessionId(s: SessionState): string | undefined {
+    return s.persist ? s.id : s.parentSessionId;
+  }
+
+  usageContextFor(s: SessionState): OpenAgentUsageContext {
+    const sid = this.ownerSessionId(s);
+    if (s.isInstall) {
+      return {
+        source: "install",
+        ...(sid ? { sessionId: sid } : {}),
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        role: s.roleName ?? "default",
+      };
+    }
+    if (s.isSubagent) {
+      return {
+        source: "subagent",
+        ...(sid ? { sessionId: sid } : {}),
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        ...(s.roleName ? { role: s.roleName } : {}),
+      };
+    }
+    if (s.upkeep) {
+      return {
+        source: "upkeep",
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        role: s.roleName ?? "memory",
+      };
+    }
+    if (!s.persist) {
+      return {
+        source: "cron",
+        ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        role: s.roleName ?? "cron",
+      };
+    }
+    const rec = this.o.store.get(s.id);
+    const role = rec?.modelOverride && !s.usedFallback ? undefined : "default";
+    return {
+      source: rec?.attachedPlace ? "attached" : "detached",
+      sessionId: s.id,
+      ...(role ? { role } : {}),
+    };
+  }
+
+  request(s: SessionState, place: () => Place, file: string | undefined, model: ModelRef, upkeep?: boolean, persistFile?: boolean): OpenRequest {
+    return {
+      sessionId: s.id,
+      platform: s.platform,
+      place,
+      file,
+      model,
+      sink: s.sink,
+      approvalKey: s.id,
+      persist: s.persist,
+      ...(persistFile ? { persistFile: true } : {}),
+      usageContext: () => this.usageContextFor(s),
+      ...(upkeep ? { upkeep: true } : {}),
+    };
+  }
+
+  /** The state of a session named by id (any length of prefix), or the error text. */
+  byId(id: string, withSubagents = false): { id: string } | { error: string } {
+    const live = withSubagents ? [...this.sessions.values()].flatMap((s) => [...s.subagents].map((x) => x.id)) : [];
+    return resolveId(id, [...this.o.store.ids(), ...live]);
+  }
+
+  /** Detaches the session's agent first, so a run meanwhile opens a fresh one, then closes it. */
+  async closeAgent(s: SessionState): Promise<void> {
+    const agent = s.agent;
+    s.agent = undefined;
+    await agent?.dispose().catch((e) => this.log.warn(`closing the agent failed: ${errMsg(e)}`, this.ctx(s)));
+  }
+
+  /** Best effort: a status that cannot be built or sent is logged, and never breaks a run or a command. */
+  pushStatus(placeKey: string): void {
+    try {
+      if (this.statusProvider) this.o.outgoingFor(placeKey)?.status?.(this.statusProvider(placeKey));
+    } catch (e) {
+      this.log.warn(`status update failed: ${errMsg(e)}`, placeKey);
+    }
+  }
+
+  /** Pushes the status of the place the session is attached to, if any. */
+  pushSessionStatus(s: SessionState): void {
+    const key = this.o.store.get(s.id)?.attachedPlace;
+    if (key) this.pushStatus(key);
+  }
+}

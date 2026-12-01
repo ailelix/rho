@@ -5,7 +5,7 @@
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { preGrantProblem } from "../approval/rules.ts";
+import { preGrantProblem } from "../config/rule-syntax.ts";
 import { ConfigError } from "../config/load.ts";
 import type { Command, CommandContext } from "../gateway/commands.ts";
 import type { Place } from "../gateway/platform.ts";

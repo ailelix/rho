@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { parseConfig } from "../../src/config/load.ts";
-import type { CancelReason, Prompts } from "../../src/setup/login.ts";
+import type { CancelReason, Prompts } from "../../src/models/login.ts";
 import { collect, currentConfig, SETUP_SECTIONS, setup } from "../../src/setup/wizard.ts";
 
 let dir: string;

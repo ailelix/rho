@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ApprovalView } from "../../src/gateway/platform.ts";
+import type { ApprovalView } from "../../src/approval/view.ts";
 import {
   encode, isFrameError, MAX_LINE, parseClientFrame, parseServerFrame, PROTOCOL_VERSION,
   type ClientFrame, type ServerFrame,

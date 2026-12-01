@@ -1,6 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { ApprovalChoice, CommandInfo, StatusView } from "../gateway/platform.ts";
-import type { HistoryEntry } from "../tui/history.ts";
+import type { ApprovalChoice } from "../approval/view.ts";
+import type { CommandInfo, StatusView } from "../gateway/platform.ts";
+import type { HistoryEntry } from "../gateway/history.ts";
 
 export interface WebCompletionItem {
   value: string;

@@ -5,7 +5,8 @@
 import { lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { callPath, realish, type ToolCall } from "./call.ts";
-import { matchesCall, matchesPart, matchesPartStrict, type Rule, type RuleSet } from "./rules.ts";
+import type { Rule, RuleSet } from "../config/rule-syntax.ts";
+import { matchesCall, matchesPart, matchesPartStrict } from "./rules.ts";
 import { analyzeCommand, normalizeCommand, stripWrappers, type CommandAnalysis } from "./shell.ts";
 
 export type Tier = "read" | "write" | "exec";

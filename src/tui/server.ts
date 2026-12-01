@@ -8,7 +8,7 @@ import type { Socket } from "bun";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Gateway, Outgoing, Place } from "../gateway/platform.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
-import type { HistoryEntry } from "./history.ts";
+import type { HistoryEntry } from "../gateway/history.ts";
 import { encode, isFrameError, MAX_LINE, parseClientFrame, PROTOCOL_VERSION, type ClientFrame, type ServerFrame } from "./protocol.ts";
 
 const HANDSHAKE_MS = 5000;
@@ -87,10 +87,13 @@ interface Peer {
   socket: Socket<undefined>;
   buffered: string;
   queue: string[];
+  helloReceived: boolean;
   ready: boolean;
   closed: boolean;
   /** Bytes written since the last drain: the only back-pressure signal the runtime gives. */
   inflight: number;
+  /** Serializes inbound frames so an async hello completes before subsequent pipelined frames run. */
+  frameChain: Promise<void>;
 }
 
 /** A pending secret ask: the server resolves it when the client answers or the socket closes. */
@@ -260,15 +263,17 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
 
   async function handle(p: Peer, frame: ClientFrame): Promise<void> {
     switch (frame.t) {
-      case "hello":
+      case "hello": {
         if (frame.v !== PROTOCOL_VERSION) {
           drop(p, `this rho speaks protocol ${PROTOCOL_VERSION}`);
           return;
         }
+        p.helloReceived = true;
+        const hist = await o.gateway.history?.(ctx);
+        if (p.closed || peer !== p) return;
         p.ready = true;
         send(p, { t: "hello", v: PROTOCOL_VERSION, ok: true, commands: o.gateway.commandList() });
         send(p, { t: "status", view: o.gateway.status(ctx) });
-        const hist = o.gateway.history?.(ctx);
         if (hist !== undefined) for (const f of chunkHistory(hist)) send(p, f);
         overflowWarned = false;
         const flushed = held.splice(0);
@@ -291,6 +296,7 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
           send(p, f);
         }
         return;
+      }
       case "complete":
         if (p.ready) send(p, { t: "completions", id: frame.id, items: o.gateway.complete(frame.text) });
         return;
@@ -318,14 +324,14 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
       open(socket) {
         if (peer) {
           // One client. The second learns why and goes away, rather than queueing behind the first.
-          const refused: Peer = { socket, buffered: "", queue: [], ready: false, closed: false, inflight: 0 };
+          const refused: Peer = { socket, buffered: "", queue: [], helloReceived: false, ready: false, closed: false, inflight: 0, frameChain: Promise.resolve() };
           writeNow(refused, { t: "refused", why: "another client is connected" });
           try { socket.end(); } catch { /* gone */ }
           return;
         }
-        const p: Peer = { socket, buffered: "", queue: [], ready: false, closed: false, inflight: 0 };
+        const p: Peer = { socket, buffered: "", queue: [], helloReceived: false, ready: false, closed: false, inflight: 0, frameChain: Promise.resolve() };
         peer = p;
-        after(() => { if (!p.ready) drop(p, "no hello within 5 seconds"); }, HANDSHAKE_MS);
+        after(() => { if (!p.helloReceived) drop(p, "no hello within 5 seconds"); }, HANDSHAKE_MS);
       },
       data(socket, chunk) {
         const p = peer;
@@ -348,7 +354,9 @@ export async function listenTui(o: TuiServerOptions): Promise<TuiServer> {
             drop(p, `bad frame: ${frame.error}`);
             return;
           }
-          void handle(p, frame).catch((e) => log.error(`tui frame failed: ${(e as Error).message}`, ctx));
+          p.frameChain = p.frameChain
+            .then(() => handle(p, frame))
+            .catch((e) => log.error(`tui frame failed: ${(e as Error).message}`, ctx));
         }
       },
       close(socket) {

@@ -73,3 +73,45 @@ test("an @x fallback entry expands to x's primary then x's fallback", () => {
 test("a bad model ref names the role", () => {
   expect(() => resolveRoles({ default: m("a/b"), smol: m("gpt-6") })).toThrow(/roles\.smol: .*gpt-6.*provider/);
 });
+
+test("experimental.approval_decision: refuses missing roles.approval, @role in approval, and @approval elsewhere", () => {
+  // 1. Missing roles.approval
+  expect(() => resolveRoles({ default: m("a/b") }, { approvalDecision: true })).toThrow(/roles\.approval is required/);
+  // 2. roles.approval is an @role reference (primary or fallback)
+  expect(() => resolveRoles({ default: m("a/b"), approval: m("@default") }, { approvalDecision: true })).toThrow(/roles\.approval cannot use @role/);
+  expect(() =>
+    resolveRoles(
+      { default: m("a/b"), approval: { model: "openrouter/typesafe/jev-1.14", fallback: ["@default"] } },
+      { approvalDecision: true },
+    ),
+  ).toThrow(/roles\.approval cannot use @role/);
+  // 3. Another role references @approval (primary or fallback)
+  expect(() =>
+    resolveRoles(
+      { default: m("a/b"), approval: m("openrouter/typesafe/jev-1.14"), smol: m("@approval") },
+      { approvalDecision: true },
+    ),
+  ).toThrow(/roles\.smol cannot reference @approval/);
+  expect(() =>
+    resolveRoles(
+      {
+        default: m("a/b"),
+        approval: m("openrouter/typesafe/jev-1.14"),
+        cron: { model: "a/b", fallback: ["@approval"] },
+      },
+      { approvalDecision: true },
+    ),
+  ).toThrow(/roles\.cron cannot reference @approval/);
+  // Valid config succeeds with decision model primary + fallback
+  const ok = resolveRoles(
+    {
+      default: m("a/b"),
+      approval: { model: "openrouter/typesafe/jev-1.14", fallback: ["openrouter/cloudflare/clef-flash"] },
+    },
+    { approvalDecision: true },
+  );
+  expect(ok.get("approval")).toEqual({
+    primary: { provider: "openrouter", model: "typesafe/jev-1.14" },
+    fallback: [{ provider: "openrouter", model: "cloudflare/clef-flash" }],
+  });
+});

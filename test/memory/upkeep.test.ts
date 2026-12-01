@@ -12,8 +12,9 @@ import { openAgent, type Agent } from "../../src/engine/agent.ts";
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
 import { createSnapshots } from "../../src/memory/snapshot.ts";
-import { collectUpkeepMaterial, ensureUpkeepEntry, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
-import { buildRouter } from "../../src/serve.ts";
+import { ensureUpkeepEntry } from "../../src/cron/upkeep-entry.ts";
+import { collectUpkeepMaterial, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
+import { buildRouter } from "../../src/app/gateway.ts";
 import { GrantStore, MetaStore, openDb } from "../../src/store/db.ts";
 import { FakeAgent, memPlans, memSessions } from "../fakes.ts";
 import { createFauxCore, fauxAssistantMessage, getCurrentTools } from "@earendil-works/pi-ai";
@@ -149,6 +150,7 @@ describe("upkeep execution wiring", () => {
       protectedFiles: [],
       rhoPid: 4242,
       installPaths: { agentDir },
+      agentExempt: Object.values(memPaths),
       after: () => () => {},
       log: quiet,
     });

@@ -6,7 +6,7 @@ import type { ToolCall } from "../../src/approval/call.ts";
 import type { ApprovalDecider, Decision, DecisionRequest } from "../../src/approval/decider.ts";
 import { RuleFile } from "../../src/approval/rules.ts";
 import { Approvals, denialMessage, type RunInfo } from "../../src/approval/service.ts";
-import type { ApprovalChoice } from "../../src/gateway/platform.ts";
+import type { ApprovalChoice } from "../../src/approval/view.ts";
 import type { RhoConfig } from "../../src/config/load.ts";
 import { GrantStore, openDb } from "../../src/store/db.ts";
 import { recorder, type Recorder } from "../fakes.ts";
@@ -732,6 +732,7 @@ describe("v3 simplified install paths in Approvals (F5/v3)", () => {
     for (const mode of ["ask", "auto"] as const) {
       const { svc, out, decider } = setup(mode, {
         installPaths: paths,
+        agentExempt: [join(agent, "MEMORY.md"), join(agent, "USER.md")],
         config: { mode, policy: "", timeoutSeconds: 300, allow: ["Write", "Write(**)", "Write(/**)"], ask: [], deny: [] },
       });
       void svc.check(P, write(join(agent, "MEMORY.md")), { sessionFile: SF });

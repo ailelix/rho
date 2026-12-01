@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
-import { approvalCommands, CommandRegistry, withIcon, helpCommand, v1Commands, type CommandContext, type RouterApi } from "../../src/gateway/commands.ts";
+import { approvalCommands, CommandRegistry, withIcon, helpCommand, coreCommands, type CommandContext, type RouterApi } from "../../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../../src/gateway/platform.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -33,7 +33,7 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
 
 function registry() {
   const r = new CommandRegistry();
-  for (const c of v1Commands()) r.register(c);
+  for (const c of coreCommands()) r.register(c);
   for (const c of sessionCommands()) r.register(c);
   for (const c of approvalCommands()) r.register(c);
   r.register(helpCommand(r));
@@ -233,7 +233,7 @@ describe("withIcon", () => {
 
   test("the chat commands carry their icons", () => {
     const registry = new CommandRegistry();
-    for (const c of [...v1Commands(), ...sessionCommands()]) registry.register(c);
+    for (const c of [...coreCommands(), ...sessionCommands()]) registry.register(c);
     registry.register(helpCommand(registry));
     const icons = Object.fromEntries(registry.list().map((c) => [c.name, c.icon]));
     expect(icons).toMatchObject({ status: "📊", refresh: "🔄", new: "🆕", model: "🤖", compact: "🗜️", help: "❓", stop: "⏹️" });
@@ -250,7 +250,7 @@ describe("/model completion", () => {
       refreshIfStale: () => { refreshes++; },
     };
     const r = new CommandRegistry();
-    for (const c of v1Commands({ models })) r.register(c);
+    for (const c of coreCommands({ models })) r.register(c);
     const m = r.match("/model gpt", { keepTrailing: true })!;
     expect(m.command.complete!(m.args, fakeRouter().router).map((i) => i.value)).toEqual(["relay/a/gpt-5"]);
     expect(refreshes).toBe(1);
@@ -258,7 +258,7 @@ describe("/model completion", () => {
 
   test("without a catalog /model has no completion", () => {
     const r = new CommandRegistry();
-    for (const c of v1Commands()) r.register(c);
+    for (const c of coreCommands()) r.register(c);
     expect(r.match("/model")!.command.complete).toBeUndefined();
   });
 });

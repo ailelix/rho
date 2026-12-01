@@ -12,20 +12,20 @@ import { Scheduler } from "../../src/cron/scheduler.ts";
 import { CronStore, SILENT_PLACE } from "../../src/cron/store.ts";
 import { openAgent } from "../../src/engine/agent.ts";
 import { makeImageDescriber } from "../../src/engine/vision.ts";
-import { CommandRegistry, approvalCommands, v1Commands } from "../../src/gateway/commands.ts";
+import { CommandRegistry, approvalCommands, coreCommands } from "../../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../../src/gateway/platform.ts";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
 import { installWiring } from "../../src/install/wiring.ts";
 import { memoryPaths } from "../../src/memory/files.ts";
-import { ensureUpkeepEntry } from "../../src/memory/upkeep.ts";
+import { ensureUpkeepEntry } from "../../src/cron/upkeep-entry.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
 import { resolveRoles } from "../../src/models/roles.ts";
 import { createModelRuntime } from "../../src/models/runtime.ts";
 import { RoleReflector } from "../../src/reflect/reflect.ts";
-import { buildRouter } from "../../src/serve.ts";
+import { buildRouter } from "../../src/app/gateway.ts";
 import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore } from "../../src/store/db.ts";
 import { recordUsageEvent, usageBySource } from "../../src/store/usage.ts";
-import { RoleTitler } from "../../src/tui/title.ts";
+import { RoleTitler } from "../../src/gateway/title.ts";
 import { recorder } from "../fakes.ts";
 
 const ENV = ["HOME", "PI_CODING_AGENT_DIR", "RHO_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
@@ -172,6 +172,8 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       cron: { enabled: true, jobTimeoutSeconds: 30, tickSeconds: 30 },
       memory: { enabled: false, memoryBytes: 8192, userBytes: 4096, nudgeEveryTurns: 0, nudgeEveryMinutes: 0, idleRefreshMinutes: 5 },
       reflect: { maxChars: 8000, withheldResults: [], timeoutSeconds: 10 },
+      log: { level: "info", maxSizeMb: 10, keep: 5 },
+      experimental: { approvalDecision: false },
       dotenvNames: [],
     };
 
@@ -200,7 +202,7 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
     });
 
     const commands = new CommandRegistry();
-    for (const c of v1Commands()) commands.register(c);
+    for (const c of coreCommands()) commands.register(c);
     for (const c of sessionCommands()) commands.register(c);
     for (const c of approvalCommands()) commands.register(c);
 
@@ -373,9 +375,9 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       expect(bySource("reflect").some((r) => r.session_id === attachedSessionId && r.role === "reflect")).toBe(true);
       expect(bySource("vision").some((r) => r.session_id === attachedSessionId && r.role === "vision")).toBe(true);
 
-      // usageBySource breaks cron down by entry (an unnamed entry shows its body); upkeep stays one row.
+      // usageBySource breaks cron down by entry (raw name and body); upkeep stays one row.
       const summary = usageBySource(db, {});
-      expect(summary.find((s) => s.source === "cron")?.entries?.[0]?.label).toBe("Say cron hello");
+      expect(summary.find((s) => s.source === "cron")?.entries?.[0]?.body).toBe("Say cron hello");
       const upkeepSummary = summary.find((s) => s.source === "upkeep");
       expect(upkeepSummary?.calls).toBeGreaterThan(0);
       expect(upkeepSummary?.entries).toBeUndefined();

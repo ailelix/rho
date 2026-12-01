@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { preGrantProblem, type RuleFile } from "../approval/rules.ts";
+import type { RuleFile } from "../approval/rules.ts";
+import { preGrantProblem } from "../config/rule-syntax.ts";
 import type { WebInstallCallbacks } from "../install/wiring.ts";
 import { applyMcp, removeMcp, removeSkill } from "../install/apply.ts";
 import { installedSkills } from "../install/inventory.ts";
@@ -11,8 +12,10 @@ import type { Scheduler } from "../cron/scheduler.ts";
 import { nextAfter, parseCron, parseOnce, type Schedule } from "../cron/schedule.ts";
 import { SOUL_MAX_BYTES, readSoul, soulPath } from "../engine/soul.ts";
 import { bytesOf, cap, fits, readMemory, type MemoryLimits, type MemoryName, type MemoryPaths } from "../memory/files.ts";
-import { UPKEEP_SEEDED_KEY, ensureUpkeepEntry } from "../memory/upkeep.ts";
-import { readConfigText, renderEnv, writeSetup } from "../setup/write.ts";
+import { ensureUpkeepEntry } from "../cron/upkeep-entry.ts";
+import { UPKEEP_SEEDED_KEY } from "../memory/upkeep.ts";
+import { UPKEEP_MANUAL_LAST_KEY } from "../memory/upkeep-run.ts";
+import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
 import type { MetaStore } from "../store/db.ts";
 import { json, type WebRequestContext } from "./server.ts";
 
@@ -191,9 +194,6 @@ class InstallCoordinator {
   }
 }
 
-export const UPKEEP_MANUAL_LAST_KEY = "upkeep_manual_last";
-export const UPKEEP_MANUAL_SUCCESS_KEY = "upkeep_manual_last_success";
-
 export function createSettings2Handler(deps: Settings2HostDeps) {
   const installer = new InstallCoordinator();
 
@@ -267,7 +267,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     const existingEnv = readConfigText(deps.envFile) ?? "";
     const existingCfg = readConfigText(deps.configFile) ?? "";
     const nextEnv = renderEnv(existingEnv, clean);
-    writeSetup({ configFile: deps.configFile, envFile: deps.envFile, config: existingCfg, env: nextEnv });
+    writeConfig({ configFile: deps.configFile, envFile: deps.envFile, config: existingCfg, env: nextEnv });
     for (const [k, v] of Object.entries(clean)) deps.env[k] = v;
     return undefined;
   }

@@ -3,12 +3,15 @@
  * then runs it — a task through the Router, a job as a script — and records the outcome.
  * Nothing is kept in memory that a restart would lose; a claim is durable before any work starts.
  */
+import { existsSync, rmSync } from "node:fs";
+import { repairDanglingToolCalls } from "../engine/session-repair.ts";
+import type { Place } from "../gateway/platform.ts";
+import { RunInterruptedError } from "../gateway/router-core.ts";
 import type { Logger } from "../log.ts";
 import { log as defaultLog } from "../log.ts";
-import type { Place } from "../gateway/platform.ts";
 import { checkScript, resolveScript, runJob } from "./job.ts";
 import { isDue, nextAfter } from "./schedule.ts";
-import { SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
+import { entryName, SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
 
 /** Where a trigger's output goes. The scheduler never posts itself. */
 export interface CronTarget {
@@ -18,10 +21,17 @@ export interface CronTarget {
 
 export type TaskOutcome = string | { skipped: string };
 
+export interface RunTaskOptions {
+  /** True when resuming a cron task cut off by a restart; `trigger.sessionFile` holds its transcript. */
+  resume?: boolean;
+  /** Called as soon as the task's session file is known so `cron_triggers.session_file` is persisted before the run. */
+  onSessionFile?: (file: string) => void;
+}
+
 export interface SchedulerOptions {
   store: CronStore;
-  /** Runs a task's prompt: a fresh session, the entry's role, the entry's pre-grants, unattended. Returns its reply or a skip note. */
-  runTask(entry: CronEntry, trigger: CronTrigger): Promise<TaskOutcome>;
+  /** Runs a task's prompt: a fresh session (or resumed session), the entry's role, the entry's pre-grants, unattended. Returns its reply or a skip note. */
+  runTask(entry: CronEntry, trigger: CronTrigger, opts?: RunTaskOptions): Promise<TaskOutcome>;
   target: CronTarget;
   dataDir: string;
   workspace: string;
@@ -52,13 +62,82 @@ export class Scheduler {
     this.everyMs = o.everyMs ?? DEFAULT_TICK_MS;
   }
 
-  /** Recovers leftover triggers, then starts the loop. Idempotent. */
+  /** Recovers leftover triggers (re-firing `claimed`, resuming `running` tasks), then starts the loop. Idempotent. */
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
-    const n = this.o.store.recover();
-    if (n > 0) this.log.warn(`${n} cron trigger(s) were interrupted by a restart and will not be retried`, "cron");
+    this.recoverPending();
     this.schedule();
+  }
+
+  private recoverPending(): void {
+    for (const t of this.o.store.pendingRecovery()) {
+      const entry = this.o.store.get(t.entryId);
+      if (!entry) {
+        this.o.store.finish(t.id, { status: "interrupted", output: "entry deleted" });
+        this.cleanupSessionFile(t);
+        continue;
+      }
+      const resumes = t.resumeCount ?? 0;
+      const silent = entry.place === SILENT_PLACE;
+      if (t.status === "claimed") {
+        if (resumes >= 1) {
+          this.o.store.finish(t.id, { status: "interrupted", output: "interrupted twice; not resumed" });
+          this.cleanupSessionFile(t);
+          if (!silent) {
+            void this.post(entry.place, `⚠️ cron (${entryName(entry)}): interrupted twice and was not resumed.`, t.id).catch(() => []);
+          }
+          continue;
+        }
+        this.o.store.setResumeCount(t.id, resumes + 1);
+        this.launch(entry, { ...t, resumeCount: resumes + 1 }, false);
+        continue;
+      }
+      // status === "running"
+      if (resumes >= 1) {
+        this.o.store.finish(t.id, { status: "interrupted", output: "interrupted twice; not resumed" });
+        this.cleanupSessionFile(t);
+        this.log.warn(`cron entry ${entry.id} (${entryName(entry)}) was interrupted twice; not resuming`, "cron");
+        if (!silent) {
+          void this.post(entry.place, `⚠️ cron (${entryName(entry)}): interrupted twice and was not resumed.`, t.id).catch(() => []);
+        }
+        continue;
+      }
+      if (entry.kind === "task" && t.sessionFile && existsSync(t.sessionFile)) {
+        const repaired = repairDanglingToolCalls(t.sessionFile);
+        if (repaired > 0) this.log.info(`cron entry ${entry.id}: repaired ${repaired} dangling tool call(s) before resume`, "cron");
+        this.o.store.setResumeCount(t.id, resumes + 1);
+        if (!silent) {
+          void this.post(entry.place, `Resuming cron task "${entryName(entry)}" after restart…`, t.id).catch(() => []);
+        }
+        this.launch(entry, { ...t, resumeCount: resumes + 1 }, true);
+        continue;
+      }
+      this.o.store.finish(t.id, { status: "interrupted" });
+      this.cleanupSessionFile(t);
+    }
+  }
+
+  private launch(entry: CronEntry, trigger: CronTrigger, resume: boolean): void {
+    this.running.add(entry.id);
+    const p = this.execute(entry, trigger, resume)
+      .catch((e) => this.log.error(`cron entry ${entry.id} failed to run: ${(e as Error).message}`, "cron"))
+      .finally(() => this.running.delete(entry.id));
+    this.inflight.add(p);
+    void p.finally(() => this.inflight.delete(p));
+  }
+
+  private cleanupSessionFile(trigger: CronTrigger): void {
+    if (!trigger.sessionFile) return;
+    try { rmSync(trigger.sessionFile, { force: true }); } catch { /* already gone */ }
+    this.o.store.setSessionFile(trigger.id, null);
+  }
+
+  /** Stops future ticks immediately without awaiting in-flight runs (used before shutdown aborts active runs). */
+  stopTicking(): void {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
   }
 
   private schedule(): void {
@@ -124,12 +203,7 @@ export class Scheduler {
         this.log.info(`cron entry ${entry.id} skipped a missed time (${at.toISOString()}); next ${next?.toISOString() ?? "never"}`, "cron");
         continue;
       }
-      this.running.add(entry.id);
-      const p = this.execute(entry, trigger)
-        .catch((e) => this.log.error(`cron entry ${entry.id} failed to run: ${(e as Error).message}`, "cron"))
-        .finally(() => this.running.delete(entry.id));
-      this.inflight.add(p);
-      void p.finally(() => this.inflight.delete(p));
+      this.launch(entry, trigger, false);
     }
   }
 
@@ -141,21 +215,32 @@ export class Scheduler {
       return { ok: false, status: 409, error: `Cron entry "${entryId}" is already running` };
     }
     const trigger = this.o.store.claimNow(entry, this.now());
-    this.running.add(entry.id);
-    const p = this.execute(entry, trigger)
-      .catch((e) => this.log.error(`manual cron entry ${entry.id} failed: ${(e as Error).message}`, "cron"))
-      .finally(() => this.running.delete(entry.id));
-    this.inflight.add(p);
-    void p.finally(() => this.inflight.delete(p));
+    this.launch(entry, trigger, false);
     return { ok: true, triggerId: trigger.id };
   }
 
-  private async execute(entry: CronEntry, trigger: CronTrigger): Promise<void> {
+  private async execute(entry: CronEntry, trigger: CronTrigger, resume = false): Promise<void> {
     this.o.store.finish(trigger.id, { status: "running" });
-    this.log.info(`cron entry ${entry.id} (${entry.kind}) started`, "cron");
+    this.log.info(`cron entry ${entry.id} (${entry.kind}) ${resume ? "resumed" : "started"}`, "cron");
     const silent = entry.place === SILENT_PLACE;
+    let trackedFile = trigger.sessionFile;
+    const clearTrackedFile = () => {
+      if (!trackedFile) return;
+      try { rmSync(trackedFile, { force: true }); } catch { /* already gone */ }
+      this.o.store.setSessionFile(trigger.id, null);
+      trackedFile = undefined;
+    };
     try {
-      const outcome = entry.kind === "task" ? await this.runTask(entry, trigger) : await this.runJobEntry(entry, trigger);
+      const outcome = entry.kind === "task"
+        ? await this.runTask(entry, trigger, {
+            resume,
+            onSessionFile: (file) => {
+              trackedFile = file;
+              this.o.store.setSessionFile(trigger.id, file);
+            },
+          })
+        : await this.runJobEntry(entry, trigger);
+      clearTrackedFile();
       if (outcome === undefined) {
         this.o.store.finish(trigger.id, { status: "done" });
         return;
@@ -173,6 +258,11 @@ export class Scheduler {
       const ids = await this.post(entry.place, outcome, trigger.id);
       this.o.store.finish(trigger.id, { status: "done", output: outcome, messageIds: ids });
     } catch (e) {
+      if (e instanceof RunInterruptedError) {
+        this.log.info(`cron entry ${entry.id} interrupted by shutdown; will resume on restart`, "cron");
+        return;
+      }
+      clearTrackedFile();
       const why = e instanceof Error ? e.message : String(e);
       this.o.store.finish(trigger.id, { status: "failed", output: why });
       this.log.warn(`cron entry ${entry.id} failed: ${why}`, "cron");
@@ -184,8 +274,8 @@ export class Scheduler {
   }
 
   /** A task: the Router runs it and its reply is what gets posted. */
-  private async runTask(entry: CronEntry, trigger: CronTrigger): Promise<TaskOutcome> {
-    return this.o.runTask(entry, trigger);
+  private async runTask(entry: CronEntry, trigger: CronTrigger, opts?: RunTaskOptions): Promise<TaskOutcome> {
+    return this.o.runTask(entry, trigger, opts);
   }
 
   /** A job: silent posts nothing, output posts the text, a failure posts the notice, a timeout says so. */

@@ -6,7 +6,7 @@
    */
   import { onMount } from "svelte";
   import { i18n } from "../lib/i18n.svelte.ts";
-  import { filterModels, modelLists, type CatalogModel } from "../lib/models.svelte.ts";
+  import { filterModels, modelLists, type CatalogModel, type ModelLists } from "../lib/models.svelte.ts";
 
   let {
     value = $bindable(""),
@@ -15,6 +15,7 @@
     current = "",
     placeholder = "",
     autofocus = false,
+    lists = modelLists,
     onPick = () => {},
   }: {
     value?: string;
@@ -25,6 +26,7 @@
     current?: string;
     placeholder?: string;
     autofocus?: boolean;
+    lists?: ModelLists;
     onPick?: (ref: string) => void;
   } = $props();
 
@@ -58,7 +60,7 @@
       for (const e of roles) rows.push({ kind: "item", ref: e, idx: idx++ });
     }
     let hidden = 0;
-    for (const g of filterModels(modelLists.providers, query)) {
+    for (const g of filterModels(lists.providers, query)) {
       const p = g.provider;
       rows.push({ kind: "head", label: p.name === p.id ? p.id : `${p.name} · ${p.id}`, count: g.models.length, ...(p.error ? { error: p.error } : {}) });
       for (const m of g.models) {
@@ -83,8 +85,12 @@
     highlight = mode === "panel" ? 0 : -1;
   });
 
+  $effect(() => {
+    void lists.load();
+  });
+
   onMount(() => {
-    void modelLists.load().then(() => {
+    void lists.load().then(() => {
       // The panel opens on the model in use.
       if (mode !== "panel" || !currentRef || value) return;
       const row = view.rows.find((r) => r.kind === "item" && r.ref === currentRef);
@@ -200,10 +206,10 @@
       {#if view.hidden}
         <div class="note muted">{i18n.t("app.models.more", { count: view.hidden })}</div>
       {/if}
-      {#if modelLists.loading && !modelLists.providers.length}
+      {#if lists.loading && !lists.providers.length}
         <div class="note muted">{i18n.t("app.common.loading")}</div>
       {:else if !view.count && !typedRef}
-        <div class="note muted">{modelLists.error || i18n.t("app.models.empty")}</div>
+        <div class="note muted">{lists.error || i18n.t("app.models.empty")}</div>
       {/if}
     </div>
   {/if}

@@ -4,7 +4,7 @@
  */
 import * as clack from "@clack/prompts";
 import type { Readable, Writable } from "node:stream";
-import type { CancelReason, Prompts } from "./login.ts";
+import type { CancelReason, Prompts } from "../models/login.ts";
 
 export interface ClackIo {
   input?: Readable;

@@ -1,0 +1,193 @@
+/**
+ * Reads a pi session JSONL file back to its start and projects it into TUI transcript items:
+ * user messages, succeeded tool calls (detailed mode only), assistant replies, and a single
+ * marker where earlier messages were compacted.
+ */
+import { open, type FileHandle } from "node:fs/promises";
+import { detailLine } from "./progress.ts";
+import { visible } from "../utils/visible.ts";
+
+export type HistoryEntry =
+  | { kind: "compacted" }
+  | { kind: "you"; text: string; steer?: boolean }
+  | { kind: "tool"; line: string }
+  | { kind: "rho"; text: string };
+
+export const MAX_SESSION_FILE_BYTES = 32 * 1024 * 1024;
+
+interface RawEntry {
+  type?: unknown;
+  id?: unknown;
+  parentId?: unknown;
+  firstKeptEntryId?: unknown;
+  message?: {
+    role?: unknown;
+    content?: unknown;
+    stopReason?: unknown;
+    errorMessage?: unknown;
+    toolCallId?: unknown;
+    toolName?: unknown;
+    isError?: unknown;
+  };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Extracts text parts (and notes image-only user attachments) from a pi message content value. */
+function messageText(content: unknown, includeImageNote: boolean): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const texts: string[] = [];
+  let hasImage = false;
+  for (const part of content) {
+    if (!isRecord(part)) continue;
+    if (part.type === "text" && typeof part.text === "string") texts.push(part.text);
+    else if (part.type === "image") hasImage = true;
+  }
+  const joined = texts.join("\n");
+  if (includeImageNote && hasImage) return joined ? `${joined}\n[image]` : "[image]";
+  return joined;
+}
+
+/** Walks the active branch from the last entry back to the root, falling back to file order when unlinked. */
+function activePath(entries: RawEntry[]): RawEntry[] {
+  if (entries.length === 0) return [];
+  const byId = new Map<string, RawEntry>();
+  for (const entry of entries) {
+    if (typeof entry.id === "string") byId.set(entry.id, entry);
+  }
+  const leaf = entries[entries.length - 1]!;
+  if (byId.size === 0 || typeof leaf.id !== "string") return entries;
+  const path: RawEntry[] = [];
+  const seen = new Set<string>();
+  let cur: RawEntry | undefined = leaf;
+  while (cur) {
+    if (typeof cur.id === "string") {
+      if (seen.has(cur.id)) break;
+      seen.add(cur.id);
+    }
+    path.push(cur);
+    cur = typeof cur.parentId === "string" ? byId.get(cur.parentId) : undefined;
+  }
+  path.reverse();
+  return path;
+}
+
+/**
+ * Projects a session's JSONL conversation into transcript entries. Missing or unreadable files yield `[]`,
+ * files above `MAX_SESSION_FILE_BYTES` read the bounded tail with a compaction marker, malformed lines are skipped,
+ * and tool calls are included only when `detailed` is true.
+ */
+export async function readSessionHistory(file: string, detailed: boolean): Promise<HistoryEntry[]> {
+  let raw: string;
+  let tailed = false;
+  let fh: FileHandle | undefined;
+  try {
+    fh = await open(file, "r");
+    const stat = await fh.stat();
+    if (!stat.isFile()) return [];
+    const len = Math.min(stat.size, MAX_SESSION_FILE_BYTES);
+    const offset = Math.max(0, stat.size - MAX_SESSION_FILE_BYTES);
+    tailed = offset > 0;
+    const buf = Buffer.allocUnsafe(len);
+    const { bytesRead } = await fh.read(buf, 0, len, offset);
+    raw = buf.subarray(0, bytesRead).toString("utf8");
+    if (tailed) {
+      const nl = raw.indexOf("\n");
+      raw = nl >= 0 ? raw.slice(nl + 1) : "";
+    }
+  } catch {
+    return [];
+  } finally {
+    if (fh !== undefined) try { await fh.close(); } catch { /* ignore */ }
+  }
+
+  const parsed: RawEntry[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const entry = JSON.parse(trimmed) as RawEntry;
+      if (isRecord(entry) && entry.type !== "session") parsed.push(entry);
+    } catch {
+      // Skip malformed lines cleanly.
+    }
+  }
+
+  const path = activePath(parsed);
+  let compactionIdx = -1;
+  for (let i = path.length - 1; i >= 0; i--) {
+    if (path[i]!.type === "compaction") { compactionIdx = i; break; }
+  }
+
+  const out: HistoryEntry[] = [];
+  let kept: RawEntry[];
+  if (compactionIdx >= 0) {
+    out.push({ kind: "compacted" });
+    const compaction = path[compactionIdx]!;
+    const firstKeptId = typeof compaction.firstKeptEntryId === "string" ? compaction.firstKeptEntryId : undefined;
+    const keptIdx = firstKeptId
+      ? path.slice(0, compactionIdx).findIndex((e) => e.id === firstKeptId)
+      : -1;
+    kept = [
+      ...(keptIdx >= 0 ? path.slice(keptIdx, compactionIdx) : []),
+      ...path.slice(compactionIdx + 1),
+    ];
+  } else {
+    if (tailed) out.push({ kind: "compacted" });
+    kept = path;
+  }
+
+  const pendingCalls = new Map<string, { name: string; args: unknown }>();
+  let inRun = false;
+
+  for (const entry of kept) {
+    if (entry.type !== "message" || !isRecord(entry.message)) continue;
+    const msg = entry.message;
+    const role = msg.role;
+
+    if (role === "user") {
+      const text = messageText(msg.content, true);
+      if (!text.trim()) continue;
+      out.push({ kind: "you", text, ...(inRun ? { steer: true } : {}) });
+      inRun = true;
+      continue;
+    }
+
+    if (role === "assistant") {
+      if (Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (!isRecord(part) || part.type !== "toolCall") continue;
+          if (typeof part.id === "string" && typeof part.name === "string") {
+            pendingCalls.set(part.id, { name: part.name, args: part.arguments });
+          }
+        }
+      }
+      const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : undefined;
+      const text = messageText(msg.content, false);
+      if (text.trim()) {
+        out.push({ kind: "rho", text });
+      } else if (stopReason === "error") {
+        const reason = typeof msg.errorMessage === "string" ? visible(msg.errorMessage, false) : "unknown error";
+        out.push({ kind: "rho", text: `⚠️ Something went wrong: ${reason}` });
+      } else if (stopReason === "aborted") {
+        out.push({ kind: "rho", text: "Stopped." });
+      }
+      if (stopReason !== "toolUse") inRun = false;
+      continue;
+    }
+
+    if (role === "toolResult") {
+      const id = typeof msg.toolCallId === "string" ? msg.toolCallId : undefined;
+      const call = id ? pendingCalls.get(id) : undefined;
+      if (id) pendingCalls.delete(id);
+      if (detailed && msg.isError !== true) {
+        const name = typeof msg.toolName === "string" ? msg.toolName : call?.name ?? "tool";
+        out.push({ kind: "tool", line: detailLine(name, call?.args ?? {}) });
+      }
+      inRun = true;
+    }
+  }
+
+  return out;
+}

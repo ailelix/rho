@@ -31,11 +31,12 @@ import {
   visibleWidth,
   VStack,
 } from "@earendil-works/pi-tui";
-import type { ApprovalChoice, StatusView } from "../../gateway/platform.ts";
+import type { ApprovalChoice } from "../../approval/view.ts";
+import type { StatusView } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
-import type { HistoryEntry } from "../history.ts";
+import type { HistoryEntry } from "../../gateway/history.ts";
 import type { ServerFrame } from "../protocol.ts";
-import type { TuiView } from "../run.ts";
+import type { TuiView } from "../protocol.ts";
 import { commandProvider } from "./commands.ts";
 import { ARM_MS, classifyKey, type KeyContext, MIN_WIDTH, PopupModel, popupDetailOverflows, popupLines, type PopupStyle, SEND_ARM_MS } from "./popup.ts";
 import { type StatusStyle, statusLine, visible } from "./status-line.ts";

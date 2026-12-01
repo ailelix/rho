@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { modelChoices, modelLevels, providerChoices } from "../../src/models/choices.ts";
 import {
-  defaultRoles, modelChoices, modelLevels, parseChannels, parseEnvVars, parseMcpServer, parseOwnerId, providerChoices, splitArgs, systemTimezone,
+  defaultRoles, parseChannels, parseEnvVars, parseMcpServer, parseOwnerId, splitArgs, systemTimezone,
   validateChannels, validateEnvName, validateEnvVars, validateTimezone,
 } from "../../src/setup/steps.ts";
 

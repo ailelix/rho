@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall } from "../../src/approval/call.ts";
 import { evaluate, mcpServer, tierOf, type PolicyContext, type Verdict } from "../../src/approval/policy.ts";
-import { parseRule } from "../../src/approval/rules.ts";
+import { parseRule } from "../../src/config/rule-syntax.ts";
 
 let root: string;
 let ws: string;

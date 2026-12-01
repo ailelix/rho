@@ -1,37 +1,7 @@
 /**
- * The setup wizard's rules, with no prompts: what an answer means, what the choices are, what a good default is.
+ * The setup wizard's rules, with no prompts: what an answer means, what a good default is.
  * Kept out of the interview so all of it is testable without a terminal.
  */
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { THINKING_LEVELS } from "../models/ref.ts";
-
-export interface ProviderChoice { id: string; name: string; auth: "api_key" | "oauth"; configured: boolean }
-
-/** pi's providers, alphabetical, with whether each has usable credentials. A keyless local server shows as unconfigured. */
-export function providerChoices(runtime: ModelRuntime): ProviderChoice[] {
-  return runtime
-    .getProviders()
-    .map((p) => ({
-      id: p.id,
-      name: p.name,
-      // An OAuth provider gets its credentials from a browser flow; everything else takes a key.
-      auth: (p.auth.oauth ? "oauth" : "api_key") as "api_key" | "oauth",
-      configured: runtime.getProviderAuthStatus(p.id).configured,
-    }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-}
-
-/** Every model of a provider as `provider/model`, in the catalog's order. Thinking levels are asked separately. */
-export function modelChoices(runtime: ModelRuntime, provider: string): string[] {
-  return runtime.getModels(provider).map((m) => `${provider}/${m.id}`);
-}
-
-/** The thinking levels a model supports: none unless it reasons, and not a level the catalog marks unsupported (null). */
-export function modelLevels(runtime: ModelRuntime, provider: string, modelId: string): string[] {
-  const m = runtime.getModels(provider).find((x) => x.id === modelId);
-  if (!m?.reasoning) return [];
-  return THINKING_LEVELS.filter((level) => m.thinkingLevelMap?.[level] !== null);
-}
 
 /** The role set a fresh config starts from: one model everywhere, except the roles that want something cheaper. */
 export function defaultRoles(model: string, smol = model): Record<string, string> {
