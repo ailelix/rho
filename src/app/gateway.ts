@@ -44,7 +44,7 @@ import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
 import { createModelRuntime, findModel, knownProviderIds, supportsImages, writeModelsJson } from "../models/runtime.ts";
 import { buildPlatforms, checkPlatformTokens } from "./platforms.ts";
 import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
-import { webFetchTool } from "../search/fetch.ts";
+import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
 import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
 import { acquireDataDirLock } from "../store/lock.ts";
@@ -169,6 +169,7 @@ export interface RouterDeps {
   memPaths: ReturnType<typeof memoryPaths>;
   memLimits: { memoryBytes: number; userBytes: number };
   snapshotFor(r: OpenRequest): ReturnType<typeof createSnapshots>;
+  releaseSnapshot?(sessionId: string): void;
   dataDir: string;
   workspace: string;
   home: string;
@@ -182,10 +183,10 @@ export interface RouterDeps {
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
-export function searchToolsFor(search?: RhoConfig["search"]): ToolDefinition[] {
+export function searchToolsFor(search?: RhoConfig["search"], fetchOpts?: FetchDeps): ToolDefinition[] {
   return !search || search.provider === "off"
-    ? [webFetchTool()]
-    : [webSearchTool(search), webFetchTool()];
+    ? [webFetchTool(fetchOpts)]
+    : [webSearchTool(search), webFetchTool(fetchOpts)];
 }
 
 /** The Router with serve's wiring. */
@@ -206,12 +207,12 @@ export function buildRouter(d: RouterDeps): Router {
           reflector,
           maxChars: cfg.reflect.maxChars,
           withheld: cfg.reflect.withheldResults,
-          revise: async (agent, view, verdict) => {
+          revise: async (agent, view, verdict, _turn, runPrompt) => {
             // The Router only calls this for a concern or a blocker.
             const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
             const kind = verdict.kind === "blocker" ? "BLOCKER" : "CONCERN";
             const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the user asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
-            const r = await agent.prompt(text);
+            const r = await (runPrompt ? runPrompt(text) : agent.prompt(text));
             const last = [...r.assistantMessages].reverse().find((m) => m.role === "assistant");
             const content = last?.content;
             if (typeof content === "string") return content.trim() || undefined;
@@ -279,54 +280,75 @@ export function buildRouter(d: RouterDeps): Router {
         mkdirSync(d, { recursive: true });
         return d;
       };
-      return openAgent({
-        ...openCommon(),
-        ...usageFor(r),
-        sessionDir: r.persist ? sessionDirFor(r.platform) : r.persistFile || r.file ? cronSessionDir() : sessionDirFor(r.platform),
-        model: r.model,
-        sessionFile: r.file,
-        ephemeral: !r.persist && !r.persistFile && !r.file,
-        // Main, detached and cron sessions carry the owner's SOUL.md; subagents and upkeep open elsewhere, without it.
-        soul: true,
-        customTools: [
-          ...toolsFor(r.place(), r.sink),
-          ...(cronOn
-            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
-            : []),
-          ...(snap
-            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
-            : []),
-          updatePlanTool(planSlot(plans, r.sessionId, r.persist)),
-          ...searchTools,
-          ...d.installToolsFor(r),
-          subagentTool({
-            run: (task, role, background) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background),
-            roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
-          }),
-          subagentSendTool({
-            send: (id, message, background) => router.sendToSubagent(router.sessionState(r.sessionId), id, message, background),
-          }),
-        ],
-        liveSubagents: () => router.subagentInfos(r.sessionId),
-        approval: {
-          check: async (call, o) => {
-            // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
-            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
-            return denied ?? approvals.check(r.approvalKey, call, o);
-          },
-        },
-        ...(snap
-          ? {
-            memory: {
-              snap,
-              idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
-              ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
-                ? { nudge: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }
-                : {}),
+      const slot = planSlot(plans, r.sessionId, r.persist);
+      const openMain = async () => {
+        try {
+          const agent = await openAgent({
+            ...openCommon(),
+            ...usageFor(r),
+            sessionDir: r.persist ? sessionDirFor(r.platform) : r.persistFile || r.file ? cronSessionDir() : sessionDirFor(r.platform),
+            model: r.model,
+            sessionFile: r.file,
+            ephemeral: !r.persist && !r.persistFile && !r.file,
+            // Main, detached and cron sessions carry the owner's SOUL.md; subagents and upkeep open elsewhere, without it.
+            soul: true,
+            customTools: [
+              ...toolsFor(r.place(), r.sink),
+              ...(cronOn
+                ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
+                : []),
+              ...(snap
+                ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
+                : []),
+              updatePlanTool(slot),
+              ...searchTools,
+              ...d.installToolsFor(r),
+              subagentTool({
+                run: (task, role, background) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background),
+                roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
+              }),
+              subagentSendTool({
+                send: (id, message, background) => router.sendToSubagent(router.sessionState(r.sessionId), id, message, background),
+              }),
+            ],
+            plan: slot.get,
+            liveSubagents: () => router.subagentInfos(r.sessionId),
+            approval: {
+              check: async (call, o) => {
+                // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
+                const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+                return denied ?? approvals.check(r.approvalKey, call, o);
+              },
             },
+            ...(snap
+              ? {
+                memory: {
+                  snap,
+                  idleRefreshMinutes: cfg.memory.idleRefreshMinutes,
+                  ...(cfg.memory.nudgeEveryTurns || cfg.memory.nudgeEveryMinutes
+                    ? { nudge: { everyTurns: cfg.memory.nudgeEveryTurns, everyMinutes: cfg.memory.nudgeEveryMinutes } }
+                    : {}),
+                },
+              }
+              : {}),
+          });
+          if (r.persist && d.releaseSnapshot) {
+            const origDispose = agent.dispose.bind(agent);
+            agent.dispose = async () => {
+              try {
+                await origDispose();
+              } finally {
+                d.releaseSnapshot!(r.sessionId);
+              }
+            };
           }
-          : {}),
-      });
+          return agent;
+        } catch (e) {
+          if (r.persist) d.releaseSnapshot?.(r.sessionId);
+          throw e;
+        }
+      };
+      return openMain();
     },
     openSubagent: (r, _parent, sub) => {
       // Install subagent reads files an outsider wrote: confined readers, stage, and web search/fetch only.
@@ -343,6 +365,7 @@ export function buildRouter(d: RouterDeps): Router {
         });
       }
       const snap = cfg.memory.enabled ? snapshotFor(r) : undefined;
+      const slot = planSlot(plans, r.sessionId, false);
       // A subagent gets the parent's tools minus the subagent tool (no nesting), the platform's message tools and
       // the install tools (it cannot install); its plan lives in memory only, as long as it does.
       return openAgent({
@@ -358,9 +381,10 @@ export function buildRouter(d: RouterDeps): Router {
           ...(snap
             ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
             : []),
-          updatePlanTool(planSlot(plans, r.sessionId, false)),
+          updatePlanTool(slot),
           ...searchTools,
         ],
+        plan: slot.get,
         approval: {
           check: async (call, o) => {
             const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
@@ -485,6 +509,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     rhoPid: process.pid,
     ownerVars,
     cronHasPreGrants: (id) => (findEntry(cronStore, id)?.preGrants.length ?? 0) > 0,
+    cronEntry: (id) => findEntry(cronStore, id),
     installPaths: { agentDir, dataDir },
     agentExempt: Object.values(memPaths),
   });
@@ -506,6 +531,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
       if (r.persist) memSnaps.set(r.sessionId, snap);
     }
     return snap;
+  };
+  const releaseSnapshot = (sessionId: string) => {
+    memSnaps.delete(sessionId);
   };
   if (cfg.memory.enabled) ensureFiles(memPaths);
 
@@ -557,7 +585,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, approvals,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
-    memPaths, memLimits, snapshotFor, dataDir, workspace, home,
+    memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home,
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => platformNamed(id.slice(0, Math.max(0, id.indexOf(":"))))?.outgoing(id),
     configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
@@ -567,7 +595,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
 
   const install = installWiring({
     agentDir, dataDir, configDir: cfg.paths.configDir, localRoots: [workspace],
-    searchTools: searchToolsFor(cfg.search), approvals, reservedEnv: hiddenEnv,
+    searchTools: searchToolsFor(cfg.search, { blockPrivate: true }), approvals, reservedEnv: hiddenEnv,
     router: () => router,
   });
   for (const c of install.commands()) commands.register(c);
@@ -584,9 +612,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     }, o);
 
   let stopAll: (() => Promise<void>) | undefined;
+  let webServer: WebServer | undefined;
   const settingsHandler = webPlatform
     ? createSettingsHandler({
         configFile: cfg.paths.configFile, envFile, agentDir, runtime, catalog, env: io.env,
+        webSessions,
+        onWebCredentialsChanged: () => webServer?.closeAuthenticatedSockets(),
         settings2: {
           dataDir, workspace, cronStore, metaStore,
           get scheduler() { return cronScheduler.current; },
@@ -610,11 +641,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
           stopAll: async () => { await stopAll?.(); },
           releaseLock: () => { releaseLock?.(); },
           exit: io.exit,
+          env: io.env,
         }),
       })
     : undefined;
 
-  const webServer = webPlatform
+  webServer = webPlatform
     ? new WebServer({
         web: cfg.web, sessions: webSessions, ws: webPlatform.wsHandlers,
         onApi: async (ctx) =>

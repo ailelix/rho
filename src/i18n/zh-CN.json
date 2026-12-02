@@ -57,12 +57,14 @@
       "dropHint": "拖拽图片或文件到此处",
       "compacted": "更早的消息已压缩",
       "mermaidFallback": "Mermaid 图表渲染失败，已显示源码。",
+      "loadImage": "加载来自 {host} 的图片",
       "downloadFile": "下载",
       "steered": "已引导当前运行",
       "queued": "已加入队列等待执行",
       "approval": {
         "title": "需要审批",
         "escalated": "审批模型拿不准，交由你决定",
+        "backgroundSession": "后台会话",
         "once": "仅本次允许",
         "session": "本会话允许",
         "always": "始终允许",
@@ -304,6 +306,7 @@
       "memory": {
         "title": "记忆与 Soul",
         "bytesUsed": "{used} / {max} 字节",
+        "overLimitHint": "文件已超出字节上限，缩短后才会加载并允许保存。",
         "upkeepTitle": "夜间记忆维护",
         "upkeepOff": "夜间维护已关闭（条目已删除）。",
         "reEnableUpkeep": "重新启用夜间维护",

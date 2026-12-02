@@ -29,8 +29,10 @@ export interface PolicyContext {
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
-  /** Whether a cron entry named by id/prefix currently holds pre-grants (for `cron_edit` body checks). */
+  /** Whether a cron entry named by id/prefix currently holds pre-grants (for `cron_edit` checks). */
   cronHasPreGrants?: (idOrPrefix: string) => boolean;
+  /** Looks up an existing cron entry by id/prefix (for `cron_edit` job/pre-grant checks). */
+  cronEntry?: (idOrPrefix: string) => { kind: "task" | "job"; body: string; preGrants?: readonly string[] } | undefined;
 }
 
 export type Verdict =
@@ -39,12 +41,12 @@ export type Verdict =
   | { kind: "approve"; reasons: string[]; onceOnly: boolean; alwaysRules: string[] };
 
 /**
- * The files pi keeps credentials in, under its agent dir: `auth.json` (provider keys and OAuth logins) and
+ * The files pi keeps credentials in, under its agent dir: `auth.json` (provider keys and OAuth logins),
  * `mcp-auth.json` (pi-mcp's OAuth tokens for MCP servers: pi-coding-agent's McpOAuthCredentialStore, a
- * FileAuthStorageBackend on `<agentDir>/mcp-auth.json`).
+ * FileAuthStorageBackend on `<agentDir>/mcp-auth.json`), and `models.json` (custom provider headers).
  */
 export function piCredentialFiles(agentDir: string): string[] {
-  return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json")];
+  return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json"), join(agentDir, "models.json")];
 }
 
 const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "install", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "subagent_send", "update_plan"]);
@@ -208,7 +210,12 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   }
   // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
   // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.
+  // A cron job runs a script on a schedule, so creating or editing one is always once-only and names the script.
   if (server === undefined && call.tool === "cron_add") {
+    if (call.input.kind === "job") {
+      const script = typeof call.input.body === "string" && call.input.body ? call.input.body : "(no script)";
+      always.push(`runs a script on a schedule: ${script}`);
+    }
     const grants = call.input.pre_grants;
     if (Array.isArray(grants) && grants.length > 0) {
       const list = grants.map((g) => (typeof g === "string" ? g : JSON.stringify(g))).join(", ");
@@ -216,12 +223,19 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     }
   }
   if (server === undefined && call.tool === "cron_edit") {
+    const id = typeof call.input.id === "string" ? call.input.id : undefined;
+    const existing = id !== undefined ? ctx.cronEntry?.(id) : undefined;
+    if (existing?.kind === "job") {
+      const script = typeof call.input.body === "string" && call.input.body ? call.input.body : existing.body;
+      always.push(`runs a script on a schedule: ${script || "(no script)"}`);
+    }
     const grants = call.input.pre_grants;
+    const hasPreGrants = (existing?.preGrants?.length ?? 0) > 0 || (id !== undefined && Boolean(ctx.cronHasPreGrants?.(id)));
     if (Array.isArray(grants) && grants.length > 0) {
       const list = grants.map((g) => (typeof g === "string" ? g : JSON.stringify(g))).join(", ");
       always.push(`changes a cron entry with pre-grants: ${list.length > 300 ? `${list.slice(0, 299)}…` : list}`);
-    } else if (call.input.body !== undefined && typeof call.input.id === "string" && ctx.cronHasPreGrants?.(call.input.id)) {
-      always.push("changes the body of a cron entry that has pre-grants");
+    } else if (hasPreGrants) {
+      always.push("changes a cron entry that has pre-grants");
     }
   }
   // A write or edit with no path cannot be placed, so it can be neither allowed by rule nor proven harmless.

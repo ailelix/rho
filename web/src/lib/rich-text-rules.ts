@@ -55,6 +55,71 @@ export function escapeHtml(s: string): string {
     .replaceAll("'", "&#39;");
 }
 
+/** Scans a block-level `$$...$$` starting at offset 0 of `src`, allowing only whitespace after closing `$$`. */
+export function scanBlockMath(src: string): { raw: string; tex: string } | undefined {
+  const lead = /^[ \t]{0,3}\$\$/.exec(src);
+  if (!lead) return undefined;
+  let j = lead[0].length;
+  const n = src.length;
+  while (j < n - 1) {
+    if (src[j] === "\\") {
+      j += 2;
+      continue;
+    }
+    if (src[j] === "$" && src[j + 1] === "$") {
+      const tex = src.slice(lead[0].length, j).trim();
+      if (!tex) return undefined;
+      const tail = /^[ \t]*(?:\n+|$)/.exec(src.slice(j + 2));
+      if (!tail) return undefined;
+      return { raw: src.slice(0, j + 2 + tail[0].length), tex };
+    }
+    j++;
+  }
+  return undefined;
+}
+
+/** Scans an inline `$$...$$` or `$...$` starting at offset 0 of `src`, skipping currency and newlines/backticks. */
+export function scanInlineMath(src: string): { raw: string; display: boolean; tex: string } | undefined {
+  if (src[0] !== "$") return undefined;
+  const n = src.length;
+  if (src[1] === "$") {
+    let j = 2;
+    while (j < n - 1) {
+      if (src[j] === "\\") {
+        j += 2;
+        continue;
+      }
+      if (src[j] === "$" && src[j + 1] === "$") {
+        const tex = src.slice(2, j).trim();
+        if (!tex) return undefined;
+        return { raw: src.slice(0, j + 2), display: true, tex };
+      }
+      j++;
+    }
+    return undefined;
+  }
+  const next = src[1];
+  if (!next || next === " " || next === "\t" || next === "\n" || next === "`") return undefined;
+  let j = 1;
+  while (j < n) {
+    const c = src[j]!;
+    if (c === "\\") {
+      j += 2;
+      continue;
+    }
+    if (c === "\n" || c === "`") return undefined;
+    if (c === "$" && src[j + 1] !== "$") {
+      const prev = src[j - 1];
+      const after = src[j + 1];
+      if (prev !== " " && prev !== "\t" && !(after && after >= "0" && after <= "9") && j > 1) {
+        return { raw: src.slice(0, j + 1), display: false, tex: src.slice(1, j) };
+      }
+    }
+    j++;
+  }
+  return undefined;
+}
+
 function makePlaceholder(prefix: string, kind: "MATH" | "MERMAID", index: number): string {
   return `RHO_${prefix}_${kind}_${index}_END`;
 }

@@ -1,5 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { open, readdir, stat, type FileHandle } from "node:fs/promises";
+import { appendFileSync, constants, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import type { Level } from "../log.ts";
 
@@ -69,8 +69,14 @@ export class RotatingFileSink {
         this.size = sizeOf(this.filePath);
       }
       if (this.size > 0 && this.size + bytes > this.maxBytes) {
-        this.rotate();
-        this.size = 0;
+        // Re-stat before rotating in case a concurrent process (e.g. tui vs serve) already rotated.
+        const diskSize = sizeOf(this.filePath);
+        if (diskSize > 0 && diskSize + bytes > this.maxBytes) {
+          this.rotate();
+          this.size = 0;
+        } else {
+          this.size = diskSize;
+        }
       }
       try {
         appendFileSync(this.filePath, payload, "utf8");
@@ -91,6 +97,14 @@ export class RotatingFileSink {
     }
   };
 
+  private renameIgnoreEnoent(src: string, dst: string): void {
+    try {
+      renameSync(src, dst);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+  }
+
   private rotate(): void {
     if (this.keep <= 0) {
       rmSync(this.filePath, { force: true });
@@ -98,12 +112,9 @@ export class RotatingFileSink {
     }
     rmSync(`${this.filePath}.${this.keep}`, { force: true });
     for (let i = this.keep - 1; i >= 1; i--) {
-      const src = `${this.filePath}.${i}`;
-      if (existsSync(src)) renameSync(src, `${this.filePath}.${i + 1}`);
+      this.renameIgnoreEnoent(`${this.filePath}.${i}`, `${this.filePath}.${i + 1}`);
     }
-    if (existsSync(this.filePath)) {
-      renameSync(this.filePath, `${this.filePath}.1`);
-    }
+    this.renameIgnoreEnoent(this.filePath, `${this.filePath}.1`);
   }
 }
 
@@ -159,9 +170,9 @@ export async function listLogFiles(dir: string): Promise<LogFileInfo[]> {
   const out: LogFileInfo[] = [];
   for (const name of valid) {
     try {
-      const st = await stat(join(dir, name));
-      if (st.isFile()) out.push({ name, size: st.size, mtimeMs: st.mtimeMs });
-    } catch { /* vanished between readdir and stat */ }
+      const st = await lstat(join(dir, name));
+      if (!st.isSymbolicLink() && st.isFile()) out.push({ name, size: st.size, mtimeMs: st.mtimeMs });
+    } catch { /* vanished between readdir and lstat */ }
   }
   return out;
 }
@@ -278,7 +289,11 @@ export async function readLogSlice(dir: string, opts: LogSliceOptions = {}): Pro
   const filePath = join(dir, file);
   let fh: FileHandle | undefined;
   try {
-    fh = await open(filePath, "r");
+    const lst = await lstat(filePath);
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      return { files, file, size: 0, startOffset: 0, endOffset: 0, hasMore: false, lines: [] };
+    }
+    fh = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const st = await fh.stat();
     if (!st.isFile()) {
       return { files, file, size: 0, startOffset: 0, endOffset: 0, hasMore: false, lines: [] };
@@ -323,7 +338,8 @@ export async function readLogSlice(dir: string, opts: LogSliceOptions = {}): Pro
     const res = await readBackward(fh, size, endCursor, limit, minLevel, qLower);
     return { files, file, size, ...res };
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ELOOP") {
       return { files, file, size: 0, startOffset: 0, endOffset: 0, hasMore: false, lines: [] };
     }
     throw e;

@@ -33,6 +33,7 @@ import {
   type TelegramTarget,
 } from "./listen.ts";
 import { parsePickerCallback, pickerView, TG_PICKER_PAGE, type TelegramPickerState } from "./picker.ts";
+import { readTelegramState, writeTelegramState } from "./state.ts";
 
 const TG_TEXT_LIMIT = 4096;
 const TG_CAPTION_LIMIT = 1024;
@@ -49,6 +50,7 @@ const isNotModified = (e: unknown) => e instanceof TelegramApiError && /message 
 export interface TelegramPlatformOptions {
   apiRoot?: string;
   fetch?: typeof fetch;
+  dataDir?: string;
   pollTimeoutSec?: number;
   backoffBaseMs?: number;
   backoffMaxMs?: number;
@@ -74,6 +76,7 @@ export class TelegramPlatform implements Platform {
   private readonly backoffMaxMs: number;
   private readonly typingRefreshMs: number;
   private readonly stopDrainTimeoutMs: number;
+  private readonly dataDir: string | undefined;
 
   constructor(
     private readonly cfg: Omit<TelegramConfig, "enabled" | "token"> & { token: string },
@@ -88,6 +91,7 @@ export class TelegramPlatform implements Platform {
       ...(options.apiRoot ? { apiRoot: options.apiRoot } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
+    this.dataDir = options.dataDir;
     this.pollTimeoutSec = options.pollTimeoutSec ?? 50;
     this.backoffBaseMs = options.backoffBaseMs ?? 1000;
     this.backoffMaxMs = options.backoffMaxMs ?? 30_000;
@@ -193,8 +197,18 @@ export class TelegramPlatform implements Platform {
     if (timer) clearTimeout(timer);
   }
 
+  private saveOffset(offset: number): void {
+    if (!this.dataDir) return;
+    try {
+      writeTelegramState(this.dataDir, { botId: this.botId, offset });
+    } catch (e) {
+      log.warn(`could not persist Telegram state: ${errMsg(e)}`, "telegram");
+    }
+  }
+
   private async runPolling(): Promise<void> {
-    let offset = 0;
+    const saved = this.dataDir ? readTelegramState(this.dataDir) : {};
+    let offset = saved.botId !== undefined && saved.botId !== this.botId ? 0 : (saved.offset ?? 0);
     let attempt = 0;
     let outageLogged = false;
 
@@ -214,11 +228,16 @@ export class TelegramPlatform implements Platform {
         }
         attempt = 0;
         if (this.stopped) break;
+        let nextOffset = offset;
         for (const u of updates) {
-          offset = Math.max(offset, u.update_id + 1);
+          nextOffset = Math.max(nextOffset, u.update_id + 1);
           this.track(
             this.handleUpdate(u).catch((e) => log.error(`update handler failed: ${errMsg(e)}`, "telegram")),
           );
+        }
+        if (nextOffset !== offset) {
+          offset = nextOffset;
+          this.saveOffset(offset);
         }
       } catch (e) {
         if (this.stopped || this.pollAbort?.signal.aborted) break;

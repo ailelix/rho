@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { CommandRegistry, coreCommands } from "../../../src/gateway/commands.ts";
 import type { Gateway, Outgoing, Place } from "../../../src/gateway/platform.ts";
+import { SlackClient } from "../../../src/platforms/slack/api.ts";
 import { SlackPlatform } from "../../../src/platforms/slack/platform.ts";
 
 let dir: string;
@@ -291,5 +292,83 @@ describe("SlackPlatform", () => {
     const beforeConn = fake.connections();
     fake.sendEnvelope({ type: "disconnect", reason: "refresh_requested" });
     await waitFor(() => fake.connections() > beforeConn);
+  });
+
+  test("SlackClient.downloadFile only sends token to slack.com HTTPS URLs and rejects HTML login responses", async () => {
+    let called = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      called++;
+      return new Response("<html>Login</html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    }) as unknown as typeof fetch;
+    try {
+      const client = new SlackClient({ botToken: "XOXB", appToken: "XAPP" });
+      await expect(client.downloadFile("http://files.slack.com/a")).rejects.toThrow(/Refusing/);
+      await expect(client.downloadFile("https://evil.example.com/a")).rejects.toThrow(/Refusing/);
+      await expect(client.downloadFile("https://slack.com.evil.com/a")).rejects.toThrow(/Refusing/);
+      expect(called).toBe(0);
+
+      await expect(client.downloadFile("https://files.slack.com/files-pri/T1/a.txt")).rejects.toThrow(/HTML/i);
+      expect(called).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  test("a filtered message event does not dedup the matching app_mention", async () => {
+    const { fake, received } = await harness();
+    // Non-owner or filtered message on C9 is ignored, must NOT poison deduper for owner's app_mention
+    fake.sendEnvelope({
+      envelope_id: "env-msg",
+      type: "events_api",
+      payload: { event: { type: "message", user: "UOTHER", channel: "C9", ts: "1700.555", text: "hey <@UBOT>" } },
+    });
+    await Bun.sleep(40);
+    expect(received).toHaveLength(0);
+
+    fake.sendEnvelope({
+      envelope_id: "env-mention",
+      type: "events_api",
+      payload: { event: { type: "app_mention", user: "UOWNER", channel: "C9", ts: "1700.555", text: "hey <@UBOT>" } },
+    });
+    await waitFor(() => received.length === 1);
+    expect(received[0]!.text).toBe("hey");
+  });
+
+  test("stop() returns within bounded timeout when a handler hangs", async () => {
+    const fake = startFakeSlackServer();
+    server = fake.server;
+    const commands = new CommandRegistry();
+    for (const c of coreCommands()) commands.register(c);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const plat = new SlackPlatform(
+      { botTokenEnv: "SLACK_BOT_TOKEN", appTokenEnv: "SLACK_APP_TOKEN", botToken: "XOXB", appToken: "XAPP", ownerId: "UOWNER", channels: [] },
+      { maxTurns: 10, maxMinutes: 5, progressEvery: 5, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true },
+      commands,
+      join(dir, "workspace", "inbox"),
+      undefined,
+      { apiBase: fake.apiBase, stopDrainTimeoutMs: 120 },
+    );
+    await plat.start({
+      message: async () => { started.resolve(); await release.promise; },
+      answerApproval: async () => false,
+      complete: () => [],
+      commandList: () => [],
+      status: () => ({ model: "openai/gpt-5", contextTokens: null, contextWindow: null }),
+    });
+    try {
+      fake.sendEnvelope({
+        envelope_id: "env-hang",
+        type: "events_api",
+        payload: { event: { type: "app_mention", user: "UOWNER", channel: "C1", ts: "1700.9", text: "<@UBOT> hang" } },
+      });
+      await started.promise;
+      const t0 = Date.now();
+      await plat.stop();
+      expect(Date.now() - t0).toBeLessThan(1000);
+    } finally {
+      release.resolve();
+    }
   });
 });

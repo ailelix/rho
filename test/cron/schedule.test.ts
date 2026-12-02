@@ -120,4 +120,51 @@ describe("isDue and nextAfter", () => {
     expect(next.toISOString()).toBe("2026-11-26T09:00:00.000Z");
     expect(isDue(next, now)).toBe(false);
   });
+
+  test("DST regressions and hour-by-hour full DST day checks across multiple zones", () => {
+    // Regression 1: America/New_York `0 3 * * *` must not skip fall-back day 2026-11-01
+    const nyFall = nextOccurrence({ kind: "cron", expr: "0 3 * * *" }, "America/New_York", at("2026-10-31T08:00:00Z"))!;
+    expect(nyFall.toISOString()).toBe("2026-11-01T08:00:00.000Z");
+
+    // Regression 2: America/Los_Angeles `0 * * * *` must hit all 23 existing hours on spring-forward day 2026-03-08 (skipping 02:00 gap)
+    const laHours: number[] = [];
+    let cur = at("2026-03-08T07:59:59Z"); // 23:59:59 PST on Mar 7
+    const laEnd = at("2026-03-09T07:00:00Z"); // 00:00:00 PDT on Mar 9
+    for (let i = 0; i < 30; i++) {
+      const next = nextOccurrence({ kind: "cron", expr: "0 * * * *" }, "America/Los_Angeles", cur)!;
+      if (next >= laEnd) break;
+      const hour = Number(
+        new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", hour12: false }).format(next),
+      ) % 24;
+      laHours.push(hour);
+      cur = next;
+    }
+    expect(laHours).toEqual([0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+
+    // Hour-by-hour DST transition sweep across New_York, Los_Angeles, Europe/London, Australia/Sydney, Asia/Shanghai
+    const cases: { tz: string; startIso: string; endIso: string; missingHour?: number }[] = [
+      { tz: "America/New_York", startIso: "2026-03-08T04:59:59Z", endIso: "2026-03-09T04:00:00Z", missingHour: 2 },
+      { tz: "America/New_York", startIso: "2026-11-01T03:59:59Z", endIso: "2026-11-02T05:00:00Z" },
+      { tz: "America/Los_Angeles", startIso: "2026-11-01T06:59:59Z", endIso: "2026-11-02T08:00:00Z" },
+      { tz: "Europe/London", startIso: "2026-03-28T23:59:59Z", endIso: "2026-03-29T23:00:00Z", missingHour: 1 },
+      { tz: "Europe/London", startIso: "2026-10-24T22:59:59Z", endIso: "2026-10-26T00:00:00Z" },
+      { tz: "Australia/Sydney", startIso: "2026-04-04T12:59:59Z", endIso: "2026-04-05T14:00:00Z" },
+      { tz: "Australia/Sydney", startIso: "2026-10-03T13:59:59Z", endIso: "2026-10-04T13:00:00Z", missingHour: 2 },
+      { tz: "Asia/Shanghai", startIso: "2026-06-01T15:59:59Z", endIso: "2026-06-02T16:00:00Z" },
+    ];
+    for (const c of cases) {
+      const seenHours: number[] = [];
+      let p = at(c.startIso);
+      const end = at(c.endIso);
+      for (let i = 0; i < 30; i++) {
+        const next = nextOccurrence({ kind: "cron", expr: "0 * * * *" }, c.tz, p)!;
+        if (next >= end) break;
+        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: c.tz, hour: "2-digit", hour12: false }).format(next)) % 24;
+        seenHours.push(h);
+        p = next;
+      }
+      const expected = Array.from({ length: 24 }, (_, h) => h).filter((h) => h !== c.missingHour);
+      expect(seenHours).toEqual(expected);
+    }
+  });
 });

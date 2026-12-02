@@ -728,17 +728,28 @@
       {/if}
 
       {#each pendingApprovals as ap (ap.id)}
-        <div class="approval-card card">
+        <div class="approval-card card" class:approval-background={ap.attached === false}>
           <div class="approval-head">
             <div class="approval-title">
               <Icon name="shield" size={18} />
               <strong>{i18n.t("app.chat.approval.title")}</strong>
               <span class="mono tool-tag">{ap.tool}</span>
             </div>
-            {#if ap.escalated}
-              <span class="escalated-badge">{i18n.t("app.chat.approval.escalated")}: {ap.escalated}</span>
-            {/if}
+            <div class="approval-badges">
+              {#if ap.attached === false}
+                <span class="bg-session-badge">{i18n.t("app.chat.approval.backgroundSession")}</span>
+              {/if}
+              {#if ap.escalated}
+                <span class="escalated-badge">{i18n.t("app.chat.approval.escalated")}: {ap.escalated}</span>
+              {/if}
+            </div>
           </div>
+          {#if ap.session}
+            <div class="approval-session muted">
+              <span>{ap.session.title || i18n.t("app.chat.untitled")}</span>
+              <span class="mono">({ap.session.short})</span>
+            </div>
+          {/if}
           <div class="approval-target mono">{ap.detail}</div>
           {#if ap.reasons.length}
             <ul class="approval-reasons">
@@ -1332,6 +1343,29 @@
     padding: 2px 8px;
     border-radius: var(--radius-pill);
     background: var(--surface-2);
+  }
+  .approval-card.approval-background {
+    border-color: var(--warning);
+  }
+  .approval-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .bg-session-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    font-weight: 600;
+  }
+  .approval-session {
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .escalated-badge {
     font-size: 11px;

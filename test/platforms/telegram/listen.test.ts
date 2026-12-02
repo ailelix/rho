@@ -56,6 +56,10 @@ describe("telegram listen helpers", () => {
     expect(cleanMessageText("/new@rho_bot", "rho_bot")).toBe("/new");
     expect(cleanMessageText("/model@RHO_BOT openai/gpt-5", "rho_bot")).toBe("/model openai/gpt-5");
     expect(cleanMessageText("@rho_bot check logs", "rho_bot")).toBe("check logs");
+    expect(cleanMessageText("hey  @rho_bot  look:\n```ts\n  const a = 1;\n\n  const b = 2;\n```", "rho_bot"))
+      .toBe("hey look:\n```ts\n  const a = 1;\n\n  const b = 2;\n```");
+    expect(cleanMessageText("line1\n  line2   spaced\n\nline3", "rho_bot"))
+      .toBe("line1\n  line2   spaced\n\nline3");
   });
 
   test("filterCommandsForMenu filters invalid names and truncates descriptions to 256 chars", () => {

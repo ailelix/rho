@@ -59,11 +59,19 @@
     output: string;
   }
 
+  interface MemoryFileView {
+    content: string;
+    bytes: number;
+    maxBytes: number;
+    overLimit?: boolean;
+    error?: string;
+  }
+
   interface MemoryDataView {
     files: {
-      memory: { content: string; bytes: number; maxBytes: number };
-      user: { content: string; bytes: number; maxBytes: number };
-      soul: { content: string; bytes: number; maxBytes: number; error?: string };
+      memory: MemoryFileView;
+      user: MemoryFileView;
+      soul: MemoryFileView;
     };
     upkeep: {
       entry: CronEntryView | null;
@@ -476,9 +484,9 @@
     }
   }
 
-  async function deleteAllowRule(idx: number): Promise<void> {
+  async function deleteAllowRule(rule: string): Promise<void> {
     try {
-      const res = await apiDelete<{ savedRules: { allow: string[] } }>(`/api/approval/rules/${idx}`);
+      const res = await apiDelete<{ savedRules: { allow: string[] } }>(`/api/approval/rules/${encodeURIComponent(rule)}`);
       savedAllowRules = res.savedRules.allow;
       onSaved();
     } catch (e) {
@@ -826,9 +834,10 @@
 
   {#each [["memory", "MEMORY.md"], ["user", "USER.md"], ["soul", "SOUL.md"]] as [key, filename]}
     {@const k = key as "memory" | "user" | "soul"}
-    {@const used = utf8Bytes(memDraft[k])}
-    {@const max = memoryData.files[k].maxBytes}
-    {@const over = used > max}
+    {@const fileInfo = memoryData.files[k]}
+    {@const used = fileInfo.error ? fileInfo.bytes : utf8Bytes(memDraft[k])}
+    {@const max = fileInfo.maxBytes}
+    {@const over = used > max || Boolean(fileInfo.overLimit && used > max)}
     <section class="card section-card">
       <div class="row-between">
         <h3 class="mono">{filename}</h3>
@@ -836,9 +845,14 @@
           {i18n.t("app.settings.memory.bytesUsed", { used, max })}
         </span>
       </div>
-      <textarea rows={8} class="input mono" bind:value={memDraft[k]}></textarea>
+      {#if fileInfo.error}
+        <div class="alert alert-error">{fileInfo.error}</div>
+      {:else if over}
+        <div class="alert alert-warning">{i18n.t("app.settings.memory.overLimitHint")}</div>
+      {/if}
+      <textarea rows={8} class="input mono" bind:value={memDraft[k]} disabled={Boolean(fileInfo.error)}></textarea>
       <div>
-        <button type="button" class="btn btn-primary" disabled={busy || over} onclick={() => saveMemoryFile(k)}>
+        <button type="button" class="btn btn-primary" disabled={busy || over || Boolean(fileInfo.error)} onclick={() => saveMemoryFile(k)}>
           {i18n.t("app.common.save")}
         </button>
       </div>
@@ -874,7 +888,7 @@
         {#each savedAllowRules as rule, idx (idx)}
           <div class="item-row">
             <span class="mono">{rule}</span>
-            <button type="button" class="btn btn-sm" onclick={() => deleteAllowRule(idx)}>
+            <button type="button" class="btn btn-sm" onclick={() => deleteAllowRule(rule)}>
               <Icon name="delete" size={14} />
               <span>{i18n.t("app.common.delete")}</span>
             </button>

@@ -64,6 +64,8 @@ rho connects to one Slack workspace via **Socket Mode**
 
 Invite the bot to any channel you list in `platforms.slack.channels` or set as `home_channel`. Slash commands use `/rho <command> [args]` (for example `/rho new`, `/rho session list`, `/rho model`)
 
+> Existing Slack apps must be reinstalled to your workspace after updating the manifest scopes (for example `channels:read` and `groups:read`) so the new permissions take effect.
+
 ### Matrix (`[platforms.matrix]`)
 
 rho connects via `/sync` long polling and currently supports **unencrypted rooms only**:
@@ -74,9 +76,19 @@ rho connects via `/sync` long polling and currently supports **unencrypted rooms
 
 rho joins rooms only on invites from `owner_id` and declines other invites
 
+## WebUI (`[web]`)
+
+rho serves a built-in WebUI (default `listen = "127.0.0.1:7300"`):
+
+- `RHO_WEB_USER` and `RHO_WEB_PASSWORD` (in `.env`): login credentials for the WebUI. Required for any non-loopback `listen` address, and whenever `[web] hosts` or `[web] trusted_proxies` are set
+- `trusted_lan`: CIDRs that bypass the login page when connecting directly
+- `trusted_proxies`: reverse proxy IPs whose `X-Forwarded-*` / `Forwarded` headers are trusted
+- `hosts`: allowed extra `Host` header values (such as a reverse proxy domain)
+- Restarting from the WebUI (`POST /api/system/restart`) normally spawns a detached replacement and exits; when `RHO_RESTART=exit` is set (as in the Docker image), it exits cleanly so the supervisor (`--restart unless-stopped`) restarts it
+
 ## Approval
 
-rho asks before the agent does something risky, such as deleting files, writing outside the workspace, or calling an MCP tool that changes things
+rho asks before the agent does something risky, such as deleting files or writing outside the workspace; MCP tool calls never ask
 
 `[approval] mode` sets who decides:
 

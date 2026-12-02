@@ -787,7 +787,7 @@
               <input type="checkbox" bind:checked={genExperimental.approvalDecision} />
               <span>{i18n.t("app.settings.general.approvalDecision")}</span>
             </label>
-            <span class="muted" style="font-size: var(--text-xs)">{i18n.t("app.settings.general.approvalDecisionHint")}</span>
+            <span class="muted" style="font-size: 12px">{i18n.t("app.settings.general.approvalDecisionHint")}</span>
           </div>
         </div>
 

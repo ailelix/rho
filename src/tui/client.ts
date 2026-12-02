@@ -26,6 +26,7 @@ export class ConnectError extends Error {}
  * fall back to a private engine; after it resolves the connection is the owner's view of the gateway.
  */
 export async function connectTui(o: ConnectOptions): Promise<TuiClient> {
+  const decoder = new TextDecoder();
   let buffered = "";
   let closed = false;
   let ready = false;
@@ -58,19 +59,19 @@ export async function connectTui(o: ConnectOptions): Promise<TuiClient> {
           s.write(encode({ t: "hello", v: PROTOCOL_VERSION }));
         },
         data(_s, chunk) {
-          buffered += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-          if (buffered.length > MAX_LINE) {
-            closed = true;
-            const why = `serve sent an oversized line (${buffered.length} bytes without a newline)`;
-            if (!ready) handshake.reject(new ConnectError(why));
-            else o.onClose(why);
-            return;
-          }
+          buffered += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
           for (;;) {
             const nl = buffered.indexOf("\n");
             if (nl < 0) break;
             const line = buffered.slice(0, nl);
             buffered = buffered.slice(nl + 1);
+            if (line.length > MAX_LINE) {
+              closed = true;
+              const why = `serve sent an oversized line (${line.length} bytes)`;
+              if (!ready) handshake.reject(new ConnectError(why));
+              else o.onClose(why);
+              return;
+            }
             const frame = parseServerFrame(line);
             if (isFrameError(frame)) {
               closed = true;
@@ -93,6 +94,13 @@ export async function connectTui(o: ConnectOptions): Promise<TuiClient> {
               continue;
             }
             o.onFrame(frame);
+          }
+          if (buffered.length > MAX_LINE) {
+            closed = true;
+            const why = `serve sent an oversized line (${buffered.length} bytes without a newline)`;
+            if (!ready) handshake.reject(new ConnectError(why));
+            else o.onClose(why);
+            return;
           }
         },
         close() {

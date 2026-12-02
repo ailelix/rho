@@ -1786,17 +1786,23 @@ describe("quoted cron output", () => {
 describe("reflect", () => {
   const verdict = (v: { kind: string; note?: string }) => v as never;
   function reflectOptions(o: {
-    review: (view: unknown) => Promise<unknown>;
-    revise?: (agent: Agent, view: unknown, v: unknown) => Promise<string | undefined>;
+    review: (view: unknown, signal?: AbortSignal) => Promise<unknown>;
+    revise?: (
+      agent: Agent,
+      view: unknown,
+      v: unknown,
+      turn?: number,
+      prompt?: (text: string) => Promise<{ assistantMessages: { role: string; content?: unknown }[] }>,
+    ) => Promise<string | undefined>;
     maxChars?: number;
     withheld?: string[];
   }): Partial<RouterOptions> {
     return {
       reflect: {
-        reflector: { review: async (view) => o.review(view) as never },
+        reflector: { review: async (view, signal) => o.review(view, signal) as never },
         maxChars: o.maxChars ?? 8000,
         withheld: o.withheld ?? [],
-        revise: async (agent, view, v) => (o.revise ? o.revise(agent, view, v) : undefined),
+        revise: async (agent, view, v, turn, prompt) => (o.revise ? o.revise(agent, view, v, turn, prompt) : undefined),
       },
     };
   }
@@ -1899,6 +1905,80 @@ describe("reflect", () => {
     await h.router.message(place, out, "go");
     await h.router.whenIdle(place);
     expect(out.replies).toEqual(["x".repeat(500)]);
+  });
+
+  test("revision prompt counts against the run's turn limit", async () => {
+    const h = setup({
+      runs: { maxTurns: 2 },
+      opts: reflectOptions({
+        review: async () => verdict({ kind: "concern", note: "fix it" }),
+        revise: async (_agent, _view, _v, _turn, runPrompt) => {
+          const r = await runPrompt!("revise");
+          const last = r.assistantMessages.at(-1)?.content as { type: string; text: string }[] | undefined;
+          return last?.map((p) => p.text).join("") || undefined;
+        },
+      }),
+    });
+    const a = h.next();
+    a.turns(1, "bash", { command: "ls" }, "initial");
+    a.turns(1, "bash", { command: "pwd" }, "revised");
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    expect(a.aborted).toBe(1);
+    expect(out.replies[0]).toContain("revised");
+    expect(out.replies[0]).toContain("Stopped: reached 2 turns.");
+  });
+
+  test("/stop aborts an in-flight revision prompt and posts nothing", async () => {
+    let enteredRevise = false;
+    const h = setup({
+      opts: reflectOptions({
+        review: async () => verdict({ kind: "blocker", note: "hold back" }),
+        revise: async (_agent, _view, _v, _turn, runPrompt) => {
+          enteredRevise = true;
+          const r = await runPrompt!("revise now");
+          const last = r.assistantMessages.at(-1)?.content as { type: string; text: string }[] | undefined;
+          return last?.map((p) => p.text).join("") || undefined;
+        },
+      }),
+    });
+    const a = h.next();
+    a.turns(1, "bash", { command: "ls" }, "held-back claim");
+    a.hold(); // keeps revision prompt pending until aborted
+    const out = recorder();
+    const run = h.router.message(place, out, "go");
+    await waitFor(() => enteredRevise);
+    expect(await h.router.stop(place)).toBe("Stopped.");
+    await run;
+    await h.router.whenIdle(place);
+    expect(a.aborted).toBe(1);
+    expect(out.replies).toEqual([]);
+  });
+
+  test("/stop while review is in flight cancels review, skips revise, and posts nothing", async () => {
+    let sawSignal: AbortSignal | undefined;
+    let revised = false;
+    const h = setup({
+      opts: reflectOptions({
+        review: async (_view, signal) => {
+          sawSignal = signal;
+          await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+          return verdict({ kind: "concern", note: "too late" });
+        },
+        revise: async () => { revised = true; return "never"; },
+      }),
+    });
+    h.next().turns(1, "bash", { command: "ls" }, "held-back claim");
+    const out = recorder();
+    const run = h.router.message(place, out, "go");
+    await waitFor(() => sawSignal !== undefined);
+    expect(await h.router.stop(place)).toBe("Stopped.");
+    await run;
+    await h.router.whenIdle(place);
+    expect(sawSignal?.aborted).toBe(true);
+    expect(revised).toBe(false);
+    expect(out.replies).toEqual([]);
   });
 });
 

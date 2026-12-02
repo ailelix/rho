@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -180,5 +180,27 @@ describe("log reader and parser", () => {
     // Rotated file read
     const oldFile = await readLogSlice(dir, { file: "rho.log.1" });
     expect(oldFile.lines.map((l) => l.msg)).toEqual(["older rotated"]);
+  });
+
+  test("tolerates concurrent ENOENT during rotation and ignores symlinks", async () => {
+    const dir = makeDir();
+    // Pre-write >= maxBytes so next write considers rotating, but unlink rho.log on second sink or pre-rotate cleanly
+    const sink1 = new RotatingFileSink({ dir, maxBytes: 20, keep: 2 });
+    const sink2 = new RotatingFileSink({ dir, maxBytes: 20, keep: 2 });
+    sink1.write("info", "2026-11-30T00:00:01.000Z INFO [a] 123456789012345");
+    // Simulate concurrent rotation removing rho.log before sink2 writes
+    unlinkSync(join(dir, "rho.log"));
+    sink2.write("info", "2026-11-30T00:00:02.000Z INFO [a] second-after-concurrent-rotate");
+    sink2.write("info", "2026-11-30T00:00:03.000Z INFO [a] third-still-writes");
+    expect(readFileSync(join(dir, "rho.log"), "utf8")).toContain("third-still-writes");
+
+    // Symlink log files are ignored by listLogFiles and refused by readLogSlice
+    const outside = join(makeDir(), "secret.txt");
+    writeFileSync(outside, "2026-11-30T00:00:01.000Z INFO [a] secret\n");
+    symlinkSync(outside, join(dir, "rho.log.2"));
+    const listed = await listLogFiles(dir);
+    expect(listed.map((f) => f.name)).not.toContain("rho.log.2");
+    const symSlice = await readLogSlice(dir, { file: "rho.log.2" });
+    expect(symSlice.lines).toEqual([]);
   });
 });

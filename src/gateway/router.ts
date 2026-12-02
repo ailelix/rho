@@ -2,7 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { existsSync } from "node:fs";
 import type { AnswerResult } from "../approval/service.ts";
 import type { ApprovalChoice } from "../approval/view.ts";
-import type { Agent, RunMessage } from "../engine/agent.ts";
+import type { Agent, RunMessage, RunMessages } from "../engine/agent.ts";
 import type { LiveSubagentInfo } from "../engine/extensions.ts";
 import { repairDanglingToolCalls } from "../engine/session-repair.ts";
 import { formatMcpReport, type McpStatusSnapshot } from "../mcp/transport.ts";
@@ -264,6 +264,7 @@ export class Router implements Gateway, RouterApi {
 
   /** An owner message steered into the running run: the approval run hears it, and a resume after a restart will too. */
   private noteOwnerMessage(s: SessionState, text: string): void {
+    s.runOwnerMessages.push(text);
     this.core.o.approvals?.noteOwnerMessage(s.id, text);
     if (s.persist) this.core.o.store.appendRunOwnerText(s.id, text);
   }
@@ -341,10 +342,20 @@ export class Router implements Gateway, RouterApi {
     s.interruptedByShutdown = false;
     // A resumed run is prompted with RESUME_PROMPT, which is rho's sentence, not the owner's: its approvals are
     // told the owner's words recorded when the interrupted run started (and any steered in since).
-    const ownerMessages = trigger === "resume" ? this.core.o.store.get(s.id)?.runOwnerTexts ?? [] : undefined;
+    // A background-subagent wake run (`trigger === "subagent"`) has no owner messages of its own; its report
+    // goes to approvals as non-owner context and is never stored in run_owner_texts.
+    const isWake = trigger === "subagent";
+    const ownerMessages =
+      trigger === "resume"
+        ? (this.core.o.store.get(s.id)?.runOwnerTexts ?? [])
+        : isWake
+          ? []
+          : undefined;
+    const nonOwnerContext = isWake ? (ownerText ?? text) : undefined;
+    s.runOwnerMessages = ownerMessages ? [...ownerMessages] : [ownerText ?? text];
     if (s.persist) {
       this.core.o.store.setRunning(s.id, true);
-      if (ownerMessages === undefined) this.core.o.store.setRunOwnerTexts(s.id, [ownerText ?? text]);
+      if (trigger !== "resume") this.core.o.store.setRunOwnerTexts(s.id, ownerMessages ?? [ownerText ?? text]);
     }
     this.core.pushSessionStatus(s);
     const ctx = this.core.ctx(s);
@@ -359,8 +370,10 @@ export class Router implements Gateway, RouterApi {
       const r = await this.runLoop(s, {
         text, role: this.core.o.defaultRole, attended: true, trigger,
         onDetail: (line) => { void sink.detail?.(line).catch(sendFailed("detail progress")); },
-        ...(images ? { images } : {}), ...(ownerText === undefined ? {} : { ownerText }),
+        ...(images ? { images } : {}),
+        ...(isWake ? { ownerText: "" } : ownerText === undefined ? {} : { ownerText }),
         ...(ownerMessages ? { ownerMessages } : {}),
+        ...(nonOwnerContext !== undefined ? { nonOwnerContext } : {}),
       });
       // A run stopped by /stop (or /new) ends silently: the command itself replies.
       const stoppedByRequest = r.outcome === "aborted" && s.stopRequested;
@@ -416,8 +429,12 @@ export class Router implements Gateway, RouterApi {
     const { sink } = s;
     const ownerSid = this.core.ownerSessionId(s);
     this.core.o.approvals?.beginRun(s.id, {
-      out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended, ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}), ...(ownerSid ? { sessionId: ownerSid } : {}),
+      out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended,
+      ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
+      ...(ownerSid ? { sessionId: ownerSid } : {}),
       ...(o.ownerMessages ? { ownerMessages: o.ownerMessages } : {}),
+      ...(o.delegatedText !== undefined ? { delegatedMessages: [o.delegatedText] } : {}),
+      ...(o.nonOwnerContext !== undefined ? { nonOwnerContext: [o.nonOwnerContext] } : {}),
     });
     const { runs, store } = this.core.o;
     const sendFailed = (what: string) => (e: unknown) => this.core.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
@@ -456,7 +473,7 @@ export class Router implements Gateway, RouterApi {
       let turnBase = 0;
       // The run's assistant messages, as pi reported them; never a slice of the context, which pi may compact mid-run.
       const said: RunMessage[] = [];
-      const promptOnce = async (t: string, imgs?: ImageContent[]) => {
+      const promptOnce = async (t: string, imgs?: ImageContent[]): Promise<RunMessages> => {
         const r = await agent.prompt(t, imgs, {
           ...events,
           onTurnEnd: (n) => {
@@ -475,11 +492,13 @@ export class Router implements Gateway, RouterApi {
         });
         said.push(...r.assistantMessages);
         turnBase = turns;
+        return r;
       };
       if (runs.maxMinutes > 0) {
         cancelLimit = this.core.after(() => {
           limitNote ??= `⏹️ Stopped: reached ${runs.maxMinutes} minutes.`;
           s.abortRequested = true;
+          s.reflectAbort?.abort();
           void agent.abort();
         }, runs.maxMinutes * 60_000);
       }
@@ -517,8 +536,12 @@ export class Router implements Gateway, RouterApi {
       // Reflect: a second model reads the run and may force one revision, before anything is posted.
       let aside: string | undefined;
       if (reply.kind === "text" && this.core.o.reflect && !o.skipReflect && !limitNote && !s.stopRequested) {
-        const decided = await this.review(ctx, agent, text, reply.text, transcript, turns, this.core.o.reflect, ownerSid);
-        if (decided) {
+        const decided = await this.review(
+          s, ctx, agent, text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid,
+        );
+        if (s.stopRequested) {
+          reply = { kind: "aborted" };
+        } else if (decided) {
           aside = decided.aside;
           // An empty revision is no revision: a model that answers with nothing must not blank the reply.
           if (decided.revised) reply = { kind: "text", text: decided.revised };
@@ -556,27 +579,36 @@ export class Router implements Gateway, RouterApi {
    * A reviewer that throws or a revision that fails leaves the reply as the agent wrote it.
    */
   private async review(
+    s: SessionState,
     ctx: string, agent: Agent, ownerText: string, reply: string, transcript: RunItem[], turns: number,
     cfg: NonNullable<RouterOptions["reflect"]>,
+    promptOnce: (text: string) => Promise<RunMessages>,
     sessionId?: string,
   ): Promise<{ aside?: string; revised?: string } | undefined> {
-    if (!shouldReflect({ reply, toolCalls: transcript.length, failed: false, stopped: false })) return undefined;
+    if (!shouldReflect({ reply, toolCalls: transcript.length, failed: false, stopped: s.stopRequested })) return undefined;
+    const abortCtrl = new AbortController();
+    s.reflectAbort = abortCtrl;
     try {
       const view = buildView({
         ownerText, reply, items: transcript, turns, maxChars: cfg.maxChars, withheld: cfg.withheld,
       });
-      const verdict = await cfg.reflector.review(view, undefined, sessionId ? { sessionId } : undefined);
+      const verdict = await cfg.reflector.review(view, abortCtrl.signal, sessionId ? { sessionId } : undefined);
+      if (s.stopRequested || abortCtrl.signal.aborted) return undefined;
       // A debug line per review, so an operator can see reflect is running at all (the info lines are for
       // the kinds that change the reply).
       this.core.log.debug(`reflect ${verdict.kind}${"note" in verdict ? `: ${verdict.note}` : ""}`, ctx);
       const aside = asideLine(verdict);
       if (verdict.kind !== "concern" && verdict.kind !== "blocker") return { ...(aside ? { aside } : {}) };
       this.core.log.info(`reflect ${verdict.kind}: ${verdict.note}`, ctx);
-      const revised = await cfg.revise(agent, view, verdict, turns);
+      const revised = await cfg.revise(agent, view, verdict, turns, (promptText) => promptOnce(promptText));
+      if (s.stopRequested || abortCtrl.signal.aborted) return undefined;
       return { ...(aside ? { aside } : {}), ...(revised ? { revised } : {}) };
     } catch (e) {
+      if (s.stopRequested || abortCtrl.signal.aborted) return undefined;
       this.core.log.warn(`reflect failed, posting the reply as written: ${errMsg(e)}`, ctx);
       return undefined;
+    } finally {
+      if (s.reflectAbort === abortCtrl) s.reflectAbort = undefined;
     }
   }
 
@@ -696,6 +728,7 @@ export class Router implements Gateway, RouterApi {
       if (s.running) {
         s.stopRequested = true;
         s.interruptedByShutdown = true;
+        s.reflectAbort?.abort();
       }
     }
     // The runs' places hear nothing now: the home channels get the one shutdown notice, and a run that will be
@@ -759,12 +792,14 @@ export class Router implements Gateway, RouterApi {
       if (s.subagent) s.subagent.bgStopped = true;
       s.stopRequested = true;
       s.abortRequested = true;
+      s.reflectAbort?.abort();
       await s.agent?.abort();
     }
     for (const sub of runningSubs) {
       if (sub.subagent) sub.subagent.bgStopped = true;
       sub.stopRequested = true;
       sub.abortRequested = true;
+      sub.reflectAbort?.abort();
       await sub.agent?.abort();
     }
     return "Stopped.";

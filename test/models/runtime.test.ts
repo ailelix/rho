@@ -1,9 +1,9 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DISCOVERED_FILE } from "../../src/models/discovered.ts";
-import { createModelRuntime, findModel, supportsImages, writeModelsJson } from "../../src/models/runtime.ts";
+import { createModelRuntime, findModel, providerKeyEnvNames, supportsImages, writeModelsJson } from "../../src/models/runtime.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "rho-rt-"));
@@ -123,4 +123,25 @@ test("a malformed discovered file is ignored", async () => {
   writeFileSync(join(dir, DISCOVERED_FILE), "{nope");
   await writeModelsJson(dir, { relay: { baseUrl: "http://relay/v1", api: "openai-completions" } }, {});
   expect(readJson(dir).providers.relay.models).toBeUndefined();
+});
+
+test("writeModelsJson writes mode 0600 and providerKeyEnvNames hides env secrets regardless of auth source", async () => {
+  const dir = tmp();
+  await writeModelsJson(dir, { openrouter: { apiKeyEnv: "OR_KEY" } }, {});
+  expect(statSync(join(dir, "models.json")).mode & 0o777).toBe(0o600);
+
+  const rt = await createModelRuntime(dir);
+  const hidden = providerKeyEnvNames(rt, {
+    ANTHROPIC_API_KEY: "sk-ant",
+    OPENAI_API_KEY: "sk-oai",
+    AWS_SECRET_ACCESS_KEY: "aws-secret",
+    AWS_BEARER_TOKEN_BEDROCK: "bedrock-tok",
+    SAFE_PUBLIC_VAR: "hello",
+  });
+  expect(hidden.includes("ANTHROPIC_API_KEY")).toBe(true);
+  expect(hidden.includes("OPENAI_API_KEY")).toBe(true);
+  expect(hidden.includes("AWS_SECRET_ACCESS_KEY")).toBe(true);
+  expect(hidden.includes("AWS_BEARER_TOKEN_BEDROCK")).toBe(true);
+  expect(hidden.includes("SAFE_PUBLIC_VAR")).toBe(false);
+  for (const name of hidden) expect(name).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/);
 });

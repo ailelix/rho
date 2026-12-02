@@ -703,6 +703,8 @@ describe("v3 simplified install paths in Approvals (F5/v3)", () => {
     for (const [c, file] of [
       [{ tool: "read", input: { path: `${AGENT}/auth.json` } }, "auth.json"],
       [bash(`cat ${AGENT}/mcp-auth.json`), "mcp-auth.json"],
+      [{ tool: "read", input: { path: `${AGENT}/models.json` } }, "models.json"],
+      [bash(`cat ${AGENT}/models.json`), "models.json"],
     ] as [ToolCall, string][]) {
       const { svc, out, decider } = setup("auto");
       void svc.check(P, c, { sessionFile: SF });
@@ -753,5 +755,46 @@ describe("v3 simplified install paths in Approvals (F5/v3)", () => {
       expect(out.approvals[2]!.choices).toEqual(OWNER_ONLY);
       await svc.answer(P, "deny");
     }
+  });
+
+  test("long bash commands pass fullDetail to the prompt and full (or head+tail capped) command to the decider", async () => {
+    const cmd2k = `echo ${"a".repeat(1200)} && rm -rf /tmp/secret`;
+    const ask = setup("ask");
+    void ask.svc.check(P, bash(cmd2k), { sessionFile: SF });
+    await tick();
+    expect(ask.out.approvals[0]!.detail.length).toBe(1000);
+    expect(ask.out.approvals[0]!.detail.endsWith("…")).toBe(true);
+    expect(ask.out.approvals[0]!.fullDetail).toBe(cmd2k);
+
+    const auto = setup("auto");
+    auto.decider.next = { verdict: "DENY", reason: "hides rm -rf" };
+    await auto.svc.check(P, bash(cmd2k), { sessionFile: SF });
+    expect(auto.decider.reqs[0]!.detail).toBe(cmd2k);
+
+    const cmd20k = `echo ${"a".repeat(19_970)} && rm -rf /tmp/tail`;
+    await auto.svc.check(P, bash(cmd20k), { sessionFile: SF });
+    const deciderDetail = auto.decider.reqs[1]!.detail;
+    expect(deciderDetail).toContain("chars elided");
+    expect(deciderDetail.startsWith("echo aaaa")).toBe(true);
+    expect(deciderDetail.endsWith("rm -rf /tmp/tail")).toBe(true);
+  });
+
+  test("service tracks delegatedMessages and nonOwnerContext separately from ownerMessages", async () => {
+    const { svc, decider } = setup("auto");
+    svc.beginRun("sub-1", {
+      out: undefined,
+      ownerText: "",
+      attended: true,
+      ownerMessages: ["parent request"],
+      delegatedMessages: ["subagent task"],
+    });
+    svc.noteDelegatedMessage("sub-1", "follow-up from parent");
+    svc.noteNonOwnerContext("sub-1", "background wake report");
+    expect(svc.ownerMessagesOf("sub-1")).toEqual(["parent request"]);
+    decider.next = { verdict: "APPROVE", reason: "ok" };
+    await svc.check("sub-1", bash("rm -rf build"), { sessionFile: SF });
+    expect(decider.reqs[0]!.ownerMessages).toEqual(["parent request"]);
+    expect(decider.reqs[0]!.delegatedMessages).toEqual(["subagent task", "follow-up from parent"]);
+    expect(decider.reqs[0]!.nonOwnerContext).toEqual(["background wake report"]);
   });
 });

@@ -439,7 +439,7 @@ describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
     await expect(router.sendToSubagent(parent, short, "more")).rejects.toThrow("No subagent");
   });
 
-  test("background subagent returns short id at once, wakes idle parent with SUBAGENT_WAKE_NOTE, and blocks idle disposal while running", async () => {
+  test("background subagent returns short id at once, wakes idle parent with non-owner context, and blocks idle disposal while running", async () => {
     let clock = 1_000_000;
     const sub = new FakeAgent();
     const hold = sub.hold();
@@ -447,9 +447,9 @@ describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
     parent.replyWith("working on other stuff");
     parent.replyWith("subagent finished: summary");
     const out = recorder();
-    let seenOwnerText = "";
+    const begun: { id: string; ownerMessages?: string[]; nonOwnerContext?: string[]; delegatedMessages?: string[] }[] = [];
     const approvals = {
-      beginRun: (_id: string, info: { ownerText: string }) => { seenOwnerText = info.ownerText; },
+      beginRun: (id: string, info: { ownerMessages?: string[]; nonOwnerContext?: string[]; delegatedMessages?: string[] }) => { begun.push({ id, ...info }); },
       noteOwnerMessage: () => {},
       endRun: () => {},
       pending: () => false,
@@ -477,6 +477,11 @@ describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
     const short = /Started background subagent ([0-9a-f]+)/.exec(launch)![1]!;
     await waitFor(() => sub.isStreaming);
 
+    // Subagent inherited the parent's ownerMessages and kept its task in delegatedMessages.
+    const subRun = begun.find((b) => b.id !== pid)!;
+    expect(subRun.ownerMessages).toEqual(["start"]);
+    expect(subRun.delegatedMessages).toEqual(["research"]);
+
     // Status shows +1 sub even when parent is idle; idle disposal skips parent while background sub runs; delete is refused.
     expect(router.status("discord:c1")).toMatchObject({ running: true, subagents: 1 });
     expect(await router.statusReport(place)).toContain(`1 running (${short}:`);
@@ -491,17 +496,36 @@ describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
     await waitFor(() => out.replies.some((r) => r.includes("subagent finished: summary")));
     expect(parent.prompts.at(-1)).toContain(`[Subagent ${short} finished (text)]`);
     expect(parent.prompts.at(-1)).toContain("found 3 clues");
-    expect(seenOwnerText).toContain("Notification from a background subagent");
+    const wakeRun = begun.at(-1)!;
+    expect(wakeRun.id).toBe(pid);
+    expect(wakeRun.ownerMessages).toEqual([]);
+    expect(wakeRun.nonOwnerContext?.[0]).toContain("Notification from a background subagent");
+    expect(store.get(pid)?.runOwnerTexts).toEqual([]);
   });
 
-  test("background subagent steers active parent run when parent is still streaming", async () => {
+  test("background subagent steers active parent run without polluting ownerMessages or run_owner_texts", async () => {
     const parent = new FakeAgent();
     const pHold = parent.hold();
     const sub = new FakeAgent();
     const sHold = sub.hold();
     const out = recorder();
+    const ownerNotes: string[] = [];
+    const nonOwnerNotes: string[] = [];
+    const approvals = {
+      beginRun: () => {},
+      noteOwnerMessage: (_id: string, text: string) => { ownerNotes.push(text); },
+      noteNonOwnerContext: (_id: string, text: string) => { nonOwnerNotes.push(text); },
+      endRun: () => {},
+      pending: () => false,
+      answer: async () => "nothing" as const,
+      answerById: async () => false,
+      clearSession: () => {},
+      move: async () => false,
+      confirm: async () => false,
+    };
     const { router, store } = setup({
       opts: {
+        approvals,
         open: async () => parent,
         openSubagent: async () => sub,
         outgoingFor: () => out,
@@ -509,7 +533,8 @@ describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
     });
     await router.message(place, out, "start");
     await waitFor(() => parent.isStreaming);
-    const pState = router.sessionState(store.attached("discord:c1")!.id);
+    const pid = store.attached("discord:c1")!.id;
+    const pState = router.sessionState(pid);
 
     const launch = await router.spawnSubagent(pState, "bg", "smol", true);
     const short = /Started background subagent ([0-9a-f]+)/.exec(launch)![1]!;
@@ -518,17 +543,36 @@ describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
     await waitFor(() => parent.steered.length === 1);
     expect(parent.steered[0]).toContain(`[Subagent ${short} finished (text)]`);
     expect(parent.steered[0]).toContain("bg result");
+    expect(ownerNotes).toEqual([]);
+    expect(nonOwnerNotes).toHaveLength(1);
+    expect(nonOwnerNotes[0]).toContain("Notification from a background subagent");
+    expect(store.get(pid)?.runOwnerTexts).toEqual(["start"]);
     pHold.release("all done");
     await router.whenIdle(place);
   });
 
-  test("subagent_send steers running background subagent immediately, and falls back to queue if unsteerable", async () => {
+  test("subagent_send steers running background subagent via delegatedMessages, never noteOwnerMessage", async () => {
     const sub = new FakeAgent();
     const hold1 = sub.hold();
     sub.replyWith("after queued follow-up");
     const out = recorder();
+    const ownerNotes: string[] = [];
+    const delegatedNotes: string[] = [];
+    const approvals = {
+      beginRun: () => {},
+      noteOwnerMessage: (_id: string, text: string) => { ownerNotes.push(text); },
+      noteDelegatedMessage: (_id: string, text: string) => { delegatedNotes.push(text); },
+      endRun: () => {},
+      pending: () => false,
+      answer: async () => "nothing" as const,
+      answerById: async () => false,
+      clearSession: () => {},
+      move: async () => false,
+      confirm: async () => false,
+    };
     const { router, store } = setup({
       opts: {
+        approvals,
         openSubagent: async () => sub,
         outgoingFor: () => out,
       },
@@ -541,6 +585,8 @@ describe("v4 Plan 2: resumable, background subagents and subagent_send", () => {
 
     expect(await router.sendToSubagent(pState, short, "focus on tests")).toBe(`Steered subagent ${short}.`);
     expect(sub.steered).toEqual(["focus on tests"]);
+    expect(ownerNotes).toEqual([]);
+    expect(delegatedNotes).toEqual(["focus on tests"]);
 
     // Simulate unsteerable finishing window -> queues continuation instead.
     sub.steerError = new Error("cannot steer now");

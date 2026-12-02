@@ -36,13 +36,21 @@ function offsetMinutes(date: Date, timeZone: string): number {
  * repeated hour fires the entry once for that wall time rather than twice.
  */
 function instantOf(w: { y: number; mo: number; d: number; h: number; mi: number }, timeZone: string): Date | undefined {
-  const guess = Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi);
-  // Try the offsets either side of the guess: one of them lands on the intended wall time when it exists.
-  for (const probe of [guess, guess - 3_600_000, guess + 3_600_000]) {
-    const off = offsetMinutes(new Date(probe), timeZone);
-    const candidate = new Date(guess - off * 60_000);
-    const back = wallTime(candidate, timeZone);
-    if (back.y === w.y && back.mo === w.mo && back.d === w.d && back.h === w.h && back.mi === w.mi) return candidate;
+  const target = Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi);
+  const sameWall = (d: Date) => {
+    const b = wallTime(d, timeZone);
+    return b.y === w.y && b.mo === w.mo && b.d === w.d && b.h === w.h && b.mi === w.mi;
+  };
+  // Start one day earlier so on a fall-back repeat we land on the first occurrence, then iterate offsets until stable.
+  let probe = new Date(target - 86_400_000);
+  const seen = new Set<number>();
+  for (let i = 0; i < 6; i++) {
+    const off = offsetMinutes(probe, timeZone);
+    const candidate = new Date(target - off * 60_000);
+    if (sameWall(candidate)) return candidate;
+    if (seen.has(candidate.getTime())) return undefined;
+    seen.add(candidate.getTime());
+    probe = candidate;
   }
   return undefined;
 }

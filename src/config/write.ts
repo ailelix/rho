@@ -204,7 +204,7 @@ function target(path: string): string {
  */
 export function writeConfig(o: WritePlan): string[] {
   const jobs: { path: string; text: string; mode?: number }[] = [];
-  if (o.mcp) jobs.push({ path: target(o.mcp.file), text: o.mcp.text });
+  if (o.mcp) jobs.push({ path: target(o.mcp.file), text: o.mcp.text, mode: 0o600 });
   jobs.push({ path: target(o.envFile), text: o.env, mode: 0o600 });
   const configPath = target(o.configFile);
   let configMode: number | undefined;

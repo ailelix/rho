@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -8,6 +8,7 @@ import type { WebConfig } from "../../src/config/load.ts";
 import { Scheduler } from "../../src/cron/scheduler.ts";
 import { CronStore } from "../../src/cron/store.ts";
 import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
+import { soulPath } from "../../src/engine/soul.ts";
 import { UPKEEP_SEEDED_KEY } from "../../src/memory/upkeep.ts";
 import { MetaStore, openDb, WebSessionStore } from "../../src/store/db.ts";
 import { WebServer } from "../../src/web/server.ts";
@@ -362,10 +363,109 @@ describe("web settings II APIs", () => {
     expect(apRes.status).toBe(200);
     expect(readFileSync(h.configFile, "utf8")).toContain('mode = "auto"');
 
-    const delRule = await fetch(`${h.server.url}/api/approval/rules/0`, { method: "DELETE", headers });
+    const delRule = await fetch(`${h.server.url}/api/approval/rules/${encodeURIComponent("bash(ls *)")}`, { method: "DELETE", headers });
     expect(delRule.status).toBe(200);
     const ruleData = (await delRule.json()) as { savedRules: { allow: string[] } };
     expect(ruleData.savedRules.allow).toEqual(["read(*)"]);
     expect(h.ruleFile.rules().allow).toHaveLength(1);
+  });
+
+  test("SOUL/MEMORY/USER over cap return actual content; unreadable files block saving", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const bigSoul = "s".repeat(5000);
+    const soulFile = soulPath(h.agentDir);
+    writeFileSync(soulFile, bigSoul);
+    const getOver = (await (await fetch(`${h.server.url}/api/memory`)).json()) as {
+      files: { soul: { content: string; bytes: number; maxBytes: number; overLimit: boolean; error?: string } };
+    };
+    expect(getOver.files.soul.content).toBe(bigSoul);
+    expect(getOver.files.soul.bytes).toBe(5000);
+    expect(getOver.files.soul.overLimit).toBe(true);
+    expect(getOver.files.soul.error).toBeUndefined();
+
+    // Directory in place of SOUL.md is unreadable: error flagged and PUT refuses to overwrite
+    rmSync(soulFile);
+    mkdirSync(soulFile);
+    const getBad = (await (await fetch(`${h.server.url}/api/memory`)).json()) as {
+      files: { soul: { content: string; error?: string } };
+    };
+    expect(getBad.files.soul.content).toBe("");
+    expect(getBad.files.soul.error).toBeDefined();
+    const putBad = await fetch(`${h.server.url}/api/memory/soul`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ content: "overwrite attempt" }),
+    });
+    expect(putBad.status).toBe(400);
+  });
+
+  test("cron API refuses silent or invalid place for tasks, while allowing silent jobs", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const silentTask = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ kind: "task", name: "T1", body: "bad task", scheduleKind: "cron", scheduleValue: "0 9 * * *", place: "" }),
+    });
+    expect(silentTask.status).toBe(400);
+
+    const badPlaceTask = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ kind: "task", name: "T2", body: "bad task", scheduleKind: "cron", scheduleValue: "0 9 * * *", place: "invalid" }),
+    });
+    expect(badPlaceTask.status).toBe(400);
+
+    const silentJob = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ kind: "job", name: "J1", body: "echo ok", scheduleKind: "cron", scheduleValue: "0 9 * * *", place: "" }),
+    });
+    expect(silentJob.status).toBe(200);
+
+    const okTask = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ kind: "task", name: "T3", body: "check inbox", scheduleKind: "cron", scheduleValue: "0 9 * * *", place: "web:chat" }),
+    });
+    expect(okTask.status).toBe(200);
+    const created = (await okTask.json()) as { entry: { id: string } };
+
+    const editToSilent = await fetch(`${h.server.url}/api/cron/${created.entry.id}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ place: "" }),
+    });
+    expect(editToSilent.status).toBe(400);
+  });
+
+  test("malformed percent-encoding returns 400 and approval DELETE supports rule body and mcp.json gets 0600", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    expect((await fetch(`${h.server.url}/api/approval/rules/%ZZ`, { method: "DELETE", headers })).status).toBe(400);
+    expect((await fetch(`${h.server.url}/api/skills/%ZZ`, { method: "DELETE", headers })).status).toBe(400);
+    expect((await fetch(`${h.server.url}/api/cron/%ZZ`, { method: "DELETE", headers })).status).toBe(400);
+
+    h.ruleFile.append(["Read(docs/**)"]);
+    const delByBody = await fetch(`${h.server.url}/api/approval/rules`, {
+      method: "DELETE",
+      headers,
+      body: JSON.stringify({ rule: "Read(docs/**)" }),
+    });
+    expect(delByBody.status).toBe(200);
+    expect(h.ruleFile.rules().allow.map((r) => r.source)).not.toContain("Read(docs/**)");
+
+    const mcpRes = await fetch(`${h.server.url}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "demo", transport: "stdio", command: "echo", args: ["ok"], exposure: "deferred" }),
+    });
+    expect(mcpRes.status).toBe(200);
+    const mcpPath = join(h.agentDir, "mcp.json");
+    expect(statSync(mcpPath).mode & 0o777).toBe(0o600);
   });
 });

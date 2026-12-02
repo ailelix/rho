@@ -34,7 +34,7 @@ docker run -it --rm -v rho:/home/rho rho setup    # first run: write the config
 docker run -d --name rho --network host --restart unless-stopped -v rho:/home/rho rho
 ```
 
-> `--network host` keeps the WebUI at `127.0.0.1:7300`; everything rho keeps lives in the `rho` volume
+> `--network host` keeps the WebUI at `127.0.0.1:7300`; everything rho keeps lives in the `rho` volume. The image sets `RHO_RESTART=exit`, so WebUI restarts exit cleanly and rely on `--restart unless-stopped` to bring the container back up
 
 Nix: `nix run github:ailelix/rho`  
 Arch Linux: `makepkg -si` in `packaging/arch`

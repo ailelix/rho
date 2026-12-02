@@ -66,11 +66,13 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export class SlackClient {
   private readonly apiBase: string;
+  private readonly customApiOrigin: string | undefined;
   private readonly fetchFn: typeof fetch;
   private readonly sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(private readonly o: SlackClientOptions) {
     this.apiBase = (o.apiBase ?? "https://slack.com/api").replace(/\/+$/, "");
+    this.customApiOrigin = o.apiBase ? new URL(this.apiBase).origin : undefined;
     this.fetchFn = o.fetch ?? fetch;
     this.sleepFn = o.sleep ?? defaultSleep;
   }
@@ -212,10 +214,27 @@ export class SlackClient {
   }
 
   async downloadFile(url: string): Promise<Buffer> {
-    const res = await this.fetchFn(url, {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error(`Invalid Slack file URL: ${url}`);
+    }
+    const host = parsed.hostname.toLowerCase();
+    const isSlackHost = parsed.protocol === "https:" && (host === "slack.com" || host.endsWith(".slack.com"));
+    const isTestOrigin = this.customApiOrigin !== undefined && parsed.origin === this.customApiOrigin;
+    if (!isSlackHost && !isTestOrigin) {
+      throw new Error(`Refusing to send Slack bot token to non-Slack URL: ${url}`);
+    }
+    const res = await this.fetchFn(parsed.href, {
       headers: { Authorization: `Bearer ${this.o.botToken}` },
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ct = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (ct === "text/html" || ct === "application/xhtml+xml") {
+      await res.body?.cancel().catch(() => {});
+      throw new Error("Slack file download returned HTML instead of a file");
+    }
     return Buffer.from(await res.arrayBuffer());
   }
 }

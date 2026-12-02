@@ -29,6 +29,7 @@ import {
 
 const SLACK_TEXT_LIMIT = 3900;
 const SLACK_IMAGE_LIMIT = 20 * 1024 * 1024;
+const STOP_DRAIN_TIMEOUT_MS = 3000;
 const RUN_COMMANDS = new Set(["steer", "queue"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -39,6 +40,7 @@ export interface SlackPlatformOptions {
   backoffBaseMs?: number;
   backoffMaxMs?: number;
   connectTimeoutMs?: number;
+  stopDrainTimeoutMs?: number;
 }
 
 export class SlackPlatform implements Platform {
@@ -57,6 +59,7 @@ export class SlackPlatform implements Platform {
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
   private readonly connectTimeoutMs: number;
+  private readonly stopDrainTimeoutMs: number;
 
   constructor(
     private readonly cfg: Omit<SlackConfig, "enabled" | "botToken" | "appToken"> & { botToken: string; appToken: string },
@@ -75,6 +78,7 @@ export class SlackPlatform implements Platform {
     this.backoffBaseMs = options.backoffBaseMs ?? 1000;
     this.backoffMaxMs = options.backoffMaxMs ?? 30_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
+    this.stopDrainTimeoutMs = options.stopDrainTimeoutMs ?? STOP_DRAIN_TIMEOUT_MS;
   }
 
   async start(gateway: Gateway): Promise<void> {
@@ -102,8 +106,19 @@ export class SlackPlatform implements Platform {
       await this.reconnectLoop.catch(() => {});
       this.reconnectLoop = null;
     }
-    await Promise.allSettled([...this.inFlight]);
+    await this.drainInFlight();
     this.stopAbort = null;
+  }
+
+  private async drainInFlight(): Promise<void> {
+    if (this.inFlight.size === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.stopDrainTimeoutMs);
+      timer.unref?.();
+    });
+    await Promise.race([Promise.allSettled([...this.inFlight]), timeout]);
+    if (timer) clearTimeout(timer);
   }
 
   messageTools(_place: Place, out: Outgoing): ToolDefinition[] {
@@ -428,8 +443,8 @@ export class SlackPlatform implements Platform {
 
   private async onMessageEvent(ev: SlackMessageEvent): Promise<void> {
     if (!this.gateway) return;
-    if (this.deduper.isDuplicate(`${ev.channel}:${ev.ts}`)) return;
     if (!shouldHandleEvent(ev, this.cfg.ownerId, this.cfg.channels, this.botUserId)) return;
+    if (this.deduper.isDuplicate(`${ev.channel}:${ev.ts}`)) return;
 
     const rawText = cleanSlackText(ev.text ?? "", this.botUserId);
     let text = rawText;

@@ -315,4 +315,24 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     await expect(run).rejects.toBeInstanceOf(RunInterruptedError);
     db.close();
   });
+
+  test("a resumed wake run (run_owner_texts = []) keeps ownerMessages empty", async () => {
+    const store = new SessionStore(openDb(dbPath));
+    store.create({ id: "s-wake", platform: "discord", attachedPlace: placeKey, attachedTitle: "general", reportPlace: placeKey, reportTitle: "general", now: 1 });
+    store.setRunning("s-wake", true);
+    store.setRunOwnerTexts("s-wake", []);
+    const begun: RunInfo[] = [];
+    const approvals = {
+      beginRun: (_pl: string, r: RunInfo) => { begun.push(r); },
+      noteOwnerMessage() {}, endRun() {}, pending: () => false,
+      answer: async () => "none" as const, answerById: async () => false, clearSession() {},
+      move: async () => true, confirm: async () => true,
+    } as unknown as ApprovalControl;
+
+    const resumed = new FakeAgent().replyWith("wake resumed");
+    const { router } = makeRouter(store, { nextAgent: () => resumed, approvals });
+    expect(await router.resumeInterrupted()).toBe(1);
+    await router.whenIdle(place);
+    expect(begun.at(-1)!.ownerMessages).toEqual([]);
+  });
 });

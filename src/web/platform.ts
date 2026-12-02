@@ -25,7 +25,7 @@ import {
   type WebServerFrame,
   type WebSessionItem,
 } from "./protocol.ts";
-import { json, type WebRequestContext, type WebSocketData } from "./server.ts";
+import { decodeParam, json, type WebRequestContext, type WebSocketData } from "./server.ts";
 
 export const WEB_PLACE: Place = { platform: "web", key: "web", title: "web" };
 export const WEB_PLACE_ID = placeId(WEB_PLACE);
@@ -511,16 +511,25 @@ export class WebPlatform implements Platform {
     }
 
     if (url.pathname.startsWith("/api/files/") && (req.method === "GET" || req.method === "HEAD")) {
-      const token = decodeURIComponent(url.pathname.slice("/api/files/".length));
+      const token = decodeParam(url.pathname.slice("/api/files/".length));
+      if (token === undefined) return json({ error: "Invalid file token" }, 400);
       const entry = this.downloads.get(token);
       if (!entry) return json({ error: "File not found" }, 404);
       const safe = await isInsideDir(entry.path, this.o.workspace);
       if (!safe) return json({ error: "Forbidden" }, 403);
+      let st;
+      try {
+        st = await stat(safe);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return json({ error: "File not found" }, 404);
+        throw e;
+      }
+      if (!st.isFile()) return json({ error: "File not found" }, 404);
       return new Response(Bun.file(safe), {
         headers: {
           "Content-Type": entry.mimeType,
           "Content-Disposition": `attachment; filename="${entry.name.replace(/"/g, "")}"`,
-          "Content-Length": String(entry.size),
+          "Content-Length": String(st.size),
         },
       });
     }

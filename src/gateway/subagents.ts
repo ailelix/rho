@@ -127,7 +127,7 @@ export class RouterSubagents {
 
     if (isRunning(sub)) {
       if (sub.agent && this.ops.steerable(sub, sub.agent) && (await this.ops.trySteer(sub, sub.agent, message))) {
-        this.core.o.approvals?.noteOwnerMessage(sub.id, message);
+        this.core.o.approvals?.noteDelegatedMessage?.(sub.id, message);
         return `Steered subagent ${sub.short}.`;
       }
       const queued = this.enqueueSubagentTurn(parent, sub, message, true);
@@ -256,12 +256,19 @@ export class RouterSubagents {
           o,
         );
       }
+      const liveOwner = this.core.o.approvals?.ownerMessagesOf?.(parent.id);
+      const inheritedOwner = parent.attended
+        ? (liveOwner && liveOwner.length > 0 ? liveOwner : [...parent.runOwnerMessages])
+        : [];
       result = await this.ops.runLoop(s, {
         text,
         role: resolved,
         attended: parent.attended,
         ...(parent.preGrants ? { preGrants: parent.preGrants } : {}),
         trigger: "subagent",
+        ownerText: "",
+        ownerMessages: inheritedOwner,
+        delegatedText: text,
         subagentShort: s.short,
         skipReflect: true,
         onDetail: (line) => {
@@ -300,8 +307,7 @@ export class RouterSubagents {
     const note = `${SUBAGENT_WAKE_NOTE}\n\n${msg}`;
     if (parent.agent && this.ops.steerable(parent, parent.agent)) {
       if (await this.ops.trySteer(parent, parent.agent, msg)) {
-        this.core.o.approvals?.noteOwnerMessage(parent.id, note);
-        this.core.o.store.appendRunOwnerText(parent.id, note);
+        this.core.o.approvals?.noteNonOwnerContext?.(parent.id, note);
         return;
       }
     }

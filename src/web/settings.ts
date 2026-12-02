@@ -6,10 +6,11 @@ import { modelChoices, providerChoices } from "../models/choices.ts";
 import { KNOWN_ROLES, validateConfig } from "../models/roles.ts";
 import { writeModelsJson } from "../models/runtime.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
+import type { WebSessionStore } from "../store/db.ts";
 import { validateWebStartup } from "./auth.ts";
 import { OAuthCoordinator } from "./oauth.ts";
 import { createSettings2Handler, type Settings2Options } from "./settings2.ts";
-import { json, type WebRequestContext } from "./server.ts";
+import { decodeParam, json, type WebRequestContext } from "./server.ts";
 
 export const BUILTIN_ROLE_NAMES = KNOWN_ROLES;
 
@@ -144,6 +145,8 @@ export interface SettingsHandlerDeps {
     decisionModels?(o?: { force?: boolean }): Promise<CatalogProvider[]>;
   };
   env: Record<string, string | undefined>;
+  webSessions?: WebSessionStore;
+  onWebCredentialsChanged?: () => void;
   onRestart?: () => Promise<void>;
   settings2?: Settings2Options;
 }
@@ -807,6 +810,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       } | null;
       if (!body) return json({ error: "Invalid JSON" }, 400);
 
+      let credentialsChanged = false;
       const res = await applyUpdate((toml, secrets, curEnv) => {
         const web = ensureTable(toml, "web");
         if (typeof body.enabled === "boolean") web.enabled = body.enabled;
@@ -824,23 +828,31 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         if (body.clearCredentials === true) {
           secrets.RHO_WEB_USER = undefined;
           secrets.RHO_WEB_PASSWORD = undefined;
+          credentialsChanged = Boolean(curEnv.RHO_WEB_USER || curEnv.RHO_WEB_PASSWORD);
         } else {
           const u = typeof body.username === "string" ? body.username : "";
           const p = typeof body.password === "string" ? body.password : "";
           if (u && p) {
             secrets.RHO_WEB_USER = u;
             secrets.RHO_WEB_PASSWORD = p;
+            credentialsChanged = u !== curEnv.RHO_WEB_USER || p !== curEnv.RHO_WEB_PASSWORD;
           } else if (u && !p) {
             if (!curEnv.RHO_WEB_PASSWORD) return "Password is required when setting RHO_WEB_USER";
             secrets.RHO_WEB_USER = u;
+            credentialsChanged = u !== curEnv.RHO_WEB_USER;
           } else if (!u && p) {
             if (!curEnv.RHO_WEB_USER) return "Username is required when setting RHO_WEB_PASSWORD";
             secrets.RHO_WEB_PASSWORD = p;
+            credentialsChanged = p !== curEnv.RHO_WEB_PASSWORD;
           }
         }
       });
 
       if (!res.ok) return json({ error: res.error }, 400);
+      if (credentialsChanged) {
+        deps.webSessions?.revokeAll();
+        deps.onWebCredentialsChanged?.();
+      }
       return json(res.snapshot);
     }
 
@@ -855,7 +867,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
     }
 
     if (url.pathname.startsWith("/api/settings/oauth/") && req.method === "GET") {
-      const id = decodeURIComponent(url.pathname.slice("/api/settings/oauth/".length));
+      const id = decodeParam(url.pathname.slice("/api/settings/oauth/".length));
+      if (id === undefined) return json({ error: "Invalid OAuth session id" }, 400);
       const state = oauth.get(id);
       if (!state) return json({ error: "OAuth session not found" }, 404);
       return json(state);
@@ -866,9 +879,10 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       url.pathname.endsWith("/answer") &&
       req.method === "POST"
     ) {
-      const id = decodeURIComponent(
+      const id = decodeParam(
         url.pathname.slice("/api/settings/oauth/".length, -"/answer".length),
       );
+      if (id === undefined) return json({ error: "Invalid OAuth session id" }, 400);
       const body = (await req.json().catch(() => null)) as {
         promptId?: unknown;
         value?: unknown;

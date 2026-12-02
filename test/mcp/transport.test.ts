@@ -286,6 +286,57 @@ rl.on("line", (line) => {
     tracker.beginSession({ servers: [], errors: [] });
     expect(formatMcpReport(tracker.snapshot())).toBeUndefined();
   });
+
+  test(".env overrides stale process.env values on reload and tool list_changed replaces count rather than accumulating", async () => {
+    const srv = writeMcpScript(home, BASIC_SERVER);
+    const agent = await openTestAgent({
+      mcpJson: {
+        mcpServers: {
+          demo: { command: process.execPath, args: [srv], exposure: "direct", env: { MCP_SECRET: "${MCP_SECRET}" } },
+        },
+      },
+      envText: "MCP_SECRET=fresh-dotenv\n",
+      mcpEnv: { PATH: process.execPath ? process.env.PATH ?? "/usr/bin" : "/usr/bin", HOME: home, MCP_SECRET: "stale-process-env" },
+      reply: () => fauxAssistantMessage(fauxToolCall("mcp__demo__alpha", {})),
+    });
+
+    let toolResult = "";
+    await agent.prompt("check", undefined, { onToolEnd: (t, _a, res) => { if (t === "mcp__demo__alpha") toolResult = res; } });
+    expect(JSON.parse(toolResult).MCP_SECRET).toBe("fresh-dotenv");
+    await agent.dispose();
+
+    // McpStatusTracker resets toolCount on each fresh first-page tools/list instead of accumulating across reloads/list_changed
+    const tracker = new McpStatusTracker({ envFile: join(home, ".env"), env: { PATH: process.env.PATH ?? "/usr/bin", HOME: home } });
+    tracker.beginSession({ servers: [{ name: "srv", source: "mcp.json", config: { command: process.execPath, args: [srv] } }], errors: [] });
+    const wrapped = tracker.wrapTransport({ name: "srv", source: "mcp.json", config: { command: process.execPath, args: [srv] } }, home, undefined);
+    const seen = new Map<number, unknown>();
+    wrapped.onMessage((m) => {
+      if (m && typeof m === "object" && "id" in m && typeof m.id === "number") seen.set(m.id, m);
+    });
+    const waitMsg = async (id: number) => {
+      for (let i = 0; i < 200; i++) {
+        if (seen.has(id)) return;
+        await Bun.sleep(10);
+      }
+      throw new Error(`timeout waiting for response id=${id}`);
+    };
+    await wrapped.start();
+    await wrapped.send({ jsonrpc: "2.0", id: 10, method: "initialize", params: { protocolVersion: "2024-11-05" } } as never);
+    await waitMsg(10);
+    await wrapped.send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} } as never);
+    await waitMsg(1);
+    await wrapped.send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { cursor: "page2" } } as never);
+    await waitMsg(2);
+    expect(tracker.snapshot().servers[0]?.tools).toBe(2);
+
+    // Second tools/list cycle (e.g. after notifications/tools/list_changed) must stay at 2, not grow to 4
+    await wrapped.send({ jsonrpc: "2.0", id: 3, method: "tools/list" } as never);
+    await waitMsg(3);
+    await wrapped.send({ jsonrpc: "2.0", id: 4, method: "tools/list", params: { cursor: "page2" } } as never);
+    await waitMsg(4);
+    await wrapped.close();
+    expect(tracker.snapshot().servers[0]?.tools).toBe(2);
+  });
 });
 
 describe("AsyncResolvingTransport", () => {

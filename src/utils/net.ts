@@ -62,11 +62,21 @@ function parseIpv6(raw: string): bigint | undefined {
 }
 
 const V4_MAPPED_PREFIX = 0xffff00000000n;
-const V4_MAPPED_MASK = 0xffffffffffff_ffff_ffff_ffffn ^ 0xffffffffn;
+const V4_MAPPED_MASK = ((1n << 128n) - 1n) ^ 0xffffffffn;
+
+function unwrapBrackets(raw: string): string | undefined {
+  const s = raw.trim();
+  if (s.startsWith("[") || s.endsWith("]")) {
+    if (!(s.startsWith("[") && s.endsWith("]"))) return undefined;
+    return s.slice(1, -1);
+  }
+  return s;
+}
 
 /** Parses an IPv4 or IPv6 literal, normalizing IPv4-mapped IPv6 (`::ffff:a.b.c.d`) to IPv4. */
 export function parseIp(raw: string): ParsedIp | undefined {
-  const s = raw.trim().replace(/^\[|\]$/g, "");
+  const s = unwrapBrackets(raw);
+  if (s === undefined) return undefined;
   const v4 = parseIpv4(s);
   if (v4 !== undefined) return { version: 4, value: v4 };
   const v6 = parseIpv6(s);
@@ -90,17 +100,32 @@ export interface ParsedCidr {
 export function parseCidr(raw: string): ParsedCidr | undefined {
   const slash = raw.indexOf("/");
   if (slash <= 0 || slash === raw.length - 1) return undefined;
-  const addr = raw.slice(0, slash).trim();
+  const addr = unwrapBrackets(raw.slice(0, slash));
+  if (addr === undefined) return undefined;
   const bitsStr = raw.slice(slash + 1).trim();
   if (!/^\d{1,3}$/.test(bitsStr)) return undefined;
   const prefix = Number(bitsStr);
-  const ip = parseIp(addr);
-  if (!ip) return undefined;
-  const max = ip.version === 4 ? 32 : 128;
-  if (prefix < 0 || prefix > max) return undefined;
-  const shift = BigInt(max - prefix);
-  const network = prefix === 0 ? 0n : (ip.value >> shift) << shift;
-  return { version: ip.version, network, prefix };
+
+  const v4 = parseIpv4(addr);
+  if (v4 !== undefined) {
+    if (prefix < 0 || prefix > 32) return undefined;
+    const shift = BigInt(32 - prefix);
+    const network = prefix === 0 ? 0n : (v4 >> shift) << shift;
+    return { version: 4, network, prefix };
+  }
+
+  const v6 = parseIpv6(addr);
+  if (v6 === undefined || prefix < 0 || prefix > 128) return undefined;
+  if ((v6 & V4_MAPPED_MASK) === V4_MAPPED_PREFIX && prefix >= 96) {
+    const v4Prefix = prefix - 96;
+    const v4Val = v6 & 0xffffffffn;
+    const shift = BigInt(32 - v4Prefix);
+    const network = v4Prefix === 0 ? 0n : (v4Val >> shift) << shift;
+    return { version: 4, network, prefix: v4Prefix };
+  }
+  const shift = BigInt(128 - prefix);
+  const network = prefix === 0 ? 0n : (v6 >> shift) << shift;
+  return { version: 6, network, prefix };
 }
 
 export function isValidCidr(raw: string): boolean {
@@ -124,7 +149,9 @@ export function sameIp(a: string, b: string): boolean {
 }
 
 export function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  const unwrapped = unwrapBrackets(hostname);
+  if (unwrapped === undefined) return false;
+  const h = unwrapped.toLowerCase();
   if (h === "localhost") return true;
   const ip = parseIp(h);
   if (!ip) return false;

@@ -112,6 +112,7 @@ describe("web settings I API", () => {
     let restarted = 0;
     const catalogCalls: string[] = [];
 
+    let server!: WebServer;
     const handler = createSettingsHandler({
       configFile,
       envFile,
@@ -130,6 +131,8 @@ describe("web settings I API", () => {
         RHO_WEB_PASSWORD: "very-secret-pass",
         BRAVE_API_KEY: "brave-secret-123",
       },
+      webSessions: sessions,
+      onWebCredentialsChanged: () => server.closeAuthenticatedSockets(),
       onRestart: async () => {
         restarted++;
       },
@@ -144,7 +147,7 @@ describe("web settings I API", () => {
       trustedLan: [],
       hosts: [],
     };
-    const server = new WebServer({
+    server = new WebServer({
       web: webCfg,
       sessions,
       onApi: (ctx) => handler(ctx),
@@ -163,6 +166,7 @@ describe("web settings I API", () => {
       envFile,
       agentDir,
       server,
+      sessions,
       getRestarted: () => restarted,
       catalogCalls,
     };
@@ -429,6 +433,32 @@ describe("web settings I API", () => {
     expect(reloaded.web.listen).toBe("0.0.0.0:7300");
     expect(reloaded.web.trustedLan).toEqual(["192.168.1.0/24"]);
     expect(reloaded.web.hosts).toEqual(["rho.local:7300"]);
+
+    // Reject clearing credentials on loopback when hosts or trusted_proxies remain non-empty.
+    const clearWithHosts = await fetch(`${h.server.url}/api/settings/web`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        enabled: true,
+        listen: "127.0.0.1:7300",
+        trustedLan: [],
+        trustedProxies: ["127.0.0.1"],
+        hosts: ["rho.local:7300"],
+        clearCredentials: true,
+      }),
+    });
+    expect(clearWithHosts.status).toBe(400);
+
+    // Changing credentials revokes every web_sessions row.
+    const tok = h.sessions.create();
+    expect(h.sessions.verify(tok)).toBe(true);
+    const pwRes = await fetch(`${h.server.url}/api/settings/web`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ password: "new-secret-password" }),
+    });
+    expect(pwRes.status).toBe(200);
+    expect(h.sessions.verify(tok)).toBe(false);
   });
 
   test("OAuth start/poll/answer flow drives loginProvider and restart invokes callback", async () => {
@@ -534,5 +564,27 @@ describe("web settings I API", () => {
     const decRes = await fetch(`${h.server.url}/api/models/decisions`);
     expect(decRes.status).toBe(200);
     expect(await decRes.json()).toEqual({ providers: [] });
+  });
+
+  test("OAuthCoordinator settles aborted prompts on eviction and returns 400 for malformed params", async () => {
+    const h = setupHarness({ oauthPrompt: true });
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    expect((await fetch(`${h.server.url}/api/settings/oauth/%ZZ`)).status).toBe(400);
+    expect((await fetch(`${h.server.url}/api/settings/oauth/%ZZ/answer`, { method: "POST", headers, body: JSON.stringify({ promptId: "p1", value: "x" }) })).status).toBe(400);
+
+    // Start 21 OAuth sessions so the first one is evicted and its pending prompt settles via abort
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i++) {
+      const r = await fetch(`${h.server.url}/api/settings/oauth/start`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "anthropic" }),
+      });
+      expect(r.status).toBe(200);
+      ids.push(((await r.json()) as { id: string }).id);
+    }
+    expect((await fetch(`${h.server.url}/api/settings/oauth/${ids[0]}`)).status).toBe(404);
+    expect((await fetch(`${h.server.url}/api/settings/oauth/${ids[20]}`)).status).toBe(200);
   });
 });

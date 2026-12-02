@@ -11,16 +11,35 @@ export const SESSION_COOKIE = "rho_session";
 const COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 /**
- * Validates `[web]` at `rho serve` startup:
- * - Refuses non-loopback listen addresses when both credentials are not set (even if `trusted_lan` is set).
+ * Validates `[web]` at `rho serve` startup (and when saving `[web]` settings):
+ * - Refuses partial credentials (only one of RHO_WEB_USER / RHO_WEB_PASSWORD set).
+ * - Refuses non-loopback listen addresses or non-empty `hosts`/`trusted_proxies` without both credentials.
  * - Warns when listening on a non-loopback address over plain HTTP.
  */
-export function validateWebStartup(web: WebConfig, logger: Logger = defaultLog): void {
+export function validateWebStartup(
+  web: WebConfig,
+  logger: Logger = defaultLog,
+  env?: Readonly<Record<string, string | undefined>>,
+): void {
   if (!web.enabled) return;
+  const partialFromEnv = env && Boolean(env.RHO_WEB_USER) !== Boolean(env.RHO_WEB_PASSWORD)
+    ? (env.RHO_WEB_USER ? "RHO_WEB_PASSWORD" : "RHO_WEB_USER")
+    : undefined;
+  const missing = web.missingCredential ?? partialFromEnv;
+  if (missing) {
+    throw new ConfigError(
+      `web: only one WebUI credential is set; set both RHO_WEB_USER and RHO_WEB_PASSWORD in .env (missing ${missing})`,
+    );
+  }
   const loopback = isLoopbackHost(web.hostname);
   if (!loopback && !web.credentials) {
     throw new ConfigError(
       `web: listening on non-loopback address "${web.listen}" requires RHO_WEB_USER and RHO_WEB_PASSWORD in .env`,
+    );
+  }
+  if (!web.credentials && (web.hosts.length > 0 || web.trustedProxies.length > 0)) {
+    throw new ConfigError(
+      "web: configuring [web] hosts or trusted_proxies requires RHO_WEB_USER and RHO_WEB_PASSWORD in .env",
     );
   }
   if (!loopback) {
@@ -84,32 +103,51 @@ function parseCookies(header: string | null): Map<string, string> {
 }
 
 function extractForwardedClientIp(req: Request, trustedProxies: readonly string[]): string | undefined {
+  const candidates: string[] = [];
+
   const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
+  if (xff !== null) {
     const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
     if (parts.length === 0 || parts.some((p) => !isValidIp(p))) return undefined;
     // Walk right-to-left and pick the first hop that is not one of our trusted proxies.
+    let picked = parts[0]!;
     for (let i = parts.length - 1; i >= 0; i--) {
       const ip = parts[i]!;
-      if (!trustedProxies.some((tp) => sameIp(ip, tp))) return ip;
+      if (!trustedProxies.some((tp) => sameIp(ip, tp))) {
+        picked = ip;
+        break;
+      }
     }
-    return parts[0];
+    candidates.push(picked);
   }
-  const realIp = req.headers.get("x-real-ip")?.trim();
-  if (realIp) return isValidIp(realIp) ? realIp : undefined;
+
+  const realIp = req.headers.get("x-real-ip");
+  if (realIp !== null) {
+    const trimmed = realIp.trim();
+    if (!trimmed || !isValidIp(trimmed)) return undefined;
+    candidates.push(trimmed);
+  }
 
   const fwd = req.headers.get("forwarded");
-  if (fwd) {
+  if (fwd !== null) {
     const matches = [...fwd.matchAll(/for=([^;,\s]+)/gi)];
     const ips = matches.map((m) => m[1]!.replace(/^"|"$/g, "").replace(/^\[([^\]]+)\](?::\d+)?$/, "$1"));
     if (ips.length === 0 || ips.some((p) => !isValidIp(p))) return undefined;
+    let picked = ips[0]!;
     for (let i = ips.length - 1; i >= 0; i--) {
       const ip = ips[i]!;
-      if (!trustedProxies.some((tp) => sameIp(ip, tp))) return ip;
+      if (!trustedProxies.some((tp) => sameIp(ip, tp))) {
+        picked = ip;
+        break;
+      }
     }
-    return ips[0];
+    candidates.push(picked);
   }
-  return undefined;
+
+  if (candidates.length === 0) return undefined;
+  const first = candidates[0]!;
+  if (candidates.some((ip) => !sameIp(first, ip))) return undefined;
+  return first;
 }
 
 export interface ClientInfo {
@@ -134,7 +172,8 @@ export function resolveClient(req: Request, remoteIp: string | undefined, web: W
   }
 
   const forwardedIp = hasForwarded ? extractForwardedClientIp(req, web.trustedProxies) : remoteIp;
-  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  // Nearest trusted proxy appends its proto on the right.
+  const proto = req.headers.get("x-forwarded-proto")?.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).at(-1);
   return {
     clientIp: forwardedIp ?? remoteIp,
     isHttps: proto === "https",

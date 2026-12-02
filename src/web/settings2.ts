@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RuleFile } from "../approval/rules.ts";
 import { preGrantProblem } from "../config/rule-syntax.ts";
@@ -10,14 +10,14 @@ import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { CronStore, SILENT_PLACE, entryName, type CronEntry } from "../cron/store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
 import { nextAfter, parseCron, parseOnce, type Schedule } from "../cron/schedule.ts";
-import { SOUL_MAX_BYTES, readSoul, soulPath } from "../engine/soul.ts";
-import { bytesOf, cap, fits, readMemory, type MemoryLimits, type MemoryName, type MemoryPaths } from "../memory/files.ts";
+import { SOUL_MAX_BYTES, soulPath } from "../engine/soul.ts";
+import { cap, fits, type MemoryLimits, type MemoryName, type MemoryPaths } from "../memory/files.ts";
 import { ensureUpkeepEntry } from "../cron/upkeep-entry.ts";
 import { UPKEEP_SEEDED_KEY } from "../memory/upkeep.ts";
 import { UPKEEP_MANUAL_LAST_KEY } from "../memory/upkeep-run.ts";
 import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
 import type { MetaStore } from "../store/db.ts";
-import { json, type WebRequestContext } from "./server.ts";
+import { decodeParam, json, type WebRequestContext } from "./server.ts";
 
 export interface InstallPromptView {
   promptId: string;
@@ -127,12 +127,16 @@ class InstallCoordinator {
         const promptId = randomUUID();
         job.state.pendingPrompt = { promptId, kind, message };
         job.state.status = "waiting";
-        job.resolvePrompt = (val: unknown) => {
+        const settle = (val: unknown) => {
+          ac.signal.removeEventListener("abort", onAbort);
           delete job.state.pendingPrompt;
           job.resolvePrompt = undefined;
           job.state.status = "running";
           resolve(val as T | undefined);
         };
+        const onAbort = () => settle(kind === "confirm" ? false : undefined);
+        ac.signal.addEventListener("abort", onAbort, { once: true });
+        job.resolvePrompt = settle;
       });
 
     void runInstall(
@@ -174,7 +178,7 @@ class InstallCoordinator {
     }
     if (body.cancel === true) {
       job.ac.abort();
-      job.resolvePrompt(job.state.pendingPrompt.kind === "confirm" ? false : undefined);
+      job.resolvePrompt?.(job.state.pendingPrompt.kind === "confirm" ? false : undefined);
       return true;
     }
     if (job.state.pendingPrompt.kind === "confirm") {
@@ -197,9 +201,52 @@ class InstallCoordinator {
 export function createSettings2Handler(deps: Settings2HostDeps) {
   const installer = new InstallCoordinator();
 
+  const MAX_EDITABLE_BYTES = 1024 * 1024;
+
+  function readEditableFile(path: string, maxBytes: number): {
+    content: string;
+    bytes: number;
+    maxBytes: number;
+    overLimit: boolean;
+    error?: string;
+  } {
+    let diskBytes = 0;
+    try {
+      const st = statSync(path);
+      if (!st.isFile()) {
+        return { content: "", bytes: 0, maxBytes, overLimit: false, error: `${path} is not a file` };
+      }
+      diskBytes = st.size;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        return { content: "", bytes: 0, maxBytes, overLimit: false };
+      }
+      return { content: "", bytes: 0, maxBytes, overLimit: false, error: `${path}: ${errMsg(e)}` };
+    }
+    if (diskBytes > MAX_EDITABLE_BYTES) {
+      return {
+        content: "",
+        bytes: diskBytes,
+        maxBytes,
+        overLimit: true,
+        error: `${path} is ${diskBytes} bytes (too large to edit in the browser)`,
+      };
+    }
+    try {
+      const content = readFileSync(path, "utf8");
+      const bytes = Buffer.byteLength(content, "utf8");
+      return {
+        content,
+        bytes,
+        maxBytes,
+        overLimit: bytes > maxBytes,
+      };
+    } catch (e) {
+      return { content: "", bytes: diskBytes, maxBytes, overLimit: false, error: `${path}: ${errMsg(e)}` };
+    }
+  }
+
   function buildMemoryView() {
-    const mem = readMemory(deps.memPaths, deps.memLimits);
-    const soul = readSoul(deps.agentDir);
     const upkeepEntry = deps.cronStore.list().find((e) => e.upkeep);
     const cronTrig = upkeepEntry
       ? deps.cronStore.history({ entryId: upkeepEntry.id, limit: 1 })[0]
@@ -225,27 +272,9 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
 
     return {
       files: {
-        memory: {
-          content: mem.text.memory,
-          bytes: Buffer.byteLength(mem.text.memory, "utf8"),
-          maxBytes: cap("memory", deps.memLimits),
-        },
-        user: {
-          content: mem.text.user,
-          bytes: Buffer.byteLength(mem.text.user, "utf8"),
-          maxBytes: cap("user", deps.memLimits),
-        },
-        soul: {
-          content: soul.kind === "loaded" ? soul.text : "",
-          bytes:
-            soul.kind === "loaded"
-              ? Buffer.byteLength(soul.text, "utf8")
-              : soul.kind === "over"
-                ? soul.bytes
-                : bytesOf(soulPath(deps.agentDir)),
-          maxBytes: SOUL_MAX_BYTES,
-          ...(soul.kind === "unreadable" ? { error: soul.error } : {}),
-        },
+        memory: readEditableFile(deps.memPaths.memory, cap("memory", deps.memLimits)),
+        user: readEditableFile(deps.memPaths.user, cap("user", deps.memLimits)),
+        soul: readEditableFile(soulPath(deps.agentDir), SOUL_MAX_BYTES),
       },
       upkeep: {
         entry: upkeepEntry ? serializeCronEntry(upkeepEntry) : null,
@@ -373,8 +402,10 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
           if ("error" in applied) {
             applyMcp({ agentDir: deps.agentDir, name, server: existing.config as unknown as Record<string, unknown>, secretNames });
+            try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
             return json({ error: applied.error }, 400);
           }
+          try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
           const loaded = loadRhoMcpConfig(deps.agentDir);
           return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
         }
@@ -382,14 +413,17 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
 
       const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
       if ("error" in applied) return json({ error: applied.error }, 400);
+      try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
       const loaded = loadRhoMcpConfig(deps.agentDir);
       return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
     }
 
     if (url.pathname.startsWith("/api/mcp/") && req.method === "DELETE") {
-      const name = decodeURIComponent(url.pathname.slice("/api/mcp/".length));
+      const name = decodeParam(url.pathname.slice("/api/mcp/".length));
+      if (name === undefined) return json({ error: "Invalid MCP server name encoding" }, 400);
       const removed = removeMcp({ agentDir: deps.agentDir, name });
       if ("error" in removed) return json({ error: removed.error }, 404);
+      try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
       const loaded = loadRhoMcpConfig(deps.agentDir);
       return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
     }
@@ -400,7 +434,8 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     }
 
     if (url.pathname.startsWith("/api/skills/") && req.method === "DELETE") {
-      const name = decodeURIComponent(url.pathname.slice("/api/skills/".length));
+      const name = decodeParam(url.pathname.slice("/api/skills/".length));
+      if (name === undefined) return json({ error: "Invalid skill name encoding" }, 400);
       const removed = removeSkill({ agentDir: deps.agentDir, name });
       if ("error" in removed) return json({ error: removed.error }, 404);
       return json({ skills: installedSkills(deps.agentDir) });
@@ -416,14 +451,16 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     }
 
     if (url.pathname.startsWith("/api/install/") && req.method === "GET") {
-      const id = decodeURIComponent(url.pathname.slice("/api/install/".length));
+      const id = decodeParam(url.pathname.slice("/api/install/".length));
+      if (id === undefined) return json({ error: "Invalid install job id encoding" }, 400);
       const job = installer.get(id);
       if (!job) return json({ error: "Install job not found" }, 404);
       return json(job);
     }
 
     if (url.pathname.startsWith("/api/install/") && url.pathname.endsWith("/answer") && req.method === "POST") {
-      const id = decodeURIComponent(url.pathname.slice("/api/install/".length, -"/answer".length));
+      const id = decodeParam(url.pathname.slice("/api/install/".length, -"/answer".length));
+      if (id === undefined) return json({ error: "Invalid install job id encoding" }, 400);
       const body = (await req.json().catch(() => null)) as { promptId?: unknown; confirm?: unknown; value?: unknown; cancel?: unknown } | null;
       if (!body || typeof body.promptId !== "string") return json({ error: "promptId is required" }, 400);
       if (!installer.answer(id, body.promptId, body)) {
@@ -478,6 +515,12 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       }
 
       const place = typeof body.place === "string" ? body.place.trim() : SILENT_PLACE;
+      if (kind === "task" && place === SILENT_PLACE) {
+        return json({ error: "place is required for task entries (only upkeep entries may be silent)" }, 400);
+      }
+      if (place !== SILENT_PLACE && !/^([a-z]+):(.+)$/.test(place)) {
+        return json({ error: `Invalid place "${place}" (expected platform:target)` }, 400);
+      }
       const role = typeof body.role === "string" && body.role.trim() ? body.role.trim() : undefined;
       const timeoutSeconds =
         typeof body.timeoutSeconds === "number" && body.timeoutSeconds > 0
@@ -504,14 +547,16 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     if (url.pathname.startsWith("/api/cron/")) {
       const rest = url.pathname.slice("/api/cron/".length);
       if (rest.endsWith("/run") && req.method === "POST") {
-        const id = decodeURIComponent(rest.slice(0, -"/run".length));
+        const id = decodeParam(rest.slice(0, -"/run".length));
+        if (id === undefined) return json({ error: "Invalid cron entry id encoding" }, 400);
         if (!deps.scheduler) return json({ error: "Cron scheduler is disabled" }, 400);
         const res = deps.scheduler.runNow(id);
         if (!res.ok) return json({ error: res.error }, res.status);
         return json({ ok: true, triggerId: res.triggerId });
       }
       if (rest.endsWith("/history") && req.method === "GET") {
-        const id = decodeURIComponent(rest.slice(0, -"/history".length));
+        const id = decodeParam(rest.slice(0, -"/history".length));
+        if (id === undefined) return json({ error: "Invalid cron entry id encoding" }, 400);
         const triggers = deps.cronStore.history({ entryId: id, limit: 30 }).map((t) => ({
           id: t.id,
           entryId: t.entryId,
@@ -521,7 +566,8 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         }));
         return json({ triggers });
       }
-      const id = decodeURIComponent(rest);
+      const id = decodeParam(rest);
+      if (id === undefined) return json({ error: "Invalid cron entry id encoding" }, 400);
       const existing = deps.cronStore.get(id);
       if (!existing) return json({ error: `Cron entry "${id}" not found` }, 404);
 
@@ -572,6 +618,14 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           if (!body.paused && patch.schedule === undefined) {
             patch.nextAt = nextAfter(existing.schedule, deps.timeZone, now);
           }
+        }
+        const nextKind = patch.kind ?? existing.kind;
+        const nextPlace = patch.place ?? existing.place;
+        if (nextKind === "task" && !existing.upkeep && nextPlace === SILENT_PLACE) {
+          return json({ error: "place is required for task entries (only upkeep entries may be silent)" }, 400);
+        }
+        if (nextPlace !== SILENT_PLACE && !/^([a-z]+):(.+)$/.test(nextPlace)) {
+          return json({ error: `Invalid place "${nextPlace}" (expected platform:target)` }, 400);
         }
         deps.cronStore.update(id, patch);
         deps.scheduler?.nudge();
@@ -637,6 +691,17 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         return json({ error: `Unknown file: ${name}` }, 404);
       }
 
+      // Refuse overwriting an existing unreadable file (e.g. chmod 000 or non-file).
+      try {
+        const st = statSync(targetPath);
+        if (!st.isFile()) return json({ error: `${targetPath} is not a file` }, 400);
+        accessSync(targetPath, constants.R_OK);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+          return json({ error: `${targetPath} is unreadable: ${errMsg(e)}` }, 400);
+        }
+      }
+
       mkdirSync(dirname(targetPath), { recursive: true });
       const tmp = `${targetPath}.tmp`;
       writeFileSync(tmp, body.content, "utf8");
@@ -656,13 +721,23 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       return json(res.data);
     }
 
-    if (url.pathname.startsWith("/api/approval/rules/") && req.method === "DELETE") {
+    if ((url.pathname === "/api/approval/rules" || url.pathname.startsWith("/api/approval/rules/")) && req.method === "DELETE") {
       if (!deps.ruleFile) return json({ error: "rules.toml unavailable" }, 400);
-      const idxStr = url.pathname.slice("/api/approval/rules/".length);
-      if (!/^\d+$/.test(idxStr)) return json({ error: "Invalid rule index" }, 400);
-      const idx = Number(idxStr);
-      if (!deps.ruleFile.removeAllowAt(idx)) {
-        return json({ error: "Rule index out of range" }, 404);
+      let rule: string | undefined;
+      if (url.pathname.startsWith("/api/approval/rules/")) {
+        const raw = url.pathname.slice("/api/approval/rules/".length);
+        try {
+          rule = decodeURIComponent(raw);
+        } catch {
+          return json({ error: "Invalid rule encoding" }, 400);
+        }
+      } else {
+        const body = (await req.json().catch(() => null)) as { rule?: unknown } | null;
+        if (body && typeof body.rule === "string") rule = body.rule;
+      }
+      if (!rule) return json({ error: "Rule is required" }, 400);
+      if (!deps.ruleFile.removeAllow(rule)) {
+        return json({ error: "Rule not found" }, 404);
       }
       return json({ ok: true, savedRules: deps.ruleFile.rawRules() });
     }

@@ -83,8 +83,12 @@ export function shouldHandleMessage(
 export function cleanMessageText(raw: string, botUsername: string): string {
   let text = normalizeCommand(raw.trim(), { prefixes: ["/"], botName: botUsername });
   if (botUsername) {
-    const re = new RegExp(`(^|\\s)@${escapeRegExp(botUsername)}(?=$|\\s|[.,!?:;])`, "gi");
-    text = text.replace(re, "$1").replace(/\s{2,}/g, " ").trim();
+    // Tidy only the horizontal spaces adjacent to a removed @bot mention, preserving newlines and indentation elsewhere.
+    const re = new RegExp(`(^|\\n|[ \\t]+)@${escapeRegExp(botUsername)}(?=$|\\s|[.,!?:;])([ \\t]*)`, "gi");
+    text = text.replace(re, (_m, pre: string, post: string) => {
+      if (pre === "" || pre === "\n") return pre;
+      return post ? " " : "";
+    }).trim();
   }
   return text;
 }

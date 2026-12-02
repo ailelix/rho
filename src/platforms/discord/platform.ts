@@ -276,7 +276,7 @@ export class DiscordPlatform implements Platform {
     if (!this.gateway || !this.client?.user) return;
     const botId = this.client.user.id;
     const meta = metaOf(
-      { authorId: m.author.id, authorIsBot: m.author.bot, mentionsBot: m.mentions.has(botId) },
+      { authorId: m.author.id, authorIsBot: m.author.bot, mentionsBot: m.mentions.has(botId, { ignoreEveryone: true, ignoreRoles: true }) },
       m.channel,
     );
     if (!shouldHandle(meta, this.cfg.ownerId, this.cfg.channels)) return;

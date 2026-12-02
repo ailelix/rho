@@ -6,7 +6,7 @@
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
-import { describeCall, type ToolCall } from "./call.ts";
+import { describeCallForApproval, type ToolCall } from "./call.ts";
 import type { ApprovalDecider, Decision } from "./decider.ts";
 import { evaluate, piCredentialFiles, type PolicyContext } from "./policy.ts";
 import { parseRule, preGrantProblem, type Rule } from "../config/rule-syntax.ts";
@@ -23,13 +23,20 @@ export interface RunInfo {
   attended: boolean;
   preGrants?: string[];
   sessionId?: string;
-  /** An attended run's owner messages so far, when they are not just `ownerText` (a run resumed after a restart). */
+  /** An attended run's owner messages so far, when they are not just `ownerText` (a run resumed after a restart, or inherited by a subagent). */
   ownerMessages?: string[];
+  /** Task/messages delegated by the parent agent to a subagent (never the user's words). */
+  delegatedMessages?: string[];
+  /** Non-owner context for the run (e.g. a background subagent wake report). */
+  nonOwnerContext?: string[];
 }
 export type AnswerResult = "answered" | "nothing" | "not-offered";
 export interface ApprovalControl {
   beginRun(place: string, run: RunInfo): void;
   noteOwnerMessage(place: string, text: string): void;
+  noteDelegatedMessage?(place: string, text: string): void;
+  noteNonOwnerContext?(place: string, text: string): void;
+  ownerMessagesOf?(place: string): string[];
   endRun(place: string): void;
   pending(place: string): boolean;
   /** The tool a key's shown prompt asks about, when one is shown. */
@@ -53,15 +60,24 @@ export interface ApprovalsOptions {
   agentExempt?: string[];
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
   ownerVars?: Readonly<Record<string, string>>;
-  /** Whether a cron entry named by id/prefix currently has pre-grants (for `cron_edit` body checks). */
+  /** Whether a cron entry named by id/prefix currently has pre-grants (for `cron_edit` checks). */
   cronHasPreGrants?: (idOrPrefix: string) => boolean;
+  /** Looks up an existing cron entry by id/prefix (for `cron_edit` job/pre-grant checks). */
+  cronEntry?: (idOrPrefix: string) => { kind: "task" | "job"; body: string; preGrants?: readonly string[] } | undefined;
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
 }
 
 const MAX_AUTO_DENIALS = 3;
 const NOBODY = "approval is needed and nobody is present to give it";
 
-interface RunState { info: RunInfo; ownerMessages: string[]; denials: number; warned: Set<string> }
+interface RunState {
+  info: RunInfo;
+  ownerMessages: string[];
+  delegatedMessages: string[];
+  nonOwnerContext: string[];
+  denials: number;
+  warned: Set<string>;
+}
 type Signal = ApprovalChoice | "timeout" | "abort";
 interface Shown { run?: RunState; view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle; outcome: Promise<string>; settled(line: string): void }
 interface Outcome { result: CheckResult; log: string }
@@ -90,9 +106,19 @@ export class Approvals implements ApprovalControl {
   beginRun(place: string, run: RunInfo): void {
     // A run still registered under this key is over: settle its prompt rather than leave it live.
     this.abortOf(place, this.runs.get(place));
-    this.runs.set(place, { info: run, ownerMessages: run.attended ? [...(run.ownerMessages ?? [run.ownerText])] : [], denials: 0, warned: new Set() });
+    this.runs.set(place, {
+      info: run,
+      ownerMessages: run.attended ? [...(run.ownerMessages ?? [run.ownerText])] : [],
+      delegatedMessages: [...(run.delegatedMessages ?? [])],
+      nonOwnerContext: [...(run.nonOwnerContext ?? [])],
+      denials: 0,
+      warned: new Set(),
+    });
   }
   noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
+  noteDelegatedMessage(place: string, text: string): void { this.runs.get(place)?.delegatedMessages.push(text); }
+  noteNonOwnerContext(place: string, text: string): void { this.runs.get(place)?.nonOwnerContext.push(text); }
+  ownerMessagesOf(place: string): string[] { return [...(this.runs.get(place)?.ownerMessages ?? [])]; }
   endRun(place: string): void {
     const run = this.runs.get(place);
     this.runs.delete(place);
@@ -158,6 +184,7 @@ export class Approvals implements ApprovalControl {
         credentialFiles: piCredentialFiles(this.o.installPaths.agentDir),
         ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
         ...(this.o.cronHasPreGrants ? { cronHasPreGrants: this.o.cronHasPreGrants } : {}),
+        ...(this.o.cronEntry ? { cronEntry: this.o.cronEntry } : {}),
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],
           ask: [...this.configRules.ask, ...ruleFileRules.ask],
@@ -197,7 +224,13 @@ export class Approvals implements ApprovalControl {
     v: { reasons: string[]; onceOnly: boolean; alwaysRules: string[] },
   ): Promise<Outcome> {
     const out = run?.info.attended ? run.info.out : undefined;
-    const base = { tool: call.tool, detail: describeCall(call), reasons: v.reasons };
+    const desc = describeCallForApproval(call);
+    const base = {
+      tool: call.tool,
+      detail: desc.detail,
+      ...(desc.fullDetail !== undefined ? { fullDetail: desc.fullDetail } : {}),
+      reasons: v.reasons,
+    };
     if (!run) return deny(NOBODY);
     if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
     if (v.onceOnly) return this.prompt(place, run, out as ApprovalOut, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
@@ -219,7 +252,18 @@ export class Approvals implements ApprovalControl {
     let d: Decision;
     try {
       d = await this.o.decider.decide(
-        { ownerMessages: [...run.ownerMessages], ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }), ...(run.info.sessionId ? { sessionId: run.info.sessionId } : {}), tool: call.tool, detail: base.detail, reasons: v.reasons, policy: this.o.config.policy, workspace: this.o.workspace },
+        {
+          ownerMessages: [...run.ownerMessages],
+          ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }),
+          ...(run.delegatedMessages.length ? { delegatedMessages: [...run.delegatedMessages] } : {}),
+          ...(run.nonOwnerContext.length ? { nonOwnerContext: [...run.nonOwnerContext] } : {}),
+          ...(run.info.sessionId ? { sessionId: run.info.sessionId } : {}),
+          tool: call.tool,
+          detail: desc.deciderDetail,
+          reasons: v.reasons,
+          policy: this.o.config.policy,
+          workspace: this.o.workspace,
+        },
         o.signal,
       );
     } catch (e) {

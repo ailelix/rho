@@ -41,9 +41,17 @@ function isRegistryName(t: string): boolean {
 }
 
 /** An exact npm version (e.g. `1.2.3`, `2025.1.2-rc.1`), never a range or dist-tag. */
-const EXACT_NPM_VERSION = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const EXACT_NPM_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 /** An exact PyPI version (no wildcards or multi-clause ranges). */
 const EXACT_PYPI_VERSION = /^\d+[0-9A-Za-z._-]*$/;
+
+/** Maps a runner program (basename or path) to its package registry, matching `npx`/`npx.cmd` and `uvx`/`uvx.exe`. */
+export function runnerRegistry(program: string): "npm" | "pypi" | undefined {
+  const base = program.split(/[/\\]/).pop() ?? program;
+  if (base === "npx" || base === "npx.cmd") return "npm";
+  if (base === "uvx" || base === "uvx.exe") return "pypi";
+  return undefined;
+}
 
 /** The options rho understands before the first positional; any other one makes the command unvettable. */
 const BOOLEAN_OPTIONS: Record<"npm" | "pypi", ReadonlySet<string>> = {
@@ -142,8 +150,8 @@ export async function pinCommand(o: { command?: string; argv?: readonly string[]
   };
   if (tokens.length === 0) return done({ pinned: false, note: "not pinned: no command" });
 
-  const runner = tokens[0];
-  const registry = runner === "npx" ? ("npm" as const) : runner === "uvx" ? ("pypi" as const) : undefined;
+  const runner = tokens[0]!;
+  const registry = runnerRegistry(runner);
   if (registry === undefined) return done({ pinned: false, note: "not pinned: only npx and uvx commands are pinned" });
 
   const found = packageToken(tokens, registry);

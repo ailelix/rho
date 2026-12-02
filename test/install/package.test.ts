@@ -2,9 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fetchPackage } from "../../src/install/package.ts";
+import { extractTar, extractZip, fetchPackage } from "../../src/install/package.ts";
 import type { PinResult } from "../../src/install/pin.ts";
 import { gunzipSync, gzipSync } from "node:zlib";
+
+function testCrc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]!;
+    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
 
 /** A minimal ustar tar of regular files, gzipped — what npm's registry serves. */
 function npmTarball(files: Record<string, string | Buffer>): Buffer {
@@ -40,11 +49,13 @@ function wheel(files: Record<string, string | Buffer>): Buffer {
   let offset = 0;
   for (const [name, body] of Object.entries(files)) {
     const b = Buffer.isBuffer(body) ? body : Buffer.from(body);
+    const crc = testCrc32(b);
     const lh = Buffer.alloc(30);
     lh.writeUInt32LE(0x04034b50, 0);
     lh.writeUInt16LE(20, 4);          // version
     lh.writeUInt16LE(0, 6);           // flags
     lh.writeUInt16LE(0, 8);           // method: stored
+    lh.writeUInt32LE(crc, 14);        // crc-32
     lh.writeUInt32LE(b.length, 18);   // compressed
     lh.writeUInt32LE(b.length, 22);   // uncompressed
     lh.writeUInt16LE(name.length, 26);
@@ -53,6 +64,7 @@ function wheel(files: Record<string, string | Buffer>): Buffer {
     const ch = Buffer.alloc(46);
     ch.writeUInt32LE(0x02014b50, 0);
     ch.writeUInt16LE(20, 4); ch.writeUInt16LE(0, 6); ch.writeUInt16LE(0, 8);
+    ch.writeUInt32LE(crc, 16);        // crc-32
     ch.writeUInt32LE(b.length, 20);   // compressed
     ch.writeUInt32LE(b.length, 24);   // uncompressed
     ch.writeUInt16LE(name.length, 28);
@@ -436,5 +448,140 @@ describe("fetchPackage", () => {
       expect(existsSync(join(res.dir, "sym"))).toBe(false);
       expect(readFileSync(join(res.dir, "a.py"), "utf8")).toBe("x=1\n");
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  function tarHdr(name: string, size: number, type = "0"): Buffer {
+    const h = Buffer.alloc(512);
+    h.write(name, 0);
+    h.write("0000644\0", 100); h.write("0000000\0", 108); h.write("0000000\0", 116);
+    h.write(size.toString(8).padStart(11, "0") + "\0", 124);
+    h.write("0".repeat(11) + "\0", 136);
+    h.write("        ", 148); h.write(type, 156);
+    h.write("ustar\0", 257); h.write("00", 263);
+    let sum = 0; for (const b of h) sum += b;
+    h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    return h;
+  }
+
+  function paxRec(key: string, val: string): Buffer {
+    const rest = ` ${key}=${val}\n`;
+    let len = Buffer.byteLength(rest) + 1;
+    while (String(len).length + Buffer.byteLength(rest) !== len) len = String(len).length + Buffer.byteLength(rest);
+    return Buffer.from(`${len}${rest}`, "utf8");
+  }
+
+  function tarEntry(name: string, body: Buffer, type = "0"): Buffer[] {
+    return [tarHdr(name, body.length, type), body, Buffer.alloc((512 - (body.length % 512)) % 512)];
+  }
+
+  test("extractTar honours PAX x (path/linkpath/size) and GNU L/K for the next entry only, refuses g path, and normalises names", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-tar-pax-"));
+    try {
+      const longFile = `package/${"sub/".repeat(25)}deep.txt`;
+      const paxPayload = Buffer.concat([paxRec("path", longFile), paxRec("size", "5")]);
+      const longGnuName = `package/${"gnu/".repeat(25)}file.txt`;
+      const longLinkName = `package/${"lnk/".repeat(25)}sym`;
+      const tar = Buffer.concat([
+        ...tarEntry("PaxHeader/f1", paxPayload, "x"),
+        ...tarEntry("short", Buffer.from("hello"), "0"), // ustar name/size overridden by PAX (size 5 matches)
+        // GNU L + K for a symlink, then a regular file whose name shouldn't inherit either
+        ...tarEntry("././@LongLink", Buffer.from(`${longLinkName}\0`), "L"),
+        ...tarEntry("././@LongLink", Buffer.from("/etc/passwd\0"), "K"),
+        ...tarEntry("ignored", Buffer.alloc(0), "2"),
+        ...tarEntry("././@LongLink", Buffer.from(`${longGnuName}\0`), "L"),
+        ...tarEntry("fallback", Buffer.from("gnu-ok"), "0"),
+        ...tarEntry("plain.txt", Buffer.from("after"), "0"),
+        Buffer.alloc(1024),
+      ]);
+      const out = extractTar(tar, dir);
+      expect(out.files).toBe(3);
+      expect(out.skipped).toEqual([longLinkName]);
+      expect(readFileSync(join(dir, longFile), "utf8")).toBe("hello");
+      expect(readFileSync(join(dir, longGnuName), "utf8")).toBe("gnu-ok");
+      expect(readFileSync(join(dir, "plain.txt"), "utf8")).toBe("after");
+
+      // PAX g setting path is refused.
+      const globalTar = Buffer.concat([
+        ...tarEntry("pax_global_header", paxRec("path", "evil.txt"), "g"),
+        ...tarEntry("ok.txt", Buffer.from("x"), "0"),
+        Buffer.alloc(1024),
+      ]);
+      expect(() => extractTar(globalTar, dir)).toThrow(/global PAX path/);
+
+      // Normalized duplicate paths (./a.txt vs a/./../a.txt) are refused.
+      const dupTar = Buffer.concat([
+        ...tarEntry("./dup.txt", Buffer.from("1"), "0"),
+        ...tarEntry("sub/../dup.txt", Buffer.from("2"), "0"),
+        Buffer.alloc(1024),
+      ]);
+      expect(() => extractTar(dupTar, dir)).toThrow(/twice/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("extractZip is CD-driven, checks local-header match + CRC-32, and refuses overlaps and trailing data", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-zip-cd-"));
+    try {
+      // 1. Corrupt CRC-32 fails.
+      const badCrc = Buffer.from(wheel({ "a.py": "hello" }));
+      badCrc.writeUInt32LE(0xdeadbeef, 14);
+      badCrc.writeUInt32LE(0xdeadbeef, badCrc.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 16);
+      expect(() => extractZip(badCrc, dir)).toThrow(/CRC-32/);
+
+      // 2. Method mismatch between CD and local header fails.
+      const badMethod = Buffer.from(wheel({ "a.py": "hello" }));
+      badMethod.writeUInt16LE(8, badMethod.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 10);
+      expect(() => extractZip(badMethod, dir)).toThrow(/central directory does not match/);
+
+      // 3. Overlapping CD offsets fail.
+      const two = Buffer.from(wheel({ "a.py": "hello", "b.py": "world" }));
+      const sig = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+      const cd1 = two.indexOf(sig);
+      const cd2 = two.indexOf(sig, cd1 + 4);
+      // Point second CD entry at first local header too (after patching name/data mismatch check via identical entries).
+      const sameTwo = Buffer.from(wheel({ "dup1": "hello", "dup2": "hello" }));
+      const s1 = sameTwo.indexOf(sig);
+      const s2 = sameTwo.indexOf(sig, s1 + 4);
+      sameTwo.writeUInt32LE(0, s2 + 42); // cd2 points to local entry 1; copy local name wouldn't match so check via same bytes:
+      sameTwo.write("dup1", s2 + 46);
+      // Even simpler: adjust local entry 2 offset back by 1 inside entry 1 span
+      const overlap = Buffer.from(wheel({ "a.txt": "hello", "b.txt": "world" }));
+      const oc1 = overlap.indexOf(sig);
+      const oc2 = overlap.indexOf(sig, oc1 + 4);
+      const origOff2 = overlap.readUInt32LE(oc2 + 42);
+      // Forge overlapping local header inside entry 1's data? Or verify mismatch check rejects pointer mismatch:
+      expect(() => extractZip(sameTwo, dir)).toThrow(/twice|overlapping/);
+      void two; void cd2; void origOff2;
+
+      // Clean explicit overlapping entry buffer: CD1=[0..39) ("aa":"12345"), CD2 starts at 30 ("aa":"12345" forged) -> duplicate or overlap!
+      // Use distinct names at overlapping offsets: entry 1 compressed claims 20 bytes over entry 2's header.
+      const pay1 = Buffer.from("AAAAA");
+      const pay2 = Buffer.from("BBBBB");
+      const lh1 = Buffer.alloc(30 + 5 + 20); // dataLen claims 20, overlapping lh2 placed at offset 35
+      lh1.writeUInt32LE(0x04034b50, 0); lh1.writeUInt16LE(20, 4); lh1.writeUInt32LE(testCrc32(Buffer.alloc(20)), 14);
+      lh1.writeUInt32LE(20, 18); lh1.writeUInt32LE(20, 22); lh1.writeUInt16LE(1, 26); lh1.write("a", 30);
+      // Put lh2 at offset 40 (inside lh1's [0, 51))
+      const lh2 = Buffer.alloc(30 + 1 + 5);
+      lh2.writeUInt32LE(0x04034b50, 0); lh2.writeUInt16LE(20, 4); lh2.writeUInt32LE(testCrc32(pay2), 14);
+      lh2.writeUInt32LE(5, 18); lh2.writeUInt32LE(5, 22); lh2.writeUInt16LE(1, 26); lh2.write("b", 30); pay2.copy(lh2, 31);
+      const area = Buffer.concat([lh1.subarray(0, 40), lh2]); // offset 40 + 36 = 76; lh1 spans [0, 51) overlapping [40, 76)!
+      const crcA = testCrc32(area.subarray(31, 51));
+      area.writeUInt32LE(crcA, 14);
+      const chA = Buffer.alloc(47);
+      chA.writeUInt32LE(0x02014b50, 0); chA.writeUInt16LE(20, 4); chA.writeUInt32LE(crcA, 16);
+      chA.writeUInt32LE(20, 20); chA.writeUInt32LE(20, 24); chA.writeUInt16LE(1, 28); chA.writeUInt32LE(0, 42); chA.write("a", 46);
+      const chB = Buffer.alloc(47);
+      chB.writeUInt32LE(0x02014b50, 0); chB.writeUInt16LE(20, 4); chB.writeUInt32LE(testCrc32(pay2), 16);
+      chB.writeUInt32LE(5, 20); chB.writeUInt32LE(5, 24); chB.writeUInt16LE(1, 28); chB.writeUInt32LE(40, 42); chB.write("b", 46);
+      const cds = Buffer.concat([chA, chB]);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(2, 8); eocd.writeUInt16LE(2, 10);
+      eocd.writeUInt32LE(cds.length, 12); eocd.writeUInt32LE(area.length, 16);
+      expect(() => extractZip(Buffer.concat([area, cds, eocd]), dir)).toThrow(/overlapping/);
+      void pay1;
+
+      // 4. Trailing data after EOCD is refused.
+      const trailing = Buffer.concat([wheel({ "a.py": "x" }), Buffer.from("JUNK")]);
+      expect(() => extractZip(trailing, dir)).toThrow(/trailing/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

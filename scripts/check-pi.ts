@@ -63,5 +63,27 @@ check("pi-tui defines tui.altScreen.search, previousPrompt, and nextPrompt keybi
   && readFileSync(tuiKb, "utf8").includes('"tui.altScreen.previousPrompt"')
   && readFileSync(tuiKb, "utf8").includes('"tui.altScreen.nextPrompt"'),
 );
+// resolveToolPath mirrors pi's resolveToCwd (file:// URLs, @ prefix, Unicode spaces).
+check("tools/path-utils.js resolveToCwd normalizes Unicode spaces and strips @",
+  has("dist/core/tools/path-utils.js", "resolvePath(filePath, cwd, { normalizeUnicodeSpaces: true, stripAtPrefix: true })"),
+);
+check("utils/paths.js normalizePath decodes file:// URLs and Unicode spaces",
+  has("dist/utils/paths.js", "UNICODE_SPACES = /[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g")
+  && has("dist/utils/paths.js", "return fileURLToPath(normalized);"),
+);
+const pathUtilsUrl = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js", import.meta.url).href;
+const { resolveToCwd } = await import(pathUtilsUrl) as { resolveToCwd: (p: string, cwd: string) => string };
+check("pi resolveToCwd resolves file:// URLs, @ prefix, and Unicode spaces as rho assumes",
+  resolveToCwd("file:///tmp/rho-check/.env", "/w") === "/tmp/rho-check/.env"
+  && resolveToCwd("@file:///tmp/rho-check/.env", "/w") === "/tmp/rho-check/.env"
+  && resolveToCwd("a\u00A0b\u202Fc", "/w") === "/w/a b c",
+);
+
+const piAiCompat = join(root, "..", "pi-ai", "dist", "compat.d.ts");
+const piAiEnv = join(root, "..", "pi-ai", "dist", "env-api-keys.js");
+check("pi-ai compat exports findEnvKeys",
+  existsSync(piAiCompat) && readFileSync(piAiCompat, "utf8").includes("env-api-keys")
+  && existsSync(piAiEnv) && readFileSync(piAiEnv, "utf8").includes("export function findEnvKeys("),
+);
 
 process.exit(failed ? 1 : 0);

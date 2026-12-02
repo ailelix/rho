@@ -6,7 +6,7 @@ import { CommandRegistry, coreCommands } from "../../../src/gateway/commands.ts"
 import type { Gateway, Outgoing, Place } from "../../../src/gateway/platform.ts";
 import { checkMatrixVersions, loginWithPassword } from "../../../src/platforms/matrix/api.ts";
 import { MatrixPlatform } from "../../../src/platforms/matrix/platform.ts";
-import { readMatrixState } from "../../../src/platforms/matrix/state.ts";
+import { readMatrixState, writeMatrixState } from "../../../src/platforms/matrix/state.ts";
 
 let dir: string;
 let server: ReturnType<typeof Bun.serve> | null = null;
@@ -96,7 +96,7 @@ function startFakeHomeserver() {
             rooms: {
               join: {
                 "!ops:ex": {
-                  state: { events: [{ type: "m.room.name", content: { name: "Ops" } }] },
+                  state: { events: [{ type: "m.room.name", state_key: "", content: { name: "Ops" } }] },
                   timeline: { events: [] },
                 },
               },
@@ -270,7 +270,7 @@ describe("MatrixPlatform", () => {
     await timeline("!enc:ex", [
       { type: "m.room.encrypted", event_id: "$e1", sender: "@owner:ex", content: {} },
       { type: "m.room.encrypted", event_id: "$e2", sender: "@owner:ex", content: {} },
-    ], { state: { events: [{ type: "m.room.encryption", content: { algorithm: "m.megolm.v1.aes-sha2" } }] } });
+    ], { state: { events: [{ type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2" } }] } });
     const notices = fake.reqs.filter((r) => r.path.includes(encodeURIComponent("!enc:ex")) && r.body?.msgtype === "m.notice");
     expect(notices).toHaveLength(1);
     expect(String(notices[0]!.body?.body)).toContain("end-to-end encrypted");
@@ -521,5 +521,74 @@ describe("MatrixPlatform", () => {
     } finally {
       release.resolve();
     }
+  });
+
+  test("restart with saved nextBatch still runs state sync to rebuild room names, membership, and encryption", async () => {
+    const fake = startFakeHomeserver();
+    server = fake.server;
+    const dataDir = join(dir, "data-restart");
+    writeMatrixState(dataDir, { nextBatch: "saved_batch_9", deviceId: "DEV42" });
+
+    const received: Place[] = [];
+    const commands = new CommandRegistry();
+    for (const c of coreCommands()) commands.register(c);
+    const plat = new MatrixPlatform(
+      { homeserver: fake.homeserver, accessTokenEnv: "MATRIX_ACCESS_TOKEN", accessToken: "MX_TOKEN", ownerId: "@owner:ex", rooms: ["#ops:ex"] },
+      { maxTurns: 10, maxMinutes: 5, progressEvery: 5, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true },
+      commands,
+      join(dir, "workspace", "inbox"),
+      dataDir,
+      undefined,
+      { syncTimeoutMs: 50, backoffBaseMs: 20, backoffMaxMs: 40, stopDrainTimeoutMs: 120 },
+    );
+    await plat.start({
+      message: async (p) => { received.push(p); },
+      answerApproval: async () => false,
+      complete: () => [],
+      commandList: () => [],
+      status: () => ({ model: "openai/gpt-5", contextTokens: null, contextWindow: null }),
+    });
+    try {
+      fake.pushSync({
+        rooms: {
+          join: {
+            "!ops:ex": {
+              timeline: {
+                events: [{ type: "m.room.message", event_id: "$r1", sender: "@owner:ex", content: { msgtype: "m.text", body: "rho: ping" } }],
+              },
+            },
+          },
+        },
+      });
+      for (let i = 0; i < 100 && received.length === 0; i++) await Bun.sleep(10);
+      expect(received[0]?.title).toBe("Ops");
+      expect(readMatrixState(dataDir).nextBatch).not.toBe("batch_init");
+    } finally {
+      await plat.stop();
+    }
+  });
+
+  test("ignores timeline/non-state encryption or name spoofing and requires 2 joined members in DM rooms", async () => {
+    const { fake, plat, received, timeline } = await harness();
+
+    // Non-owner m.room.encrypted and state-like timeline events without proper state_key do not encrypt or rename !ops:ex
+    await timeline("!ops:ex", [
+      { type: "m.room.encrypted", event_id: "$fakeenc", sender: "@other:ex", content: {} },
+      { type: "m.room.name", event_id: "$fakename", sender: "@other:ex", content: { name: "Hijacked" } },
+      { type: "m.room.encryption", event_id: "$fakeencstate", sender: "@other:ex", content: { algorithm: "m.megolm.v1.aes-sha2" } },
+      { type: "m.room.message", event_id: "$real1", sender: "@owner:ex", content: { msgtype: "m.text", body: "rho: status check" } },
+    ]);
+    expect(received.at(-1)?.place.title).toBe("Ops");
+    expect(received.at(-1)?.text).toContain("status check");
+
+    // DM candidate with only 1 member in account data is rejected, forcing creation of a clean 2-member DM
+    const fakeAccountDataRes = await fetch(`${fake.homeserver}/_matrix/client/v3/user/${encodeURIComponent("@rho:ex")}/account_data/m.direct`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: "Bearer MX_TOKEN" },
+      body: JSON.stringify({ "@owner:ex": ["!ops:ex"] }), // !ops:ex has 3 members in fake homeserver
+    });
+    expect(fakeAccountDataRes.ok).toBe(true);
+    const dm = await plat.homePlace();
+    expect(dm).toBe("matrix:dm-!created_dm:ex");
   });
 });

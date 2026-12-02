@@ -5,3 +5,4 @@ dist/
 .claude/
 .env
 config.toml
+rules.toml

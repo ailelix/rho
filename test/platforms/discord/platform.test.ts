@@ -55,9 +55,18 @@ function platform(
   return { internals, received };
 }
 
-const message = (channel: unknown, content: string) => ({
+const message = (channel: unknown, content: string, seenOpts?: unknown[]) => ({
   author: { id: OWNER, bot: false },
-  mentions: { has: (id: string) => content.includes(`<@${id}>`) },
+  mentions: {
+    has: (id: string, opts?: { ignoreEveryone?: boolean; ignoreRoles?: boolean }) => {
+      if (opts !== undefined) seenOpts?.push(opts);
+      const direct = content.includes(`<@${id}>`) || content.includes(`<@!${id}>`);
+      if (direct) return true;
+      if (!opts?.ignoreEveryone && content.includes("@everyone")) return true;
+      if (!opts?.ignoreRoles && content.includes("<@&")) return true;
+      return false;
+    },
+  },
   channel,
   content,
   attachments: new Map(),
@@ -113,6 +122,23 @@ describe("messages", () => {
     await internals.onMessage(message(channel, "/new"));
     await internals.onMessage(message(channel, "what about this?"));
     expect(received.map((r) => r.text)).toEqual(["/new", '[Thread started from: "original post"]\n\nwhat about this?']);
+  });
+
+  test("ignores @everyone and role pings when checking bot mention", async () => {
+    const { internals, received } = platform();
+    const { channel } = fakeChannel();
+    channel.id = "999"; // unconfigured guild channel: requires direct bot mention
+    const opts: unknown[] = [];
+    await internals.onMessage(message(channel, "@everyone heads up", opts));
+    await internals.onMessage(message(channel, "<@&555> deploy", opts));
+    expect(received).toEqual([]);
+    await internals.onMessage(message(channel, `<@${BOT}> deploy`, opts));
+    expect(received.map((r) => r.text)).toEqual(["deploy"]);
+    expect(opts).toEqual([
+      { ignoreEveryone: true, ignoreRoles: true },
+      { ignoreEveryone: true, ignoreRoles: true },
+      { ignoreEveryone: true, ignoreRoles: true },
+    ]);
   });
 });
 

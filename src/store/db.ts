@@ -302,7 +302,7 @@ export class MetaStore {
 
 export const WEB_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
 
-const hashWebToken = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
+export const hashWebToken = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
 
 /** Hashed browser session tokens for the WebUI (`rho_session` cookie). */
 export class WebSessionStore {
@@ -330,6 +330,10 @@ export class WebSessionStore {
 
   delete(token: string): void {
     this.db.query("DELETE FROM web_sessions WHERE token_hash = ?").run(hashWebToken(token));
+  }
+
+  revokeAll(): void {
+    this.db.query("DELETE FROM web_sessions").run();
   }
 
   prune(now = Date.now()): void {

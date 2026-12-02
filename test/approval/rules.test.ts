@@ -68,6 +68,10 @@ describe("call helpers", () => {
     expect(resolveToolPath("@../x", env)).toBe("/x");
     expect(resolveToolPath("~/a", env)).toBe("/home/o/a");
     expect(resolveToolPath("a/b", env)).toBe("/w/a/b");
+    expect(resolveToolPath("file:///home/o/.config/rho/.env", env)).toBe("/home/o/.config/rho/.env");
+    expect(resolveToolPath("@file:///home/o/.config/rho/rules.toml", env)).toBe("/home/o/.config/rho/rules.toml");
+    expect(resolveToolPath("file:///tmp/a/../b", env)).toBe("/tmp/b");
+    expect(resolveToolPath("a\u00A0b/c\u202Fd", env)).toBe("/w/a b/c d");
   });
   test("describeCall", () => {
     expect(describeCall(call("bash", { command: "ls -l" }))).toBe("ls -l");
@@ -174,6 +178,16 @@ describe("RuleFile", () => {
     expect(() => new RuleFile(file, logger).load()).toThrow(/^rules\.toml:/);
     writeFileSync(file, 'allow = ["Foo(x)"]\n');
     expect(() => new RuleFile(file, logger).load()).toThrow(/^rules\.toml: /);
+  });
+  test("removeAllow removes by exact rule text even when disk order differs from in-memory order", () => {
+    const f = new RuleFile(file, logger);
+    f.load();
+    f.append(["Bash(ls*)", "Read(docs/**)"]);
+    // Simulate hand edit reordering rules on disk so an index would hit the wrong rule
+    writeFileSync(file, 'allow = ["Read(docs/**)", "Bash(ls*)"]\n');
+    expect(f.removeAllow("Bash(ls*)")).toBe(true);
+    expect(f.rules().allow.map((r) => r.source)).toEqual(["Read(docs/**)"]);
+    expect(f.removeAllow("Bash(missing*)")).toBe(false);
   });
 });
 

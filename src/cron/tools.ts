@@ -39,9 +39,15 @@ export function cronHistoryTool(store: CronStore): ToolDefinition<typeof history
     description: "Read the cron triggers rho has run: their entries, times, status and output.",
     parameters: historyParams,
     async execute(_id, args) {
+      let entryId: string | undefined;
+      if (args.entry !== undefined) {
+        const entry = findEntry(store, args.entry);
+        if (!entry) return result(`No cron entry ${args.entry}.`, true);
+        entryId = entry.id;
+      }
       const rows = store.history({
         ...(args.limit !== undefined ? { limit: args.limit } : {}),
-        ...(args.entry !== undefined ? { entryId: args.entry } : {}),
+        ...(entryId !== undefined ? { entryId } : {}),
       });
       if (!rows.length) return result("No cron triggers have run.");
       return result(rows.map((t) => {
@@ -110,13 +116,17 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
         }
         const name = args.name.trim();
         if (!name) return result("Not created: give the entry a short name.", true);
+        const place = placeId(c.ownPlace());
+        if (args.kind === "task" && (!place || place === SILENT_PLACE || !/^([a-z]+):(.+)$/.test(place))) {
+          return result("Not created: task entries require a target place (only upkeep entries may be silent).", true);
+        }
         const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
         const entry = c.store.add({
           name,
           kind: args.kind,
           body: args.body,
           schedule,
-          place: placeId(c.ownPlace()),
+          place,
           preGrants: args.pre_grants ?? [],
           paused: false,
           timeoutSeconds: c.timeoutSeconds,
@@ -153,7 +163,8 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
       const entry = findEntry(c.store, args.id);
       if (!entry) return result(`No cron entry ${args.id}.`, true);
       if (args.action === "delete") c.store.remove(entry.id);
-      else c.store.update(entry.id, { paused: args.action === "pause" });
+      else if (args.action === "pause") c.store.update(entry.id, { paused: true });
+      else c.store.update(entry.id, { paused: false, nextAt: nextAfter(entry.schedule, c.timeZone, c.now()) });
       if (args.action === "resume") c.scheduler.nudge();
       return result(`${args.action === "delete" ? "Deleted" : args.action === "pause" ? "Paused" : "Resumed"} ${entry.id.slice(0, 8)}.`);
     },
@@ -219,7 +230,9 @@ export function scheduleOf(text: string, timeZone: string, now: Date): Schedule 
 
 /** An entry by full id or by the 8 characters `/cron` shows. */
 export function findEntry(store: CronStore, idOrPrefix: string): CronEntry | undefined {
-  return store.get(idOrPrefix) ?? store.list().find((e) => e.id.startsWith(idOrPrefix));
+  const key = idOrPrefix.trim();
+  if (!key) return undefined;
+  return store.get(key) ?? store.list().find((e) => e.id.startsWith(key));
 }
 
 export interface CronCommandContext {
@@ -260,7 +273,8 @@ export function cronCommand(c: CronCommandContext): Command {
         const entry = findEntry(c.store, id);
         if (!entry) return `No cron entry ${id}.`;
         if (verb === "delete") c.store.remove(entry.id);
-        else c.store.update(entry.id, { paused: verb === "pause" });
+        else if (verb === "pause") c.store.update(entry.id, { paused: true });
+        else c.store.update(entry.id, { paused: false, nextAt: nextAfter(entry.schedule, c.timeZone, c.now()) });
         if (verb === "resume") c.scheduler.nudge();
         return `${verb === "delete" ? "Deleted" : verb === "pause" ? "Paused" : "Resumed"} ${entry.id.slice(0, 8)}.`;
       }
@@ -288,11 +302,15 @@ function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): strin
   if (!body) return "A cron entry needs something to do.";
   // `add` always makes a task: a bare sentence is something for rho to do, not a script path. A job is made by
   // the cron_add tool (which names the script) or by an entry the agent creates with a path.
+  const place = placeId(ctx.place);
+  if (!place || place === SILENT_PLACE || !/^([a-z]+):(.+)$/.test(place)) {
+    return "Task entries require a target place (only upkeep entries may be silent).";
+  }
   const entry = c.store.add({
     kind: "task",
     body,
     schedule,
-    place: placeId(ctx.place),
+    place,
     preGrants: [],
     paused: false,
     timeoutSeconds: c.timeoutSeconds,

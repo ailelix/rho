@@ -342,4 +342,28 @@ describe("re-fix wave (B-I3): pinning follows npx/uvx argument grammar", () => {
     expect(s.pinned).toBe(false);
     expect(s.package).toBeUndefined();
   });
+
+  test("requires major.minor.patch for exact npm versions and matches runner basenames", async () => {
+    const a = reg();
+    const partial = await pinCommand({ command: "npx -y good@1.2", fetch: a.fetcher });
+    expect(partial.pinned).toBe(false);
+    expect(partial.package).toBeUndefined();
+    expect(partial.unvettable).toBe("version range is not pinned");
+
+    const full = await pinCommand({ command: "npx -y good@1.2.3", fetch: a.fetcher });
+    expect(full.package).toEqual({ registry: "npm", name: "good", version: "1.2.3" });
+
+    for (const runner of ["/usr/bin/npx", "npx.cmd"]) {
+      const r = await pinCommand({ command: `${runner} -y good`, fetch: a.fetcher });
+      expect(r.pinned).toBe(true);
+      expect(r.command).toBe(`${runner} -y good@1.0.0`);
+      expect(r.package).toEqual({ registry: "npm", name: "good", version: "1.0.0" });
+    }
+    for (const runner of ["/opt/bin/uvx", "uvx.exe"]) {
+      const r = await pinCommand({ command: `${runner} good`, fetch: a.fetcher });
+      expect(r.pinned).toBe(true);
+      expect(r.command).toBe(`${runner} good==1.0`);
+      expect(r.package).toEqual({ registry: "pypi", name: "good", version: "1.0" });
+    }
+  });
 });

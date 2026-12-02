@@ -179,9 +179,10 @@ function expandHome(value: string): string {
 
 function effectiveEnv(envFile: string | undefined, baseEnv: Record<string, string | undefined>): Record<string, string | undefined> {
   if (!envFile) return baseEnv;
-  const merged = { ...baseEnv };
-  loadDotenv(envFile, merged);
-  return merged;
+  // .env overrides inherited process.env so rotated secrets take effect on /refresh.
+  const fromDotenv: Record<string, string | undefined> = {};
+  loadDotenv(envFile, fromDotenv);
+  return { ...baseEnv, ...fromDotenv };
 }
 
 const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -430,7 +431,7 @@ class AttemptObserver {
   private initId: JsonRpcId | undefined;
   private initDone = false;
   private hasToolsCapability = false;
-  private readonly toolsListIds = new Set<JsonRpcId>();
+  private readonly toolsListIds = new Map<JsonRpcId, boolean>();
   private toolCount = 0;
   private lastError: unknown;
   private connected = false;
@@ -448,7 +449,10 @@ class AttemptObserver {
   beforeSend(msg: JsonRpcMessage): void {
     if (isJsonRpcRequest(msg)) {
       if (msg.method === "initialize") this.initId = msg.id;
-      else if (msg.method === "tools/list") this.toolsListIds.add(msg.id);
+      else if (msg.method === "tools/list") {
+        const cursor = (msg.params as { cursor?: unknown } | undefined)?.cursor;
+        this.toolsListIds.set(msg.id, !cursor);
+      }
     }
   }
 
@@ -494,7 +498,8 @@ class AttemptObserver {
       this.hasToolsCapability = Boolean(res.capabilities.tools);
       return;
     }
-    if (this.toolsListIds.has(msg.id)) {
+    const firstPage = this.toolsListIds.get(msg.id);
+    if (firstPage !== undefined) {
       this.toolsListIds.delete(msg.id);
       if ("error" in msg) {
         this.failImmediately(msg.error.message);
@@ -505,7 +510,7 @@ class AttemptObserver {
         this.failImmediately("Invalid MCP tools/list result");
         return;
       }
-      this.toolCount += res.tools.length;
+      this.toolCount = firstPage ? res.tools.length : this.toolCount + res.tools.length;
       if (!res.nextCursor) this.markConnected(this.toolCount);
     }
   }

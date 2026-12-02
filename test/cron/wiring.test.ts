@@ -38,3 +38,8 @@ test("a resumed cron trigger is prompted with RESUME_PROMPT but still judged aga
   expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
   expect(calls[0]!.meta.sessionFile).toBe("/x/s.jsonl");
 });
+
+test("a task entry with silent place throws a clear error", async () => {
+  const { run } = runner();
+  await expect(run({ ...entry, place: "" }, trigger)).rejects.toThrow(/tasks require a target place/);
+});

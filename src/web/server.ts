@@ -2,7 +2,7 @@ import type { Server, ServerWebSocket } from "bun";
 import type { WebConfig } from "../config/load.ts";
 import { pickLanguage } from "../i18n/index.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
-import type { WebSessionStore } from "../store/db.ts";
+import { hashWebToken, type WebSessionStore } from "../store/db.ts";
 import { WEB_ASSETS, type EmbeddedAsset } from "./assets.generated.ts";
 import {
   authorizeRequest,
@@ -17,6 +17,8 @@ import {
 
 export interface WebSocketData {
   clientIp?: string;
+  /** SHA-256 hex digest of the session cookie token that authenticated this WS upgrade, if any. */
+  sessionTokenHash?: string;
 }
 
 export interface WebRequestContext {
@@ -37,6 +39,14 @@ export interface WebServerOptions {
   };
   log?: Logger;
   now?: () => number;
+}
+
+export function decodeParam(raw: string): string | undefined {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return undefined;
+  }
 }
 
 export function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -62,6 +72,7 @@ export class WebServer {
   private readonly assets: Record<string, EmbeddedAsset>;
   private readonly log: Logger;
   private readonly now: () => number;
+  private readonly sockets = new Set<ServerWebSocket<WebSocketData>>();
 
   constructor(private readonly o: WebServerOptions) {
     this.assets = o.assets ?? WEB_ASSETS;
@@ -102,7 +113,14 @@ export class WebServer {
         if (url.pathname === "/ws") {
           if (!this.o.ws) return new Response("WebSocket unavailable", { status: 404 });
           if (!auth.authenticated) return json({ error: "Unauthorized" }, 401);
-          const upgraded = server.upgrade(req, { data: { ...(auth.clientIp ? { clientIp: auth.clientIp } : {}) } });
+          const token = auth.authRequired && !auth.trusted ? cookieValue(req, SESSION_COOKIE) : undefined;
+          const sessionTokenHash = token ? hashWebToken(token) : undefined;
+          const upgraded = server.upgrade(req, {
+            data: {
+              ...(auth.clientIp ? { clientIp: auth.clientIp } : {}),
+              ...(sessionTokenHash ? { sessionTokenHash } : {}),
+            },
+          });
           return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
         }
 
@@ -139,7 +157,10 @@ export class WebServer {
 
         if (url.pathname === "/api/auth/logout" && req.method === "POST") {
           const token = cookieValue(req, SESSION_COOKIE);
-          if (token) sessions.delete(token);
+          if (token) {
+            sessions.delete(token);
+            this.closeSocketsForToken(token);
+          }
           return json(
             { ok: true },
             200,
@@ -180,16 +201,42 @@ export class WebServer {
       },
       websocket: {
         maxPayloadLength: 64 * 1024 * 1024,
-        open: (ws) => this.o.ws?.open?.(ws),
+        open: (ws) => {
+          this.sockets.add(ws);
+          this.o.ws?.open?.(ws);
+        },
         message: (ws, message) => this.o.ws?.message?.(ws, message),
-        close: (ws) => this.o.ws?.close?.(ws),
+        close: (ws) => {
+          this.sockets.delete(ws);
+          this.o.ws?.close?.(ws);
+        },
       },
     });
     this.log.info(`web UI listening on ${this.url}`, "web");
   }
 
+  /** Closes open WebSocket connections authenticated by `token` (e.g. on logout). */
+  closeSocketsForToken(token: string): void {
+    const hash = hashWebToken(token);
+    for (const ws of [...this.sockets]) {
+      if (ws.data?.sessionTokenHash !== hash) continue;
+      this.sockets.delete(ws);
+      try { ws.close(4001, "Session revoked"); } catch { /* already closed */ }
+    }
+  }
+
+  /** Closes all open WebSocket connections authenticated via session cookies (e.g. on credential change). */
+  closeAuthenticatedSockets(): void {
+    for (const ws of [...this.sockets]) {
+      if (ws.data?.sessionTokenHash === undefined) continue;
+      this.sockets.delete(ws);
+      try { ws.close(4001, "Credentials changed"); } catch { /* already closed */ }
+    }
+  }
+
   async stop(): Promise<void> {
     if (!this.server) return;
+    this.sockets.clear();
     await this.server.stop(true);
     this.server = undefined;
   }

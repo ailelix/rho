@@ -38,6 +38,13 @@ describe("web startup validation", () => {
     );
   });
 
+  test("refuses partial credentials and refuses hosts or trusted_proxies without credentials", () => {
+    expect(() => validateWebStartup(webCfg({ missingCredential: "RHO_WEB_PASSWORD" }))).toThrow(/RHO_WEB_PASSWORD/);
+    expect(() => validateWebStartup(webCfg(), undefined, { RHO_WEB_USER: "alice" })).toThrow(/RHO_WEB_PASSWORD/);
+    expect(() => validateWebStartup(webCfg({ hosts: ["rho.example.com"] }))).toThrow(/RHO_WEB_USER and RHO_WEB_PASSWORD/);
+    expect(() => validateWebStartup(webCfg({ trustedProxies: ["127.0.0.1"] }))).toThrow(/RHO_WEB_USER and RHO_WEB_PASSWORD/);
+  });
+
   test("allows loopback without credentials and non-loopback with credentials (with clear-http warning)", () => {
     const warns: string[] = [];
     const logger = { debug() {}, info() {}, warn(m: string) { warns.push(m); }, error() {}, setLevel() {} };
@@ -131,6 +138,53 @@ describe("auth, trusted networks, and proxy headers", () => {
       trusted: true,
       clientIp: "10.1.2.3",
     });
+
+    // Non-v4-mapped IPv6 with ::ffff:a.b.c.d suffix is NOT treated as IPv4.
+    const fakeMapped = new Request("http://127.0.0.1:7300/api/chat", {
+      headers: { "x-forwarded-for": "2001:db8::ffff:10.1.2.3" },
+    });
+    expect(authorizeRequest(fakeMapped, "127.0.0.1", cfg, sessions)).toMatchObject({
+      authenticated: false,
+      trusted: false,
+    });
+
+    // Conflicting forwarding headers block trusted_lan.
+    const conflictReq = new Request("http://127.0.0.1:7300/api/chat", {
+      headers: { "x-forwarded-for": "10.1.2.3", "x-real-ip": "203.0.113.9" },
+    });
+    expect(authorizeRequest(conflictReq, "127.0.0.1", cfg, sessions)).toMatchObject({
+      authenticated: false,
+      trusted: false,
+    });
+
+    const conflictFwd = new Request("http://127.0.0.1:7300/api/chat", {
+      headers: { "x-forwarded-for": "10.1.2.3", forwarded: "for=203.0.113.9" },
+    });
+    expect(authorizeRequest(conflictFwd, "127.0.0.1", cfg, sessions)).toMatchObject({
+      authenticated: false,
+      trusted: false,
+    });
+
+    // Agreeing forwarding headers still trust.
+    const agreeReq = new Request("http://127.0.0.1:7300/api/chat", {
+      headers: { "x-forwarded-for": "10.1.2.3", "x-real-ip": "10.1.2.3", forwarded: "for=10.1.2.3" },
+    });
+    expect(authorizeRequest(agreeReq, "127.0.0.1", cfg, sessions)).toMatchObject({
+      authenticated: true,
+      trusted: true,
+      clientIp: "10.1.2.3",
+    });
+
+    // x-forwarded-proto uses the rightmost value (nearest proxy).
+    const protoDowngrade = new Request("http://127.0.0.1:7300/api/chat", {
+      headers: { "x-forwarded-for": "10.1.2.3", "x-forwarded-proto": "https, http" },
+    });
+    expect(authorizeRequest(protoDowngrade, "127.0.0.1", cfg, sessions).isHttps).toBe(false);
+
+    const protoUpgrade = new Request("http://127.0.0.1:7300/api/chat", {
+      headers: { "x-forwarded-for": "10.1.2.3", "x-forwarded-proto": "http, https" },
+    });
+    expect(authorizeRequest(protoUpgrade, "127.0.0.1", cfg, sessions).isHttps).toBe(true);
   });
 
   test("session cookie auth, constant-time verify, and Secure flag", () => {

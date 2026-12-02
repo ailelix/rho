@@ -297,9 +297,9 @@
   }
 
   .logs-viewport {
-    background: var(--bg-subtle, rgba(0, 0, 0, 0.2));
+    background: var(--surface-1);
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm, 6px);
+    border-radius: var(--radius-sm);
     padding: 10px;
     min-height: 320px;
     max-height: 62vh;
@@ -345,15 +345,15 @@
   }
 
   .lvl-badge-info {
-    color: var(--accent);
+    color: var(--primary);
   }
 
   .lvl-badge-warn {
-    color: var(--warn, #d97706);
+    color: var(--warning);
   }
 
   .lvl-badge-error {
-    color: var(--danger, #dc2626);
+    color: var(--danger);
   }
 
   .log-ctx {

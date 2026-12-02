@@ -1,14 +1,32 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
+import { lookup } from "node:dns/promises";
 import TurndownService from "turndown";
 import { Type } from "typebox";
+import { ipInCidr, isLoopbackHost, parseIp } from "../utils/net.ts";
 import { withTimeoutSignal } from "./abort.ts";
 
 export const DEFAULT_FETCH_CHARS = 20_000;
 export const MAX_FETCH_CHARS = 50_000;
 export const FETCH_TIMEOUT_MS = 20_000;
 export const MAX_FETCH_BYTES = 2 * 1024 * 1024;
+export const MAX_HTML_CHARS = 512 * 1024;
+const MAX_REDIRECTS = 10;
+
+const PRIVATE_CIDRS = [
+  "0.0.0.0/8",
+  "10.0.0.0/8",
+  "100.64.0.0/10",
+  "127.0.0.0/8",
+  "169.254.0.0/16",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "::/128",
+  "::1/128",
+  "fc00::/7",
+  "fe80::/10",
+];
 
 export type FetchFn = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -16,6 +34,8 @@ export interface FetchDeps {
   fetch?: FetchFn;
   timeoutMs?: number;
   maxBytes?: number;
+  maxHtmlChars?: number;
+  blockPrivate?: boolean;
 }
 
 export interface FetchOptions extends FetchDeps {
@@ -30,6 +50,7 @@ export interface FetchResult {
   text: string;
   truncated: boolean;
   bytesTruncated: boolean;
+  htmlTruncated?: boolean;
 }
 
 const cleanLine = (s: string): string => s.replace(/\s+/g, " ").trim();
@@ -145,8 +166,6 @@ function makeTurndown(): TurndownService {
  */
 function ensureHtmlBody(html: string): string {
   if (/<body\b/i.test(html)) return html;
-  const doc = parseHTML(html).document;
-  if (cleanLine(doc.body?.textContent ?? "")) return html;
   const withoutDoctype = html.replace(/^\s*<!doctype[^>]*>/i, "");
   const withoutRoot = withoutDoctype.replace(/<\/?html\b[^>]*>/gi, "");
   if (/<\/head>/i.test(withoutRoot)) {
@@ -165,7 +184,9 @@ function extractHtmlMarkdown(html: string): { title?: string; text: string } {
   let markdown = "";
 
   try {
-    const article = new Readability(document as unknown as Document).parse();
+    // Readability mutates the DOM in-place; clone once so fallback reuses the single parseHTML result.
+    const readableDoc = document.cloneNode(true);
+    const article = new Readability(readableDoc as unknown as Document).parse();
     if (article) {
       const articleTitle = cleanLine(article.title ?? "");
       if (articleTitle) title = articleTitle;
@@ -180,11 +201,10 @@ function extractHtmlMarkdown(html: string): { title?: string; text: string } {
   }
 
   if (!markdown) {
-    const fallbackDoc = parseHTML(normalized).document;
-    for (const el of fallbackDoc.querySelectorAll("script, style, noscript, svg, template")) {
+    for (const el of document.querySelectorAll("script, style, noscript, svg, template")) {
       el.remove();
     }
-    const root = fallbackDoc.querySelector("main") ?? fallbackDoc.body ?? fallbackDoc.documentElement;
+    const root = document.querySelector("main") ?? document.body ?? document.documentElement;
     if (root) {
       markdown = normalizeSpace(td.turndown(root.innerHTML ?? ""));
       if (!markdown && root.textContent) {
@@ -202,6 +222,37 @@ function extractHtmlMarkdown(html: string): { title?: string; text: string } {
   return { ...(title ? { title } : {}), text: markdown };
 }
 
+function isPrivateIpOrHost(hostname: string): boolean {
+  const h = hostname.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (!h) return true;
+  if (isLoopbackHost(h) || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) {
+    return true;
+  }
+  if (parseIp(h)) {
+    return PRIVATE_CIDRS.some((cidr) => ipInCidr(h, cidr));
+  }
+  return false;
+}
+
+async function assertPublicUrl(url: URL, customFetch: boolean): Promise<void> {
+  if (isPrivateIpOrHost(url.hostname)) {
+    throw new Error(`Refused private or loopback host: ${url.hostname}`);
+  }
+  if (!customFetch && !parseIp(url.hostname)) {
+    let addrs: { address: string }[];
+    try {
+      addrs = await lookup(url.hostname, { all: true });
+    } catch {
+      return; // Let fetch report DNS failure normally.
+    }
+    for (const a of addrs) {
+      if (isPrivateIpOrHost(a.address)) {
+        throw new Error(`Refused private or loopback address for ${url.hostname}`);
+      }
+    }
+  }
+}
+
 function assertHttpUrl(raw: string): URL {
   let url: URL;
   try {
@@ -215,30 +266,52 @@ function assertHttpUrl(raw: string): URL {
   return url;
 }
 
-/** Fetches any http(s) URL (including loopback/private addresses) and extracts bounded readable text. */
+/** Fetches an http(s) URL (optionally blocking loopback/private targets) and extracts bounded readable text. */
 export async function fetchWeb(rawUrl: string, opts: FetchOptions = {}): Promise<FetchResult> {
-  const url = assertHttpUrl(rawUrl);
+  const initialUrl = assertHttpUrl(rawUrl);
+  const customFetch = Boolean(opts.fetch);
   const fetchFn: FetchFn = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? FETCH_TIMEOUT_MS;
   const maxBytes = opts.maxBytes ?? MAX_FETCH_BYTES;
+  const maxHtmlChars = opts.maxHtmlChars ?? MAX_HTML_CHARS;
   const maxChars = clampChars(opts.maxChars);
+  const blockPrivate = Boolean(opts.blockPrivate);
 
   const { value } = await withTimeoutSignal(opts.signal, timeoutMs, async (signal) => {
-    const res = await fetchFn(url, {
-      headers: {
-        "User-Agent": "rho/1.0",
-        Accept: "text/html,application/xhtml+xml,text/plain,application/json,application/xml;q=0.9,*/*;q=0.8",
-      },
-      redirect: "follow",
-      signal,
-    });
+    const headers = {
+      "User-Agent": "rho/1.0",
+      Accept: "text/html,application/xhtml+xml,text/plain,application/json,application/xml;q=0.9,*/*;q=0.8",
+    };
+
+    let currentUrl = initialUrl;
+    let res: Response;
+    if (blockPrivate) {
+      let hops = 0;
+      for (;;) {
+        await assertPublicUrl(currentUrl, customFetch);
+        res = await fetchFn(currentUrl, { headers, redirect: "manual", signal });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get("location");
+          await res.body?.cancel().catch(() => {});
+          if (!loc) break;
+          if (++hops > MAX_REDIRECTS) throw new Error("Too many redirects");
+          currentUrl = assertHttpUrl(new URL(loc, currentUrl).href);
+          continue;
+        }
+        break;
+      }
+    } else {
+      res = await fetchFn(currentUrl, { headers, redirect: "follow", signal });
+    }
 
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""} fetching ${url.href}`);
+      throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""} fetching ${currentUrl.href}`);
     }
 
-    const finalUrl = res.url ? assertHttpUrl(res.url).href : url.href;
+    const finalParsed = res.url ? assertHttpUrl(res.url) : currentUrl;
+    if (blockPrivate) await assertPublicUrl(finalParsed, customFetch);
+    const finalUrl = finalParsed.href;
     const { mime, charset } = parseContentType(res.headers.get("content-type"));
     if (!isSupportedMime(mime)) {
       await res.body?.cancel().catch(() => {});
@@ -253,9 +326,15 @@ export async function fetchWeb(rawUrl: string, opts: FetchOptions = {}): Promise
     const rawText = decodeBytes(bytes, charset);
     let title: string | undefined;
     let body: string;
+    let htmlTruncated = false;
 
     if (looksHtml(mime, rawText)) {
-      const extracted = extractHtmlMarkdown(rawText);
+      let htmlInput = rawText;
+      if (htmlInput.length > maxHtmlChars) {
+        htmlInput = htmlInput.slice(0, maxHtmlChars);
+        htmlTruncated = true;
+      }
+      const extracted = extractHtmlMarkdown(htmlInput);
       title = extracted.title;
       body = extracted.text;
     } else if (mime === "application/json" || mime.endsWith("+json")) {
@@ -285,6 +364,7 @@ export async function fetchWeb(rawUrl: string, opts: FetchOptions = {}): Promise
       text: body,
       truncated,
       bytesTruncated,
+      ...(htmlTruncated ? { htmlTruncated } : {}),
     };
   });
 
@@ -305,6 +385,7 @@ const result = (text: string, isError = false) => ({
 /** `web_fetch(url, max_chars?)`: fetch a URL and return readable text bounded in size and time. */
 export function webFetchTool(deps: FetchDeps = {}): ToolDefinition<typeof fetchParams> {
   const maxBytes = deps.maxBytes ?? MAX_FETCH_BYTES;
+  const maxHtmlChars = deps.maxHtmlChars ?? MAX_HTML_CHARS;
   return {
     name: "web_fetch",
     label: "Fetch web page",
@@ -316,6 +397,7 @@ export function webFetchTool(deps: FetchDeps = {}): ToolDefinition<typeof fetchP
         const parts = [`URL: ${res.url}`, "", res.text || "(empty response)"];
         const notes: string[] = [];
         if (res.bytesTruncated) notes.push(`response exceeded ${maxBytes} bytes and was truncated before extraction`);
+        if (res.htmlTruncated) notes.push(`HTML exceeded ${maxHtmlChars} characters and was cut before parsing`);
         if (res.truncated) notes.push(`output truncated at ${res.text.length} characters`);
         if (notes.length > 0) parts.push("", `[${notes.join("; ")}]`);
         return result(parts.join("\n"));

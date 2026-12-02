@@ -2,7 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalControl } from "../approval/service.ts";
 import type { RhoConfig } from "../config/load.ts";
-import type { Agent, OpenAgentUsageContext } from "../engine/agent.ts";
+import type { Agent, OpenAgentUsageContext, RunMessages } from "../engine/agent.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
 import type { ModelRef } from "../models/ref.ts";
@@ -83,10 +83,15 @@ export interface RouterOptions {
     withheld: readonly string[];
     /**
      * One more prompt in the same session, given the concern, returning the revised text. Because it prompts
-     * the agent, the revision is what the session's next turn sees as the last assistant message; a caller
-     * that returns text without prompting would post a reply the session never holds.
+     * the agent via the run's `prompt` wrapper, revision turns count against `maxTurns` and observe `/stop`.
      */
-    revise(agent: Agent, view: RunView, verdict: Verdict, turn: number): Promise<string | undefined>;
+    revise(
+      agent: Agent,
+      view: RunView,
+      verdict: Verdict,
+      turn: number,
+      prompt?: (text: string) => Promise<RunMessages>,
+    ): Promise<string | undefined>;
   };
   /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
   after?(fn: () => void, ms: number): () => void;
@@ -118,6 +123,8 @@ export interface SessionState {
   interruptedByShutdown?: boolean;
   /** rho asked pi to abort the current run (a stop or a limit); pi keeps streaming until it settles. */
   abortRequested: boolean;
+  /** Cancels an in-flight reflect review when `/stop` or a time limit lands between turn end and reply. */
+  reflectAbort?: AbortController;
   /** Turns taken by the current (or last) run, for /session list and info. */
   turns: number;
   /** Timestamp when the active run started (`undefined` when idle), for `/status`. */
@@ -125,9 +132,11 @@ export interface SessionState {
   lastActive: number;
   /** The subagents this session's run has going: their prompts follow it, and /approval answers them. */
   subagents: Set<SessionState>;
-  /** Recorded from the current run, so a subagent it starts is attended exactly when it is, with its grants. */
+  /** Recorded from the current run, so a subagent it starts is attended exactly when it is, with its grants and owner words. */
   attended: boolean;
   preGrants: string[] | undefined;
+  /** The owner messages of the session's active (or most recent) run, inherited by subagents. */
+  runOwnerMessages: string[];
   /** Where a session that is not stored (a cron task) belongs, for the tools its subagents are given. */
   place: Place | undefined;
   /** Non-undefined for a subagent session: its parent, resolved role, short task label, and run mode flags. */
@@ -174,8 +183,12 @@ export interface RunInput {
   trigger: Trigger;
   /** What the approval run is told the owner said; the prompt text when absent. */
   ownerText?: string;
-  /** An attended run's owner messages so far, overriding `[ownerText]`: a resumed run's recorded words. */
+  /** An attended run's owner messages so far, overriding `[ownerText]`: a resumed run's recorded words, or inherited by a subagent. */
   ownerMessages?: string[];
+  /** Text written by the parent agent (subagent task/message), never the owner's words. */
+  delegatedText?: string;
+  /** Non-owner context for the run (e.g. a background subagent wake report). */
+  nonOwnerContext?: string;
   /** Emits a succeeded-tool line when `[runs] progress = "detailed"`. */
   onDetail?(line: string): void;
   /** Subagent short id prefix passed through to `detailLine`. */
@@ -235,7 +248,7 @@ export class RouterCore {
     const state: SessionState = {
       id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
       agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined,
-      lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, place: undefined,
+      lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, runOwnerMessages: [], place: undefined,
     };
     return state;
   }

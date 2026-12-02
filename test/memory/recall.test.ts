@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recall } from "../../src/memory/recall.ts";
+import { recall, readBounded } from "../../src/memory/recall.ts";
 
 let root: string;
 let sessions: string;
@@ -95,5 +95,28 @@ describe("recall", () => {
   test("an empty query finds nothing; a missing root is not an error", () => {
     expect(recall("   ", { root })).toEqual([]);
     expect(recall("x", { root: join(root, "nope") })).toEqual([]);
+  });
+
+  test("readBounded reads the tail starting at the first full line so recent turns remain searchable", () => {
+    const file = join(sessions, "tail.jsonl");
+    const early = JSON.stringify({
+      type: "message", id: "old", timestamp: "2026-11-20T09:00:00Z",
+      message: { role: "user", content: [{ type: "text", text: "early-needle-should-be-trimmed" }] },
+    });
+    const filler = JSON.stringify({
+      type: "message", id: "mid", timestamp: "2026-11-20T09:05:00Z",
+      message: { role: "user", content: [{ type: "text", text: "f".repeat(200) }] },
+    });
+    const late = JSON.stringify({
+      type: "message", id: "new", timestamp: "2026-11-20T09:10:00Z",
+      message: { role: "user", content: [{ type: "text", text: "late-needle-must-survive" }] },
+    });
+    writeFileSync(file, `${early}\n${filler}\n${late}\n`);
+
+    const tail = readBounded(file, Buffer.byteLength(late) + 80);
+    expect(tail).not.toContain("early-needle-should-be-trimmed");
+    expect(tail).toContain("late-needle-must-survive");
+    // Starts cleanly on a JSON line (not a truncated mid-line fragment)
+    expect(tail.trimStart().startsWith("{")).toBe(true);
   });
 });

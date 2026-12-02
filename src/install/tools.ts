@@ -19,7 +19,7 @@ import { ENV_NAME, passesToEveryServer } from "../mcp/transport.ts";
 import { applyMcp, applySkill, checkMcpSlot, entryExists, hasNonRegular, insideDir, MCP_NAME, plainName } from "./apply.ts";
 import { installedMcp, installedSkills } from "./inventory.ts";
 import { STOPPED, type Clock } from "./limits.ts";
-import { type FetchLike, pinCommand } from "./pin.ts";
+import { type FetchLike, pinCommand, runnerRegistry } from "./pin.ts";
 import { createStageTool, createStagingSession, type SpawnLike, type StagingSession } from "./stage.ts";
 
 const REFRESH_NOTICE = "Not enabled in this session yet. To enable it, use /refresh (this may break the cache).";
@@ -278,10 +278,70 @@ interface NormalizedMcp {
   display: string;
 }
 
-const isRunnerProgram = (cmd: string): boolean => {
-  const base = cmd.split(/[/\\]/).pop() ?? cmd;
-  return base === "npx" || base === "uvx" || base === "npx.cmd" || base === "uvx.exe";
-};
+const isRunnerProgram = (cmd: string): boolean => runnerRegistry(cmd) !== undefined;
+
+const RUNNER_VALUE_FLAGS = new Set([
+  "-C",
+  "--prefix",
+  "--userconfig",
+  "--directory",
+  "--dir",
+  "--cwd",
+  "--project",
+  "--python",
+  "--from",
+  "-p",
+  "--package",
+]);
+
+function firstSubcommands(args: readonly string[], limit: number): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length && out.length < limit; i++) {
+    const a = args[i]!;
+    if (a === "--") break;
+    if (a.startsWith("-")) {
+      if (!a.includes("=") && RUNNER_VALUE_FLAGS.has(a)) i++;
+      continue;
+    }
+    out.push(a.toLowerCase());
+  }
+  return out;
+}
+
+/** Refuses alternative package runners and case variants (like NPX) so they cannot slip past npx/uvx pinning and staging. */
+function alternativeRunnerError(serverName: string, cmd: string, args: readonly string[]): string | undefined {
+  if (isRunnerProgram(cmd)) return undefined;
+  const base = (cmd.split(/[/\\]/).pop() ?? cmd).toLowerCase();
+  const prog = base.replace(/\.(?:cmd|exe|bat)$/, "");
+  let matched: string | undefined;
+  if (prog === "npx" || prog === "uvx") matched = cmd;
+  else if (prog === "bunx" || prog === "pnpx") matched = base;
+  else {
+    const [sub1, sub2] = firstSubcommands(args, 2);
+    if (prog === "npm" && (sub1 === "exec" || sub1 === "x")) matched = `${base} ${sub1}`;
+    else if ((prog === "pnpm" || prog === "yarn") && sub1 === "dlx") matched = `${base} dlx`;
+    else if (prog === "pipx" && sub1 === "run") matched = `${base} run`;
+    else if (prog === "uv" && sub1 === "tool" && sub2 === "run") matched = `${base} tool run`;
+  }
+  if (!matched) return undefined;
+  return `MCP server "${serverName}" uses "${matched}"; use npx or uvx instead so the package is pinned and staged.`;
+}
+
+const DANGEROUS_RUNNER_ENV = new Set([
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
+  "PYTHONHOME",
+  "PATH",
+  "BASH_ENV",
+  "ENV",
+]);
+
+/** Env keys that alter what npx/uvx fetches or executes rather than configuring the MCP server itself. */
+function isDangerousRunnerEnvKey(key: string): boolean {
+  return DANGEROUS_RUNNER_ENV.has(key) || /^npm_config_/i.test(key) || /^(?:UV|PIP|LD|DYLD)_/.test(key);
+}
 
 /** Scans a proposed env/header value for `!command` hooks and `${VAR}` / `$VAR` template references. */
 function scanConfigValue(raw: string): { refs: string[]; bang?: string } {
@@ -367,6 +427,7 @@ async function prepareProposal(
     const server: Record<string, unknown> = {};
     let display = "";
 
+    let usesPinnedRunner = false;
     if (m.command !== undefined) {
       let cmd = m.command.trim();
       let args = m.args ? [...m.args] : [];
@@ -377,7 +438,11 @@ async function prepareProposal(
       }
       if (!cmd) return { error: `MCP server "${m.name}" has an empty command.` };
 
+      const altErr = alternativeRunnerError(m.name, cmd, args);
+      if (altErr) return { error: altErr };
+
       if (isRunnerProgram(cmd)) {
+        usesPinnedRunner = true;
         const pin = await pinCommand({
           argv: [cmd, ...args],
           ...(ctx.fetch ? { fetch: ctx.fetch as unknown as FetchLike } : {}),
@@ -423,6 +488,9 @@ async function prepareProposal(
 
     for (const [k, v] of Object.entries(env)) {
       if (!ENV_NAME.test(k)) return { error: `"${k}" is not a valid environment variable name.` };
+      if (usesPinnedRunner && isDangerousRunnerEnvKey(k)) {
+        return { error: `MCP server "${m.name}" sets "${k}" in env, which is not allowed for npx/uvx servers.` };
+      }
       const scanned = scanConfigValue(v);
       if (scanned.bang !== undefined) {
         extraRisks.push(`MCP server "${m.name}" runs shell command !${scanned.bang} on connect (env "${k}").`);

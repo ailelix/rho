@@ -350,15 +350,16 @@
   }
 
   .field label {
-    font-size: var(--text-xs);
+    font-size: 12px;
     color: var(--text-muted);
+    font-weight: 500;
   }
 
   .check-row {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: var(--text-sm);
+    font-size: 13px;
   }
 
   .btn-row {
@@ -371,7 +372,7 @@
     border: 1px solid var(--border);
     border-radius: 6px;
     padding: 8px 10px;
-    font-size: var(--text-xs);
+    font-size: 12px;
   }
 
   .manifest-box summary {

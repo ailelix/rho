@@ -150,6 +150,13 @@ export class MatrixPlatform implements Platform {
     this.stopped = false;
     this.syncAbort = new AbortController();
     this.state = readMatrixState(this.dataDir);
+    this.joinedRooms.clear();
+    this.directRooms.clear();
+    this.roomNames.clear();
+    this.roomMembers.clear();
+    this.encryptedRooms.clear();
+    this.encryptedNoticed.clear();
+    this.lastThreadEvent.clear();
 
     const who = await this.client.whoami(this.syncAbort.signal);
     this.botUserId = who.user_id;
@@ -170,9 +177,10 @@ export class MatrixPlatform implements Platform {
     await this.resolveConfiguredRooms(this.syncAbort.signal);
     await this.loadDirectAccountData();
 
+    // Always rebuild room metadata (names, encryption, members) on start; keep saved nextBatch for timeline.
+    const initial = await this.client.sync({ timeout: 0, filter: INITIAL_SYNC_FILTER }, this.syncAbort.signal);
+    this.ingestSyncMetadata(initial);
     if (!this.state.nextBatch) {
-      const initial = await this.client.sync({ timeout: 0, filter: INITIAL_SYNC_FILTER }, this.syncAbort.signal);
-      this.ingestSyncMetadata(initial);
       this.state.nextBatch = initial.next_batch;
       this.saveState();
     }
@@ -212,8 +220,8 @@ export class MatrixPlatform implements Platform {
       return `matrix:${placeKey(roomId, this.isDmRoom(roomId))}`;
     }
 
-    // 1. Reuse stored dmRoomId if still joined with owner.
-    if (this.state.dmRoomId && (await this.isValidDmRoom(this.state.dmRoomId))) {
+    // 1. Reuse stored dmRoomId if still unencrypted and joined by exactly owner + bot.
+    if (this.state.dmRoomId && !this.encryptedRooms.has(this.state.dmRoomId) && (await this.isValidDmRoom(this.state.dmRoomId))) {
       return `matrix:dm-${this.state.dmRoomId}`;
     }
     // 2. Find an existing DM in m.direct.
@@ -324,9 +332,7 @@ export class MatrixPlatform implements Platform {
     try {
       const { joined } = await this.client.getJoinedMembers(roomId);
       const ids = Object.keys(joined);
-      if (!ids.includes(this.botUserId)) return false;
-      // Either owner already joined, or bot just created/invited owner and only bot is in it so far.
-      return ids.includes(this.cfg.ownerId) || (roomId === this.state.dmRoomId && ids.length === 1);
+      return ids.length === 2 && ids.includes(this.botUserId) && ids.includes(this.cfg.ownerId);
     } catch {
       return false;
     }
@@ -359,11 +365,11 @@ export class MatrixPlatform implements Platform {
   }
 
   private applyRoomStateEvent(roomId: string, ev: MatrixEvent): void {
-    if (ev.type === "m.room.name" && typeof ev.content.name === "string") {
+    if (ev.type === "m.room.name" && ev.state_key === "" && typeof ev.content.name === "string") {
       this.roomNames.set(roomId, ev.content.name);
-    } else if (ev.type === "m.room.encryption") {
+    } else if (ev.type === "m.room.encryption" && ev.state_key === "") {
       this.encryptedRooms.add(roomId);
-    } else if (ev.type === "m.room.member" && ev.state_key) {
+    } else if (ev.type === "m.room.member" && typeof ev.state_key === "string" && ev.state_key.length > 0) {
       const set = this.roomMembers.get(roomId) ?? new Set<string>();
       if (ev.content.membership === "join") set.add(ev.state_key);
       else set.delete(ev.state_key);
@@ -468,12 +474,11 @@ export class MatrixPlatform implements Platform {
     // Process joined room timelines.
     for (const [roomId, room] of Object.entries(res.rooms?.join ?? {})) {
       for (const ev of room.timeline?.events ?? []) {
-        if (ev.type === "m.room.name" || ev.type === "m.room.encryption" || ev.type === "m.room.member") {
+        if (ev.state_key !== undefined && (ev.type === "m.room.name" || ev.type === "m.room.encryption" || ev.type === "m.room.member")) {
           this.applyRoomStateEvent(roomId, ev);
           continue;
         }
         if (ev.type === "m.room.encrypted") {
-          this.encryptedRooms.add(roomId);
           if (ev.sender === this.cfg.ownerId) await this.notifyEncryptedOnce(roomId);
           continue;
         }

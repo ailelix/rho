@@ -27,13 +27,15 @@ RUN apt-get update \
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
 RUN useradd -m -s /bin/bash rho \
- && echo 'rho ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/rho
+ && echo 'rho ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/rho \
+ && chmod 0440 /etc/sudoers.d/rho
 COPY --from=build /rho /usr/local/bin/rho
 COPY --from=build /src/LICENSE /src/dist/THIRD_PARTY_NOTICES.md /src/example.toml /usr/share/doc/rho/
 
 USER rho
 WORKDIR /home/rho
-ENV LANG=C.UTF-8
+ENV LANG=C.UTF-8 \
+    RHO_RESTART=exit
 EXPOSE 7300
 ENTRYPOINT ["tini", "--", "rho"]
 CMD ["serve"]

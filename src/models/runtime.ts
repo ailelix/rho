@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
+import { findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ConfigError, type RhoConfig } from "../config/load.ts";
 import { readDiscovered } from "./discovered.ts";
@@ -79,7 +80,16 @@ export async function writeModelsJson(agentDir: string, providers: RhoConfig["pr
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new ConfigError(`${path} is not valid JSON: ${(e as Error).message}`);
   }
   mkdirSync(agentDir, { recursive: true });
-  writeFileSync(path, `${JSON.stringify({ ...existing, providers: out }, null, 2)}\n`);
+  const tmp = `${path}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, `${JSON.stringify({ ...existing, providers: out }, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  try {
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 export function createModelRuntime(agentDir: string): Promise<ModelRuntime> {
@@ -96,15 +106,37 @@ export function supportsImages(model: Model<any>): boolean {
   return model.input.includes("image");
 }
 
+const BEDROCK_ENV_VARS = [
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "AWS_BEARER_TOKEN_BEDROCK",
+] as const;
+
 /**
- * The environment variables pi reads provider keys from, for providers that are authenticated through the
- * environment right now: pi names the variable in the provider's auth status (label).
+ * Every provider key variable pi knows about that is set in `env` (regardless of whether the provider
+ * authenticates via env, auth.json, or oauth), plus any env-var label reported by the runtime.
  */
-export function providerKeyEnvNames(rt: ModelRuntime): string[] {
+export function providerKeyEnvNames(
+  rt: ModelRuntime,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const definedEnv = Object.fromEntries(
+    Object.entries(env).filter((e): e is [string, string] => typeof e[1] === "string"),
+  );
   const names = new Set<string>();
-  for (const p of rt.getProviders()) {
+  const providers = rt.getProviders();
+  for (const p of providers) {
+    for (const k of findEnvKeys(p.id, definedEnv) ?? []) names.add(k);
     const st = rt.getProviderAuthStatus(p.id);
-    if (st.source === "environment" && st.label && /^[A-Za-z_][A-Za-z0-9_]*$/.test(st.label)) names.add(st.label);
+    if (st.label && /^[A-Za-z_][A-Za-z0-9_]*$/.test(st.label) && (st.source === "environment" || Boolean(definedEnv[st.label]))) {
+      names.add(st.label);
+    }
+  }
+  if (providers.some((p) => p.id === "amazon-bedrock")) {
+    for (const k of BEDROCK_ENV_VARS) {
+      if (definedEnv[k]) names.add(k);
+    }
   }
   return [...names];
 }

@@ -66,12 +66,16 @@ export class OAuthCoordinator {
         const promptId = randomUUID();
         entry.state.pendingPrompt = { promptId, ...view };
         entry.state.status = "waiting";
-        entry.resolvePrompt = (val: unknown) => {
+        const settle = (val: unknown) => {
+          ac.signal.removeEventListener("abort", onAbort);
           delete entry.state.pendingPrompt;
           entry.resolvePrompt = undefined;
           entry.state.status = "running";
           resolve(val as T | undefined);
         };
+        const onAbort = () => settle(undefined);
+        ac.signal.addEventListener("abort", onAbort, { once: true });
+        entry.resolvePrompt = settle;
       });
 
     const prompts: Prompts = {
@@ -133,7 +137,7 @@ export class OAuthCoordinator {
     }
     if (opts.cancel) {
       entry.ac.abort();
-      entry.resolvePrompt(undefined);
+      entry.resolvePrompt?.(undefined);
       return true;
     }
     entry.resolvePrompt(opts.value);

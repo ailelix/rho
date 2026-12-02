@@ -1,9 +1,27 @@
+import { posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ConfigError } from "./error.ts";
 
 export interface Rule { source: string; tool: string; arg?: string }
 export interface RuleSet { allow: Rule[]; ask: Rule[]; deny: Rule[] }
 
 const ARG_TOOLS = new Set(["bash", "read", "write", "edit", "ls", "grep", "find"]);
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/** Normalizes a rule path the way resolveToolPath does (Unicode spaces, `@`, `file://`, `.` and `..`). */
+function normalizeRulePath(raw: string): string | undefined {
+  let p = raw.trim().replace(UNICODE_SPACES, " ");
+  if (p.startsWith("@")) p = p.slice(1);
+  if (/^file:\/\//.test(p)) {
+    try { p = fileURLToPath(p); } catch { return undefined; }
+  }
+  if (p === "~") return "~";
+  if (p.startsWith("~/")) {
+    const rest = posix.normalize(p.slice(2));
+    return rest === "." ? "~" : `~/${rest}`;
+  }
+  return posix.normalize(p);
+}
 
 export function parseRule(s: string): Rule {
   const m = /^([^()\s]+)(?:\(([\s\S]*)\))?$/.exec(s.trim());
@@ -34,7 +52,9 @@ export function preGrantProblem(s: string): string | undefined {
   }
   if (rule.tool === "write" || rule.tool === "edit") {
     if (rule.arg === undefined) return `a bare ${rule.tool === "write" ? "Write" : "Edit"} rule would allow writing any file`;
-    if (/^(?:~|\/)?\/?\*+(?:\/\*+)*\/?$/.test(rule.arg.trim()) || /^\*/.test(rule.arg.trim()))
+    const norm = normalizeRulePath(rule.arg);
+    if (norm === undefined) return "a Write or Edit pre-grant must name a valid path";
+    if (/^(?:~(?:\/(?:\.\.\/)*)?|\/)?\/?\*+(?:\/\*+)*\/?$/.test(norm) || /^\*/.test(norm))
       return "a Write or Edit pre-grant must name a narrow path, not every file";
   }
   return undefined;

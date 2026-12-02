@@ -66,6 +66,7 @@ export function buildPlatforms(cfg: RhoConfig, deps: PlatformDeps): Map<string, 
         deps.commands,
         deps.inbox,
         deps.cronStore,
+        { dataDir: deps.dataDir },
       ),
     );
   }

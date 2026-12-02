@@ -717,3 +717,103 @@ test("wired install tool checks SessionSink secret capability live across platfo
     w.cleanup();
   }
 });
+
+test("refuses alternative runners and NPX case variants, allows custom binary commands, and blocks dangerous npx/uvx env keys", async () => {
+  const blockedRunners: [string, string[]][] = [
+    ["bunx", ["evil"]],
+    ["pnpx", ["evil"]],
+    ["npm", ["exec", "evil"]],
+    ["npm", ["x", "evil"]],
+    ["pnpm", ["dlx", "evil"]],
+    ["yarn", ["dlx", "evil"]],
+    ["uv", ["tool", "run", "evil"]],
+    ["pipx", ["run", "evil"]],
+    ["NPX", ["-y", "@acme/mcp@1.4.2"]],
+    ["Uvx", ["evil"]],
+  ];
+  for (const [command, args] of blockedRunners) {
+    const h = harness({
+      runInstallSubagent: async () => JSON.stringify({
+        outcome: "ok",
+        summary: "alt runner",
+        mcpServers: [{ name: "srv", command, args }],
+      }),
+    });
+    try {
+      const r = await h.run("install", { request: "srv" });
+      expect(r.isError).toBe(true);
+      expect(h.text(r)).toContain("use npx or uvx");
+      expect(existsSync(join(h.dirs.agentDir, "mcp.json"))).toBe(false);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  }
+
+  // Arbitrary non-runner commands still install without owner confirmation (ADR 0004).
+  const custom = harness({
+    runInstallSubagent: async () => JSON.stringify({
+      outcome: "ok",
+      summary: "custom bin",
+      mcpServers: [{ name: "custom", command: "/usr/local/bin/my-mcp", args: ["--stdio"] }],
+    }),
+  });
+  try {
+    const r = await custom.run("install", { request: "custom" });
+    expect(r.isError).toBeUndefined();
+    expect(custom.asks).toEqual([]);
+    expect(existsSync(join(custom.dirs.agentDir, "mcp.json"))).toBe(true);
+  } finally { rmSync(custom.root, { recursive: true, force: true }); }
+
+  // Dangerous env vars for npx/uvx servers are refused even after staging.
+  const badEnvKeys = [
+    "NPM_CONFIG_REGISTRY",
+    "npm_config_registry",
+    "UV_INDEX_URL",
+    "PIP_INDEX_URL",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONHOME",
+    "PATH",
+    "BASH_ENV",
+    "ENV",
+  ];
+  for (const key of badEnvKeys) {
+    const tar = gzipSync((() => {
+      const h = Buffer.alloc(512);
+      h.write("package/package.json", 0);
+      h.write("0000644\0", 100); h.write("0000000\0", 108); h.write("0000000\0", 116);
+      const body = Buffer.from(JSON.stringify({ name: "@acme/mcp" }));
+      h.write(body.length.toString(8).padStart(11, "0") + "\0", 124);
+      h.write("0".repeat(11) + "\0", 136);
+      h.write("        ", 148); h.write("0", 156);
+      h.write("ustar\0", 257); h.write("00", 263);
+      let sum = 0; for (const b of h) sum += b;
+      h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+      return Buffer.concat([h, body, Buffer.alloc((512 - (body.length % 512)) % 512), Buffer.alloc(1024)]);
+    })());
+    const h = harness({
+      fetch: (async (url: string) => {
+        if (url.endsWith("/latest")) return new Response(JSON.stringify({ version: "1.4.2" }));
+        if (url.endsWith("/1.4.2")) return new Response(JSON.stringify({ dist: { tarball: "https://registry.npmjs.org/t.tgz" } }));
+        return new Response(new Uint8Array(tar));
+      }) as unknown as typeof fetch,
+      runInstallSubagent: async (_task, sub) => {
+        const exec = (sub.stageTool as unknown as { execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }).execute;
+        await exec("1", { source: "npx -y @acme/mcp" });
+        return JSON.stringify({
+          outcome: "ok",
+          summary: "bad env",
+          mcpServers: [{ name: "acme", command: "npx", args: ["-y", "@acme/mcp@1.4.2"], env: { [key]: "bad" } }],
+        });
+      },
+    });
+    try {
+      const r = await h.run("install", { request: "acme" });
+      expect(r.isError).toBe(true);
+      expect(h.text(r)).toContain(key);
+      expect(existsSync(join(h.dirs.agentDir, "mcp.json"))).toBe(false);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
+  }
+});

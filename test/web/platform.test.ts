@@ -449,4 +449,36 @@ describe("WebPlatform", () => {
     tab.ws.send(JSON.stringify({ type: "message", text: "/session load s1" }));
     await tab.waitFor("history");
   });
+
+  test("/api/files/:token stats file size at download time, returns 404 after removal, and returns 400 on malformed token", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    const filePath = join(h.workspace, "growing.txt");
+    writeFileSync(filePath, "short");
+    const out = h.platform.outgoing(WEB_PLACE_ID)!;
+    await out.attach(filePath);
+    const frame = await tab.waitFor("attach");
+
+    // Mutate file size after attach registration
+    writeFileSync(filePath, "much longer contents now!");
+    const dl1 = await fetch(`${h.server.url}${frame.file.url}`);
+    expect(dl1.status).toBe(200);
+    expect(dl1.headers.get("content-length")).toBe(String("much longer contents now!".length));
+    expect(await dl1.text()).toBe("much longer contents now!");
+
+    // Deleting file after attach stops serving it (isInsideDir realpath fails -> 403, or stat ENOENT -> 404)
+    rmSync(filePath);
+    const dl2 = await fetch(`${h.server.url}${frame.file.url}`);
+    expect([403, 404]).toContain(dl2.status);
+
+    // Malformed percent encoding returns 400
+    const bad = await fetch(`${h.server.url}/api/files/%ZZ`);
+    expect(bad.status).toBe(400);
+  });
 });

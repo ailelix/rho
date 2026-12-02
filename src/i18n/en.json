@@ -57,12 +57,14 @@
       "dropHint": "Drop images or files here",
       "compacted": "Earlier messages compacted",
       "mermaidFallback": "Mermaid diagram could not be rendered; showing source.",
+      "loadImage": "Load image from {host}",
       "downloadFile": "Download",
       "steered": "Steered into current run",
       "queued": "Queued for next run",
       "approval": {
         "title": "Approval needed",
         "escalated": "The approval model left this to you",
+        "backgroundSession": "Background session",
         "once": "Allow once",
         "session": "Allow for session",
         "always": "Always allow",
@@ -304,6 +306,7 @@
       "memory": {
         "title": "Memory & Soul",
         "bytesUsed": "{used} / {max} bytes",
+        "overLimitHint": "File exceeds the byte limit and is not loaded until shortened.",
         "upkeepTitle": "Nightly memory upkeep",
         "upkeepOff": "Nightly upkeep is off (entry deleted).",
         "reEnableUpkeep": "Re-enable nightly upkeep",

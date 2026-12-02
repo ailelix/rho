@@ -39,10 +39,34 @@ describe("memoryCapDenial", () => {
 
   test("anything that is not a write to a memory file is left alone", () => {
     expect(memoryCapDenial(write(join(dir, "notes.md"), "x".repeat(10_000)), env())).toBeUndefined();
-    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, old: "a", new: "b" } }, env())).toBeUndefined();
+    expect(memoryCapDenial({ tool: "edit", input: { path: join(dir, "notes.md"), old: "a", new: "b" } }, env())).toBeUndefined();
     expect(memoryCapDenial({ tool: "edit", input: { path: join(dir, "notes.md"), edits: [{ oldText: "a", newText: "x".repeat(10_000) }] } }, env())).toBeUndefined();
     expect(memoryCapDenial({ tool: "bash", input: { command: `echo big > ${paths.memory}` } }, env())).toBeUndefined();
     expect(memoryCapDenial(write(paths.memory, ""), env())).toBeUndefined();
+  });
+
+  test("unmeasurable edit or write on a memory file fails closed", () => {
+    writeFileSync(paths.memory, "a".repeat(10));
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, old: "a", new: "b" } }, env())?.allow).toBe(false);
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: [] } }, env())?.allow).toBe(false);
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: "not-json" } }, env())?.allow).toBe(false);
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: [{ oldText: "a", newText: 123 }] } }, env())?.allow).toBe(false);
+    expect(memoryCapDenial({ tool: "write", input: { path: paths.memory, content: 123 } }, env())?.allow).toBe(false);
+    expect(memoryCapDenial({ tool: "write", input: { path: paths.memory } }, env())?.allow).toBe(false);
+  });
+
+  test("accepts JSON-string edits, single-object edits, and edits combined with oldText/newText", () => {
+    writeFileSync(paths.memory, "a".repeat(90));
+    // JSON-string array
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: JSON.stringify([{ oldText: "aaaaa", newText: "b".repeat(15) }]) } }, env())).toBeUndefined();
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: JSON.stringify([{ oldText: "aaaaa", newText: "b".repeat(16) }]) } }, env())?.allow).toBe(false);
+    // JSON-string single object
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: JSON.stringify({ oldText: "aaaaa", newText: "b".repeat(16) }) } }, env())?.allow).toBe(false);
+    // Single-object edits
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: { oldText: "aaaaa", newText: "b".repeat(16) } } }, env())?.allow).toBe(false);
+    // edits + oldText/newText combined
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: [{ oldText: "a", newText: "b".repeat(6) }], oldText: "a", newText: "c".repeat(7) } }, env())?.allow).toBe(false);
+    expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, edits: [{ oldText: "a", newText: "b".repeat(6) }], oldText: "a", newText: "c".repeat(6) } }, env())).toBeUndefined();
   });
 
   test("a write through a relative, ~ or symlinked spelling of the memory file is still capped", () => {

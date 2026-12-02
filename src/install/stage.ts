@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { basename, join, posix, relative, resolve, sep } from "node:path";
 import { fetchUrlWithFinal, withLimit, type Clock, type FetchResponseLike } from "./limits.ts";
 import { ARCHIVE_LIMIT, extractTarGz, extractZip, fetchPackage, MiB, readBodyCapped, TOO_BIG, TOO_MANY } from "./package.ts";
-import { pinCommand, type PinResult } from "./pin.ts";
+import { pinCommand, runnerRegistry, type PinResult } from "./pin.ts";
 
 const GIT_SECONDS = 60;
 const TOO_SLOW_GIT = `The fetch took longer than ${GIT_SECONDS} seconds.`;
@@ -242,7 +242,8 @@ function normalizeDownloadUrl(raw: string): string {
 
 function asRunnerCommand(raw: string): string | undefined {
   const trimmed = raw.trim();
-  if (/^(?:npx|uvx)(?:\s|$)/.test(trimmed)) return trimmed;
+  const first = trimmed.split(/\s+/, 1)[0] ?? "";
+  if (first && runnerRegistry(first) !== undefined) return trimmed;
   if (trimmed.startsWith("npm:")) return `npx -y ${trimmed.slice(4).trim()}`;
   if (trimmed.startsWith("pypi:")) return `uvx ${trimmed.slice(5).trim()}`;
   return undefined;

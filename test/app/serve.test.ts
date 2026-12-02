@@ -16,7 +16,8 @@ import { serve } from "../../src/app/serve.ts";
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import type { Gateway } from "../../src/gateway/platform.ts";
 import { CronStore } from "../../src/cron/store.ts";
-import { GrantStore, openDb } from "../../src/store/db.ts";
+import { GrantStore, openDb, type PlanStep } from "../../src/store/db.ts";
+import { processStart } from "../../src/store/lock.ts";
 import { FakeAgent, memPlans, memSessions, recorder } from "../fakes.ts";
 
 /** Real time, not fake timers: the scheduler's tick loop is a setTimeout the test cannot advance itself. */
@@ -390,7 +391,7 @@ test("serve releases the lock on stop", async () => {
   try {
     const io = (): ServeIo => ({ env: testEnv(), exit: () => { throw new Error("exit"); }, stderr: () => {}, createPlatforms: fakePlatforms(async () => {}) });
     const stop = await startGateway(io());
-    expect(readFileSync(join(data, "rho.lock"), "utf8")).toBe(`serve ${process.pid}`);
+    expect(readFileSync(join(data, "rho.lock"), "utf8")).toBe(`serve ${process.pid} ${processStart(process.pid)}`);
     expect(await startGateway(io()).then(() => undefined, (e: Error) => e.message)).toBe(`rho serve is running on this data dir (pid ${process.pid})`);
     await stop();
     expect(existsSync(join(data, "rho.lock"))).toBe(false);
@@ -633,5 +634,118 @@ test("v7 Plan 1: multiple platforms start together, route outgoingFor by prefix,
     expect(stopped).toEqual(["beta", "alpha"]); // beta's partial start is cleaned up at once; alpha at shutdown
   } finally {
     delete process.env.OPENROUTER_API_KEY;
+  }
+});
+
+test("buildRouter wires update_plan and plan getter into main sessions and subagents, and invokes releaseSnapshot on dispose/failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rho-serve-plan-"));
+  const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
+  const model = { provider: "p", model: "m" };
+  const store = memSessions();
+  const plans = memPlans();
+  const released: string[] = [];
+  const seenPlans: { isSub: boolean; before: PlanStep[] | undefined; after: PlanStep[] | undefined; hasTool: boolean }[] = [];
+  let failSecond = false;
+  let openCount = 0;
+
+  const approvals = new Approvals({
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
+    ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
+    grants: new GrantStore(openDb(":memory:")),
+    decider: { decide: async () => { throw new Error("unused"); } },
+    workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
+    installPaths: { agentDir: join(dir, "a") },
+    after: () => () => {},
+    log: quiet,
+  });
+  const cfg = {
+    search: { provider: "off" },
+    runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
+    sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+    memory: { enabled: false },
+    approval: {},
+  } as unknown as ReturnType<typeof loadConfig>;
+
+  const router = buildRouter({
+    cfg, runtime: {} as never, envFile: join(dir, ".env"), store, plans,
+    commands: new CommandRegistry(), roles: new Map([["default", { primary: model, fallback: [] }]]),
+    defaultRole: { primary: model, fallback: [] },
+    reflector: undefined, approvals, describeImages: async () => "", common: (() => ({})) as never,
+    sessionDirFor: () => dir, toolsFor: () => [], cronOn: false, cronCtx: {} as never, cronStore: {} as CronStore,
+    memPaths: {} as never, memLimits: { memoryBytes: 0, userBytes: 0 }, snapshotFor: () => { throw new Error("off"); },
+    releaseSnapshot: (id) => { released.push(id); },
+    dataDir: dir, workspace: join(dir, "ws"), home: "/home/o", installToolsFor: () => [], outgoingFor: () => undefined,
+    openAgent: async (o) => {
+      openCount++;
+      if (failSecond && openCount === 2) throw new Error("boom");
+      const updatePlan = (o.customTools ?? []).find((t) => t.name === "update_plan");
+      const before = o.plan?.();
+      if (updatePlan) {
+        await (updatePlan as unknown as { execute(id: string, args: unknown): Promise<unknown> }).execute("1", {
+          steps: [{ text: o.subagent ? "Sub step" : "Main step", status: "in_progress" }],
+        });
+      }
+      const after = o.plan?.();
+      seenPlans.push({ isSub: Boolean(o.subagent), before, after, hasTool: Boolean(updatePlan) });
+      const spawn = (o.customTools ?? []).find((t) => t.name === "subagent");
+      const a = new FakeAgent();
+      a.script(async (agent) => {
+        if (!o.subagent && spawn && seenPlans.length === 1) {
+          await (spawn as unknown as { execute(id: string, args: unknown): Promise<unknown> }).execute("2", { prompt: "sub work", name: "helper" });
+        }
+        agent.emit({ role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" });
+      });
+      return a as Agent;
+    },
+  });
+
+  const place = { platform: "discord" as const, key: "c1", title: "c1" };
+  await router.message(place, recorder(), "hello");
+  await router.whenIdle(place);
+  const parent = router.sessionState(store.attached("discord:c1")!.id);
+  await router.runSubagent(parent, "sub work", "default");
+  expect(seenPlans.length).toBe(2);
+  expect(seenPlans[0]).toMatchObject({ isSub: false, before: undefined, hasTool: true });
+  expect(seenPlans[0]!.after?.map((s) => s.text)).toEqual(["Main step"]);
+  expect(seenPlans[1]).toMatchObject({ isSub: true, before: undefined, hasTool: true });
+  expect(seenPlans[1]!.after?.map((s) => s.text)).toEqual(["Sub step"]);
+
+  // Delete the session triggers dispose() -> releaseSnapshot(sessionId).
+  // The test registry has no /session command, so delete through the router directly.
+  expect(await router.deleteSession(place, parent.short, true)).toContain("Deleted");
+  expect(released.length).toBe(1);
+
+  // If openAgent fails, releaseSnapshot is still called for the failed session.
+  failSecond = true;
+  openCount = 1;
+  const place2 = { platform: "discord" as const, key: "c2", title: "c2" };
+  await router.message(place2, recorder(), "fail me");
+  await router.whenIdle(place2);
+  expect(released.length).toBe(2);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("searchToolsFor allows loopback by default and blocks loopback/private addresses with blockPrivate: true", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response("secret local", { headers: { "content-type": "text/plain" } }),
+  });
+  try {
+    const mainFetch = searchToolsFor({ provider: "off" }).find((t) => t.name === "web_fetch") as unknown as {
+      execute(id: string, args: unknown): Promise<{ isError?: boolean; content: { text: string }[] }>;
+    };
+    const installFetch = searchToolsFor({ provider: "off" }, { blockPrivate: true }).find((t) => t.name === "web_fetch") as unknown as {
+      execute(id: string, args: unknown): Promise<{ isError?: boolean; content: { text: string }[] }>;
+    };
+    const mainRes = await mainFetch.execute("1", { url: `http://127.0.0.1:${server.port}/` });
+    expect(mainRes.isError).toBeUndefined();
+    expect(mainRes.content[0]!.text).toContain("secret local");
+
+    const installRes = await installFetch.execute("2", { url: `http://127.0.0.1:${server.port}/` });
+    expect(installRes.isError).toBe(true);
+    expect(installRes.content[0]!.text).toMatch(/loopback|private/i);
+  } finally {
+    await server.stop(true);
   }
 });

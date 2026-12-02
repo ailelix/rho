@@ -1,9 +1,9 @@
 import {
   escapeHtml,
-  extractMathAndMermaid,
   isSafeHref,
   normalizeCodeLang,
-  type MathItem,
+  scanBlockMath,
+  scanInlineMath,
   type MermaidItem,
 } from "./rich-text-rules.ts";
 
@@ -40,28 +40,23 @@ async function getMarked() {
   return (await markedModPromise).Marked;
 }
 
-async function renderMathMap(items: MathItem[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  if (items.length === 0) return out;
+async function renderMathHtml(tex: string, display: boolean): Promise<string> {
   if (!katexCssLoaded) {
     katexCssLoaded = true;
     void import("katex/dist/katex.min.css");
   }
   if (!katexPromise) katexPromise = import("katex").then((m) => m.default);
   const katex = await katexPromise;
-  for (const item of items) {
-    try {
-      const rendered = katex.renderToString(item.tex, {
-        displayMode: item.display,
-        throwOnError: false,
-        strict: "ignore",
-      });
-      out.set(item.id, item.display ? `<div class="rho-math-display">${rendered}</div>` : rendered);
-    } catch {
-      out.set(item.id, `<code>${escapeHtml(item.tex)}</code>`);
-    }
+  try {
+    const rendered = katex.renderToString(tex, {
+      displayMode: display,
+      throwOnError: false,
+      strict: "ignore",
+    });
+    return display ? `<div class="rho-math-display">${rendered}</div>` : rendered;
+  } catch {
+    return `<code>${escapeHtml(tex)}</code>`;
   }
-  return out;
 }
 
 export async function highlightCodeWithShiki(code: string, rawLang: string, dark: boolean): Promise<string | undefined> {
@@ -141,21 +136,33 @@ export async function renderMermaidSvg(code: string, dark: boolean): Promise<{ o
   }
 }
 
+/** The host of an image URL that points at another site, or undefined for one on the WebUI's own origin. */
+export function externalHost(href: string): string | undefined {
+  const base = "http://rho.invalid/";
+  try {
+    const url = new URL(href.trim(), base);
+    return url.origin === new URL(base).origin ? undefined : url.host;
+  } catch {
+    return "?";
+  }
+}
+
 export async function renderRichText(
   source: string,
-  labels: { copy: string },
+  labels: { copy: string; loadImage?: (host: string) => string },
 ): Promise<RenderedRichText> {
   const nonce = randomNonce();
-  const { markdown, math, mermaids } = extractMathAndMermaid(source, nonce);
-  const mathHtml = await renderMathMap(math);
-
+  const normalizedSource = source.replace(/\r\n?/g, "\n");
   const MarkedCtor = await getMarked();
   const codeBlocks: CodeBlockTask[] = [];
+  const mermaids: MermaidItem[] = [];
   let codeSeq = 0;
+  let mmdSeq = 0;
 
   const instance = new MarkedCtor({
     gfm: true,
     breaks: false,
+    async: true,
     renderer: {
       html({ raw }) {
         return escapeHtml(raw);
@@ -169,10 +176,22 @@ export async function renderRichText(
       image({ href, title, text }) {
         if (!href || !isSafeHref(href)) return escapeHtml(text || "");
         const tAttr = title ? ` title="${escapeHtml(title)}"` : "";
-        return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text || "")}"${tAttr} loading="lazy" />`;
+        const host = externalHost(href);
+        if (host === undefined) {
+          return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text || "")}"${tAttr} loading="lazy" />`;
+        }
+        // An image on another site loads only when clicked: a reply steered by a prompt injection could otherwise
+        // put conversation data in the image URL and send it out the moment the message is shown.
+        const label = labels.loadImage ? labels.loadImage(host) : `Load image from ${host}`;
+        return `<button type="button" class="rho-ext-img" data-rho-img="${escapeHtml(href)}" data-rho-alt="${escapeHtml(text || "")}"${tAttr}>${escapeHtml(label)}</button>`;
       },
       code({ text, lang }) {
         const rawLang = (lang ?? "").trim();
+        if (normalizeCodeLang(rawLang) === "mermaid") {
+          const id = `rho-mmd-${nonce}-${mmdSeq++}`;
+          mermaids.push({ id, code: text });
+          return `<div data-rho-mermaid="${escapeHtml(id)}"></div>\n`;
+        }
         const id = `rho-code-${nonce}-${codeSeq++}`;
         codeBlocks.push({ id, code: text, lang: rawLang });
         const langLabel = rawLang ? escapeHtml(rawLang) : "text";
@@ -189,9 +208,52 @@ export async function renderRichText(
     },
   });
 
-  let html = (await instance.parse(markdown)) as string;
-  for (const [id, rendered] of mathHtml) {
-    html = html.replaceAll(id, () => rendered);
-  }
+  instance.use({
+    extensions: [
+      {
+        name: "rhoMathBlock",
+        level: "block",
+        start(src) {
+          const idx = src.indexOf("$$");
+          return idx >= 0 ? idx : undefined;
+        },
+        tokenizer(src) {
+          const hit = scanBlockMath(src);
+          if (!hit) return undefined;
+          return { type: "rhoMathBlock", raw: hit.raw, tex: hit.tex, html: "" };
+        },
+        renderer(token) {
+          return `${(token as unknown as { html: string }).html}\n`;
+        },
+      },
+      {
+        name: "rhoMathInline",
+        level: "inline",
+        start(src) {
+          const idx = src.indexOf("$");
+          return idx >= 0 ? idx : undefined;
+        },
+        tokenizer(src) {
+          const hit = scanInlineMath(src);
+          if (!hit) return undefined;
+          return { type: "rhoMathInline", raw: hit.raw, display: hit.display, tex: hit.tex, html: "" };
+        },
+        renderer(token) {
+          return (token as unknown as { html: string }).html;
+        },
+      },
+    ],
+    async walkTokens(token) {
+      if (token.type === "rhoMathBlock") {
+        const t = token as unknown as { tex: string; html: string };
+        t.html = await renderMathHtml(t.tex, true);
+      } else if (token.type === "rhoMathInline") {
+        const t = token as unknown as { tex: string; display: boolean; html: string };
+        t.html = await renderMathHtml(t.tex, t.display);
+      }
+    },
+  });
+
+  const html = (await instance.parse(normalizedSource)) as string;
   return { html, codeBlocks, mermaids };
 }

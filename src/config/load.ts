@@ -31,6 +31,8 @@ export interface WebConfig {
   trustedProxies: string[];
   hosts: string[];
   credentials?: { user: string; password: string };
+  /** Set when only one of RHO_WEB_USER / RHO_WEB_PASSWORD is set; names the missing variable. */
+  missingCredential?: "RHO_WEB_USER" | "RHO_WEB_PASSWORD";
 }
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export interface LogConfig { level: Level; maxSizeMb: number; keep: number }
@@ -297,6 +299,9 @@ function parseWebSection(raw: unknown, env: Env): WebConfig {
   const user = env.RHO_WEB_USER;
   const password = env.RHO_WEB_PASSWORD;
   const credentials = user && password ? { user, password } : undefined;
+  const missingCredential = Boolean(user) !== Boolean(password)
+    ? (user ? "RHO_WEB_PASSWORD" : "RHO_WEB_USER")
+    : undefined;
   return {
     enabled,
     listen,
@@ -306,6 +311,7 @@ function parseWebSection(raw: unknown, env: Env): WebConfig {
     trustedProxies,
     hosts,
     ...(credentials ? { credentials } : {}),
+    ...(missingCredential ? { missingCredential } : {}),
   };
 }
 

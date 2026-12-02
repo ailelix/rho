@@ -191,4 +191,41 @@ describe("fetchWeb", () => {
       server.stop(true);
     }
   });
+
+  test("truncates huge HTML before DOM parsing, reports note, and blocks private/redirect targets when blockPrivate is set", async () => {
+    const big = `<html><body><article>${"<p>hello world content</p>".repeat(500)}</article></body></html>`;
+    const res = await fetchWeb("https://example.com/big", {
+      maxHtmlChars: 200,
+      fetch: async () => new Response(big, { headers: { "content-type": "text/html" } }),
+    });
+    expect(res.htmlTruncated).toBe(true);
+
+    const tool = webFetchTool({
+      maxHtmlChars: 200,
+      fetch: async () => new Response(big, { headers: { "content-type": "text/html" } }),
+    });
+    const out = await tool.execute("1", { url: "https://example.com/big" }, undefined, undefined, {} as never);
+    expect((out.content[0] as { text: string }).text).toContain("[HTML exceeded 200 characters and was cut before parsing]");
+
+    // blockPrivate rejects loopback/private literals and public -> loopback redirects
+    await expect(fetchWeb("http://127.0.0.1:8080/x", { blockPrivate: true, fetch: async () => new Response("no") }))
+      .rejects.toThrow(/loopback|private/i);
+    await expect(fetchWeb("http://10.0.0.1/x", { blockPrivate: true, fetch: async () => new Response("no") }))
+      .rejects.toThrow(/loopback|private/i);
+    await expect(fetchWeb("http://169.254.169.254/latest", { blockPrivate: true, fetch: async () => new Response("no") }))
+      .rejects.toThrow(/loopback|private/i);
+
+    const redirTool = webFetchTool({
+      blockPrivate: true,
+      fetch: async (input) => {
+        if (String(input).startsWith("https://public.example")) {
+          return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:9000/secret" } });
+        }
+        return new Response("leaked");
+      },
+    });
+    const r = await redirTool.execute("2", { url: "https://public.example/start" }, undefined, undefined, {} as never);
+    expect(r.isError).toBe(true);
+    expect((r.content[0] as { text: string }).text).toMatch(/loopback|private/i);
+  });
 });

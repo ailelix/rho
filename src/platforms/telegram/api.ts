@@ -149,17 +149,44 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export class TelegramClient {
+  private readonly token: string;
   private readonly baseUrl: string;
   private readonly fileBaseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(o: TelegramClientOptions) {
+    this.token = o.token;
     const root = (o.apiRoot ?? "https://api.telegram.org").replace(/\/+$/, "");
     this.baseUrl = `${root}/bot${o.token}`;
     this.fileBaseUrl = `${root}/file/bot${o.token}`;
     this.fetchFn = o.fetch ?? fetch;
     this.sleepFn = o.sleep ?? defaultSleep;
+  }
+
+  private redact(text: string): string {
+    if (!this.token) return text;
+    let out = text
+      .replaceAll(`/file/bot${this.token}`, "/file/bot[REDACTED]")
+      .replaceAll(`/bot${this.token}`, "/bot[REDACTED]");
+    if (this.token.length >= 10) out = out.replaceAll(this.token, "[REDACTED]");
+    return out;
+  }
+
+  private sanitizeError(err: unknown): Error {
+    if (err instanceof TelegramApiError) {
+      const desc = this.redact(err.description);
+      if (desc === err.description) return err;
+      return new TelegramApiError(err.method, desc, err.errorCode, err.retryAfter);
+    }
+    if (err instanceof Error) {
+      const msg = this.redact(err.message);
+      if (msg === err.message) return err;
+      const copy = new Error(msg, err.cause !== undefined ? { cause: err.cause } : undefined);
+      copy.name = err.name;
+      return copy;
+    }
+    return new Error(this.redact(String(err)));
   }
 
   private async call<T>(
@@ -168,35 +195,39 @@ export class TelegramClient {
     signal?: AbortSignal,
   ): Promise<T> {
     const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const isForm = body instanceof FormData;
-      const res = await this.fetchFn(`${this.baseUrl}/${method}`, {
-        method: "POST",
-        ...(isForm
-          ? { body }
-          : body !== undefined
-            ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-            : {}),
-        ...(signal ? { signal } : {}),
-      });
+    try {
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const isForm = body instanceof FormData;
+        const res = await this.fetchFn(`${this.baseUrl}/${method}`, {
+          method: "POST",
+          ...(isForm
+            ? { body }
+            : body !== undefined
+              ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+              : {}),
+          ...(signal ? { signal } : {}),
+        });
 
-      let payload: { ok: boolean; result?: T; description?: string; error_code?: number; parameters?: { retry_after?: number } };
-      try {
-        payload = (await res.json()) as typeof payload;
-      } catch {
-        throw new TelegramApiError(method, `HTTP ${res.status}`, res.status);
+        let payload: { ok: boolean; result?: T; description?: string; error_code?: number; parameters?: { retry_after?: number } };
+        try {
+          payload = (await res.json()) as typeof payload;
+        } catch {
+          throw new TelegramApiError(method, `HTTP ${res.status}`, res.status);
+        }
+
+        if (payload.ok) return payload.result as T;
+
+        const retryAfter = payload.parameters?.retry_after;
+        if (payload.error_code === 429 && retryAfter !== undefined && attempt < maxAttempts) {
+          await this.sleepFn(retryAfter * 1000, signal);
+          continue;
+        }
+        throw new TelegramApiError(method, payload.description ?? `HTTP ${res.status}`, payload.error_code ?? res.status, retryAfter);
       }
-
-      if (payload.ok) return payload.result as T;
-
-      const retryAfter = payload.parameters?.retry_after;
-      if (payload.error_code === 429 && retryAfter !== undefined && attempt < maxAttempts) {
-        await this.sleepFn(retryAfter * 1000, signal);
-        continue;
-      }
-      throw new TelegramApiError(method, payload.description ?? `HTTP ${res.status}`, payload.error_code ?? res.status, retryAfter);
+      throw new TelegramApiError(method, "rate limit retries exhausted", 429);
+    } catch (e) {
+      throw this.sanitizeError(e);
     }
-    throw new TelegramApiError(method, "rate limit retries exhausted", 429);
   }
 
   getMe(signal?: AbortSignal): Promise<TgUser> {
@@ -305,9 +336,16 @@ export class TelegramClient {
   }
 
   async downloadFile(filePath: string): Promise<Buffer> {
-    const res = await this.fetchFn(`${this.fileBaseUrl}/${filePath.replace(/^\/+/, "")}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return Buffer.from(await res.arrayBuffer());
+    if (!filePath || filePath.startsWith("/") || filePath.includes("..")) {
+      throw new Error(`Refusing invalid Telegram file_path: ${filePath}`);
+    }
+    try {
+      const res = await this.fetchFn(`${this.fileBaseUrl}/${filePath}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      throw this.sanitizeError(e);
+    }
   }
 
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean> {

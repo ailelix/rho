@@ -96,4 +96,56 @@ describe("WebServer HTTP, auth, static assets, and cross-site guards", () => {
     expect(logoutRes.status).toBe(200);
     expect((await fetch(`${srv.url}/api/ping`, { headers: { Cookie: cookiePair } })).status).toBe(401);
   });
+
+  test("logout and credential revocation close authenticated WebSocket connections", async () => {
+    const db = openDb(":memory:");
+    const sessions = new WebSessionStore(db);
+    const srv = new WebServer({
+      web: webCfg({ credentials: { user: "alice", password: "pw" } }),
+      sessions,
+      ws: {},
+      log: quiet,
+    });
+    srv.start();
+    servers.push(srv);
+
+    const login = async () => {
+      const res = await fetch(`${srv.url}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: srv.url },
+        body: JSON.stringify({ username: "alice", password: "pw" }),
+      });
+      return res.headers.get("set-cookie")!.split(";")[0]!;
+    };
+    const c1 = await login();
+    const c2 = await login();
+
+    const wsUrl = `${srv.url.replace("http://", "ws://")}/ws`;
+    const openWs = (cookie: string) => new Promise<{ ws: WebSocket; closed: Promise<CloseEvent> }>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, { headers: { Origin: srv.url, Cookie: cookie } } as unknown as string[]);
+      const closed = new Promise<CloseEvent>((resClose) => {
+        ws.addEventListener("close", (ev) => resClose(ev), { once: true });
+      });
+      ws.addEventListener("open", () => resolve({ ws, closed }), { once: true });
+      ws.addEventListener("error", () => reject(new Error("ws error")), { once: true });
+    });
+
+    const s1 = await openWs(c1);
+    const s2 = await openWs(c2);
+
+    // Logging out c1 closes s1, while s2 remains open.
+    await fetch(`${srv.url}/api/auth/logout`, {
+      method: "POST",
+      headers: { Cookie: c1, Origin: srv.url },
+    });
+    await s1.closed;
+    expect(s1.ws.readyState).toBe(WebSocket.CLOSED);
+    expect(s2.ws.readyState).toBe(WebSocket.OPEN);
+
+    // Credential revocation closes s2 as well.
+    sessions.revokeAll();
+    srv.closeAuthenticatedSockets();
+    await s2.closed;
+    expect(s2.ws.readyState).toBe(WebSocket.CLOSED);
+  });
 });

@@ -141,4 +141,19 @@ describe("loginProvider", () => {
     expect(await loginProvider({ runtime: rt, provider: "p", prompts: s.p })).toBe("failed");
     expect(s.notes.join(" ")).toContain("bad key");
   });
+
+  test("aborting the signal settles even when a prompt never resolves", async () => {
+    const ac = new AbortController();
+    const neverPrompts: Prompts = {
+      ...prompts().p,
+      text: () => new Promise<string | undefined>(() => {}),
+    };
+    const rt = runtime({ apiKeyLogin: true }, async (_id, _t, i) => {
+      await i.prompt({ type: "text", message: "wait forever" });
+      return {} as never;
+    });
+    const pending = loginProvider({ runtime: rt, provider: "p", prompts: neverPrompts, signal: ac.signal });
+    setTimeout(() => ac.abort(), 15);
+    expect(await pending).toBe("cancelled");
+  });
 });

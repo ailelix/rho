@@ -515,3 +515,118 @@ test("Plan 5: reconnect skips held frames already in replayed history, keeps pos
   expect(encode(singleGiant[0]!).length).toBeLessThanOrEqual(MAX_LINE);
   expect((singleGiant[0]!.entries[0] as { text: string }).text).toContain("… (truncated)");
 });
+
+describe("audit fixes: concurrent messages, accurate backpressure, streaming UTF-8", () => {
+  test("message frame is dispatched without blocking frameChain so secret/approval and /stop arrive mid-run, and errors log", async () => {
+    const errors: string[] = [];
+    const logs = { debug() {}, info() {}, warn() {}, error: (m: string) => { errors.push(m); }, setLevel() {} };
+    const seen: string[] = [];
+    let stopSeen = false;
+    let releaseRun: ((val: string | undefined) => void) | undefined;
+    let firstRun = true;
+    const gw: Gateway = {
+      async message(_p, o, text) {
+        seen.push(text);
+        if (text === "/stop") {
+          stopSeen = true;
+          return;
+        }
+        if (firstRun) {
+          firstRun = false;
+          const secret = await o.secret!("TOKEN");
+          await o.reply(`got:${secret}`);
+          return;
+        }
+        if (text === "boom") throw new Error("boom error");
+      },
+      async answerApproval() { return true; },
+      complete: () => [],
+      commandList: () => [],
+      status: () => status("x"),
+    };
+    void releaseRun;
+    server = await listenTui({ path: sock, gateway: gw, place, log: logs });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "handshake");
+
+    // Start long-running command awaiting secret(), then send /stop and secret answer while it's suspended.
+    await c.send(encode({ t: "message", text: "/install x" }));
+    await until(() => c.frames.some((f) => f.t === "secret"), "secret frame");
+    const ask = c.frames.find((f) => f.t === "secret") as { t: "secret"; id: string };
+    await c.send(encode({ t: "message", text: "/stop" }));
+    await until(() => stopSeen, "/stop reached gateway while first message awaited secret");
+    await c.send(encode({ t: "secret", id: ask.id, value: "s3cr3t" }));
+    await until(() => c.frames.some((f) => f.t === "reply" && f.text === "got:s3cr3t"), "reply after secret");
+
+    // Async gateway error logs cleanly and does not wedge subsequent frames.
+    await c.send(encode({ t: "message", text: "boom" }));
+    await until(() => errors.some((e) => e.includes("boom error")), "logged error");
+  });
+
+  test("healthy client stays connected past 4 MiB total output and partial writes keep frame boundaries intact", async () => {
+    const g = fakeGateway();
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "handshake");
+    await c.send(encode({ t: "message", text: "go" }));
+    await until(() => g.out() !== undefined, "outgoing");
+
+    // Send 6 MiB in 20 x 64 KiB bursts (exceeding kernel write buffer on each burst -> exercises partial writes & drain),
+    // pausing only to let the healthy client read between bursts. Total > 4 MiB must not drop a reading client.
+    const payload = "a".repeat(64 * 1024);
+    for (let burst = 0; burst < 5; burst++) {
+      const target = c.frames.length + 20;
+      for (let i = 0; i < 20; i++) await g.out()!.reply(payload);
+      await until(() => c.frames.length >= target, `burst ${burst}`);
+    }
+    expect(server.connected()).toBe(true);
+    expect(c.frames.filter((f) => f.t === "reply")).toHaveLength(100);
+  }, 30_000);
+
+  test("server decodes UTF-8 split across chunks and enforces MAX_LINE per line rather than on combined batch", async () => {
+    const g = fakeGateway();
+    const origUmask = process.umask(0o022);
+    process.umask(origUmask);
+    server = await listenTui({ path: sock, gateway: g.gw, place, log: quiet });
+    // Listener preserves caller's umask after creating socket owner-only.
+    const afterUmask = process.umask(origUmask);
+    expect(afterUmask).toBe(origUmask);
+    expect(statSync(sock).mode & 0o777).toBe(0o600);
+
+    const c = client(sock);
+    await c.hello();
+    await until(() => server!.connected(), "handshake");
+    const s = await c.ready;
+
+    // Split a 4-byte emoji (😀 = f0 9f 98 80) across chunk boundaries.
+    const raw = Buffer.from(encode({ t: "message", text: "hi 😀 bye" }), "utf8");
+    const splitAt = raw.indexOf(0xf0) + 2;
+    s.write(raw.subarray(0, splitAt));
+    await new Promise((r) => setTimeout(r, 10));
+    s.write(raw.subarray(splitAt));
+    await until(() => g.messages.length === 1, "split utf8 message");
+    expect(g.messages[0]!.text).toBe("hi 😀 bye");
+
+    // 900k partial line + 200k chunk completing line 1 (1,000,000 <= MAX_LINE) and line 2 (100k <= MAX_LINE):
+    // combined p.buffered exceeds MAX_LINE before splitting, yet both individual lines are valid.
+    const prefix = `{"t":"message","text":"${"z".repeat(900_000)}`;
+    for (let pos = 0; pos < prefix.length; ) {
+      const w = s.write(prefix.slice(pos, pos + 150_000));
+      if (w > 0) pos += w;
+      else await new Promise((r) => setTimeout(r, 2));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const tail = `${"q".repeat(99_000)}"}\n` + encode({ t: "message", text: "y".repeat(100_000) });
+    expect(prefix.length + tail.length).toBeGreaterThan(MAX_LINE);
+    for (let pos = 0; pos < tail.length; ) {
+      const w = s.write(tail.slice(pos));
+      if (w > 0) pos += w;
+      else await new Promise((r) => setTimeout(r, 2));
+    }
+    await until(() => g.messages.length === 3, "split-across-chunks messages exceeding MAX_LINE combined");
+    expect(g.messages[1]!.text).toBe("z".repeat(900_000) + "q".repeat(99_000));
+    expect(g.messages[2]!.text).toBe("y".repeat(100_000));
+  });
+});

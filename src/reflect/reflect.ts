@@ -50,8 +50,12 @@ export class RoleReflector implements Reflector {
   ) {}
 
   async review(view: RunView, signal?: AbortSignal, o?: { sessionId?: string }): Promise<Verdict> {
+    if (signal?.aborted) return { kind: "ok" };
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopped = Promise.withResolvers<never>();
+    const onStop = () => stopped.reject(new Error("reflect aborted"));
+    signal?.addEventListener("abort", onStop, { once: true });
     try {
       const model = findModel(this.runtime, this.ref);
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
@@ -66,7 +70,7 @@ export class RoleReflector implements Reflector {
         combined,
       );
       call.catch(() => {});
-      const msg = await Promise.race([call, timedOut.promise]);
+      const msg = await Promise.race([call, timedOut.promise, stopped.promise]);
       if (msg.usage) {
         this.onUsage?.({
           provider: msg.provider ?? model.provider,
@@ -84,11 +88,13 @@ export class RoleReflector implements Reflector {
       const text = msg.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
       return parseVerdict(text);
     } catch (e) {
+      if (signal?.aborted) return { kind: "ok" };
       // A broken reviewer must not cost the user their reply.
       this.log.warn(`reflect could not finish, posting the reply as written: ${e instanceof Error ? e.message : String(e)}`, "reflect");
       return { kind: "ok" };
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onStop);
     }
   }
 }

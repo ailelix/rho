@@ -3,7 +3,7 @@
  * substrings, so a two-character Chinese word is found — no tokenizer to miss it — and an English word is
  * matched case-insensitively. A query's regex metacharacters are literal, because nothing is compiled.
  */
-import { openSync, readSync, closeSync, readdirSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Hit { sessionFile: string; at: Date; role: "owner" | "rho"; snippet: string; score: number }
@@ -47,14 +47,34 @@ export function mtimeOf(f: string): number {
 /** How much of one session file recall reads: a session is text, and a 10 MB one is not worth scanning whole. */
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
-/** Reads at most MAX_FILE_BYTES of a file, so a huge session cannot stall the event loop for long. */
-export function readBounded(file: string): string {
+/** Reads at most the last MAX_FILE_BYTES of a file (starting at the first full line when truncated). */
+export function readBounded(file: string, maxBytes = MAX_FILE_BYTES): string {
   const fd = openSync(file, "r");
   try {
-    const size = Math.min(statSync(file).size, MAX_FILE_BYTES);
-    const buf = Buffer.allocUnsafe(size);
-    const n = readSync(fd, buf, 0, size, 0);
-    return buf.subarray(0, n).toString("utf8");
+    const total = fstatSync(fd).size;
+    if (total === 0 || maxBytes <= 0) return "";
+    const truncated = total > maxBytes;
+    const len = truncated ? maxBytes : total;
+    const start = truncated ? total - maxBytes : 0;
+    const buf = Buffer.allocUnsafe(len);
+    let read = 0;
+    while (read < len) {
+      const n = readSync(fd, buf, read, len - read, start + read);
+      if (n === 0) break;
+      read += n;
+    }
+    let slice = buf.subarray(0, read);
+    if (truncated) {
+      // Check whether the byte immediately before our window was a newline; if not, start after the first newline.
+      const prev = Buffer.allocUnsafe(1);
+      const pn = readSync(fd, prev, 0, 1, start - 1);
+      if (pn === 0 || prev[0] !== 0x0a) {
+        const nl = slice.indexOf(0x0a);
+        if (nl < 0) return "";
+        slice = slice.subarray(nl + 1);
+      }
+    }
+    return slice.toString("utf8");
   } finally {
     closeSync(fd);
   }

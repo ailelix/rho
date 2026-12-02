@@ -28,28 +28,48 @@ export type LoginResult = "ok" | "cancelled" | "no-login" | "failed";
 /** A cancelled prompt is how the owner leaves a login: pi's flow sees an aborted signal. */
 class Cancelled extends Error {}
 
+function raceAbort<T>(promise: Promise<T>, ...signals: (AbortSignal | undefined)[]): Promise<T> {
+  const active = signals.filter((s): s is AbortSignal => s !== undefined);
+  if (!active.length) return promise;
+  if (active.some((s) => s.aborted)) return Promise.reject(new Cancelled("cancelled"));
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      for (const s of active) s.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Cancelled("cancelled"));
+    };
+    for (const s of active) s.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (v) => { cleanup(); resolve(v); },
+      (e) => { cleanup(); reject(e); },
+    );
+  });
+}
+
 /** pi's `AuthInteraction` over `Prompts`: prompts map one to one, events are printed. */
 export function interaction(p: Prompts, signal?: AbortSignal): AuthInteraction {
   return {
     ...(signal ? { signal } : {}),
     async prompt(prompt: AuthPrompt): Promise<string> {
       const perPrompt = prompt.signal;
-      const anyAborted = () => perPrompt?.aborted === true || signal?.aborted === true;
-      if (anyAborted()) throw new Cancelled("cancelled");
+      if (perPrompt?.aborted === true || signal?.aborted === true) throw new Cancelled("cancelled");
       const message = prompt.message;
-      let answer: string | undefined;
+      let ask: Promise<string | undefined>;
       switch (prompt.type) {
         case "select":
-          answer = await p.select({ message, options: prompt.options.map((o) => ({ value: o.id, label: o.label, ...(o.description ? { hint: o.description } : {}) })) });
+          ask = p.select({ message, options: prompt.options.map((o) => ({ value: o.id, label: o.label, ...(o.description ? { hint: o.description } : {}) })) });
           break;
         case "secret":
-          answer = await p.secret({ message, ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}) });
+          ask = p.secret({ message, ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}) });
           break;
         case "text":
         case "manual_code":
-          answer = await p.text({ message, ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}) });
+          ask = p.text({ message, ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}) });
           break;
       }
+      const answer = await raceAbort(ask, signal, perPrompt);
       // A cancelled prompt aborts pi's flow rather than answering it with an empty string.
       if (answer === undefined || answer === "") throw new Cancelled("cancelled");
       return answer;
@@ -102,10 +122,13 @@ export async function loginProvider(o: {
     if (types.length === 1) {
       type = types[0]!;
     } else {
-      const chosen = await o.prompts.select({
-        message: `How should rho log in to ${o.provider}?`,
-        options: types.map((t) => ({ value: t, label: t === "oauth" ? "Sign in in the browser" : "An API key" })),
-      });
+      const chosen = await raceAbort(
+        o.prompts.select({
+          message: `How should rho log in to ${o.provider}?`,
+          options: types.map((t) => ({ value: t, label: t === "oauth" ? "Sign in in the browser" : "An API key" })),
+        }),
+        o.signal,
+      );
       if (chosen === undefined) throw new Cancelled("cancelled");
       type = chosen as AuthType;
     }

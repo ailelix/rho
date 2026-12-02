@@ -78,4 +78,15 @@ describe("RoleReflector", () => {
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({ provider: "faux", model: "faux-1", source: "reflect", role: "reflect", sessionId: "sess-r" });
   });
+
+  test("abort signal stops review immediately without logging a warning", async () => {
+    const warnings: string[] = [];
+    const logs = { debug() {}, info() {}, warn: (m: string) => { warnings.push(m); }, error() {}, setLevel() {} };
+    const r = new RoleReflector(runtime, parseModelRef("r/m"), () => new Promise(() => {}) as never, 20_000, logs);
+    const ac = new AbortController();
+    const pending = r.review(view, ac.signal);
+    ac.abort();
+    expect(await pending).toEqual({ kind: "ok" });
+    expect(warnings).toEqual([]);
+  });
 });

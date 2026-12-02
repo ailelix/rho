@@ -22,12 +22,13 @@
     const copyLabel = i18n.t("app.common.copy");
     const copiedLabel = i18n.t("app.common.copied");
     const mmdFallback = i18n.t("app.chat.mermaidFallback");
+    const loadImage = (host: string) => i18n.t("app.chat.loadImage", { host });
     const dark = isDarkNow();
     const myGen = ++renderGen;
 
     observeTextScripts(src);
 
-    void renderRichText(src, { copy: copyLabel }).then(async (res) => {
+    void renderRichText(src, { copy: copyLabel, loadImage }).then(async (res) => {
       if (myGen !== renderGen) return;
       html = res.html;
       // Wait a microtask so Svelte flushes `{@html html}` into `container`.
@@ -45,6 +46,18 @@
               if (btn.isConnected) btn.textContent = copyLabel;
             }, 1400);
           });
+        };
+      }
+
+      // External images load only on a click, and then without a Referer.
+      for (const btn of container.querySelectorAll<HTMLButtonElement>("button[data-rho-img]")) {
+        btn.onclick = () => {
+          const img = document.createElement("img");
+          img.referrerPolicy = "no-referrer";
+          img.alt = btn.dataset.rhoAlt ?? "";
+          if (btn.title) img.title = btn.title;
+          img.src = btn.dataset.rhoImg ?? "";
+          btn.replaceWith(img);
         };
       }
 
@@ -100,6 +113,19 @@
   .rho-md :global(ul),
   .rho-md :global(ol) {
     padding-left: 1.4em;
+  }
+  .rho-md :global(.rho-ext-img) {
+    font: inherit;
+    font-size: 0.9em;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    padding: 0.3em 0.7em;
+    cursor: pointer;
+  }
+  .rho-md :global(.rho-ext-img:hover) {
+    color: inherit;
   }
   .rho-md :global(blockquote) {
     border-left: 3px solid var(--border);

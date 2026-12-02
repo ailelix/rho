@@ -3,7 +3,7 @@ import { RESUME_PROMPT } from "../gateway/router-core.ts";
 import { log, type Logger } from "../log.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import type { RunTaskOptions } from "./scheduler.ts";
-import type { CronEntry, CronStore, CronTrigger } from "./store.ts";
+import { SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
 
 const UPKEEP_FALLBACK_WINDOW_MS = 24 * 60 * 60_000;
 
@@ -69,8 +69,11 @@ export function cronTaskRunner(o: {
         cronEntryId: entry.id,
       });
     }
+    if (entry.place === SILENT_PLACE) {
+      throw new Error(`cron entry ${entry.id}: tasks require a target place (only upkeep entries may be silent)`);
+    }
     const parsed = /^([a-z]+):(.+)$/.exec(entry.place);
-    if (!parsed) throw new Error(`cron entry ${entry.id}: ${entry.place} is not a place`);
+    if (!parsed) throw new Error(`cron entry ${entry.id}: ${JSON.stringify(entry.place)} is not a valid place`);
     const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
     // A task trigger runs on the entry's role (defaulting to `cron`), with its fallback chain.
     const role = (entry.role ? o.roles.get(entry.role) : undefined) ?? o.cronRole;

@@ -21,7 +21,7 @@ describe("slackManifest", () => {
     expect(m.features.slash_commands[0]!.command).toBe("/rho");
     expect(m.oauth_config.scopes.bot).toEqual(expect.arrayContaining([
       "chat:write", "im:history", "im:read", "im:write",
-      "channels:history", "groups:history", "app_mentions:read",
+      "channels:read", "channels:history", "groups:read", "groups:history", "app_mentions:read",
       "files:read", "files:write", "reactions:write", "commands", "users:read",
     ]));
     expect(m.settings.event_subscriptions.bot_events).toEqual([

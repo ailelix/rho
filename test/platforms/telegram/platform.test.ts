@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CommandRegistry, coreCommands } from "../../../src/gateway/commands.ts";
 import type { Gateway, Outgoing, Place } from "../../../src/gateway/platform.ts";
+import { TelegramClient } from "../../../src/platforms/telegram/api.ts";
 import { TelegramPlatform } from "../../../src/platforms/telegram/platform.ts";
+import { readTelegramState } from "../../../src/platforms/telegram/state.ts";
 
 let dir: string;
 let server: ReturnType<typeof Bun.serve> | null = null;
@@ -429,5 +431,92 @@ describe("TelegramPlatform", () => {
     } finally {
       release.resolve();
     }
+  });
+
+  test("TelegramClient redacts bot token from thrown errors and rejects unsafe file_path values", async () => {
+    const token = "123456:ABC-DEF-SECRET-TOKEN";
+    const client = new TelegramClient({ token, apiRoot: "http://127.0.0.1:1" });
+    await expect(client.getMe()).rejects.toThrow();
+    try {
+      await client.getMe();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      expect(msg).not.toContain(token);
+      expect(msg).not.toContain(`/bot${token}`);
+    }
+
+    // Even a malformed HTTP error message embedding /bot<token> or /file/bot<token> is redacted
+    const fakeErrClient = new TelegramClient({
+      token,
+      fetch: (async () => {
+        throw new Error(`Malformed_HTTP_Response fetching "https://api.telegram.org/bot${token}/getUpdates" and https://api.telegram.org/file/bot${token}/a.txt`);
+      }) as unknown as typeof fetch,
+    });
+    let caught = "";
+    try {
+      await fakeErrClient.getUpdates({ offset: 0, timeout: 1 });
+    } catch (e) {
+      caught = e instanceof Error ? e.message : String(e);
+    }
+    expect(caught).toContain("/bot[REDACTED]");
+    expect(caught).toContain("/file/bot[REDACTED]");
+    expect(caught).not.toContain(token);
+
+    await expect(client.downloadFile("/etc/passwd")).rejects.toThrow(/invalid Telegram file_path/i);
+    await expect(client.downloadFile("photos/../../etc/passwd")).rejects.toThrow(/invalid Telegram file_path/i);
+  });
+
+  test("persists getUpdates offset under dataDir and resumes from it after restart", async () => {
+    const fake = startFakeTelegramApi();
+    server = fake.server;
+    const dataDir = join(dir, "data");
+    const commands = new CommandRegistry();
+    for (const c of coreCommands()) commands.register(c);
+    const gateway: Gateway = {
+      message: async () => {},
+      answerApproval: async () => false,
+      complete: () => [],
+      commandList: () => [],
+      status: () => ({ model: "openai/gpt-5", contextTokens: null, contextWindow: null }),
+    };
+
+    const opts = { apiRoot: fake.apiRoot, pollTimeoutSec: 1, typingRefreshMs: 5000, stopDrainTimeoutMs: 120, dataDir };
+    const p1 = new TelegramPlatform(
+      { tokenEnv: "TELEGRAM_BOT_TOKEN", token: "TOKEN", ownerId: "100", chats: [] },
+      { maxTurns: 10, maxMinutes: 5, progressEvery: 5, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true },
+      commands,
+      join(dir, "workspace", "inbox"),
+      undefined,
+      opts,
+    );
+    await p1.start(gateway);
+    fake.pushUpdates([{
+      update_id: 41,
+      message: { message_id: 1, from: { id: 100, is_bot: false }, chat: { id: 100, type: "private" }, text: "hi" },
+    }]);
+    for (let i = 0; i < 100; i++) {
+      if (readTelegramState(dataDir).offset === 42) break;
+      await Bun.sleep(10);
+    }
+    await p1.stop();
+    expect(readTelegramState(dataDir).offset).toBe(42);
+
+    fake.calls.length = 0;
+    const p2 = new TelegramPlatform(
+      { tokenEnv: "TELEGRAM_BOT_TOKEN", token: "TOKEN", ownerId: "100", chats: [] },
+      { maxTurns: 10, maxMinutes: 5, progressEvery: 5, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true },
+      commands,
+      join(dir, "workspace", "inbox"),
+      undefined,
+      opts,
+    );
+    await p2.start(gateway);
+    for (let i = 0; i < 50; i++) {
+      if (fake.calls.some((c) => c.method === "getUpdates")) break;
+      await Bun.sleep(10);
+    }
+    await p2.stop();
+    const firstPoll = fake.calls.find((c) => c.method === "getUpdates");
+    expect(firstPoll?.body.offset).toBe(42);
   });
 });

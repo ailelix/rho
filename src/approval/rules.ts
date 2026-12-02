@@ -180,13 +180,13 @@ export class RuleFile {
     );
   }
 
-  /** Removes one allow rule by index from disk and live memory. */
-  removeAllowAt(index: number): boolean {
+  /** Removes one allow rule by exact rule text from disk and live memory. */
+  removeAllow(rule: string): boolean {
     let removed = false;
     this.mutateDisk((disk) => {
-      if (index < 0 || index >= disk.allow.length) return disk;
+      if (!disk.allow.includes(rule)) return disk;
       removed = true;
-      return { ...disk, allow: disk.allow.filter((_, i) => i !== index) };
+      return { ...disk, allow: disk.allow.filter((r) => r !== rule) };
     });
     return removed;
   }

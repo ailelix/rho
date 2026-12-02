@@ -61,7 +61,11 @@ describe("cron_add pre-grants", () => {
   });
 
   test("a bare Bash, Bash(*), Write(/**) or malformed pre-grant is refused with a clear error and nothing is stored", async () => {
-    for (const bad of ["Bash", "Bash(*)", "bash(* )", "Write(/**)", "Write", "Edit(**)", "Write(~/**)", "*", "mcp__*", "Bash(rm", "Nope(x)"]) {
+    for (const bad of [
+      "Bash", "Bash(*)", "bash(* )", "Write(/**)", "Write", "Edit(**)", "Write(~/**)",
+      "Write(@/**)", "Write(/tmp/../**)", "Write(/./**)", "Edit(a/../**)", "Write(~/../**)", "Write(file:///**)",
+      "*", "mcp__*", "Bash(rm", "Nope(x)",
+    ]) {
       const r = (await run(add(), args(["Bash(ls*)", bad]))) as { isError?: boolean; content: { text: string }[] };
       expect(r.isError).toBe(true);
       expect(r.content[0]!.text).toStartWith(`Not created: the pre-grant ${bad} is refused: `);
@@ -92,6 +96,11 @@ describe("cron_history", () => {
     const out = JSON.stringify(await run(tool, { limit: 10 }));
     expect(out).toContain("done");
     expect(out).toContain("all quiet");
+
+    const byPrefix = JSON.stringify(await run(tool, { entry: e.id.slice(0, 8), limit: 10 }));
+    expect(byPrefix).toContain("all quiet");
+    const unknown = JSON.stringify(await run(tool, { entry: "nonexistent" }));
+    expect(unknown).toContain("No cron entry nonexistent.");
   });
 });
 
@@ -209,11 +218,47 @@ describe("describeEntry and findEntry", () => {
     expect(line).toContain("next 2026-11-20T09:00:00.000Z");
     expect(line).toContain("summarise the repo");
   });
-  test("findEntry takes a full id or a prefix", () => {
+  test("findEntry takes a full id or a prefix, and rejects empty string", () => {
     const e = entry();
     expect(findEntry(store, e.id)?.id).toBe(e.id);
     expect(findEntry(store, e.id.slice(0, 8))?.id).toBe(e.id);
+    expect(findEntry(store, "")).toBeUndefined();
+    expect(findEntry(store, "   ")).toBeUndefined();
     expect(findEntry(store, "zzz")).toBeUndefined();
+  });
+
+  test("resume recomputes next_at from now instead of firing immediately for a paused missed slot", async () => {
+    let now = new Date("2026-11-20T08:00:00Z");
+    const [, , control] = cronTools({
+      store, timeZone: TZ, now: () => now, timeoutSeconds: 300, ownPlace: () => place, scheduler: { nudge: () => { nudges++; } },
+    });
+    const e = entry({ schedule: { kind: "cron", expr: "0 9 * * *" } }); // nextAt 09:00 on Nov 20
+    await run(control, { id: e.id.slice(0, 8), action: "pause" });
+    now = new Date("2026-11-20T12:00:00Z"); // 09:00 passed while paused
+    await run(control, { id: e.id.slice(0, 8), action: "resume" });
+    expect(store.get(e.id)?.nextAt?.toISOString()).toBe("2026-11-21T09:00:00.000Z");
+
+    // Same via /cron resume
+    await run(control, { id: e.id.slice(0, 8), action: "pause" });
+    now = new Date("2026-11-21T12:00:00Z");
+    const cmd = cronCommand({ store, timeZone: TZ, now: () => now, timeoutSeconds: 300, scheduler: { nudge: () => { nudges++; } } });
+    await cmd.run({ place, out: {} as never, args: `resume ${e.id.slice(0, 8)}`, router: {} as never });
+    expect(store.get(e.id)?.nextAt?.toISOString()).toBe("2026-11-22T09:00:00.000Z");
+  });
+
+  test("cron_add and /cron add refuse creating a task without a valid target place", async () => {
+    const [add] = cronTools({
+      store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, ownPlace: () => ({ platform: "" as never, key: "", title: "silent" }), scheduler: { nudge: () => {} },
+    });
+    const res = (await run(add, { name: "X", kind: "task", body: "x", schedule: "0 9 * * *" })) as { isError?: boolean; content: { text: string }[] };
+    expect(res.isError).toBe(true);
+    expect(res.content[0]!.text).toContain("target place");
+
+    const cmd = cronCommand({ store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, scheduler: { nudge: () => {} } });
+    const silentPlace: Place = { platform: "cron", key: "", title: "silent" };
+    const r = await cmd.run({ place: { ...silentPlace, platform: "" as never }, out: {} as never, args: "add 0 9 * * * hi", router: {} as never });
+    expect(r).toContain("target place");
+    expect(store.list()).toEqual([]);
   });
   test("silent place renders as (silent) and non-cron role is shown", () => {
     const e = entry({ place: SILENT_PLACE, role: "memory", upkeep: true });
