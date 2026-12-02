@@ -29,6 +29,23 @@ describe("config", () => {
     expect(c.roles.default).toEqual({ model: "a/b", fallback: [] });
   });
 
+  test("reads [acp.agents] with args, env references and cwd", () => {
+    const c = parse(
+      `${base}[acp.agents.claude]\ncommand = "claude-code-acp"\nargs = ["--acp"]\ncwd = "~/proj"\n[acp.agents.claude.env]\nANTHROPIC_API_KEY = "\${ANTHROPIC_API_KEY}"\nMODE = "test-\${SUFFIX}"\n`,
+      { ANTHROPIC_API_KEY: "k-1", SUFFIX: "x" },
+    );
+    expect(c.acp.agents.claude).toEqual({
+      command: "claude-code-acp",
+      args: ["--acp"],
+      env: { ANTHROPIC_API_KEY: "k-1", MODE: "test-x" },
+      cwd: "/u/proj",
+    });
+    expect(parse(base).acp).toEqual({ agents: {} });
+    expect(() => parse(`${base}[acp.agents.a]\nargs = []\n`)).toThrow(/acp\.agents\.a\.command is required/);
+    expect(() => parse(`${base}[acp.agents.a]\ncommand = "x"\n[acp.agents.a.env]\nK = "\${MISSING}"\n`)).toThrow(/MISSING/);
+    expect(() => parse(`${base}[acp.agents.a]\ncommand = "x"\nenv = { "bad name" = "v" }\n`)).toThrow(/valid environment variable name/);
+  });
+
   test("reads roles in string and table form", () => {
     const c = parse(`${base}[roles.research]\nmodel = "x/y:high"\nfallback = ["z/w", "@default"]\n`);
     expect(c.roles.research).toEqual({ model: "x/y:high", fallback: ["z/w", "@default"] });

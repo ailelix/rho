@@ -45,6 +45,14 @@ hosts           = []           # extra hostnames, e.g. your proxy's domain
 # api_key_env = "BRAVE_API_KEY"          # brave, tavily, exa
 # base_url    = "http://localhost:8080"  # searxng
 
+# Agent Client Protocol agents become subagents with role "acp:<name>".
+# [acp.agents.claude]
+# command = "claude-code-acp"
+# args    = ["--acp"]
+# cwd     = "~/projects/my-app"        # defaults to the workspace
+# [acp.agents.claude.env]
+# ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"   # ${VAR} reads .env or the process
+
 [runs]
 max_turns        = 200         # 0 = unlimited
 max_minutes      = 20          # 0 = unlimited

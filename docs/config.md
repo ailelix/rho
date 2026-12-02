@@ -26,6 +26,24 @@ The `[general]` section holds:
   - `searxng` takes `base_url = "http://..."` (with JSON search output enabled on the instance)
 - `web_fetch(url, max_chars?)` fetches any `http://` or `https://` page (including loopback and private addresses)
 
+## ACP agents
+
+rho can drive external [Agent Client Protocol](https://agentclientprotocol.com) agents as subagents. Each one is a child process rho launches lazily and speaks JSON-RPC to over stdio:
+
+```toml
+[acp.agents.claude]
+command = "claude-code-acp"
+args    = ["--acp"]
+cwd     = "~/projects/my-app"   # optional; defaults to the workspace
+[acp.agents.claude.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"
+```
+
+- The model calls `subagent(task, role: "acp:claude")`; background runs, `subagent_send`, `/stop` and the subagent list work as for any other subagent.
+- `${VAR}` in `env` reads `.env` (or the process environment); an unset variable is a config error.
+- One child process and one ACP session live as long as the subagent; rho kills the process when the subagent is disposed or rho stops.
+- ACP permission requests go through rho's approval service, with the tool call's title/kind/content as the prompt. ACP file reads/writes and terminal commands are checked like rho's own tools: reads stay inside the workspace, writes outside it ask, protected files always ask, and terminal commands go through shell analysis.
+
 ## Platforms
 
 Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`)

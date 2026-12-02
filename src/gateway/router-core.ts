@@ -98,6 +98,13 @@ export interface RouterOptions {
   openSubagent?(r: OpenRequest, parent: SessionState, o?: SubagentOptions): Promise<Agent>;
   /** Opens a throwaway in-memory session for `/btw` from a parent session's snapshot. */
   openBtw?(r: BtwOpenRequest): Promise<Agent>;
+  /**
+   * Opens an ACP agent configured as `[acp.agents.<name>]` for one subagent. It spawns its child lazily on the
+   * first prompt and keeps one ACP session for the subagent's life; progress is one line per ACP tool/plan update.
+   */
+  openAcp?(name: string, o: { approvalKey: string; progress(line: string): void }): Promise<Agent>;
+  /** Names of the configured ACP agents, for the subagent tool's role list and for validating `acp:<name>`. */
+  acpAgents?(): string[];
   now?(): number;
   /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
   reflect?: {
@@ -164,6 +171,8 @@ export interface SessionState {
   runOwnerMessages: string[];
   /** Where a session that is not stored (a cron task) belongs, for the tools its subagents are given. */
   place: Place | undefined;
+  /** The configured ACP agent a subagent drives, when its role was `acp:<name>`. */
+  acp?: string;
   /** Non-undefined for a subagent session: its parent, resolved role, short task label, and run mode flags. */
   subagent?: {
     parent: SessionState;

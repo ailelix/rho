@@ -176,6 +176,7 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       reflect: { maxChars: 8000, withheldResults: [], timeoutSeconds: 10 },
       log: { level: "info", maxSizeMb: 10, keep: 5 },
       experimental: { approvalDecision: false },
+      acp: { agents: {} },
       dotenvNames: [],
     };
 

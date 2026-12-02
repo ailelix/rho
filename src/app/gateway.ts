@@ -1,6 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
+import { AcpAgent } from "../acp/client.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { realish, resolveToolPath } from "../approval/call.ts";
@@ -204,6 +205,8 @@ export function buildRouter(d: RouterDeps): Router {
     dataDir, workspace, home, outgoingFor, media,
   } = d;
   const openCommon = commonAt;
+  // Tests build a partial cfg; no [acp] table means no ACP agents.
+  const acpAgents = cfg.acp?.agents ?? {};
   const searchTools = searchToolsFor(cfg.search);
   const usageFor = (r: { usageContext?: OpenRequest["usageContext"] }): Partial<Pick<OpenAgentOptions, "usage">> =>
     d.recordUsage && r.usageContext ? { usage: { context: r.usageContext, record: d.recordUsage } } : {};
@@ -316,7 +319,10 @@ export function buildRouter(d: RouterDeps): Router {
               ...d.installToolsFor(r),
               subagentTool({
                 run: (task, role, background) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background),
-                roleChoices: () => [...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
+                roleChoices: () => [
+                  ...[...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
+                  ...Object.entries(acpAgents).map(([name, a]) => ({ name: `acp:${name}`, model: `ACP agent (${a.command})` })),
+                ],
               }),
               subagentSendTool({
                 send: (id, message, background) => router.sendToSubagent(router.sessionState(r.sessionId), id, message, background),
@@ -433,6 +439,23 @@ export function buildRouter(d: RouterDeps): Router {
       }),
     // Detached sessions and moves post to a place no message came from, routed by the place's platform prefix.
     outgoingFor,
+    openAcp: async (name, o) => {
+      const agentConfig = acpAgents[name];
+      if (!agentConfig) throw new Error(`No ACP agent "${name}".`);
+      return new AcpAgent({
+        name,
+        config: agentConfig,
+        workspace,
+        hiddenEnv: () => {
+          const hidden = openCommon().hiddenEnv;
+          return typeof hidden === "function" ? hidden() : hidden;
+        },
+        approvalKey: o.approvalKey,
+        check: (call, co) => approvals.check(o.approvalKey, call, co ?? {}),
+        progress: o.progress,
+      });
+    },
+    acpAgents: () => Object.keys(acpAgents),
   });
   return router;
 }

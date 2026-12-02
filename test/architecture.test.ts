@@ -52,6 +52,7 @@ const MODULE_LAYER: Record<string, Layer> = {
   approval: "domain",
   memory: "domain",
   mcp: "domain",
+  acp: "domain",
   search: "domain",
   reflect: "domain",
   engine: "domain",

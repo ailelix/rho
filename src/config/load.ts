@@ -17,6 +17,15 @@ export const SEARCH_KEY_ENV: Partial<Record<SearchProvider, string>> = {
   exa: "EXA_API_KEY",
 };
 export interface SearchConfig { provider: SearchProvider; apiKeyEnv?: string; apiKey?: string; baseUrl?: string }
+/** An external Agent Client Protocol agent rho can drive as a subagent. */
+export interface AcpAgentConfig {
+  command: string;
+  args: string[];
+  /** The child's extra environment, `${VAR}` references already resolved from .env / the process. */
+  env: Record<string, string>;
+  /** Defaults to rho's workspace when absent. */
+  cwd?: string;
+}
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type RoleSpec = { model: string; fallback: string[] };
@@ -45,6 +54,7 @@ export interface RhoConfig {
   platforms: PlatformsConfig;
   web: WebConfig;
   search: SearchConfig;
+  acp: { agents: Record<string, AcpAgentConfig> };
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
   goal: { maxRounds: number; maxHours: number };
   sessions: {
@@ -184,6 +194,39 @@ function parseSearch(raw: unknown, env: Env): SearchConfig {
     ...(apiKey ? { apiKey } : {}),
     ...(baseUrl ? { baseUrl } : {}),
   };
+}
+
+/** `${VAR}` references are resolved from the environment (which already includes `.env`); an unset one is a config error. */
+function expandEnvRefs(value: string, key: string, env: Env): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
+    const v = env[name];
+    if (v === undefined) throw new ConfigError(`${key} references \${${name}}, which is not set (put it in .env)`);
+    return v;
+  });
+}
+
+function parseAcp(raw: unknown, env: Env, configDir: string): RhoConfig["acp"] {
+  const a = table(raw, "acp");
+  const agentsTable = table(a.agents, "acp.agents");
+  const agents: Record<string, AcpAgentConfig> = {};
+  for (const [name, value] of Object.entries(agentsTable)) {
+    const key = `acp.agents.${name}`;
+    const t = table(value, key);
+    const command = str(t.command, `${key}.command`);
+    if (!command) throw new ConfigError(`${key}.command is required`);
+    const args = strList(t.args, `${key}.args`);
+    const envTable = table(t.env, `${key}.env`);
+    const childEnv: Record<string, string> = {};
+    for (const [envName, envValue] of Object.entries(envTable)) {
+      if (!ENV_NAME_RE.test(envName)) throw new ConfigError(`${key}.env.${envName} is not a valid environment variable name`);
+      if (typeof envValue !== "string") throw new ConfigError(`${key}.env.${envName} must be a string`);
+      childEnv[envName] = expandEnvRefs(envValue, `${key}.env.${envName}`, env);
+    }
+    const cwdRaw = str(t.cwd, `${key}.cwd`);
+    const cwd = cwdRaw ? resolvePath(cwdRaw, env, configDir) : undefined;
+    agents[name] = { command, args, env: childEnv, ...(cwd ? { cwd } : {}) };
+  }
+  return { agents };
 }
 
 function parseRoles(raw: unknown): Record<string, RoleSpec> {
@@ -407,6 +450,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     platforms: parsePlatforms(doc.platforms, env),
     web: parseWebSection(doc.web, env),
     search: parseSearch(doc.search, env),
+    acp: parseAcp(doc.acp, env, configDir),
     runs: {
       maxTurns: count(runs.max_turns, "runs.max_turns", 200),
       maxMinutes: count(runs.max_minutes, "runs.max_minutes", 20),

@@ -153,7 +153,17 @@ export class RouterSubagents {
     o?: SubagentOptions,
   ): Promise<{ short: string; done: Promise<string> }> {
     if (!this.core.o.openSubagent) throw new Error("subagents are not available in this session.");
-    const resolved = this.core.o.roles?.get(role);
+    const acpName = role.startsWith("acp:") ? role.slice(4) : undefined;
+    if (acpName !== undefined) {
+      if (!this.core.o.openAcp || !this.core.o.acpAgents?.().includes(acpName)) {
+        throw new Error(`No ACP agent "${acpName}". Configured ACP agents: ${this.core.o.acpAgents?.().join(", ") || "none"}.`);
+      }
+    }
+    // An ACP agent brings its own model; the role exists only to satisfy the subagent record and the run loop
+    // (which never calls setModel on success).
+    const resolved = acpName !== undefined
+      ? { primary: { provider: "acp", model: acpName }, fallback: [] }
+      : this.core.o.roles?.get(role);
     if (!resolved) throw new Error(`No role "${role}".`);
     if (o?.signal?.aborted) throw new Error("The install was stopped.");
 
@@ -166,6 +176,7 @@ export class RouterSubagents {
     s.isSubagent = !o?.install;
     s.isInstall = Boolean(o?.install);
     s.roleName = role;
+    if (acpName !== undefined) s.acp = acpName;
     s.cronEntryId = parent.cronEntryId;
     s.parentSessionId = this.core.ownerSessionId(parent);
     if (keepable) {
@@ -251,11 +262,16 @@ export class RouterSubagents {
     try {
       if (o?.signal?.aborted) throw new Error("The install was stopped.");
       if (!s.agent) {
-        s.agent = await this.core.o.openSubagent!(
-          this.core.request(s, () => (parent.persist ? this.core.placeOf(parent.id) : parent.place!), undefined, resolved.primary),
-          parent,
-          o,
-        );
+        s.agent = s.acp
+          ? await this.core.o.openAcp!(s.acp, {
+            approvalKey: s.id,
+            progress: (line) => this.emitDetail(parent, line),
+          })
+          : await this.core.o.openSubagent!(
+            this.core.request(s, () => (parent.persist ? this.core.placeOf(parent.id) : parent.place!), undefined, resolved.primary),
+            parent,
+            o,
+          );
       }
       const liveOwner = this.core.o.approvals?.ownerMessagesOf?.(parent.id);
       const inheritedOwner = parent.attended
@@ -272,13 +288,7 @@ export class RouterSubagents {
         delegatedText: text,
         subagentShort: s.short,
         skipReflect: true,
-        onDetail: (line) => {
-          const m = parent.sink.mode;
-          if (m?.kind !== "attached") return;
-          // Once a persisted parent's own run ended, Discord has already closed its progress message; TUI keeps appending dim lines.
-          if (parent.persist && !parent.running && parent.platform !== "tui") return;
-          void m.out.detail?.(line).catch((e) => this.core.log.warn(`detail progress failed: ${errMsg(e)}`, this.core.ctx(s)));
-        },
+        onDetail: (line) => this.emitDetail(parent, line),
       });
       return result.rendered;
     } catch (e) {
@@ -293,6 +303,17 @@ export class RouterSubagents {
         await this.notifyParentOfSubagent(parent, s, result, thrown);
       }
     }
+  }
+
+  /**
+   * One detail line from a subagent, wherever its parent shows progress. A persisted parent's own run may have
+   * ended (Discord closed its progress message), so only the TUI keeps appending then.
+   */
+  private emitDetail(parent: SessionState, line: string): void {
+    const m = parent.sink.mode;
+    if (m?.kind !== "attached") return;
+    if (parent.persist && !parent.running && parent.platform !== "tui") return;
+    void m.out.detail?.(line).catch((e) => this.core.log.warn(`detail progress failed: ${errMsg(e)}`, this.core.ctx(parent)));
   }
 
   private async notifyParentOfSubagent(
