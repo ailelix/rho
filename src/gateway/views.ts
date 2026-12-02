@@ -1,3 +1,4 @@
+import { computeContextBreakdown, formatContextReport } from "../engine/context.ts";
 import { formatMcpReport, type McpStatusSnapshot } from "../mcp/transport.ts";
 import type { PlanStep, SessionRecord } from "../store/db.ts";
 import { compactCount } from "../utils/visible.ts";
@@ -156,6 +157,18 @@ export class RouterViews {
       `  Detached running: ${detachedRunning}`,
       ...mcpLines.map((l) => `  ${l}`),
     ].join("\n");
+  }
+
+  /** `/context`: context window usage and estimated breakdown for the place's attached session. */
+  async contextReport(place: Place): Promise<string> {
+    const key = placeId(place);
+    const { store, sessions, contextWindow } = this.core.o;
+    const rec = store.attached(key);
+    const s = rec ? this.core.sessions.get(rec.id) : undefined;
+    if (!s?.agent) return "No active session.";
+    const model = this.modelOf(rec, s);
+    const snap = s.agent.contextSnapshot(contextWindow?.(model) ?? null);
+    return formatContextReport(computeContextBreakdown(snap, sessions.compactAt));
   }
 
   async sessionInfo(place: Place, id: string): Promise<string> {

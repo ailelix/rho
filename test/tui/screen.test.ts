@@ -1039,6 +1039,15 @@ test("Plan 5 review fixes: mid-run /status & local /deny rules, dropdown keeps P
   const rulesMidRun = s.lines(60).filter((l) => /^─{60}$/.test(l));
   expect(rulesMidRun).toHaveLength(1); // Only the one before idle /steer, zero inside run2!
 
+  // Mid-run /context does not split an active run with a rule either.
+  const ctxRun = setup([{ t: "status", view: { ...status, running: true } }]);
+  ctxRun.type("run1\r");
+  ctxRun.type("/context\r");
+  ctxRun.feed({ t: "reply", text: "Context: 10k / 200k (5%)" });
+  ctxRun.feed({ t: "reply", text: "Final answer" });
+  ctxRun.feed({ t: "status", view: { ...status, running: false } });
+  expect(ctxRun.lines(60).filter((l) => /^─{60}$/.test(l))).toHaveLength(0);
+
   // 2. Open autocomplete dropdown retains PgUp/PgDn without scrolling the transcript above it.
   const longCmds: CommandInfo[] = Array.from({ length: 12 }, (_, i) => ({ name: `cmd${String(i).padStart(2, "0")}`, description: `desc ${i}`, usage: "" }));
   const ac = setup([{ t: "reply", text: Array.from({ length: 40 }, (_, i) => `top-msg-${i}`).join("\n\n") }], { commands: longCmds });

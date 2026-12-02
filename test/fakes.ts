@@ -1,6 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Database } from "bun:sqlite";
 import type { Agent, RunEvents } from "../src/engine/agent.ts";
+import type { ContextSnapshot, ContextToolInput } from "../src/engine/context.ts";
 import type { McpStatusSnapshot } from "../src/mcp/transport.ts";
 import type { ApprovalView } from "../src/approval/view.ts";
 import type { Outgoing, StatusView } from "../src/gateway/platform.ts";
@@ -22,6 +23,9 @@ export class FakeAgent implements Agent {
   modelRef = "fake/model";
   tokens: number | null = null;
   window: number | null = null;
+  systemSections: Record<string, string> = {};
+  activeTools: ContextToolInput[] = [];
+  deferredTools = 0;
   readonly prompts: string[] = [];
   readonly steered: string[] = [];
   readonly models: string[] = [];
@@ -124,6 +128,16 @@ export class FakeAgent implements Agent {
   }
   contextTokens(): number | null { return this.tokens; }
   contextWindow(): number | null { return this.window; }
+  contextSnapshot(fallbackWindow?: number | null): ContextSnapshot {
+    return {
+      tokens: this.tokens,
+      contextWindow: this.window ?? fallbackWindow ?? null,
+      systemSections: this.systemSections,
+      activeTools: this.activeTools,
+      deferredTools: this.deferredTools,
+      messages: this.messages,
+    };
+  }
   /** Keeps the next compact() running until released. */
   holdCompact(): { release(): void } {
     let release!: () => void;

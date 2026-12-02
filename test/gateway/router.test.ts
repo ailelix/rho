@@ -2843,3 +2843,89 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     }
   });
 });
+
+describe("/context", () => {
+  test("says there is no active session when no agent is open", async () => {
+    const h = setup();
+    const out = recorder();
+    await h.router.message(place, out, "/context");
+    expect(out.replies).toEqual(["No active session."]);
+
+    // A stored session without an open agent also has no live context loaded yet.
+    attachSession(h.store, place);
+    await h.router.message(place, out, "/context");
+    expect(out.replies.at(-1)).toBe("No active session.");
+  });
+
+  test("returns plain text breakdown, respects compact_at = 0, and handles post-compaction unknown total", async () => {
+    const h = setup({ sessions: { compactAt: 0.7 } });
+    const a = h.next();
+    a.tokens = 142_000;
+    a.window = 262_000;
+    a.systemSections = { preamble: "x".repeat(4_000), soul: "x".repeat(4_000), memory: "x".repeat(8_000), plan: "x".repeat(1_600), clock: "x".repeat(1_200) };
+    a.activeTools = [
+      { name: "bash", description: "run", parameters: {} },
+      { name: "mcp__gws__list", description: "x".repeat(4_000), parameters: {}, namespace: { name: "mcp__gws", aliases: ["gws"] } },
+    ];
+    a.deferredTools = 12;
+    const out = recorder();
+    await h.router.message(place, out, "hello");
+    await h.router.whenIdle(place);
+
+    out.replies.length = 0;
+    await h.router.message(place, out, "/context");
+    const reply = out.replies[0]!;
+    expect(reply.startsWith("Context: 142k / 262k (54%) · compacts at 70% (183.4k)")).toBe(true);
+    expect(reply).toContain("System prompt");
+    expect(reply).toContain("soul 1k");
+    expect(reply).toContain("memory 2k");
+    expect(reply).toContain("plan 400");
+    expect(reply).toContain("other 300");
+    expect(reply).toContain("mcp: gws");
+    expect(reply).toContain("deferred: 12 tools");
+    expect(reply).toContain("Free           120k");
+
+    // Post-compaction: tokens becomes null until next reply.
+    a.tokens = null;
+    a.compactContext();
+    await h.router.message(place, out, "/context");
+    expect(out.replies.at(-1)).toContain("updates after the next reply");
+    expect(out.replies.at(-1)).toContain("Context: ~");
+
+    // compact_at = 0 omits the compacts at clause.
+    const h0 = setup({ sessions: { compactAt: 0 } });
+    const a0 = h0.next();
+    a0.tokens = 10_000;
+    a0.window = 100_000;
+    const out0 = recorder();
+    await h0.router.message(place, out0, "hi");
+    await h0.router.whenIdle(place);
+    out0.replies.length = 0;
+    await h0.router.message(place, out0, "/context");
+    expect(out0.replies[0]).toStartWith("Context: 10k / 100k (10%)\n");
+    expect(out0.replies[0]).not.toContain("compacts at");
+  });
+
+  test("runs immediately during an active run without blocking or disturbing it", async () => {
+    const h = setup();
+    const a = h.next();
+    a.tokens = 50_000;
+    a.window = 200_000;
+    const gate = a.hold();
+    const out = recorder();
+
+    await h.router.message(place, out, "long task");
+    await waitFor(() => a.isStreaming);
+
+    await h.router.message(place, out, "/context");
+    expect(out.replies).toHaveLength(1);
+    expect(out.replies[0]).toStartWith("Context: 50k / 200k (25%)");
+    expect(a.isStreaming).toBe(true);
+    expect(a.aborted).toBe(0);
+
+    gate.release("finished");
+    await h.router.whenIdle(place);
+    expect(out.replies).toHaveLength(2);
+    expect(out.replies[1]).toBe("finished");
+  });
+});

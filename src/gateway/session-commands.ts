@@ -50,6 +50,10 @@ export function sessionCommands(): Command[] {
       run: (c) => c.router.statusReport(c.place),
     },
     {
+      name: "context", aliases: [], usage: "", description: "Show context window usage breakdown",
+      run: (c) => c.router.contextReport(c.place),
+    },
+    {
       name: "resume", aliases: [], usage: "[id]", description: "Resume a session, or list sessions",
       async run(c) {
         const arg = c.args.trim();

@@ -732,7 +732,7 @@ export function startScreen(o: ScreenOptions): Screen {
       return;
     }
     const steering = Boolean(status?.running);
-    if (steering && /^\/(?:status|help|model|bg|compact|refresh|cron|skill|mcp)(?:\s|$)/i.test(typed)) {
+    if (steering && /^\/(?:status|context|help|model|bg|compact|refresh|cron|skill|mcp)(?:\s|$)/i.test(typed)) {
       pendingMidRunCmd++;
     }
     add("you", typed, { steer: steering });

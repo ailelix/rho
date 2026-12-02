@@ -970,6 +970,10 @@ export class Router implements Gateway, RouterApi {
     return this.views.statusReport(place);
   }
 
+  contextReport(place: Place): Promise<string> {
+    return this.views.contextReport(place);
+  }
+
   sessionInfo(place: Place, id: string): Promise<string> {
     return this.views.sessionInfo(place, id);
   }

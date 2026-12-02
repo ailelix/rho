@@ -19,6 +19,7 @@ import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { McpStatusTracker, type McpStatusSnapshot } from "../mcp/transport.ts";
 import { agentBashTool, type HiddenEnv } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
+import { snapshotFromSession, type ContextSnapshot } from "./context.ts";
 import type { UsageSink, UsageSource } from "../store/usage.ts";
 
 export interface OpenAgentUsageContext {
@@ -63,6 +64,8 @@ export interface Agent {
   contextTokens(): number | null;
   /** The model's context window; null when unknown. */
   contextWindow(): number | null;
+  /** Non-mutating snapshot of live context state (system prompt sections, active tools, messages) for `/context`. */
+  contextSnapshot(fallbackWindow?: number | null): ContextSnapshot;
   compact(): Promise<void>;
   /** Reloads skills and reconnects MCP servers (pi's AgentSession.reload). */
   reload(): Promise<void>;
@@ -496,6 +499,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     },
     contextTokens: () => session.getContextUsage()?.tokens ?? null,
     contextWindow: () => session.getContextUsage()?.contextWindow ?? session.model?.contextWindow ?? null,
+    contextSnapshot: (fallbackWindow) => snapshotFromSession(session, fallbackWindow),
     async compact() {
       await session.compact();
       o.memory?.snap.refresh("compact");

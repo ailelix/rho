@@ -463,6 +463,7 @@ test("Plan 4: outgoing().detail, registerCommands (status/resume), and command d
   };
   await (internals as unknown as { registerCommands(): Promise<void> }).registerCommands();
   expect(setDefs.find((d) => d.name === "status")?.options).toEqual([]);
+  expect(setDefs.find((d) => d.name === "context")?.options).toEqual([]);
   expect(setDefs.find((d) => d.name === "resume")?.options[0]?.autocomplete).toBe(true);
   // A command with subcommands registers them, and what follows one is plain text: required when named, never completed.
   expect(setDefs.find((d) => d.name === "session")?.options).toEqual(expect.arrayContaining([

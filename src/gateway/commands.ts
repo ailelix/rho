@@ -31,6 +31,8 @@ export interface RouterApi {
   refresh(place: Place): Promise<string>;
   /** Status summary for this place and rho as a whole, as `/status` shows it. */
   statusReport(place: Place): Promise<string>;
+  /** Context window usage and breakdown for this place's attached session, as `/context` shows it. */
+  contextReport(place: Place): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
 }

@@ -22,7 +22,7 @@ import { parsePickerId, pickerMessage, pickerModalId, PICKER_PAGE } from "./mode
 
 const NO_PING = { parse: [] as never[] };
 const IMAGE_LIMIT = 20 * 1024 * 1024;
-const NO_TEXT_OPTION = new Set(["new", "compact", "help", "status"]);
+const NO_TEXT_OPTION = new Set(["new", "compact", "help", "status", "context"]);
 const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
 /** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
 const RUN_COMMANDS = new Set(["steer", "queue"]);
