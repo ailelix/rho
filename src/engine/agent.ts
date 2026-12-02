@@ -8,7 +8,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { approvalExtension, clockExtension, soulExtension, compactRoleExtension, liveSubagentsExtension, memoryExtension, planExtension, mcpHintExtension, skillsDirExtension, subagentExtension, type ApprovalHook, type LiveSubagentInfo } from "./extensions.ts";
+import { approvalExtension, btwPromptExtension, clockExtension, soulExtension, compactRoleExtension, liveSubagentsExtension, memoryExtension, planExtension, mcpHintExtension, skillsDirExtension, subagentExtension, type ApprovalHook, type LiveSubagentInfo } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
 import { readSoul, soulSection } from "./soul.ts";
 import type { PlanStep } from "../store/db.ts";
@@ -19,7 +19,7 @@ import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { McpStatusTracker, type McpStatusSnapshot } from "../mcp/transport.ts";
 import { agentBashTool, type HiddenEnv } from "./shell.ts";
 import { RHO_SYSTEM_PROMPT } from "./prompt.ts";
-import { snapshotFromSession, type ContextSnapshot } from "./context.ts";
+import { btwSnapshotFromSession, snapshotFromSession, type BtwSnapshot, type ContextSnapshot } from "./context.ts";
 import type { UsageSink, UsageSource } from "../store/usage.ts";
 
 export interface OpenAgentUsageContext {
@@ -66,6 +66,8 @@ export interface Agent {
   contextWindow(): number | null;
   /** Non-mutating snapshot of live context state (system prompt sections, active tools, messages) for `/context`. */
   contextSnapshot(fallbackWindow?: number | null): ContextSnapshot;
+  /** Non-mutating snapshot of system prompt, messages, and current model for `/btw`. */
+  btwSnapshot(): BtwSnapshot;
   compact(): Promise<void>;
   /** Reloads skills and reconnects MCP servers (pi's AgentSession.reload). */
   reload(): Promise<void>;
@@ -159,6 +161,8 @@ export interface OpenAgentOptions {
   noMcp?: boolean;
   /** Built-in nightly upkeep session: restricted to read, write, edit, and memory_status only. */
   upkeep?: boolean;
+  /** Throwaway `/btw` session: in-memory snapshot of system prompt + messages, read-only tools only. */
+  btw?: { systemPrompt: string; messages: readonly unknown[]; searchTools?: ToolDefinition[] };
   /** How long a run's first prompt waits for MCP servers still connecting; default 5000. */
   mcpWaitMs?: number;
   /** Environment base for resolving MCP server env/headers (defaults to `process.env`). */
@@ -240,6 +244,38 @@ export function ownSkills<T extends { skills: { filePath: string }[]; diagnostic
   };
 }
 
+/** Seeds a throwaway in-memory pi SessionManager with cloned parent messages for `/btw`. */
+function seedBtwSessionManager(sm: SessionManager, messages: readonly unknown[]): void {
+  for (const raw of messages) {
+    if (!raw || typeof raw !== "object" || !("role" in raw)) continue;
+    const msg = raw as Record<string, unknown>;
+    if (msg.role === "compactionSummary" && typeof msg.summary === "string") {
+      if (sm.getEntryCount() === 0) {
+        sm.appendCompaction(msg.summary, null, typeof msg.tokensBefore === "number" ? msg.tokensBefore : 0);
+      } else {
+        sm.appendCustomMessageEntry("compactionSummary", `Earlier conversation summary:\n${msg.summary}`, false);
+      }
+      continue;
+    }
+    if (msg.role === "branchSummary" && typeof msg.summary === "string") {
+      sm.appendCustomMessageEntry("branchSummary", `Branch summary:\n${msg.summary}`, false);
+      continue;
+    }
+    if (msg.role === "custom" && typeof msg.customType === "string") {
+      sm.appendCustomMessageEntry(
+        msg.customType,
+        msg.content as Parameters<SessionManager["appendCustomMessageEntry"]>[1],
+        Boolean(msg.display),
+        msg.details,
+      );
+      continue;
+    }
+    if (msg.role === "user" || msg.role === "assistant" || msg.role === "toolResult" || msg.role === "bashExecution") {
+      sm.appendMessage(msg as unknown as Parameters<SessionManager["appendMessage"]>[0]);
+    }
+  }
+}
+
 export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   const model = resolveModel(o.runtime, o.model, o.envFile);
   const usageCtx = () => (typeof o.usage!.context === "function" ? o.usage!.context() : o.usage!.context);
@@ -274,20 +310,24 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     : undefined;
   const installNames = installCustomTools?.map((t) => t.name) ?? [];
   const mcpWaitMs = o.mcpWaitMs ?? 5000;
-  const mcpTracker = !o.install && !o.upkeep && !o.noMcp ? new McpStatusTracker({ envFile: o.envFile, env: o.mcpEnv }) : undefined;
+  const mcpTracker = !o.install && !o.upkeep && !o.btw && !o.noMcp ? new McpStatusTracker({ envFile: o.envFile, env: o.mcpEnv }) : undefined;
+  const btwCustomTools = o.btw?.searchTools ?? [];
+  const btwToolNames = ["read", "grep", "find", "ls", ...btwCustomTools.map((t) => t.name)];
   const resourceLoader = new DefaultResourceLoader({
     cwd: o.workspace,
     agentDir: o.agentDir,
     settingsManager,
     noContextFiles: true,
-    // Install and upkeep sessions load nothing from the agent dir: no extensions, skills, or prompt templates.
-    ...(o.install || o.upkeep
+    // Install, upkeep, and /btw sessions load nothing from the agent dir: no extensions, skills, or prompt templates.
+    ...(o.install || o.upkeep || o.btw
       ? { noExtensions: true, noSkills: true, noPromptTemplates: true }
       : { skillsOverride: (base) => ownSkills(base, o.agentDir) }),
     systemPromptOverride: () => RHO_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
     extensionFactories: o.install
       ? [clockExtension(o.timezone), approvalExtension(installApproval(installNames))]
+      : o.btw
+        ? [btwPromptExtension(o.btw.systemPrompt), approvalExtension(o.approval)]
       : o.upkeep
         ? [
           clockExtension(o.timezone),
@@ -343,11 +383,12 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
   });
   await resourceLoader.reload();
 
-  const sessionManager = o.ephemeral
+  const sessionManager = o.ephemeral || o.btw
     ? SessionManager.inMemory(o.workspace)
     : o.sessionFile && existsSync(o.sessionFile)
       ? SessionManager.open(o.sessionFile, o.sessionDir)
       : SessionManager.create(o.workspace, o.sessionDir);
+  if (o.btw) seedBtwSessionManager(sessionManager, o.btw.messages);
 
   const { session } = await createAgentSession({
     cwd: o.workspace,
@@ -361,6 +402,8 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     // An install subagent's readers replace pi's read, ls, grep and find, plus stage and search tools, with no bash/write/edit.
     ...(installCustomTools
       ? { customTools: installCustomTools, tools: installNames }
+      : o.btw
+        ? { customTools: btwCustomTools, tools: btwToolNames }
       : o.upkeep
         ? {
           customTools: o.customTools ?? [],
@@ -500,6 +543,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
     contextTokens: () => session.getContextUsage()?.tokens ?? null,
     contextWindow: () => session.getContextUsage()?.contextWindow ?? session.model?.contextWindow ?? null,
     contextSnapshot: (fallbackWindow) => snapshotFromSession(session, fallbackWindow),
+    btwSnapshot: () => btwSnapshotFromSession(session, o.model),
     async compact() {
       await session.compact();
       o.memory?.snap.refresh("compact");

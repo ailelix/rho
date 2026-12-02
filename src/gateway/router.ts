@@ -19,6 +19,7 @@ import { placeId, type CommandInfo, type Gateway, type Outgoing, type Place, typ
 import { detailLine, progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import {
+  btwApprovalKey,
   errMsg,
   placeApprovalKey,
   refString,
@@ -39,7 +40,7 @@ import { RouterSessionOps } from "./session-ops.ts";
 import { RouterSubagents } from "./subagents.ts";
 import { RouterViews } from "./views.ts";
 
-export type { OpenRequest, RouterOptions, SubagentOptions } from "./router-core.ts";
+export type { BtwOpenRequest, OpenRequest, RouterOptions, SubagentOptions } from "./router-core.ts";
 
 /** What the approval run is told when the owner replies to a cron output; the output itself is never shown to it. */
 const CRON_REPLY_NOTE = "(The user is replying to an earlier cron trigger's output, not shown here.)";
@@ -53,6 +54,7 @@ export class Router implements Gateway, RouterApi {
   private readonly views: RouterViews;
   private readonly sessionOps: RouterSessionOps;
   private readonly commandAborts = new Map<string, Set<AbortController>>();
+  private readonly activeBtw = new Map<string, Promise<string>>();
 
   // Aliased onto the shared core so internal test hooks keep working unchanged.
   private readonly o: RouterOptions;
@@ -736,6 +738,7 @@ export class Router implements Gateway, RouterApi {
     // resumed says so in its place when rho is back.
     await Promise.all(states.map((s) => s.agent?.abort().catch(() => {})));
     await Promise.all(states.map((s) => s.chain));
+    await Promise.allSettled([...this.activeBtw.values()]);
     await Promise.all(states.filter((s) => s.persist).map((s) => this.subs.disposeSubagents(s)));
     await Promise.all(states.map((s) => this.core.closeAgent(s)));
   }
@@ -759,8 +762,12 @@ export class Router implements Gateway, RouterApi {
     } else {
       // The attached session's prompt, or a running subagent's: its subagents' prompts count as its own.
       const rec = this.core.o.store.attached(placeId(place));
-      // A command's install prompt in a place with no session is asked under the place's own key.
-      const keys = [...(rec ? [rec.id, ...[...(this.core.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : []), placeApprovalKey(place)];
+      // A command's install prompt or /btw prompt in a place is asked under its own key.
+      const keys = [
+        ...(rec ? [rec.id, ...[...(this.core.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : []),
+        btwApprovalKey(place),
+        placeApprovalKey(place),
+      ];
       sid = keys.find((k) => this.core.o.approvals?.pending(k)) ?? rec?.id;
     }
     return this.answered(sid ? ((await this.core.o.approvals?.answer(sid, choice)) ?? "nothing") : "nothing");
@@ -972,6 +979,81 @@ export class Router implements Gateway, RouterApi {
 
   contextReport(place: Place): Promise<string> {
     return this.views.contextReport(place);
+  }
+
+  /**
+   * `/btw <question>`: snapshots the attached session's live context into an ephemeral in-memory agent
+   * with read-only tools only, leaving any active run and the session transcript untouched.
+   */
+  async btw(place: Place, out: Outgoing, question: string, signal?: AbortSignal): Promise<string> {
+    const key = placeId(place);
+    if (this.activeBtw.has(key)) return "Already answering a /btw.";
+    const { store, approvals, openBtw, runs } = this.core.o;
+    const rec = store.attached(key);
+    const s = rec ? this.core.sessions.get(rec.id) : undefined;
+    if (!s?.agent) return "No active session.";
+    if (!openBtw) return "Side questions (/btw) are not available here.";
+
+    const snapshot = s.agent.btwSnapshot();
+    const approvalKey = btwApprovalKey(place);
+    const role = rec?.modelOverride && !s.usedFallback ? undefined : "default";
+    let btwAgent: Agent | undefined;
+    const onAbort = () => { void btwAgent?.abort(); };
+    const promise = (async () => {
+      if (signal?.aborted) return renderReply({ kind: "aborted" });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      approvals?.beginRun(approvalKey, {
+        out,
+        ownerText: question,
+        attended: true,
+        sessionId: s.id,
+      });
+      let cancelLimit: (() => void) | undefined;
+      try {
+        btwAgent = await openBtw({
+          sessionId: s.id,
+          platform: place.platform,
+          place: () => place,
+          model: snapshot.model,
+          sink: out,
+          approvalKey,
+          snapshot,
+          usageContext: () => ({
+            source: "btw",
+            sessionId: s.id,
+            ...(role ? { role } : {}),
+          }),
+        });
+        if (signal?.aborted) {
+          await btwAgent.abort();
+          return renderReply({ kind: "aborted" });
+        }
+        if (runs.maxMinutes > 0) {
+          cancelLimit = this.core.after(() => { void btwAgent?.abort(); }, runs.maxMinutes * 60_000);
+        }
+        const prompt = `[Side question (/btw) — answer concisely using the conversation context and available read-only tools; do not attempt to modify files or continue the main task]\n\n${question}`;
+        const res = await btwAgent.prompt(prompt, undefined, {
+          onTurnEnd: (n) => {
+            if (runs.maxTurns > 0 && n >= runs.maxTurns) void btwAgent?.abort();
+          },
+        });
+        const reply = replyFromMessages(res.assistantMessages);
+        if (reply.kind === "aborted") return renderReply(reply);
+        return `💬 btw\n\n${renderReply(reply)}`;
+      } finally {
+        cancelLimit?.();
+        signal?.removeEventListener("abort", onAbort);
+        approvals?.endRun(approvalKey);
+        await btwAgent?.dispose().catch((e) => this.core.log.warn(`btw dispose failed: ${errMsg(e)}`, key));
+      }
+    })();
+
+    this.activeBtw.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      if (this.activeBtw.get(key) === promise) this.activeBtw.delete(key);
+    }
   }
 
   sessionInfo(place: Place, id: string): Promise<string> {

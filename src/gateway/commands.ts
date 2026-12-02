@@ -33,6 +33,8 @@ export interface RouterApi {
   statusReport(place: Place): Promise<string>;
   /** Context window usage and breakdown for this place's attached session, as `/context` shows it. */
   contextReport(place: Place): Promise<string>;
+  /** Answers a side question from a snapshot of the place's active session without touching history. */
+  btw(place: Place, out: Outgoing, question: string, signal?: AbortSignal): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
 }

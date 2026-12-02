@@ -199,7 +199,7 @@ export function buildRouter(d: RouterDeps): Router {
   } = d;
   const openCommon = commonAt;
   const searchTools = searchToolsFor(cfg.search);
-  const usageFor = (r: OpenRequest): Partial<Pick<OpenAgentOptions, "usage">> =>
+  const usageFor = (r: { usageContext?: OpenRequest["usageContext"] }): Partial<Pick<OpenAgentOptions, "usage">> =>
     d.recordUsage && r.usageContext ? { usage: { context: r.usageContext, record: d.recordUsage } } : {};
   const router: Router = new Router({
     ...(reflector
@@ -396,6 +396,21 @@ export function buildRouter(d: RouterDeps): Router {
         subagent: true,
       });
     },
+    openBtw: (r) =>
+      openAgent({
+        ...openCommon(),
+        ...usageFor(r),
+        sessionDir: sessionDirFor(r.platform),
+        model: r.model,
+        ephemeral: true,
+        noMcp: true,
+        btw: {
+          systemPrompt: r.snapshot.systemPrompt,
+          messages: r.snapshot.messages,
+          searchTools,
+        },
+        approval: { check: (call, o) => approvals.check(r.approvalKey, call, o) },
+      }),
     // Detached sessions and moves post to a place no message came from, routed by the place's platform prefix.
     outgoingFor,
   });

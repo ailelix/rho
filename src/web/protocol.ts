@@ -77,6 +77,7 @@ export type WebServerFrame =
   | { type: "sessions"; sessions: WebSessionItem[] }
   | { type: "user_message"; text: string; imageCount?: number }
   | { type: "reply"; text: string }
+  | { type: "btw"; text: string }
   | { type: "notice"; text: string }
   | { type: "cron_post"; text: string }
   | { type: "typing" }

@@ -13,6 +13,7 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
     refresh: async () => { calls.push("refresh"); return "Reloaded skills and MCP servers."; },
     statusReport: async () => { calls.push("status"); return "This place:\n  Session: none"; },
     contextReport: async () => { calls.push("context"); return "Context: 10k / 200k (5%)"; },
+    btw: async (_p, _o, q) => { calls.push(`btw:${q}`); return `💬 btw\n\nanswer to ${q}`; },
     background: async (_p, t) => { calls.push(`bg:${t}`); return "bg"; },
     stop: async (_p, id) => { calls.push(id ? `stop:${id}` : "stop"); return "Stopped."; },
     steer: async (_p, _o, t) => { calls.push(`steer:${t}`); },
@@ -72,8 +73,8 @@ describe("CommandRegistry.match", () => {
     expect(m.command.name).toBe("new");
     expect(m.args).toBe("");
   });
-  test("list returns all 15", () => {
-    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "bg", "compact", "context", "deny", "help", "model", "new", "queue", "refresh", "resume", "session", "status", "steer", "stop"]);
+  test("list returns all 16", () => {
+    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "bg", "btw", "compact", "context", "deny", "help", "model", "new", "queue", "refresh", "resume", "session", "status", "steer", "stop"]);
   });
 });
 
@@ -128,13 +129,13 @@ describe("v1 commands", () => {
   test("help lists one line per command", async () => {
     const text = (await run("help", "", fakeRouter().router)) as string;
     const lines = text.split("\n");
-    expect(lines).toHaveLength(15);
+    expect(lines).toHaveLength(16);
     expect(lines.some((l) => l.startsWith("/queue (/q) <text> — "))).toBe(true);
     expect(lines.some((l) => l.startsWith("/refresh — "))).toBe(true);
     expect(lines.some((l) => l.startsWith("/new "))).toBe(true);
     expect(lines).toContain("/approval [once|session|always] [<id>] — Approve the pending call");
     expect(lines.at(-1)!.startsWith("/help")).toBe(true);
-    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/stop", "/steer", "/queue", "/compact", "/model", "/session", "/new", "/bg", "/refresh", "/status", "/context", "/resume", "/approval", "/deny", "/help"]);
+    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/stop", "/steer", "/queue", "/compact", "/model", "/session", "/new", "/bg", "/refresh", "/status", "/context", "/btw", "/resume", "/approval", "/deny", "/help"]);
   });
 });
 
@@ -212,14 +213,16 @@ describe("session commands", () => {
     expect(ap.complete!("se", api).map((c) => c.value)).toEqual(["session", "a3f9"]);
     expect(ap.complete!("session a", api)).toEqual([{ value: "session a3f9", label: "a3f9  t" }]);
   });
-  test("/status, /context and /resume", async () => {
+  test("/status, /context, /btw and /resume", async () => {
     const api = fakeRouter({ sessionChoices: (p) => (p.startsWith("a") || p === "" ? [{ value: "a3f9", label: "a3f9  Work" }] : []) });
     expect(await run("status", "", api.router)).toContain("This place:");
     expect(await run("context", "", api.router)).toContain("Context:");
+    expect(await run("btw", "", api.router)).toBe("Usage: /btw <question>");
+    expect(await run("btw", "what port?", api.router)).toBe("💬 btw\n\nanswer to what port?");
     expect(await run("resume", "", api.router)).toBe("list");
     expect(await run("resume", "a3f9", api.router)).toBe("loaded");
     expect(await run("resume", "a b", api.router)).toBe("Usage: /resume [id]");
-    expect(api.calls).toEqual(["status", "context", "list", "load:a3f9"]);
+    expect(api.calls).toEqual(["status", "context", "btw:what port?", "list", "load:a3f9"]);
     const resume = registry().match("/resume")!.command;
     expect(resume.complete!("", api.router)).toEqual([{ value: "a3f9", label: "a3f9  Work" }]);
     expect(resume.complete!("a3f9 ", api.router)).toEqual([]);

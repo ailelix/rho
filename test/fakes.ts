@@ -1,11 +1,11 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Database } from "bun:sqlite";
 import type { Agent, RunEvents } from "../src/engine/agent.ts";
-import type { ContextSnapshot, ContextToolInput } from "../src/engine/context.ts";
+import type { BtwSnapshot, ContextSnapshot, ContextToolInput } from "../src/engine/context.ts";
 import type { McpStatusSnapshot } from "../src/mcp/transport.ts";
 import type { ApprovalView } from "../src/approval/view.ts";
 import type { Outgoing, StatusView } from "../src/gateway/platform.ts";
-import type { ModelRef } from "../src/models/ref.ts";
+import { parseModelRef, type ModelRef } from "../src/models/ref.ts";
 import { openDb, PlanStore, SessionStore } from "../src/store/db.ts";
 
 type Msg = { role: string; content?: unknown; stopReason?: string; errorMessage?: string };
@@ -136,6 +136,14 @@ export class FakeAgent implements Agent {
       activeTools: this.activeTools,
       deferredTools: this.deferredTools,
       messages: this.messages,
+    };
+  }
+  btwSnapshot(): BtwSnapshot {
+    const systemPrompt = Object.values(this.systemSections).filter(Boolean).join("\n\n");
+    return {
+      systemPrompt,
+      messages: structuredClone(this.messages),
+      model: parseModelRef(this.modelRef),
     };
   }
   /** Keeps the next compact() running until released. */

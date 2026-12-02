@@ -65,6 +65,14 @@ export function subagentExtension(): ExtensionFactory {
   };
 }
 
+/** Forces the parent session's rendered system prompt onto a throwaway `/btw` session. */
+export function btwPromptExtension(systemPrompt: string): ExtensionFactory {
+  return (pi) => {
+    if (!systemPrompt) return;
+    pi.on("before_agent_start", () => ({ systemPrompt }));
+  };
+}
+
 export interface LiveSubagentInfo { short: string; running: boolean; task: string }
 
 /** Lists this parent session's live (running or idle/resumable) subagents on demand so compaction never loses their ids. */

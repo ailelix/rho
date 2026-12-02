@@ -481,4 +481,63 @@ describe("WebPlatform", () => {
     const bad = await fetch(`${h.server.url}/api/files/%ZZ`);
     expect(bad.status).toBe(400);
   });
+
+  test("emits btw frame for 💬 btw replies and does not clobber active run progress on mid-run commands", async () => {
+    const h = setupHarness();
+    const commands = new CommandRegistry();
+    commands.register({
+      name: "btw",
+      aliases: [],
+      usage: "<question>",
+      description: "Side question",
+      run: async (c) => `💬 btw\n\nAnswer to ${c.args}`,
+    });
+    const p2 = new WebPlatform({
+      workspace: h.workspace,
+      inbox: h.inbox,
+      commands,
+      listSessions: () => [],
+    });
+    let running = true;
+    const gw: Gateway = {
+      async message(_place, out, text) {
+        const matched = commands.match(text);
+        if (matched) {
+          const reply = await matched.command.run({ place: WEB_PLACE, out, args: matched.args, router: {} as never });
+          if (reply) await out.reply(reply);
+        }
+      },
+      async answerApproval() { return true; },
+      complete() { return []; },
+      commandList() { return commands.list(); },
+      status() { return { model: "openai/gpt-4o", contextTokens: 100, contextWindow: 128000, running }; },
+      history() { return []; },
+    };
+    const db = openDb(join(h.root, "rho-btw.db"));
+    const srv = new WebServer({
+      web: { enabled: true, listen: "127.0.0.1:0", hostname: "127.0.0.1", port: 0, trustedProxies: [], trustedLan: [], hosts: [] },
+      sessions: new WebSessionStore(db),
+      ws: p2.wsHandlers,
+    });
+    await p2.start(gw);
+    srv.start();
+    cleanups.push(async () => {
+      await p2.stop();
+      await srv.stop();
+      db.close();
+    });
+
+    const tab = await connectWs(srv.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    tab.ws.send(JSON.stringify({ type: "message", text: "/btw what port?" }));
+    const btwFrame = await tab.waitFor("btw");
+    expect(btwFrame.text).toBe("Answer to what port?");
+    await Bun.sleep(30);
+    expect(tab.frames.filter((f) => f.type === "finish_progress")).toHaveLength(0);
+    expect(tab.frames.filter((f) => f.type === "user_message")).toHaveLength(0);
+
+    running = false;
+  });
 });

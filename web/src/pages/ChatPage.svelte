@@ -23,7 +23,7 @@
     | { id: string; kind: "compacted" }
     | { id: string; kind: "you"; text: string; images?: string[]; imageCount?: number }
     | { id: string; kind: "tools"; lines: string[] }
-    | { id: string; kind: "rho"; text: string; cron?: boolean }
+    | { id: string; kind: "rho"; text: string; cron?: boolean; btw?: boolean }
     | { id: string; kind: "attach"; file: WebAttachedFile }
     | { id: string; kind: "ack"; ack: "steered" | "queued" }
     | { id: string; kind: "notice"; text: string }
@@ -223,6 +223,12 @@
         typing = false;
         observeTextScripts(frame.text);
         transcript = [...transcript, { id: nextId(), kind: "rho", text: frame.text }];
+        void scrollToBottom();
+        return;
+
+      case "btw":
+        observeTextScripts(frame.text);
+        transcript = [...transcript, { id: nextId(), kind: "rho", text: frame.text, btw: true }];
         void scrollToBottom();
         return;
 
@@ -681,9 +687,11 @@
           </div>
         {:else if item.kind === "rho"}
           <div class="msg-row msg-row-rho">
-            <div class="msg-bubble msg-rho" class:msg-cron={item.cron}>
+            <div class="msg-bubble msg-rho" class:msg-cron={item.cron} class:msg-btw={item.btw}>
               {#if item.cron}
                 <div class="cron-badge">{i18n.t("app.stats.sources.cron")}</div>
+              {:else if item.btw}
+                <div class="btw-badge">💬 btw</div>
               {/if}
               <RichText text={item.text} />
             </div>
@@ -1200,6 +1208,16 @@
     margin-bottom: 4px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
+  }
+  .msg-btw {
+    border-style: dashed;
+    background: var(--surface-2);
+  }
+  .btw-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 4px;
   }
   .user-img-note {
     margin-top: 4px;

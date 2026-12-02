@@ -1,5 +1,6 @@
-import { getCurrentSystemMessage, type TranscriptMessages } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, getSystemMessageText, type TranscriptMessages } from "@earendil-works/pi-ai";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import { THINKING_LEVELS, type ModelRef, type ThinkingLevel } from "../models/ref.ts";
 import { compactCount } from "../utils/visible.ts";
 
 /** Pi's own system prompt sections; everything else comes from rho extensions (soul, memory, plan, or other). */
@@ -58,11 +59,85 @@ export interface ContextToolInfo {
 
 export interface ContextSessionLike {
   getContextUsage(): { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
-  model?: { contextWindow?: number } | undefined;
+  model?: { provider?: string; id?: string; contextWindow?: number } | undefined;
+  thinkingLevel?: string | undefined;
   systemPrompt: string;
   messages: readonly unknown[];
+  sessionManager?: { buildSessionProjection(): { messages: readonly unknown[] } };
   state: { tools: readonly { name: string; description?: string; parameters?: unknown }[] };
   getAllTools(): readonly ContextToolInfo[];
+}
+
+export interface BtwSnapshot {
+  /** Full rendered system prompt of the parent session. */
+  systemPrompt: string;
+  /** Cloned non-system messages with any in-flight tool calls closed so providers accept the transcript. */
+  messages: unknown[];
+  /** Current model of the parent session. */
+  model: ModelRef;
+}
+
+const RUNNING_TOOL_PLACEHOLDER = "This tool call is still running in the main session.";
+
+/** Captures a non-mutating snapshot of the session's system prompt, messages, and current model for `/btw`. */
+export function btwSnapshotFromSession(session: ContextSessionLike, fallbackModel: ModelRef): BtwSnapshot {
+  const sysMsg = getCurrentSystemMessage(session.messages as TranscriptMessages);
+  const sysText = sysMsg ? getSystemMessageText(sysMsg) : "";
+  const systemPrompt = sysText || session.systemPrompt;
+
+  const raw = session.sessionManager ? session.sessionManager.buildSessionProjection().messages : session.messages;
+  const messages: unknown[] = [];
+  const pending = new Map<string, string>();
+  const flushPending = () => {
+    if (pending.size === 0) return;
+    const now = Date.now();
+    for (const [toolCallId, toolName] of pending) {
+      messages.push({
+        role: "toolResult",
+        toolCallId,
+        toolName,
+        content: [{ type: "text", text: RUNNING_TOOL_PLACEHOLDER }],
+        isError: true,
+        timestamp: now,
+      });
+    }
+    pending.clear();
+  };
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || !("role" in entry)) continue;
+    const msg = structuredClone(entry) as Record<string, unknown>;
+    if (msg.role === "system") continue;
+    if (msg.role !== "toolResult") flushPending();
+    messages.push(msg);
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (
+          typeof block === "object" &&
+          block !== null &&
+          (block as { type?: unknown }).type === "toolCall" &&
+          typeof (block as { id?: unknown }).id === "string" &&
+          typeof (block as { name?: unknown }).name === "string"
+        ) {
+          pending.set((block as { id: string }).id, (block as { name: string }).name);
+        }
+      }
+    } else if (msg.role === "toolResult" && typeof msg.toolCallId === "string") {
+      pending.delete(msg.toolCallId);
+    }
+  }
+  flushPending();
+
+  const level =
+    session.thinkingLevel && (THINKING_LEVELS as readonly string[]).includes(session.thinkingLevel)
+      ? (session.thinkingLevel as ThinkingLevel)
+      : undefined;
+  const model: ModelRef =
+    session.model?.provider && session.model?.id
+      ? { provider: session.model.provider, model: session.model.id, ...(level ? { level } : {}) }
+      : fallbackModel;
+
+  return { systemPrompt, messages, model };
 }
 
 const tokensFromChars = (chars: number): number => (chars > 0 ? Math.ceil(chars / 4) : 0);

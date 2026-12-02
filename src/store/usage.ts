@@ -15,6 +15,7 @@ export const USAGE_SOURCES = [
   "reflect",
   "vision",
   "compaction",
+  "btw",
 ] as const;
 
 export type UsageSource = (typeof USAGE_SOURCES)[number];

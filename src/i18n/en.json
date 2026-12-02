@@ -133,7 +133,8 @@
         "title": "Title role",
         "reflect": "Reflect role",
         "vision": "Vision role",
-        "compaction": "Compaction"
+        "compaction": "Compaction",
+        "btw": "Side question (/btw)"
       }
     },
     "settings": {

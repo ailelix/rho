@@ -54,6 +54,10 @@ export function sessionCommands(): Command[] {
       run: (c) => c.router.contextReport(c.place),
     },
     {
+      name: "btw", aliases: [], usage: "<question>", description: "Ask a side question without touching session history",
+      async run(c) { return c.args ? c.router.btw(c.place, c.out, c.args, c.signal) : "Usage: /btw <question>"; },
+    },
+    {
       name: "resume", aliases: [], usage: "[id]", description: "Resume a session, or list sessions",
       async run(c) {
         const arg = c.args.trim();

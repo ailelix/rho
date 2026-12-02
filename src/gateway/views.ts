@@ -7,6 +7,7 @@ import { shortIds } from "./ids.ts";
 import { placeId, type Place, type StatusView } from "./platform.ts";
 import type { PlanInLine } from "./progress.ts";
 import {
+  btwApprovalKey,
   isRunning,
   placeApprovalKey,
   refString,
@@ -122,6 +123,8 @@ export class RouterViews {
       }
       const pk = placeApprovalKey(place);
       if (approvals.pending(pk)) pendingParts.push(approvals.pendingTool?.(pk) ?? "waiting");
+      const bk = btwApprovalKey(place);
+      if (approvals.pending(bk)) pendingParts.push(`${approvals.pendingTool?.(bk) ?? "waiting"} (btw)`);
     }
     const pendingLine = pendingParts.length ? pendingParts.join(", ") : "none";
 

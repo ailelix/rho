@@ -110,7 +110,7 @@ describe("usage ledger writer", () => {
     expect(warns).toHaveLength(2);
   });
 
-  test("USAGE_SOURCES lists all 11 sources", () => {
+  test("USAGE_SOURCES lists all 12 sources", () => {
     expect(USAGE_SOURCES).toEqual([
       "attached",
       "detached",
@@ -123,6 +123,7 @@ describe("usage ledger writer", () => {
       "reflect",
       "vision",
       "compaction",
+      "btw",
     ]);
   });
 });

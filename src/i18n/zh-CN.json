@@ -133,7 +133,8 @@
         "title": "标题角色",
         "reflect": "审查角色",
         "vision": "视觉角色",
-        "compaction": "上下文压缩"
+        "compaction": "上下文压缩",
+        "btw": "临时提问 (/btw)"
       }
     },
     "settings": {

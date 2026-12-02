@@ -151,6 +151,10 @@ export class WebPlatform implements Platform {
     if (place !== WEB_PLACE_ID) return undefined;
     return {
       reply: async (text) => {
+        if (text.startsWith("💬 btw")) {
+          this.broadcast({ type: "btw", text: text.replace(/^💬 btw\s*/, "") });
+          return;
+        }
         this.broadcast({ type: "reply", text });
       },
       notice: async (text) => {
@@ -422,9 +426,15 @@ export class WebPlatform implements Platform {
 
   async dispatchMessage(text: string, images?: ImageContent[]): Promise<void> {
     if (!this.gateway) return;
-    const out = this.outgoing(WEB_PLACE_ID)!;
+    const baseOut = this.outgoing(WEB_PLACE_ID)!;
     const matched = this.o.commands.match(text);
     const cmdName = matched?.command.name;
+    let cmdProgress = false;
+    const out: Outgoing = {
+      ...baseOut,
+      progress: async (line) => { cmdProgress = true; await baseOut.progress(line); },
+      detail: async (line) => { cmdProgress = true; await baseOut.detail?.(line); },
+    };
 
     if (!cmdName || RUN_COMMANDS.has(cmdName)) {
       this.broadcast({
@@ -438,7 +448,9 @@ export class WebPlatform implements Platform {
       await this.gateway.message(WEB_PLACE, out, text, images?.length ? images : undefined);
     } finally {
       if (cmdName && !RUN_COMMANDS.has(cmdName)) {
-        await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "web"));
+        if (cmdProgress || !this.gateway.status(WEB_PLACE_ID).running) {
+          await baseOut.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "web"));
+        }
         if (isHistorySwitchCommand(cmdName, matched?.args ?? "")) {
           const history = (await this.gateway.history?.(WEB_PLACE_ID)) ?? [];
           this.broadcast({ type: "history", history });

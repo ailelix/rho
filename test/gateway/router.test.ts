@@ -10,7 +10,7 @@ import { approvalCommands, CommandRegistry, helpCommand, coreCommands } from "..
 import type { Place } from "../../src/gateway/platform.ts";
 import type { Agent } from "../../src/engine/agent.ts";
 import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
-import { Router, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
+import { Router, type BtwOpenRequest, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
 import type { ModelRef } from "../../src/models/ref.ts";
 import { GrantStore, openDb, type SessionStore } from "../../src/store/db.ts";
 import { FakeAgent, memPlans, memSessions, recorder, type Recorder } from "../fakes.ts";
@@ -2927,5 +2927,126 @@ describe("/context", () => {
     await h.router.whenIdle(place);
     expect(out.replies).toHaveLength(2);
     expect(out.replies[1]).toBe("finished");
+  });
+});
+
+describe("/btw", () => {
+  test("says no active session when none is loaded, and answers idle with current model and btw usage", async () => {
+    const btwReqs: BtwOpenRequest[] = [];
+    const btwAgent = new FakeAgent().replyWith("It bound to 4321.");
+    const h = setup({
+      opts: {
+        openBtw: async (r) => { btwReqs.push(r); return btwAgent; },
+      },
+    });
+    const out = recorder();
+    await h.router.message(place, out, "/btw what port?");
+    expect(out.replies).toEqual(["No active session."]);
+
+    const main = h.next().replyWith("Server ready.");
+    main.modelRef = "custom/model:high";
+    main.systemSections = { preamble: "SYS", soul: "SOUL" };
+    await h.router.message(place, out, "start server");
+    await h.router.whenIdle(place);
+    const msgsBefore = main.messages.length;
+
+    out.replies.length = 0;
+    await h.router.message(place, out, "/btw what port?");
+    expect(out.replies).toEqual(["💬 btw\n\nIt bound to 4321."]);
+    expect(btwReqs).toHaveLength(1);
+    expect(btwReqs[0]!.model).toEqual({ provider: "custom", model: "model", level: "high" });
+    expect(btwReqs[0]!.usageContext?.()).toEqual({ source: "btw", sessionId: h.sid(), role: "default" });
+    expect(btwReqs[0]!.snapshot.systemPrompt).toContain("SYS");
+    expect(btwReqs[0]!.snapshot.messages.length).toBe(msgsBefore);
+    // Parent session messages and file remain untouched.
+    expect(main.messages.length).toBe(msgsBefore);
+    expect(btwAgent.disposed).toBe(true);
+  });
+
+  test("runs during an active run without disturbing it, enforces one /btw at a time per place, and routes approvals", async () => {
+    const ap = fakeApprovals();
+    const btwReqs: BtwOpenRequest[] = [];
+    let btwGate: { release(t: string): void } | undefined;
+    const h = setup({
+      opts: {
+        approvals: ap.ctl,
+        openBtw: async (r) => {
+          btwReqs.push(r);
+          if (r.place().key === "c1") {
+            const a = new FakeAgent();
+            btwGate = a.hold();
+            return a;
+          }
+          return new FakeAgent().replyWith("Other place answer.");
+        },
+      },
+    });
+
+    const main = h.next();
+    const mainGate = main.hold();
+    const out = recorder();
+    await h.router.message(place, out, "working on main task");
+    await waitFor(() => main.isStreaming);
+
+    // Start first /btw at c1; do not await yet so we can check concurrent /btw and approvals.
+    const firstBtw = h.router.message(place, out, "/btw check config");
+    await waitFor(() => btwReqs.length === 1);
+
+    // A second /btw at the same place is rejected immediately.
+    await h.router.message(place, out, "/btw another");
+    expect(out.replies.at(-1)).toBe("Already answering a /btw.");
+
+    // A /btw at another place works independently.
+    const mainOther = h.next("c2").replyWith("ok");
+    const outOther = recorder();
+    await h.router.message(other, outOther, "hi");
+    await h.router.whenIdle(other);
+    outOther.replies.length = 0;
+    await h.router.message(other, outOther, "/btw side q");
+    expect(outOther.replies).toEqual(["💬 btw\n\nOther place answer."]);
+    expect(mainOther.aborted).toBe(0);
+
+    // Pending approval on the /btw approval key is shown in /status and answered by /approval.
+    ap.pendingFor = (k) => k === btwReqs[0]!.approvalKey;
+    ap.ctl.pendingTool = (k) => (k === btwReqs[0]!.approvalKey ? "read" : undefined);
+    await h.router.message(place, out, "/status");
+    expect(out.replies.at(-1)).toContain("Pending approval: read (btw)");
+    await h.router.message(place, out, "/approval");
+    expect(ap.calls.at(-1)).toBe(`answer:${btwReqs[0]!.approvalKey}:once`);
+
+    btwGate!.release("Config is fine.");
+    await firstBtw;
+    expect(out.replies.at(-1)).toBe("💬 btw\n\nConfig is fine.");
+    expect(main.isStreaming).toBe(true);
+    expect(main.aborted).toBe(0);
+
+    mainGate.release("Main done.");
+    await h.router.whenIdle(place);
+    expect(out.replies.at(-1)).toBe("Main done.");
+  });
+
+  test("/stop aborts an in-flight /btw", async () => {
+    let btwAgent!: FakeAgent;
+    const h = setup({
+      opts: {
+        openBtw: async () => {
+          btwAgent = new FakeAgent();
+          btwAgent.hold();
+          return btwAgent;
+        },
+      },
+    });
+    h.next().replyWith("ok");
+    const out = recorder();
+    await h.router.message(place, out, "hi");
+    await h.router.whenIdle(place);
+    out.replies.length = 0;
+
+    const btwRun = h.router.message(place, out, "/btw slow question");
+    await waitFor(() => Boolean(btwAgent?.isStreaming));
+    await h.router.message(place, out, "/stop");
+    await btwRun;
+    expect(btwAgent.aborted).toBe(1);
+    expect(out.replies).toContain("Stopped.");
   });
 });

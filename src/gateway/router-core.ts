@@ -3,6 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalControl } from "../approval/service.ts";
 import type { RhoConfig } from "../config/load.ts";
 import type { Agent, OpenAgentUsageContext, RunMessages } from "../engine/agent.ts";
+import type { BtwSnapshot } from "../engine/context.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
 import type { ModelRef } from "../models/ref.ts";
@@ -42,6 +43,17 @@ export interface OpenRequest {
   usageContext?(): OpenAgentUsageContext;
 }
 
+export interface BtwOpenRequest {
+  sessionId: string;
+  platform: string;
+  place(): Place;
+  model: ModelRef;
+  sink: Outgoing;
+  approvalKey: string;
+  snapshot: BtwSnapshot;
+  usageContext?(): OpenAgentUsageContext;
+}
+
 export interface RouterOptions {
   store: SessionStore;
   /** Opens a session's agent: its message tools and approval prompts go through `sink`, its tool calls are checked under `approvalKey`. */
@@ -75,6 +87,8 @@ export interface RouterOptions {
    * message tools. Absent when no session can spawn one (tests that do not exercise it).
    */
   openSubagent?(r: OpenRequest, parent: SessionState, o?: SubagentOptions): Promise<Agent>;
+  /** Opens a throwaway in-memory session for `/btw` from a parent session's snapshot. */
+  openBtw?(r: BtwOpenRequest): Promise<Agent>;
   now?(): number;
   /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
   reflect?: {
@@ -217,6 +231,11 @@ export function isRunning(s: SessionState | undefined): boolean {
 /** The key a command's prompts in a place are asked under: the place's own, whatever session is attached; no run owns it and no move takes it. */
 export function placeApprovalKey(place: Place): string {
   return `place:${placeId(place)}`;
+}
+
+/** The key a `/btw` side question in a place asks approvals under, isolated from active runs and `/install`. */
+export function btwApprovalKey(place: Place): string {
+  return `btw:${placeId(place)}`;
 }
 
 /**
