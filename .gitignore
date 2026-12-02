@@ -6,3 +6,4 @@ dist/
 .env
 config.toml
 rules.toml
+.scratch/

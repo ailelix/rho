@@ -83,7 +83,7 @@ rho serves a built-in WebUI (default `listen = "127.0.0.1:7300"`):
 - `RHO_WEB_USER` and `RHO_WEB_PASSWORD` (in `.env`): login credentials for the WebUI. Required for any non-loopback `listen` address, and whenever `[web] hosts` or `[web] trusted_proxies` are set
 - `trusted_lan`: CIDRs that bypass the login page when connecting directly
 - `trusted_proxies`: reverse proxy IPs whose `X-Forwarded-*` / `Forwarded` headers are trusted
-- `hosts`: allowed extra `Host` header values (such as a reverse proxy domain)
+- `hosts`: allowed extra `Host` header values, such as a reverse proxy domain, or `localhost:<port>` when Docker maps the WebUI to a port other than the one in `listen`
 - Restarting from the WebUI (`POST /api/system/restart`) normally spawns a detached replacement and exits; when `RHO_RESTART=exit` is set (as in the Docker image), it exits cleanly so the supervisor (`--restart unless-stopped`) restarts it
 
 ## Approval
