@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-FROM oven/bun:1.4.4 AS build
+# The build stage runs natively and cross-compiles: Bun builds an arm64 executable on x64 without emulation.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.4 AS build
 WORKDIR /src
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --ignore-scripts --no-progress

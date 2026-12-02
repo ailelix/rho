@@ -29,10 +29,11 @@ bun run build:all    # build for all targets and packaging
 Or run it in Docker (the image comes with git, Python, Node and other everyday tools for the agent):
 
 ```bash
-docker build -t rho .
-docker run -it --rm -v rho:/home/rho rho setup    # first run: write the config
-docker run -d --name rho --network host --restart unless-stopped -v rho:/home/rho rho
+docker run -it --rm -v rho:/home/rho ghcr.io/ailelix/rho setup    # first run: write the config
+docker run -d --name rho --network host --restart unless-stopped -v rho:/home/rho ghcr.io/ailelix/rho
 ```
+
+The image is published for amd64 and arm64 with each release; `docker build -t rho .` builds it locally
 
 > `--network host` keeps the WebUI at `127.0.0.1:7300`; everything rho keeps lives in the `rho` volume. The image sets `RHO_RESTART=exit`, so WebUI restarts exit cleanly and rely on `--restart unless-stopped` to bring the container back up
 

@@ -1,0 +1,35 @@
+name: Nix
+
+# The node_modules hash in packaging/nix/package.nix must follow bun.lock, so build whenever either moves.
+on:
+  push:
+    branches: [main]
+    paths:
+      - bun.lock
+      - package.json
+      - flake.nix
+      - flake.lock
+      - packaging/nix/**
+      - .github/workflows/nix.yml
+  pull_request:
+    paths:
+      - bun.lock
+      - package.json
+      - flake.nix
+      - flake.lock
+      - packaging/nix/**
+      - .github/workflows/nix.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - run: nix build -L .#rho
+      - run: ./result/bin/rho --version
