@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { approvalExtension, clockExtension, compactRoleExtension, liveSubagentsExtension, mcpHintExtension, planExtension, subagentExtension } from "../../src/engine/extensions.ts";
+import { approvalExtension, clockExtension, compactionParts, compactRoleExtension, liveSubagentsExtension, mcpHintExtension, planExtension, subagentExtension } from "../../src/engine/extensions.ts";
 import type { PlanStep } from "../../src/store/db.ts";
 import { denialMessage } from "../../src/approval/service.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
@@ -22,7 +22,8 @@ test("clock extension sets the clock section", () => {
 const ref = parseModelRef("p/small");
 const smallModel = { provider: "p", id: "small" };
 const runtime = (found: unknown = smallModel) => ({ getModel: () => found }) as any;
-const event = (aborted = false) => ({ preparation: {}, customInstructions: undefined, signal: { aborted } });
+const event = (aborted = false, preparation: any = { messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false }) =>
+  ({ preparation, customInstructions: undefined, signal: { aborted } });
 const ctx = (model: unknown, auth: unknown = { ok: true, apiKey: "k", headers: { a: "b", n: null } }) =>
   ({ model, modelRegistry: { getApiKeyAndHeaders: async () => auth } }) as any;
 
@@ -208,5 +209,61 @@ describe("liveSubagentsExtension", () => {
     h.before_agent_start!(e2, {});
     expect(e2.systemPromptOptions.sections.subagents).toContain("abcd [running]: scan logs");
     expect(e2.systemPromptOptions.sections.subagents).toContain("efgh [idle]: check config");
+  });
+});
+
+describe("compaction parts", () => {
+  // A message's size is its text length, so a test reads its token counts off the fixtures.
+  const m = (n: number, tag = "") => ({ role: "user", content: tag + "x".repeat(n - tag.length) }) as any;
+  const est = (x: any) => (x.content as string).length;
+  const fileOps = { read: new Set(["a"]), written: new Set<string>(), edited: new Set<string>() };
+  const prep = (history: any[], prefix: any[] = []) => ({
+    firstKeptEntryId: "k", messagesToSummarize: history, turnPrefixMessages: prefix, isSplitTurn: prefix.length > 0,
+    tokensBefore: 500, previousSummary: "old", fileOps, settings: {},
+  }) as any;
+
+  test("one request when the history and the turn prefix fit", () => {
+    expect(compactionParts(prep([m(30), m(40)], [m(90)]), 100, est)).toBeUndefined();
+  });
+
+  test("an oversized history is summarized in chunks; only the last part keeps the prefix and file operations", () => {
+    const h = [m(50, "a"), m(30, "b"), m(40, "c"), m(70, "d")];
+    const parts = compactionParts(prep(h, [m(60, "p")]), 100, est)!;
+    // History chunks hold at most 80 (the rest of the 100 is for the running summary).
+    expect(parts.map((p) => p.messagesToSummarize.map((x: any) => x.content[0]))).toEqual([["a", "b"], ["c"], ["d"]]);
+    expect(parts.slice(0, -1).every((p) => p.turnPrefixMessages.length === 0 && !p.isSplitTurn && p.fileOps.read.size === 0)).toBe(true);
+    const last = parts.at(-1)!;
+    expect(last.turnPrefixMessages.map((x: any) => x.content[0])).toEqual(["p"]);
+    expect(last.isSplitTurn).toBe(true);
+    expect(last.fileOps).toBe(fileOps);
+    expect(last.firstKeptEntryId).toBe("k");
+  });
+
+  test("a turn prefix too big for one request gives its older messages to the history", () => {
+    const parts = compactionParts(prep([m(10, "h")], [m(60, "p"), m(50, "q"), m(40, "r")]), 100, est)!;
+    // The newest prefix messages that fit 100 (q and r) stay the prefix; p joins the history.
+    expect(parts.map((p) => p.messagesToSummarize.map((x: any) => x.content[0]))).toEqual([["h", "p"]]);
+    expect(parts.at(-1)!.turnPrefixMessages.map((x: any) => x.content[0])).toEqual(["q", "r"]);
+  });
+
+  test("the role model summarizes part after part, each on the summary so far", async () => {
+    const seen: { prev: string; n: number }[] = [];
+    let i = 0;
+    const reported: unknown[] = [];
+    const big = { provider: "p", id: "small", contextWindow: 200 };
+    const h = capture(compactRoleExtension(
+      runtime(big),
+      ref,
+      (async (p: any) => { seen.push({ prev: p.previousSummary, n: p.messagesToSummarize.length }); return { summary: `s${++i}`, firstKeptEntryId: p.firstKeptEntryId }; }) as any,
+      (_m, r) => reported.push(r),
+    ));
+    // Window 200 → 100 per request, 80 of it history; pi estimates 4 characters a token, so each 400-character
+    // message (100 tokens) is a chunk of its own.
+    const preparation = { firstKeptEntryId: "k", messagesToSummarize: [m(400), m(400), m(400), m(400)], turnPrefixMessages: [], isSplitTurn: false, previousSummary: "old", fileOps, tokensBefore: 9 };
+    // Even with the compact model as the session's own: pi's single request would not fit.
+    const out = await silenced(async () => h.session_before_compact!(event(false, preparation), ctx({ provider: "p", id: "small" })));
+    expect(seen).toEqual([{ prev: "old", n: 1 }, { prev: "s1", n: 1 }, { prev: "s2", n: 1 }, { prev: "s3", n: 1 }]);
+    expect(out).toEqual({ compaction: { summary: "s4", firstKeptEntryId: "k" } });
+    expect(reported).toHaveLength(4);
   });
 });

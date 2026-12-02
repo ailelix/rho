@@ -1,7 +1,7 @@
 import type { Model } from "@earendil-works/pi-ai";
 import type { CompactionResult, ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
-import { compact } from "@earendil-works/pi-coding-agent";
+import { compact, estimateTokens } from "@earendil-works/pi-coding-agent";
 import { findModel } from "../models/runtime.ts";
 import type { ModelRef } from "../models/ref.ts";
 import { log } from "../log.ts";
@@ -104,7 +104,74 @@ export function memoryExtension(snap: Snapshots, o: { nudge?: () => string | und
   };
 }
 
-/** Summarizes with the `compact` role's model instead of the session's own. Any failure falls back to pi's default compaction. */
+type Preparation = Parameters<typeof compact>[0];
+type Message = Preparation["messagesToSummarize"][number];
+
+/** A summary request carries the conversation as text; it is kept to this share of the summarizing model's window. */
+const SUMMARY_INPUT_SHARE = 0.5;
+/** Of that share, what the running summary of the earlier chunks may take up. */
+const RUNNING_SUMMARY_SHARE = 0.2;
+
+const tokensOf = (msgs: readonly Message[], estimate: (m: Message) => number) => msgs.reduce((n, m) => n + estimate(m), 0);
+
+/** Splits `msgs` into consecutive runs of at most `budget` tokens; a message larger than that is a run of its own. */
+function chunkMessages(msgs: readonly Message[], budget: number, estimate: (m: Message) => number): Message[][] {
+  const chunks: Message[][] = [];
+  let cur: Message[] = [];
+  let size = 0;
+  for (const m of msgs) {
+    const t = estimate(m);
+    if (cur.length > 0 && size + t > budget) {
+      chunks.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(m);
+    size += t;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
+
+/**
+ * Splits a compaction whose history does not fit one summary request of `budget` tokens into several, each
+ * summarizing the next chunk on top of the summary so far; undefined when one request fits. This happens when a
+ * session moves to a model with a smaller window (500k of context, a 262k model) or the compact model's window is
+ * small. A split turn's prefix too big for one request gives its earlier messages to the history chunks.
+ * The last part keeps the original turn prefix (or its tail), file operations and first kept entry.
+ */
+export function compactionParts(prep: Preparation, budget: number, estimate: (m: Message) => number = estimateTokens): Preparation[] | undefined {
+  if (!(budget > 0)) return undefined;
+  const historyBudget = Math.max(1, Math.floor(budget * (1 - RUNNING_SUMMARY_SHARE)));
+  const prefix = prep.isSplitTurn ? prep.turnPrefixMessages : [];
+  const historyFits = tokensOf(prep.messagesToSummarize, estimate) <= historyBudget;
+  if (historyFits && tokensOf(prefix, estimate) <= budget) return undefined;
+
+  // Keep the prefix's newest messages that fit; the older ones join the history.
+  let keep = prefix.length;
+  let size = 0;
+  while (keep > 0) {
+    const t = estimate(prefix[keep - 1]!);
+    if (keep < prefix.length && size + t > budget) break; // the newest message stays, whatever its size
+    size += t;
+    keep--;
+  }
+  const tail = prefix.slice(keep);
+  const history = [...prep.messagesToSummarize, ...prefix.slice(0, keep)];
+  const chunks = chunkMessages(history, historyBudget, estimate);
+  if (chunks.length === 0) chunks.push([]);
+  const empty = { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() } as Preparation["fileOps"];
+  return chunks.map((chunk, i) =>
+    i < chunks.length - 1
+      ? { ...prep, messagesToSummarize: chunk, turnPrefixMessages: [], isSplitTurn: false, fileOps: empty }
+      : { ...prep, messagesToSummarize: chunk, turnPrefixMessages: tail, isSplitTurn: tail.length > 0 },
+  );
+}
+
+/**
+ * Summarizes with the `compact` role's model instead of the session's own, in several requests when the history is
+ * larger than that model's window allows (see compactionParts). Any failure falls back to pi's default compaction.
+ */
 export function compactRoleExtension(
   runtime: ModelRuntime,
   ref: ModelRef,
@@ -115,13 +182,21 @@ export function compactRoleExtension(
     pi.on("session_before_compact", async (event, ctx) => {
       try {
         const model = findModel(runtime, ref);
-        if (ctx.model && ctx.model.provider === model.provider && ctx.model.id === model.id) return;
+        const parts = compactionParts(event.preparation, Math.floor((model.contextWindow ?? 0) * SUMMARY_INPUT_SHARE));
+        // pi's own compaction already uses the session's model; it is only replaced when the history must be split.
+        if (!parts && ctx.model && ctx.model.provider === model.provider && ctx.model.id === model.id) return;
         const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
         if (!auth.ok) return;
         const headers = Object.fromEntries(Object.entries(auth.headers ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
-        const compaction = await compactFn(event.preparation, model, auth.apiKey, headers, event.customInstructions, event.signal);
-        onCompact?.(model, compaction);
-        return { compaction };
+        let summary = event.preparation.previousSummary;
+        let compaction: CompactionResult | undefined;
+        for (const part of parts ?? [event.preparation]) {
+          compaction = await compactFn({ ...part, previousSummary: summary }, model, auth.apiKey, headers, event.customInstructions, event.signal);
+          onCompact?.(model, compaction);
+          summary = compaction.summary;
+        }
+        if (parts) log.info(`compacted ${event.preparation.tokensBefore} tokens in ${parts.length} summary requests to fit ${ref.provider}/${ref.model}`, "compact");
+        return { compaction: compaction! };
       } catch (e) {
         if (!event.signal.aborted) log.error(`compaction with ${ref.provider}/${ref.model} failed, using default: ${(e as Error).message}`, "compact");
         return;
