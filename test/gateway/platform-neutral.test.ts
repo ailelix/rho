@@ -32,7 +32,7 @@ describe("platform-neutral gateway behaviour", () => {
       defaultRole: { primary: { provider: "p", model: "m" }, fallback: [] },
       roles: new Map([["default", { primary: { provider: "p", model: "m" }, fallback: [] }]]),
       runs: { maxTurns: 10, maxMinutes: 1, progressEvery: 0, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true },
-      sessions: { idleDisposeMinutes: 30, compactAtTokens: 0 },
+      sessions: { idleDisposeMinutes: 30, compactAt: 0 },
       open: async () => agent as never,
       describeImages: async () => "",
       agentSeesImages: () => true,

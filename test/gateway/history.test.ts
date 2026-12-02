@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSessionHistory } from "../../src/gateway/history.ts";
+import { RESUME_PROMPT, revisePrompt, subagentReport } from "../../src/gateway/internal-prompts.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -124,5 +125,34 @@ test("readSessionHistory handles multi-compaction, aborted turns, split-turn fir
   expect(await readSessionHistory(cyc, false)).toEqual([
     { kind: "you", text: "loop" },
     { kind: "rho", text: "ok" },
+  ]);
+});
+
+test("readSessionHistory shows the prompts rho sent itself as events, not as the owner's messages", async () => {
+  const file = writeJsonl([
+    msg("m1", null, "user", { content: [{ type: "text", text: "Build it" }] }),
+    msg("m2", "m1", "assistant", { content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "a" } }], stopReason: "toolUse" }),
+    msg("m3", "m2", "user", { content: [{ type: "text", text: RESUME_PROMPT }] }),
+    msg("m4", "m3", "assistant", { content: [{ type: "text", text: "Done." }], stopReason: "stop" }),
+    msg("m5", "m4", "user", { content: "Is it right?" }),
+    msg("m6", "m5", "assistant", { content: [{ type: "text", text: "Held-back reply" }], stopReason: "stop" }),
+    msg("m7", "m6", "user", { content: revisePrompt("CONCERN", "wrong file", "Is it right?") }),
+    msg("m8", "m7", "assistant", { content: [{ type: "text", text: "Revised reply" }], stopReason: "stop" }),
+    msg("m9", "m8", "user", { content: subagentReport("a3f2", { outcome: "text", rendered: "found it" }) }),
+    msg("m10", "m9", "assistant", { content: [{ type: "text", text: "The subagent found it." }], stopReason: "stop" }),
+    msg("m11", "m10", "user", { content: subagentReport("b4c5", { failed: "boom" }) }),
+    msg("m12", "m11", "user", { content: "[Subagent is a word I typed]" }),
+  ]);
+  expect(await readSessionHistory(file, false)).toEqual([
+    { kind: "you", text: "Build it" },
+    { kind: "event", event: "resumed" },
+    { kind: "rho", text: "Done." },
+    { kind: "you", text: "Is it right?" },
+    { kind: "event", event: "revised" },
+    { kind: "rho", text: "Revised reply" },
+    { kind: "event", event: "subagent", subagent: "a3f2", ok: true },
+    { kind: "rho", text: "The subagent found it." },
+    { kind: "event", event: "subagent", subagent: "b4c5", ok: false },
+    { kind: "you", text: "[Subagent is a word I typed]", steer: true },
   ]);
 });

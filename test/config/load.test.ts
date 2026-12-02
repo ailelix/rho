@@ -14,7 +14,7 @@ describe("config", () => {
     expect(c.paths).toEqual({ configFile: "/h/config.toml", configDir: "/h", dataDir: "/u/.local/share/rho/data", workDir: "/u/.local/share/rho/workspace" });
     expect(c.timezone).toBe("UTC");
     expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true });
-    expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
+    expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAt: 0.7 });
     expect(c.platforms).toEqual({});
     expect(c.web).toEqual({
       enabled: true,
@@ -31,6 +31,15 @@ describe("config", () => {
   test("reads roles in string and table form", () => {
     const c = parse(`${base}[roles.research]\nmodel = "x/y:high"\nfallback = ["z/w", "@default"]\n`);
     expect(c.roles.research).toEqual({ model: "x/y:high", fallback: ["z/w", "@default"] });
+  });
+
+  test("reads [sessions] compact_at as a window fraction and ignores the old compact_at_tokens", () => {
+    expect(parse(`${base}[sessions]\ncompact_at = 0.5\n`).sessions.compactAt).toBe(0.5);
+    expect(parse(`${base}[sessions]\ncompact_at = 0\n`).sessions.compactAt).toBe(0);
+    expect(parse(`${base}[sessions]\ncompact_at_tokens = 120000\n`).sessions.compactAt).toBe(0.7);
+    for (const bad of ["1", "1.5", "-0.1", '"0.7"']) {
+      expect(() => parse(`${base}[sessions]\ncompact_at = ${bad}\n`)).toThrow(/sessions\.compact_at must be/);
+    }
   });
 
   test("reads [runs] progress and rejects unknown values", () => {

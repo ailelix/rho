@@ -102,6 +102,10 @@ function parseHistoryEntry(v: unknown): HistoryEntry | undefined {
   if (!isObject(v) || !str(v.kind)) return undefined;
   switch (v.kind) {
     case "compacted": return { kind: "compacted" };
+    case "event":
+      if (v.event === "resumed" || v.event === "revised") return { kind: "event", event: v.event };
+      if (v.event === "subagent" && str(v.subagent) && bool(v.ok)) return { kind: "event", event: "subagent", subagent: v.subagent, ok: v.ok };
+      return undefined;
     case "you":
       if (!str(v.text) || (v.steer !== undefined && !bool(v.steer))) return undefined;
       return v.steer === undefined ? { kind: "you", text: v.text } : { kind: "you", text: v.text, steer: v.steer };

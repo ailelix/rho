@@ -1,5 +1,6 @@
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { log } from "../log.ts";
 import { loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
 import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
 import { modelChoices, providerChoices } from "../models/choices.ts";
@@ -94,6 +95,10 @@ export interface PlatformsSnapshot {
 
 export interface SettingsSnapshot {
   restartRequired: boolean;
+  /** A restart was requested and this process is draining its runs before it exits. */
+  restarting: boolean;
+  /** Differs between processes: the WebUI waits for a new one to know a restart finished. */
+  bootId: string;
   providers: {
     builtins: BuiltinProviderView[];
     custom: CustomProviderView[];
@@ -191,6 +196,8 @@ function errMsg(e: unknown): string {
 /** Creates the WebUI Settings I REST handler (`/api/settings/*` and `/api/system/restart`). */
 export function createSettingsHandler(deps: SettingsHandlerDeps) {
   let restartRequired = false;
+  let restarting = false;
+  const bootId = crypto.randomUUID();
   const oauth = new OAuthCoordinator();
 
   function buildSnapshot(): SettingsSnapshot {
@@ -279,6 +286,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
 
     return {
       restartRequired,
+      restarting,
+      bootId,
       providers: { builtins, custom, models },
       roles: {
         entries: readRawRoles(toml),
@@ -644,8 +653,9 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           if (typeof body.sessions.idleDisposeMinutes === "number") {
             sess.idle_dispose_minutes = body.sessions.idleDisposeMinutes;
           }
-          if (typeof body.sessions.compactAtTokens === "number") {
-            sess.compact_at_tokens = body.sessions.compactAtTokens;
+          if (typeof body.sessions.compactAt === "number") {
+            sess.compact_at = body.sessions.compactAt;
+            delete sess.compact_at_tokens;
           }
         }
         if (body.log) {
@@ -900,13 +910,18 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
     }
 
     if (url.pathname === "/api/system/restart" && req.method === "POST") {
-      if (deps.onRestart) {
+      // A restart waits for running work to finish; a second click meanwhile must not queue another one.
+      if (deps.onRestart && !restarting) {
+        restarting = true;
         const trigger = deps.onRestart;
         setTimeout(() => {
-          void trigger();
+          trigger().catch((e) => {
+            restarting = false;
+            log.error(`restart failed: ${errMsg(e)}`, "web");
+          });
         }, 25);
       }
-      return json({ ok: true });
+      return json({ ok: true, bootId });
     }
 
     return undefined;

@@ -25,6 +25,7 @@ import { makeImageDescriber } from "../engine/vision.ts";
 import { CommandRegistry, approvalCommands, coreCommands, helpCommand } from "../gateway/commands.ts";
 import type { Outgoing, Place, Platform } from "../gateway/platform.ts";
 import { Router, type OpenRequest } from "../gateway/router.ts";
+import { revisePrompt } from "../gateway/internal-prompts.ts";
 import { sessionCommands } from "../gateway/session-commands.ts";
 import { RoleTitler, type Titler } from "../gateway/title.ts";
 import { installedMcp } from "../install/inventory.ts";
@@ -211,7 +212,7 @@ export function buildRouter(d: RouterDeps): Router {
             // The Router only calls this for a concern or a blocker.
             const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
             const kind = verdict.kind === "blocker" ? "BLOCKER" : "CONCERN";
-            const text = `Your reply was reviewed and held back for this reason: ${kind} — ${note}\n\nWhat the user asked: ${view.ownerText}\n\nRevise your reply so it is accurate and still answers them. Post the revised reply only.`;
+            const text = revisePrompt(kind, note, view.ownerText);
             const r = await (runPrompt ? runPrompt(text) : agent.prompt(text));
             const last = [...r.assistantMessages].reverse().find((m) => m.role === "assistant");
             const content = last?.content;

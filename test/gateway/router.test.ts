@@ -22,7 +22,7 @@ const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.le
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
 
 const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as "default" | "detailed", cleanupProgress: false, busyInput: "steer" as "steer" | "queue", autoResume: true };
-const sessions = { idleDisposeMinutes: 30, compactAtTokens: 120000 };
+const sessions = { idleDisposeMinutes: 30, compactAt: 0.7 };
 const primary = { provider: "p", model: "a" };
 const fallback = { provider: "p", model: "b" };
 /** The role a cron task runs on in these tests, unless one says otherwise. */
@@ -466,9 +466,10 @@ describe("Router", () => {
     expect(out.replies).toEqual(["done"]);
   });
 
-  test("compacts above compactAtTokens", async () => {
-    const h = setup({ sessions: { compactAtTokens: 1000 } });
+  test("compacts once the context passes compactAt of the model's window", async () => {
+    const h = setup({ sessions: { compactAt: 0.5 } });
     const a = h.next();
+    a.window = 2000;
     a.tokens = 1001;
     await h.router.message(place, recorder(), "go");
     await h.router.whenIdle(place);
@@ -479,13 +480,20 @@ describe("Router", () => {
     expect(a.compacted).toBe(1);
   });
 
-  test("compactAtTokens 0 disables early compaction", async () => {
-    const h = setup({ sessions: { compactAtTokens: 0 } });
+  test("compactAt 0, or an unknown window, means no early compaction", async () => {
+    const h = setup({ sessions: { compactAt: 0 } });
     const a = h.next();
+    a.window = 1_000_000;
     a.tokens = 999_999;
     await h.router.message(place, recorder(), "go");
     await h.router.whenIdle(place);
     expect(a.compacted).toBe(0);
+    const h2 = setup({ sessions: { compactAt: 0.5 } });
+    const b = h2.next();
+    b.tokens = 999_999;
+    await h2.router.message(place, recorder(), "go");
+    await h2.router.whenIdle(place);
+    expect(b.compacted).toBe(0);
   });
 
   test("idle agents are disposed and reopened", async () => {

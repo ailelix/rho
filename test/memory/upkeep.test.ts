@@ -163,7 +163,7 @@ describe("upkeep execution wiring", () => {
 
     const cfg = {
       runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
-      sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+      sessions: { idleDisposeMinutes: 30, compactAt: 0.7 },
       memory: { enabled: true, memoryBytes: 8192, userBytes: 4096, nudgeEveryTurns: 20, nudgeEveryMinutes: 0, idleRefreshMinutes: 5 },
       reflect: { maxChars: 12000, withheldResults: [], timeoutSeconds: 20 },
       approval: {},

@@ -56,7 +56,7 @@ auto_resume      = true        # resume runs cut off by a restart
 
 [sessions]
 idle_dispose_minutes = 30     # unload idle sessions from memory
-compact_at_tokens    = 120000
+compact_at           = 0.7    # compact once the context passes this fraction of the window; 0 = off
 
 [approval]
 mode            = "ask"        # ask | auto

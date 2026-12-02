@@ -168,6 +168,8 @@ test("Plan 5: status running/subagents and history frames round-trip and reject 
     t: "history" as const,
     entries: [
       { kind: "compacted" as const },
+      { kind: "event" as const, event: "resumed" as const },
+      { kind: "event" as const, event: "subagent" as const, subagent: "a3f2", ok: true },
       { kind: "you" as const, text: "hi" },
       { kind: "tool" as const, line: "✓ read: a.ts" },
       { kind: "you" as const, text: "steer", steer: true },

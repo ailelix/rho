@@ -20,7 +20,7 @@ const MAX_HISTORY_FRAME_CHARS = 768 * 1024;
 const MAX_ENTRY_TEXT_CHARS = 256 * 1024;
 
 function capHistoryEntry(entry: HistoryEntry): HistoryEntry {
-  if (entry.kind === "compacted") return entry;
+  if (entry.kind === "compacted" || entry.kind === "event") return entry;
   if (entry.kind === "tool") {
     return entry.line.length > MAX_ENTRY_TEXT_CHARS ? { kind: "tool", line: `${entry.line.slice(0, MAX_ENTRY_TEXT_CHARS - 1)}…` } : entry;
   }

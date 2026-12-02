@@ -160,9 +160,7 @@ export interface SessionState {
 /** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, a parent's tool call, or a post-restart resume. */
 export type Trigger = "message" | "steer" | "queue" | "cron" | "subagent" | "resume";
 
-/** Continuation message sent when a cut-off run resumes after a restart or crash. */
-export const RESUME_PROMPT =
-  "rho restarted while you were working on this run. Carry on from where you stopped. Before redoing any action that changes state, check the current state first so you do not repeat work that already took effect.";
+export { RESUME_PROMPT } from "./internal-prompts.ts";
 
 /** Thrown by `Router.unattended` when `Router.shutdown()` interrupts an active cron task so the scheduler keeps its trigger `running` for resume. */
 export class RunInterruptedError extends Error {

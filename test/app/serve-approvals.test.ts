@@ -49,7 +49,7 @@ function served() {
   const reasons: string[] = [];
   const cfg = {
     runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
-    sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+    sessions: { idleDisposeMinutes: 30, compactAt: 0.7 },
     memory: { enabled: false },
     approval: {},
   } as unknown as ReturnType<typeof loadConfig>;
@@ -125,7 +125,7 @@ describe("serve's router and Approvals", () => {
     let allowed = false;
     const cfg = {
       runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
-      sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+      sessions: { idleDisposeMinutes: 30, compactAt: 0.7 },
       memory: { enabled: true, memoryBytes: 8192, userBytes: 4096, nudgeEveryTurns: 20, nudgeEveryMinutes: 0, idleRefreshMinutes: 5 },
       approval: {},
     } as unknown as ReturnType<typeof loadConfig>;

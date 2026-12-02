@@ -448,7 +448,7 @@ test("buildRouter wires web_search and web_fetch into main sessions, cron tasks,
     const cfg = {
       search: { provider: searchProvider },
       runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
-      sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+      sessions: { idleDisposeMinutes: 30, compactAt: 0.7 },
       memory: { enabled: false },
       approval: {},
     } as unknown as ReturnType<typeof loadConfig>;
@@ -661,7 +661,7 @@ test("buildRouter wires update_plan and plan getter into main sessions and subag
   const cfg = {
     search: { provider: "off" },
     runs: { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer" },
-    sessions: { idleDisposeMinutes: 30, compactAtTokens: 120000 },
+    sessions: { idleDisposeMinutes: 30, compactAt: 0.7 },
     memory: { enabled: false },
     approval: {},
   } as unknown as ReturnType<typeof loadConfig>;

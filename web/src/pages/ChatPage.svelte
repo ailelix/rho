@@ -94,6 +94,12 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function eventText(e: Extract<HistoryEntry, { kind: "event" }>): string {
+    if (e.event === "resumed") return i18n.t("app.chat.resumed");
+    if (e.event === "revised") return i18n.t("app.chat.revised");
+    return i18n.t(e.ok ? "app.chat.subagentFinished" : "app.chat.subagentFailed", { short: e.subagent });
+  }
+
   function mapHistory(entries: HistoryEntry[]): TranscriptItem[] {
     const out: TranscriptItem[] = [];
     for (const e of entries) {
@@ -103,6 +109,7 @@
         if (last?.kind === "tools") last.lines.push(e.line);
         else out.push({ id: nextId(), kind: "tools", lines: [e.line] });
       } else if (e.kind === "compacted") out.push({ id: nextId(), kind: "compacted" });
+      else if (e.kind === "event") out.push({ id: nextId(), kind: "notice", text: eventText(e) });
       else if (e.kind === "you") out.push({ id: nextId(), kind: "you", text: e.text });
       else out.push({ id: nextId(), kind: "rho", text: e.text });
     }

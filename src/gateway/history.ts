@@ -1,14 +1,17 @@
 /**
  * Reads a pi session JSONL file back to its start and projects it into TUI transcript items:
- * user messages, succeeded tool calls (detailed mode only), assistant replies, and a single
+ * user messages, events for the prompts rho sent itself, succeeded tool calls (detailed mode only), assistant replies, and a single
  * marker where earlier messages were compacted.
  */
 import { open, type FileHandle } from "node:fs/promises";
 import { detailLine } from "./progress.ts";
 import { visible } from "../utils/visible.ts";
+import { internalPrompt, type InternalPrompt } from "./internal-prompts.ts";
 
 export type HistoryEntry =
   | { kind: "compacted" }
+  /** A prompt rho sent itself (a resume, a reflect revision, a subagent's report), not the owner's words. */
+  | ({ kind: "event" } & InternalPrompt)
   | { kind: "you"; text: string; steer?: boolean }
   | { kind: "tool"; line: string }
   | { kind: "rho"; text: string };
@@ -149,6 +152,14 @@ export async function readSessionHistory(file: string, detailed: boolean): Promi
     if (role === "user") {
       const text = messageText(msg.content, true);
       if (!text.trim()) continue;
+      const internal = internalPrompt(text);
+      if (internal) {
+        // A revision replaces the reply reflect held back, which was never posted.
+        if (internal.event === "revised" && out[out.length - 1]?.kind === "rho") out.pop();
+        out.push({ kind: "event", ...internal });
+        inRun = true;
+        continue;
+      }
       out.push({ kind: "you", text, ...(inRun ? { steer: true } : {}) });
       inRun = true;
       continue;

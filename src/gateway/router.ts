@@ -384,8 +384,9 @@ export class Router implements Gateway, RouterApi {
       const nameFrom = ownerMessages ? ownerMessages[0] : r.prompted;
       if (r.replyText !== undefined && nameFrom !== undefined) this.nameSession(s, nameFrom, r.replyText);
       const tokens = agent?.contextTokens() ?? null;
-      const { compactAtTokens } = this.core.o.sessions;
-      if (agent && compactAtTokens > 0 && tokens !== null && tokens > compactAtTokens) {
+      const { compactAt } = this.core.o.sessions;
+      const window = agent?.contextWindow() ?? null;
+      if (agent && compactAt > 0 && tokens !== null && window && tokens > compactAt * window) {
         await agent.compact().catch((e) => this.core.log.warn(`compact failed: ${errMsg(e)}`, ctx));
       }
     } catch (e) {

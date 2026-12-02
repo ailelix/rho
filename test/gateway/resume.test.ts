@@ -23,7 +23,7 @@ const runs = {
   busyInput: "steer" as const,
   autoResume: true,
 };
-const sessions = { idleDisposeMinutes: 30, compactAtTokens: 120000 };
+const sessions = { idleDisposeMinutes: 30, compactAt: 0.7 };
 const defaultRole = { primary: { provider: "p", model: "a" }, fallback: [] };
 
 let dir: string;

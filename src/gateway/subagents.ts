@@ -3,6 +3,7 @@ import type { Agent } from "../engine/agent.ts";
 import type { LiveSubagentInfo } from "../engine/extensions.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
+import { subagentReport } from "./internal-prompts.ts";
 import { placeId, type Outgoing, type Place } from "./platform.ts";
 import {
   errMsg,
@@ -302,8 +303,8 @@ export class RouterSubagents {
   ): Promise<void> {
     if (!parent.persist) return;
     const msg = thrown !== undefined
-      ? `[Subagent ${sub.short} failed]\n⚠️ ${errMsg(thrown)}`
-      : `[Subagent ${sub.short} finished (${result?.outcome ?? "done"})]\n${result?.rendered ?? ""}`;
+      ? subagentReport(sub.short, { failed: errMsg(thrown) })
+      : subagentReport(sub.short, { outcome: result?.outcome ?? "done", rendered: result?.rendered ?? "" });
     const note = `${SUBAGENT_WAKE_NOTE}\n\n${msg}`;
     if (parent.agent && this.ops.steerable(parent, parent.agent)) {
       if (await this.ops.trySteer(parent, parent.agent, msg)) {

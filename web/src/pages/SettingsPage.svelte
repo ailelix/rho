@@ -23,6 +23,7 @@
   let loading = $state(true);
   let saving = $state(false);
   let restarting = $state(false);
+  let destroyed = false;
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let snapshot = $state<SettingsSnapshot | null>(null);
@@ -54,7 +55,7 @@
     busyInput: "steer" as "steer" | "queue",
     autoResume: true,
   });
-  let genSessions = $state({ idleDisposeMinutes: 30, compactAtTokens: 120000 });
+  let genSessions = $state({ idleDisposeMinutes: 30, compactAt: 0.7 });
   let genLog = $state({ level: "info" as "debug" | "info" | "warn" | "error", maxSizeMb: 10, keep: 5 });
   let genExperimental = $state({ approvalDecision: false });
   let genSearch = $state({ provider: "off", apiKeyEnv: "", apiKeyValue: "", baseUrl: "" });
@@ -129,6 +130,11 @@
     try {
       const s = await apiGet<SettingsSnapshot>("/api/settings");
       syncDrafts(s);
+      // A page opened while serve drains for a restart shows it, rather than offering the button again.
+      if (s.restarting && !restarting) {
+        restarting = true;
+        void waitForRestart(s.bootId);
+      }
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -355,26 +361,44 @@
   }
 
   async function restartServe(): Promise<void> {
+    if (restarting) return;
     restarting = true;
     error = null;
+    const from = snapshot?.bootId;
     try {
       await apiPost("/api/system/restart");
-      // Poll until the newly spawned rho serve process answers.
-      for (let i = 0; i < 40; i++) {
-        await new Promise((r) => setTimeout(r, 750));
-        try {
-          const s = await apiGet<SettingsSnapshot>("/api/settings");
-          syncDrafts(s);
-          restarting = false;
-          return;
-        } catch {
-          // still restarting
-        }
-      }
-      restarting = false;
     } catch (e) {
       restarting = false;
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
+      return;
+    }
+    await waitForRestart(from);
+  }
+
+  /**
+   * Waits for a new serve process (another bootId). The old one keeps answering while it drains running work,
+   * so an answer alone does not mean the restart finished. Gives up only after the server stays unreachable.
+   */
+  async function waitForRestart(from: string | undefined): Promise<void> {
+    let unreachableSince: number | null = null;
+    while (!destroyed) {
+      await new Promise((r) => setTimeout(r, 750));
+      try {
+        const s = await apiGet<SettingsSnapshot>("/api/settings");
+        unreachableSince = null;
+        if (s.bootId !== from || !s.restarting) {
+          syncDrafts(s);
+          restarting = false;
+          return;
+        }
+      } catch {
+        unreachableSince ??= Date.now();
+        if (Date.now() - unreachableSince > 60_000) {
+          restarting = false;
+          error = i18n.t("app.common.error");
+          return;
+        }
+      }
     }
   }
 
@@ -383,6 +407,7 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
     if (oauthTimer) clearInterval(oauthTimer);
   });
 </script>
@@ -720,8 +745,8 @@
             <input id="s-idle" type="number" class="input mono" bind:value={genSessions.idleDisposeMinutes} />
           </div>
           <div class="field">
-            <label for="s-comp">{i18n.t("app.settings.general.compactAtTokens")}</label>
-            <input id="s-comp" type="number" class="input mono" bind:value={genSessions.compactAtTokens} />
+            <label for="s-comp">{i18n.t("app.settings.general.compactAt")}</label>
+            <input id="s-comp" type="number" min="0" max="0.95" step="0.05" class="input mono" bind:value={genSessions.compactAt} />
           </div>
         </div>
 

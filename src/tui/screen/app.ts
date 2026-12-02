@@ -72,6 +72,13 @@ const GRAY = parseColor("#888888");
 const RULE = parseColor("#5c6370");
 const gray = paint({ fg: GRAY });
 
+/** The gray line a history event shows as: a prompt rho sent itself, not something the owner said. */
+function eventLine(e: Extract<HistoryEntry, { kind: "event" }>): string {
+  if (e.event === "resumed") return "resuming after restart…";
+  if (e.event === "revised") return "reply revised after review";
+  return `subagent ${e.subagent} ${e.ok ? "finished" : "failed"}`;
+}
+
 const LABEL = {
   you: paint({ fg: BLUE, bold: true }),
   rho: paint({ fg: YELLOW, bold: true }),
@@ -462,6 +469,13 @@ export function startScreen(o: ScreenOptions): Screen {
           messages.addChild(new Spacer(1));
           needRule = false;
           inActiveRun = false;
+          break;
+        case "event":
+          flushDetails();
+          messages.addChild(new Text(gray(eventLine(entry)), 1, 0));
+          messages.addChild(new Spacer(1));
+          needRule = false;
+          inActiveRun = true;
           break;
         case "you":
           flushDetails();

@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { parseRule } from "./rule-syntax.ts";
 import { isValidCidr, isValidIp, parseListenAddress } from "../utils/net.ts";
-import type { Level } from "../log.ts";
+import { log, type Level } from "../log.ts";
 import { ConfigError } from "./error.ts";
 import { parsePlatforms, type PlatformsConfig } from "./platforms.ts";
 
@@ -46,7 +46,11 @@ export interface RhoConfig {
   web: WebConfig;
   search: SearchConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
-  sessions: { idleDisposeMinutes: number; compactAtTokens: number };
+  sessions: {
+    idleDisposeMinutes: number;
+    /** Compact after a run once the context passes this fraction of the model's window; 0 turns it off. */
+    compactAt: number;
+  };
   roles: Record<string, RoleSpec>;
   models: Record<string, ModelOverride>;
   providers: Record<string, ProviderConfig>;
@@ -108,6 +112,22 @@ function strList(v: unknown, key: string): string[] {
 function count(v: unknown, key: string, dflt: number): number {
   if (v === undefined) return dflt;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0) throw new ConfigError(`${key} must be a non-negative integer`);
+  return v;
+}
+
+let warnedCompactAtTokens = false;
+
+/** `[sessions] compact_at`, a fraction of the model's context window. The old `compact_at_tokens` is ignored, with one warning. */
+function parseCompactAt(sessions: Record<string, unknown>): number {
+  if (sessions.compact_at_tokens !== undefined && !warnedCompactAtTokens) {
+    warnedCompactAtTokens = true;
+    log.warn("sessions.compact_at_tokens was replaced by sessions.compact_at (a fraction of the model's context window, default 0.7) and is ignored", "config");
+  }
+  const v = sessions.compact_at;
+  if (v === undefined) return 0.7;
+  if (typeof v !== "number" || !(v >= 0 && v < 1)) {
+    throw new ConfigError("sessions.compact_at must be a number from 0 up to (not including) 1, such as 0.7; 0 turns early compaction off");
+  }
   return v;
 }
 
@@ -383,7 +403,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     },
     sessions: {
       idleDisposeMinutes: count(sessions.idle_dispose_minutes, "sessions.idle_dispose_minutes", 30),
-      compactAtTokens: count(sessions.compact_at_tokens, "sessions.compact_at_tokens", 120000),
+      compactAt: parseCompactAt(sessions),
     },
     roles: parseRoles(doc.roles),
     models: parseModels(doc.models),

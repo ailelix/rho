@@ -213,7 +213,7 @@ describe("web settings I API", () => {
       body: JSON.stringify({
         timezone: "Asia/Shanghai",
         runs: { maxTurns: 50, maxMinutes: 15, progressEvery: 5, progress: "detailed", cleanupProgress: true, busyInput: "queue" },
-        sessions: { idleDisposeMinutes: 45, compactAtTokens: 80000 },
+        sessions: { idleDisposeMinutes: 45, compactAt: 0.6 },
         search: { provider: "brave", apiKeyEnv: "BRAVE_API_KEY", apiKeyValue: "new-brave-key" },
       }),
     });
@@ -268,7 +268,7 @@ describe("web settings I API", () => {
     expect(parsed.runs.maxTurns).toBe(50);
     expect(parsed.runs.busyInput).toBe("queue");
     expect(parsed.runs.progress).toBe("detailed");
-    expect(parsed.sessions.compactAtTokens).toBe(80000);
+    expect(parsed.sessions.compactAt).toBe(0.6);
     expect(parsed.search?.provider).toBe("brave");
     expect(parsed.providers.myllm?.baseUrl).toBe("https://llm.example.com/v1");
     expect(parsed.models["myllm/qwen3"]?.contextWindow).toBe(32768);
@@ -503,6 +503,14 @@ describe("web settings I API", () => {
     const restartRes = await fetch(`${h.server.url}/api/system/restart`, { method: "POST", headers });
     expect(restartRes.status).toBe(200);
     for (let i = 0; i < 20 && h.getRestarted() === 0; i++) await Bun.sleep(10);
+    expect(h.getRestarted()).toBe(1);
+
+    // While serve drains for the restart, the snapshot says so and another click queues no second restart.
+    const snap = (await (await fetch(`${h.server.url}/api/settings`)).json()) as { restarting: boolean; bootId: string };
+    expect(snap.restarting).toBe(true);
+    expect(snap.bootId).toBeTruthy();
+    expect((await fetch(`${h.server.url}/api/system/restart`, { method: "POST", headers })).status).toBe(200);
+    await Bun.sleep(60);
     expect(h.getRestarted()).toBe(1);
   });
 

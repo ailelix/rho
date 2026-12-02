@@ -14,7 +14,7 @@ import type { Recorder } from "../fakes.ts";
 const place: Place = { platform: "discord", key: "c1", title: "t" };
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
 const runs = { maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default" as "default" | "detailed", cleanupProgress: false, busyInput: "steer" as const, autoResume: true };
-const sessions = { idleDisposeMinutes: 30, compactAtTokens: 120000 };
+const sessions = { idleDisposeMinutes: 30, compactAt: 0.7 };
 const primary = { provider: "p", model: "a" };
 const smol = { provider: "p", model: "sm" };
 const roles = new Map([
