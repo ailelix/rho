@@ -46,6 +46,7 @@ export interface RhoConfig {
   web: WebConfig;
   search: SearchConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
+  goal: { maxRounds: number; maxHours: number };
   sessions: {
     idleDisposeMinutes: number;
     /** Compact after a run once the context passes this fraction of the model's window; 0 turns it off. */
@@ -279,6 +280,20 @@ function parseReflectSection(raw: unknown): RhoConfig["reflect"] {
   };
 }
 
+function parseGoalSection(raw: unknown): RhoConfig["goal"] {
+  const g = table(raw, "goal");
+  const maxRounds = count(g.max_rounds, "goal.max_rounds", 20);
+  const rawHours = g.max_hours;
+  let maxHours = 4;
+  if (rawHours !== undefined) {
+    if (typeof rawHours !== "number" || !Number.isFinite(rawHours) || rawHours < 0) {
+      throw new ConfigError("goal.max_hours must be a non-negative number");
+    }
+    maxHours = rawHours;
+  }
+  return { maxRounds, maxHours };
+}
+
 function parseMemorySection(raw: unknown): RhoConfig["memory"] {
   const m = table(raw, "memory");
   return {
@@ -410,6 +425,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     providers: parseProviders(doc.providers),
     approval: parseApproval(doc.approval),
     cron: parseCronSection(doc.cron),
+    goal: parseGoalSection(doc.goal),
     memory: parseMemorySection(doc.memory),
     reflect: parseReflectSection(doc.reflect),
     log: parseLogSection(doc.log),

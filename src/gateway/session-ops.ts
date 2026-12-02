@@ -272,6 +272,7 @@ export class RouterSessionOps {
     }
     store.delete(rec.id);
     this.core.o.plans?.delete(rec.id);
+    this.core.o.goals?.delete(rec.id);
     this.core.refreshShorts();
     // The place it was attached to now has none; the place the command came from is told by message().
     if (rec.attachedPlace && rec.attachedPlace !== placeId(place)) this.core.pushStatus(rec.attachedPlace);

@@ -183,3 +183,20 @@ test("Plan 5: status running/subagents and history frames round-trip and reject 
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "history", entries: [{ kind: "bad" }] })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "history", entries: [{ kind: "you", text: "x", steer: "yes" }] })))).toBe(true);
 });
+
+test("status goal and goal history events round-trip and reject invalid payloads", () => {
+  const view = { model: "p/a", contextTokens: 10, contextWindow: 100, goal: { round: 2, maxRounds: 20, status: "active" as const } };
+  expect(parseServerFrame(encode({ t: "status", view }).trim())).toEqual({ t: "status", view });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: { ...view, goal: { round: -1, maxRounds: 20, status: "active" } } })))).toBe(true);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: { ...view, goal: { round: 1, maxRounds: 20, status: "weird" } } })))).toBe(true);
+
+  const hist = {
+    t: "history" as const,
+    entries: [
+      { kind: "event" as const, event: "goal_start" as const },
+      { kind: "event" as const, event: "goal_continue" as const, round: 2 },
+    ],
+  };
+  expect(parseServerFrame(encode(hist).trim())).toEqual(hist);
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "history", entries: [{ kind: "event", event: "goal_continue", round: 0 }] })))).toBe(true);
+});

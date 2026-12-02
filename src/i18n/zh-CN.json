@@ -63,6 +63,8 @@
       "queued": "已加入队列等待执行",
       "resumed": "重启后继续运行…",
       "revised": "回复经审查后已修改",
+      "goalStarted": "目标已启动",
+      "goalContinuing": "继续执行目标（第 {round} 轮）",
       "subagentFinished": "子代理 {short} 已完成",
       "subagentFailed": "子代理 {short} 失败",
       "approval": {
@@ -235,6 +237,9 @@
         "sessions": "会话管理",
         "idleDisposeMinutes": "空闲释放（分钟）",
         "compactAt": "自动压缩阈值（占上下文窗口的比例，0 为关闭）",
+        "goal": "目标模式",
+        "goalMaxRounds": "默认最大轮次（0 = 无限制）",
+        "goalMaxHours": "默认最长小时数（0 = 无限制）",
         "search": "网络搜索",
         "searchProvider": "搜索提供商",
         "searchApiKeyEnv": "API Key 环境变量名",

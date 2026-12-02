@@ -76,6 +76,8 @@ const gray = paint({ fg: GRAY });
 function eventLine(e: Extract<HistoryEntry, { kind: "event" }>): string {
   if (e.event === "resumed") return "resuming after restart…";
   if (e.event === "revised") return "reply revised after review";
+  if (e.event === "goal_start") return "started goal";
+  if (e.event === "goal_continue") return `continuing goal (round ${e.round})`;
   return `subagent ${e.subagent} ${e.ok ? "finished" : "failed"}`;
 }
 
@@ -732,7 +734,7 @@ export function startScreen(o: ScreenOptions): Screen {
       return;
     }
     const steering = Boolean(status?.running);
-    if (steering && /^\/(?:status|context|btw|help|model|bg|compact|refresh|cron|skill|mcp)(?:\s|$)/i.test(typed)) {
+    if (steering && /^\/(?:status|context|btw|goal|help|model|bg|compact|refresh|cron|skill|mcp)(?:\s|$)/i.test(typed)) {
       pendingMidRunCmd++;
     }
     add("you", typed, { steer: steering });

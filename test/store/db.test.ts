@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../../src/store/db";
+import { GoalStore, GrantStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../../src/store/db";
 
 let dir: string;
 let path: string;
@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 26 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 27 });
   db.close();
 });
 
@@ -26,7 +26,7 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 26 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 27 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
 });
@@ -44,6 +44,7 @@ test("the cron name migration names an upkeep entry seeded before names existed"
   db.run("ALTER TABLE cron_triggers DROP COLUMN session_file");
   db.run("ALTER TABLE cron_triggers DROP COLUMN resume_count");
   db.run("ALTER TABLE sessions DROP COLUMN run_owner_texts");
+  db.run("DROP TABLE IF EXISTS goals");
   db.run("PRAGMA user_version = 19");
   db.close();
   const reopened = openDb(path);
@@ -187,6 +188,52 @@ describe("PlanStore", () => {
     s.set("x", [{ text: "a", status: "pending" }]);
     s.set("x", [{ text: "b", status: "in_progress" }, { text: "c", status: "done" }]);
     expect(s.get("x")).toEqual([{ text: "b", status: "in_progress" }, { text: "c", status: "done" }]);
+  });
+});
+
+describe("GoalStore", () => {
+  test("migrations create goals table and round-trip goal records", () => {
+    const db = openDb(":memory:");
+    expect((db.query("SELECT name FROM sqlite_master WHERE name = 'goals'").get() as { name: string } | null)?.name).toBe("goals");
+    const s = new GoalStore(db);
+    expect(s.get("A")).toBeUndefined();
+    s.set({
+      sessionId: "A",
+      text: "ship feature",
+      maxRounds: 20,
+      maxHours: 4,
+      round: 1,
+      startedAt: 1000,
+      status: "active",
+      lastVerdict: null,
+    });
+    s.set({
+      sessionId: "B",
+      text: "paused goal",
+      maxRounds: 10,
+      maxHours: 2,
+      round: 3,
+      startedAt: 2000,
+      status: "paused",
+      lastVerdict: "CONTINUE finish tests",
+    });
+    expect(s.get("A")).toEqual({
+      sessionId: "A",
+      text: "ship feature",
+      maxRounds: 20,
+      maxHours: 4,
+      round: 1,
+      startedAt: 1000,
+      status: "active",
+      lastVerdict: null,
+    });
+    expect(s.activeGoals().map((g) => g.sessionId)).toEqual(["A"]);
+    s.set({ ...s.get("A")!, round: 2, lastVerdict: "CONTINUE keep going" });
+    expect(s.get("A")?.round).toBe(2);
+    expect(s.get("A")?.lastVerdict).toBe("CONTINUE keep going");
+    s.delete("A");
+    expect(s.get("A")).toBeUndefined();
+    expect(s.activeGoals()).toEqual([]);
   });
 });
 

@@ -44,10 +44,11 @@ import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
 import { createModelRuntime, findModel, knownProviderIds, supportsImages, writeModelsJson } from "../models/runtime.ts";
 import { buildPlatforms, checkPlatformTokens } from "./platforms.ts";
+import { RoleGoalJudge, type GoalJudge } from "../reflect/goal.ts";
 import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
 import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
-import { GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
+import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
 import { acquireDataDirLock } from "../store/lock.ts";
 import { recordUsageEvent, type UsageSink } from "../store/usage.ts";
 import { TuiPlatform } from "../tui/platform.ts";
@@ -150,6 +151,8 @@ export interface RouterDeps {
   envFile: string;
   store: SessionStore;
   plans: PlanStore;
+  goals?: GoalStore;
+  goalJudge?: GoalJudge;
   commands: CommandRegistry;
   roles: ReturnType<typeof resolveRoles>;
   defaultRole: ResolvedRole;
@@ -193,7 +196,7 @@ export function searchToolsFor(search?: RhoConfig["search"], fetchOpts?: FetchDe
 /** The Router with serve's wiring. */
 export function buildRouter(d: RouterDeps): Router {
   const {
-    cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
+    cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
     openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
     dataDir, workspace, home, outgoingFor,
   } = d;
@@ -230,6 +233,9 @@ export function buildRouter(d: RouterDeps): Router {
     defaultRole,
     roles,
     plans,
+    ...(goals ? { goals } : {}),
+    goal: cfg.goal,
+    ...(goalJudge ? { goalJudge } : {}),
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
@@ -313,6 +319,16 @@ export function buildRouter(d: RouterDeps): Router {
               }),
             ],
             plan: slot.get,
+            ...(goals && r.persist
+              ? {
+                goal: () => {
+                  const g = goals.get(r.sessionId);
+                  return g && g.status === "active" && g.round > 0
+                    ? { text: g.text, round: g.round, maxRounds: g.maxRounds }
+                    : undefined;
+                },
+              }
+              : {}),
             liveSubagents: () => router.subagentInfos(r.sessionId),
             approval: {
               check: async (call, o) => {
@@ -497,6 +513,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
 
   const store = new SessionStore(db);
   const plans = new PlanStore(db);
+  const goals = new GoalStore(db);
   const cronStore = new CronStore(db);
   const metaStore = new MetaStore(db);
   const webSessions = new WebSessionStore(db);
@@ -596,9 +613,10 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
 
   const reflectRole = roles.get("reflect");
   const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage) : undefined;
+  const goalJudge = new RoleGoalJudge(runtime, reflectRole?.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage);
   const titleRole = roles.get("title");
   const router = buildRouter({
-    cfg, runtime, envFile, store, plans, commands, roles, defaultRole, reflector, approvals,
+    cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, approvals,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
     memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home,

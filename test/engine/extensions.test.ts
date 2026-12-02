@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { approvalExtension, clockExtension, compactionParts, compactRoleExtension, liveSubagentsExtension, mcpHintExtension, planExtension, subagentExtension } from "../../src/engine/extensions.ts";
+import { approvalExtension, clockExtension, compactionParts, compactRoleExtension, goalExtension, liveSubagentsExtension, mcpHintExtension, planExtension, subagentExtension } from "../../src/engine/extensions.ts";
 import type { PlanStep } from "../../src/store/db.ts";
 import { denialMessage } from "../../src/approval/service.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
@@ -17,6 +17,25 @@ test("clock extension sets the clock section", () => {
   h.before_agent_start!(event, {});
   expect(event.systemPromptOptions.sections.clock).toStartWith("Today is");
   expect(event.systemPromptOptions.sections.clock).toContain("Asia/Shanghai");
+});
+
+test("goal extension sets goal section only when active and supports unlimited budget", () => {
+  let current: { text: string; round: number; maxRounds: number } | undefined;
+  const h = capture(goalExtension(() => current));
+
+  const ev1 = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  h.before_agent_start!(ev1, {});
+  expect(ev1.systemPromptOptions.sections.goal).toBeUndefined();
+
+  current = { text: "fix all failing tests", round: 2, maxRounds: 20 };
+  const ev2 = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  h.before_agent_start!(ev2, {});
+  expect(ev2.systemPromptOptions.sections.goal).toContain("Pinned goal (round 2/20): fix all failing tests");
+
+  current = { text: "keep monitoring", round: 3, maxRounds: 0 };
+  const ev3 = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  h.before_agent_start!(ev3, {});
+  expect(ev3.systemPromptOptions.sections.goal).toContain("Pinned goal (round 3): keep monitoring");
 });
 
 const ref = parseModelRef("p/small");

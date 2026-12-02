@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSessionHistory } from "../../src/gateway/history.ts";
-import { RESUME_PROMPT, revisePrompt, subagentReport } from "../../src/gateway/internal-prompts.ts";
+import { goalContinuePrompt, goalStartPrompt, RESUME_PROMPT, revisePrompt, subagentReport } from "../../src/gateway/internal-prompts.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -142,6 +142,10 @@ test("readSessionHistory shows the prompts rho sent itself as events, not as the
     msg("m10", "m9", "assistant", { content: [{ type: "text", text: "The subagent found it." }], stopReason: "stop" }),
     msg("m11", "m10", "user", { content: subagentReport("b4c5", { failed: "boom" }) }),
     msg("m12", "m11", "user", { content: "[Subagent is a word I typed]" }),
+    msg("m13", "m12", "user", { content: goalStartPrompt("ship /goal") }),
+    msg("m14", "m13", "assistant", { content: [{ type: "text", text: "Working on it." }], stopReason: "stop" }),
+    msg("m15", "m14", "user", { content: goalContinuePrompt(2, "add tests", "ship /goal") }),
+    msg("m16", "m15", "assistant", { content: [{ type: "text", text: "Tests added." }], stopReason: "stop" }),
   ]);
   expect(await readSessionHistory(file, false)).toEqual([
     { kind: "you", text: "Build it" },
@@ -154,5 +158,9 @@ test("readSessionHistory shows the prompts rho sent itself as events, not as the
     { kind: "rho", text: "The subagent found it." },
     { kind: "event", event: "subagent", subagent: "b4c5", ok: false },
     { kind: "you", text: "[Subagent is a word I typed]", steer: true },
+    { kind: "event", event: "goal_start" },
+    { kind: "rho", text: "Working on it." },
+    { kind: "event", event: "goal_continue", round: 2 },
+    { kind: "rho", text: "Tests added." },
   ]);
 });

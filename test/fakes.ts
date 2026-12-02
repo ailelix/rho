@@ -6,7 +6,7 @@ import type { McpStatusSnapshot } from "../src/mcp/transport.ts";
 import type { ApprovalView } from "../src/approval/view.ts";
 import type { Outgoing, StatusView } from "../src/gateway/platform.ts";
 import { parseModelRef, type ModelRef } from "../src/models/ref.ts";
-import { openDb, PlanStore, SessionStore } from "../src/store/db.ts";
+import { GoalStore, openDb, PlanStore, SessionStore } from "../src/store/db.ts";
 
 type Msg = { role: string; content?: unknown; stopReason?: string; errorMessage?: string };
 type Script = (agent: FakeAgent, text: string, events?: RunEvents) => Promise<void> | void;
@@ -231,4 +231,8 @@ export function memSessions(): SessionStore {
 
 export function memPlans(): PlanStore {
   return new PlanStore(openDb(":memory:") as Database);
+}
+
+export function memGoals(): GoalStore {
+  return new GoalStore(openDb(":memory:") as Database);
 }

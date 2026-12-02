@@ -9,18 +9,22 @@ import { formatMcpReport, type McpStatusSnapshot } from "../mcp/transport.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
 import { parseModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
+import { formatGoalVerdict } from "../reflect/goal.ts";
 import { shouldReflect } from "../reflect/reflect.ts";
 import { asideLine } from "../reflect/verdict.ts";
 import { buildView, type RunItem } from "../reflect/view.ts";
 import { type RouterApi, withIcon } from "./commands.ts";
 import type { HistoryEntry } from "./history.ts";
+import { goalContinuePrompt, goalStartPrompt } from "./internal-prompts.ts";
 import { newSessionId, shortIds } from "./ids.ts";
+import { type GoalRecord } from "../store/db.ts";
 import { placeId, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { detailLine, progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import {
   btwApprovalKey,
   errMsg,
+  isRunning,
   placeApprovalKey,
   refString,
   RESUME_PROMPT,
@@ -38,7 +42,7 @@ import {
 } from "./router-core.ts";
 import { RouterSessionOps } from "./session-ops.ts";
 import { RouterSubagents } from "./subagents.ts";
-import { RouterViews } from "./views.ts";
+import { formatElapsed, RouterViews } from "./views.ts";
 
 export type { BtwOpenRequest, OpenRequest, RouterOptions, SubagentOptions } from "./router-core.ts";
 
@@ -306,9 +310,15 @@ export class Router implements Gateway, RouterApi {
   }
 
   private enqueue(s: SessionState, place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
+    const countsAsOwnerQueue = trigger === "queue";
+    if (countsAsOwnerQueue) s.queuedOwnerPrompts++;
     s.pending++;
     s.chain = s.chain
-      .then(async () => { await this.reloadIfWanted(s); await this.run(s, placeId(place), out, text, images, trigger, ownerText); })
+      .then(async () => {
+        if (countsAsOwnerQueue) s.queuedOwnerPrompts = Math.max(0, s.queuedOwnerPrompts - 1);
+        await this.reloadIfWanted(s);
+        await this.run(s, placeId(place), out, text, images, trigger, ownerText);
+      })
       .catch((e) => this.core.log.error(`run crashed: ${errMsg(e)}`, this.core.ctx(s)))
       .finally(() => {
         s.pending--;
@@ -358,6 +368,10 @@ export class Router implements Gateway, RouterApi {
     if (s.persist) {
       this.core.o.store.setRunning(s.id, true);
       if (trigger !== "resume") this.core.o.store.setRunOwnerTexts(s.id, ownerMessages ?? [ownerText ?? text]);
+      const goal = this.core.o.goals?.get(s.id);
+      if (trigger === "goal" && goal && goal.status === "active" && goal.round === 0) {
+        this.core.o.goals!.set({ ...goal, round: 1, startedAt: this.core.now() });
+      }
     }
     this.core.pushSessionStatus(s);
     const ctx = this.core.ctx(s);
@@ -379,7 +393,10 @@ export class Router implements Gateway, RouterApi {
       });
       // A run stopped by /stop (or /new) ends silently: the command itself replies.
       const stoppedByRequest = r.outcome === "aborted" && s.stopRequested;
-      if (!this.core.shuttingDown && !stoppedByRequest) await sink.reply(r.rendered);
+      const handledGoal = !this.core.shuttingDown && !stoppedByRequest
+        ? await this.handleGoalAfterRun(s, sink, placeKey, out, r)
+        : false;
+      if (!this.core.shuttingDown && !stoppedByRequest && !handledGoal) await sink.reply(r.rendered);
       await sink.finishProgress(r.ok).catch(sendFailed("progress finish"));
       const agent = s.agent;
       if (agent?.sessionFile) this.core.o.store.setFile(s.id, agent.sessionFile);
@@ -537,8 +554,11 @@ export class Router implements Gateway, RouterApi {
       }
 
       // Reflect: a second model reads the run and may force one revision, before anything is posted.
+      // When a `/goal` is active on this session, the goal judge replaces reflect's per-run review.
+      const goalRec = s.persist ? this.core.o.goals?.get(s.id) : undefined;
+      const goalActive = Boolean(goalRec && goalRec.status === "active" && goalRec.round > 0);
       let aside: string | undefined;
-      if (reply.kind === "text" && this.core.o.reflect && !o.skipReflect && !limitNote && !s.stopRequested) {
+      if (reply.kind === "text" && this.core.o.reflect && !o.skipReflect && !goalActive && !limitNote && !s.stopRequested) {
         const decided = await this.review(
           s, ctx, agent, text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid,
         );
@@ -552,6 +572,7 @@ export class Router implements Gateway, RouterApi {
       }
 
       let rendered: string;
+      let judgeReply = reply.kind === "text" ? reply.text : "";
       if (limitNote) {
         // pi ends an aborted run with an empty aborted message; show the last message that has text.
         const msgs = said.map((m) => ({ ...m, stopReason: undefined }));
@@ -560,6 +581,7 @@ export class Router implements Gateway, RouterApi {
           const r = replyFromMessages([msgs[i]!]);
           if (r.kind === "text") { partial = r; break; }
         }
+        judgeReply = partial.kind === "text" ? partial.text : "";
         rendered = renderReply(partial, limitNote);
       } else {
         rendered = renderReply(reply);
@@ -567,7 +589,14 @@ export class Router implements Gateway, RouterApi {
       }
       const ok = reply.kind === "text" && !limitNote;
       outcome = limitNote ? "limit" : reply.kind;
-      return { rendered, ok, outcome, prompted: text, ...(ok && reply.kind === "text" ? { replyText: reply.text } : {}) };
+      return {
+        rendered,
+        ok,
+        outcome,
+        prompted: text,
+        ...(ok && reply.kind === "text" ? { replyText: reply.text } : {}),
+        judgeInfo: { ownerText: o.ownerText ?? o.text, reply: judgeReply, tools: transcript, turns },
+      };
     } finally {
       s.usedFallback = false;
       s.runStartedAt = undefined;
@@ -615,6 +644,113 @@ export class Router implements Gateway, RouterApi {
     }
   }
 
+  private async handleGoalAfterRun(s: SessionState, sink: Outgoing, placeKey: string, out: Outgoing, r: RunResult): Promise<boolean> {
+    const goals = this.core.o.goals;
+    if (!s.persist || !goals) return false;
+    const goal = goals.get(s.id);
+    if (!goal || goal.status !== "active" || goal.round <= 0) return false;
+    const ctx = this.core.ctx(s);
+    if (r.outcome === "aborted") {
+      goals.set({ ...goal, status: "paused" });
+      this.core.pushSessionStatus(s);
+      return true;
+    }
+    if (r.outcome === "error") {
+      goals.set({ ...goal, status: "paused" });
+      this.core.pushSessionStatus(s);
+      await sink.reply(`${r.rendered}\n\n🎯 Goal paused after error.`);
+      return true;
+    }
+    const judge = this.core.o.goalJudge;
+    if (!judge) {
+      goals.set({ ...goal, status: "paused" });
+      this.core.pushSessionStatus(s);
+      await sink.reply(`${r.rendered}\n\n🎯 Goal paused: no goal judge configured.`);
+      return true;
+    }
+    const now = this.core.now();
+    const view = buildView({
+      ownerText: r.judgeInfo?.ownerText ?? goal.text,
+      reply: r.judgeInfo?.reply ?? (r.replyText ?? ""),
+      items: r.judgeInfo?.tools ?? [],
+      turns: r.judgeInfo?.turns ?? s.turns,
+      maxChars: this.core.o.reflect?.maxChars ?? 12_000,
+      withheld: this.core.o.reflect?.withheld ?? [],
+    });
+    const rec = this.core.o.store.get(s.id);
+    const modelStr = rec?.modelOverride ?? s.agent?.modelRef;
+    const fallbackRef = modelStr ? parseModelRef(modelStr) : this.core.o.defaultRole.primary;
+    const abortCtrl = new AbortController();
+    s.reflectAbort = abortCtrl;
+    const verdict = await judge.judge(
+      {
+        goal: {
+          text: goal.text,
+          round: goal.round,
+          maxRounds: goal.maxRounds,
+          elapsedMs: Math.max(0, now - goal.startedAt),
+          maxHours: goal.maxHours,
+        },
+        view,
+        fallbackRef,
+        sessionId: s.id,
+      },
+      abortCtrl.signal,
+    ).finally(() => {
+      if (s.reflectAbort === abortCtrl) s.reflectAbort = undefined;
+    });
+
+    if (this.core.shuttingDown || s.stopRequested) return true;
+    // Re-read in case `/goal clear` or `/stop` arrived while the judge was thinking.
+    const current = goals.get(s.id);
+    if (!current || current.status !== "active") {
+      await sink.reply(r.rendered);
+      return true;
+    }
+    const recorded = formatGoalVerdict(verdict);
+    this.core.log.info(`goal round ${current.round}: ${recorded}`, ctx);
+
+    switch (verdict.kind) {
+      case "done": {
+        goals.delete(s.id);
+        this.core.pushSessionStatus(s);
+        await sink.reply(`${r.rendered}\n\n🎯 goal reached`);
+        return true;
+      }
+      case "blocked": {
+        goals.set({ ...current, status: "blocked", lastVerdict: recorded });
+        this.core.pushSessionStatus(s);
+        await sink.reply(`${r.rendered}\n\n🎯 Goal paused (blocked): ${verdict.need}`);
+        return true;
+      }
+      case "continue": {
+        const afterNow = this.core.now();
+        const elapsedMs = Math.max(0, afterNow - current.startedAt);
+        const roundOut = current.maxRounds > 0 && current.round >= current.maxRounds;
+        const hoursOut = current.maxHours > 0 && elapsedMs >= current.maxHours * 3_600_000;
+        const maxR = current.maxRounds > 0 ? String(current.maxRounds) : "∞";
+        if (roundOut || hoursOut) {
+          const why = roundOut ? `round budget reached (${current.round}/${maxR})` : `time budget reached (${formatElapsed(elapsedMs)})`;
+          goals.set({ ...current, status: "budget", lastVerdict: recorded });
+          this.core.pushSessionStatus(s);
+          await sink.reply(`${r.rendered}\n\n🎯 Goal paused (${why}). Remaining: ${verdict.left}`);
+          return true;
+        }
+        const nextRound = current.round + 1;
+        goals.set({ ...current, round: nextRound, lastVerdict: recorded });
+        this.core.pushSessionStatus(s);
+        await sink.reply(`🎯 round ${current.round}/${maxR}: ${verdict.left}`);
+        if (s.queuedOwnerPrompts === 0) {
+          const nextPlace = this.core.placeOf(s.id);
+          const nextKey = placeId(nextPlace);
+          const nextOut = nextKey === placeKey ? out : (this.core.o.outgoingFor(nextKey) ?? out);
+          this.enqueue(s, nextPlace, nextOut, goalContinuePrompt(nextRound, verdict.left, current.text), undefined, "goal", current.text);
+        }
+        return true;
+      }
+    }
+  }
+
   // --- Naming, sweep, drain, shutdown ---
 
   /**
@@ -657,18 +793,57 @@ export class Router implements Gateway, RouterApi {
     await Promise.all(states.map((s) => s.chain.catch(() => {})));
   }
 
+  private async prepareResumeRun(
+    rec: { id: string; title: string | null; platform: string; file: string | null; attachedPlace: string | null; reportPlace: string; reportTitle: string },
+    short: string,
+    prompt: string,
+    trigger: Trigger,
+    ownerText?: string,
+  ): Promise<void> {
+    const { store } = this.core.o;
+    const title = rec.title ?? UNTITLED;
+    const targetKey = rec.attachedPlace ?? rec.reportPlace;
+    const targetOut = this.core.o.outgoingFor(targetKey);
+    if (rec.file) {
+      const repaired = repairDanglingToolCalls(rec.file);
+      if (repaired > 0) this.core.log.info(`repaired ${repaired} dangling tool call(s) before resume`, targetKey);
+    }
+    const s = this.core.stateOf(rec.id, rec.platform);
+    if (rec.attachedPlace) {
+      if (targetOut) {
+        s.sink.point({ kind: "attached", out: targetOut });
+        await s.sink.notice(`Resuming ${title} (${short}) after restart…`)
+          .catch((e) => this.core.log.warn(`resume notice failed: ${errMsg(e)}`, targetKey));
+      } else {
+        // Unreachable place (e.g. a deleted Discord channel): run on as a detached session without posting.
+        store.detach(rec.id, rec.reportPlace, rec.reportTitle);
+        this.core.log.warn(`resume place ${targetKey} is unreachable; continuing detached`, targetKey);
+      }
+    } else if (targetOut) {
+      s.sink.point({ kind: "detached", out: targetOut });
+      await s.sink.notice("Resuming after restart…")
+        .catch((e) => this.core.log.warn(`resume notice failed: ${errMsg(e)}`, targetKey));
+    }
+    const place = this.core.placeOf(rec.id);
+    const out = targetOut ?? s.sink;
+    this.enqueue(s, place, out, prompt, undefined, trigger, ownerText);
+  }
+
   /**
    * Resumes persisted sessions left marked `running = 1` in `rho.db` after a restart or crash.
    * Each session is automatically resumed at most once (crash-loop guard); a second interruption posts a notice
    * instead. With `[runs] auto_resume` off nothing is resumed or posted: the marks are cleared and logged.
    */
   async resumeInterrupted(): Promise<number> {
-    const { store } = this.core.o;
+    const { store, goals } = this.core.o;
     const cutOff = store.runningSessions();
-    if (cutOff.length === 0) return 0;
+    const activeGoals = goals?.activeGoals() ?? [];
+    if (cutOff.length === 0 && activeGoals.length === 0) return 0;
     const shorts = shortIds(store.ids());
     let resumed = 0;
+    const seenIds = new Set<string>();
     for (const rec of cutOff) {
+      seenIds.add(rec.id);
       const short = shorts.get(rec.id) ?? rec.id;
       const title = rec.title ?? UNTITLED;
       const targetKey = rec.attachedPlace ?? rec.reportPlace;
@@ -681,6 +856,8 @@ export class Router implements Gateway, RouterApi {
         store.setRunning(rec.id, false);
         store.setResumeCount(rec.id, 0);
         store.setRunOwnerTexts(rec.id, null);
+        const g = goals?.get(rec.id);
+        if (g && g.status === "active") goals?.set({ ...g, status: "paused" });
         if (off) this.core.log.info(`session ${short} (${title}) ${why}`, targetKey);
         else this.core.log.warn(`session ${short} (${title}) ${why}`, targetKey);
         if (targetOut && !off) {
@@ -693,32 +870,27 @@ export class Router implements Gateway, RouterApi {
         continue;
       }
 
-      if (rec.file) {
-        const repaired = repairDanglingToolCalls(rec.file);
-        if (repaired > 0) this.core.log.info(`repaired ${repaired} dangling tool call(s) before resume`, targetKey);
-      }
       store.setResumeCount(rec.id, rec.resumeCount + 1);
-      const s = this.core.stateOf(rec.id, rec.platform);
-      if (rec.attachedPlace) {
-        if (targetOut) {
-          s.sink.point({ kind: "attached", out: targetOut });
-          await s.sink.notice(`Resuming ${title} (${short}) after restart…`)
-            .catch((e) => this.core.log.warn(`resume notice failed: ${errMsg(e)}`, targetKey));
-        } else {
-          // Unreachable place (e.g. a deleted Discord channel): run on as a detached session without posting.
-          store.detach(rec.id, rec.reportPlace, rec.reportTitle);
-          this.core.log.warn(`resume place ${targetKey} is unreachable; continuing detached`, targetKey);
-        }
-      } else if (targetOut) {
-        s.sink.point({ kind: "detached", out: targetOut });
-        await s.sink.notice("Resuming after restart…")
-          .catch((e) => this.core.log.warn(`resume notice failed: ${errMsg(e)}`, targetKey));
-      }
-
-      const place = this.core.placeOf(rec.id);
-      const out = targetOut ?? s.sink;
-      this.enqueue(s, place, out, RESUME_PROMPT, undefined, "resume");
+      await this.prepareResumeRun(rec, short, RESUME_PROMPT, "resume");
       resumed++;
+    }
+
+    // Active goals whose prior round ended right as shutdown happened (not in `runningSessions()`) also continue with `auto_resume`.
+    if (this.core.o.runs.autoResume) {
+      for (const g of activeGoals) {
+        if (seenIds.has(g.sessionId)) continue;
+        const rec = store.get(g.sessionId);
+        if (!rec) {
+          goals?.delete(g.sessionId);
+          continue;
+        }
+        const short = shorts.get(rec.id) ?? rec.id;
+        const prompt = g.round > 0
+          ? goalContinuePrompt(g.round, g.lastVerdict?.replace(/^CONTINUE\s+/, "") ?? "continue working toward the goal", g.text)
+          : goalStartPrompt(g.text);
+        await this.prepareResumeRun(rec, short, prompt, "goal", g.text);
+        resumed++;
+      }
     }
     return resumed;
   }
@@ -793,9 +965,13 @@ export class Router implements Gateway, RouterApi {
       }
       s = this.core.attachedState(place);
     }
+    const pausedGoal = s && this.pauseGoalOnStop(s);
     const runningSubs = s ? this.subs.runningSubagents(s) : [];
     const targetRunning = Boolean(s && (s.running || s.agent?.isStreaming));
-    if (!targetRunning && runningSubs.length === 0) return stoppedCommand ? "Stopped." : "Nothing is running.";
+    if (!targetRunning && runningSubs.length === 0) {
+      if (pausedGoal) return "Goal paused.";
+      return stoppedCommand ? "Stopped." : "Nothing is running.";
+    }
     if (s && targetRunning) {
       if (s.subagent) s.subagent.bgStopped = true;
       s.stopRequested = true;
@@ -810,7 +986,17 @@ export class Router implements Gateway, RouterApi {
       sub.reflectAbort?.abort();
       await sub.agent?.abort();
     }
-    return "Stopped.";
+    return pausedGoal ? "Stopped. Goal paused." : "Stopped.";
+  }
+
+  private pauseGoalOnStop(s: SessionState): boolean {
+    const goals = this.core.o.goals;
+    if (!s.persist || !goals) return false;
+    const g = goals.get(s.id);
+    if (!g || g.status !== "active") return false;
+    goals.set({ ...g, status: "paused" });
+    this.core.pushSessionStatus(s);
+    return true;
   }
 
   async steer(place: Place, out: Outgoing, text: string): Promise<void> {
@@ -979,6 +1165,130 @@ export class Router implements Gateway, RouterApi {
 
   contextReport(place: Place): Promise<string> {
     return this.views.contextReport(place);
+  }
+
+  /** `/goal`: sets, inspects, clears, or resumes the pinned goal for this place's session. */
+  async goal(place: Place, out: Outgoing, args: string): Promise<string> {
+    const { store, goals, goal: goalCfg = { maxRounds: 20, maxHours: 4 } } = this.core.o;
+    if (!goals) return "Goals are not available here.";
+    const key = placeId(place);
+    const trimmed = args.trim();
+
+    if (!trimmed) {
+      const rec = store.attached(key);
+      const g = rec ? goals.get(rec.id) : undefined;
+      if (!g) return "No goal set.";
+      const maxR = g.maxRounds > 0 ? String(g.maxRounds) : "∞";
+      const maxH = g.maxHours > 0 ? `${g.maxHours}h` : "unlimited";
+      const elapsed = formatElapsed(Math.max(0, this.core.now() - g.startedAt));
+      return [
+        `🎯 Goal: ${g.text}`,
+        `Round: ${g.round}/${maxR}`,
+        `Elapsed: ${elapsed} (budget ${maxH})`,
+        `Status: ${g.status}`,
+        ...(g.lastVerdict ? [`Last verdict: ${g.lastVerdict}`] : []),
+      ].join("\n");
+    }
+
+    const lower = trimmed.toLowerCase();
+    if (lower === "clear") {
+      const rec = store.attached(key);
+      if (!rec || !goals.get(rec.id)) return "No goal set.";
+      goals.delete(rec.id);
+      const s = this.core.sessions.get(rec.id);
+      if (s) this.core.pushSessionStatus(s);
+      return "🎯 Goal cleared.";
+    }
+
+    if (lower === "resume") {
+      const rec = store.attached(key);
+      const g = rec ? goals.get(rec.id) : undefined;
+      if (!rec || !g) return "No goal set.";
+      const s = this.core.sessionFor(place);
+      const busy = isRunning(s);
+      if (g.status === "active") {
+        if (busy) return "🎯 Goal is already running.";
+        const round = Math.max(1, g.round);
+        const prompt = g.round > 0
+          ? goalContinuePrompt(round, g.lastVerdict?.replace(/^CONTINUE\s+/, "") ?? "continue working toward the goal", g.text)
+          : goalStartPrompt(g.text);
+        goals.set({ ...g, round });
+        this.core.pushSessionStatus(s);
+        this.enqueue(s, place, out, prompt, undefined, "goal", g.text);
+        return `🎯 Goal resumed (round ${round}).`;
+      }
+      const now = this.core.now();
+      let maxRounds = g.maxRounds;
+      let maxHours = g.maxHours;
+      if (g.status === "budget") {
+        if (maxRounds > 0 && g.round >= maxRounds) {
+          maxRounds = g.round + (goalCfg.maxRounds > 0 ? goalCfg.maxRounds : 20);
+        }
+        const elapsedMs = Math.max(0, now - g.startedAt);
+        if (maxHours > 0 && elapsedMs >= maxHours * 3_600_000) {
+          const addH = goalCfg.maxHours > 0 ? goalCfg.maxHours : 4;
+          maxHours = Math.round((elapsedMs / 3_600_000 + addH) * 100) / 100;
+        }
+      }
+      if (busy) {
+        goals.set({ ...g, maxRounds, maxHours, status: "active" });
+        this.core.pushSessionStatus(s);
+        return "🎯 Goal resumed; will judge when this run finishes.";
+      }
+      const nextRound = g.round > 0 ? g.round + 1 : 1;
+      goals.set({ ...g, maxRounds, maxHours, round: nextRound, status: "active" });
+      this.core.pushSessionStatus(s);
+      const note = g.lastVerdict?.replace(/^(?:CONTINUE|BLOCKED)\s+/, "") ?? "continue working toward the goal";
+      const prompt = nextRound === 1 && g.round === 0
+        ? goalStartPrompt(g.text)
+        : goalContinuePrompt(nextRound, note, g.text);
+      this.enqueue(s, place, out, prompt, undefined, "goal", g.text);
+      return `🎯 Goal resumed (round ${nextRound}${maxRounds > 0 ? `/${maxRounds}` : ""}).`;
+    }
+
+    let rest = trimmed;
+    let maxRounds = goalCfg.maxRounds;
+    let maxHours = goalCfg.maxHours;
+    while (true) {
+      const rm = /^rounds=(\S+)(?:\s+([\s\S]*))?$/i.exec(rest);
+      if (rm) {
+        if (!/^\d+$/.test(rm[1]!)) return "Usage: /goal [rounds=N] [hours=N] <text> | clear | resume";
+        maxRounds = Number(rm[1]);
+        rest = (rm[2] ?? "").trim();
+        continue;
+      }
+      const hm = /^hours=(\S+)(?:\s+([\s\S]*))?$/i.exec(rest);
+      if (hm) {
+        if (!/^\d+(?:\.\d+)?$/.test(hm[1]!)) return "Usage: /goal [rounds=N] [hours=N] <text> | clear | resume";
+        maxHours = Number(hm[1]);
+        rest = (hm[2] ?? "").trim();
+        continue;
+      }
+      break;
+    }
+    if (!rest) return "Usage: /goal [rounds=N] [hours=N] <text> | clear | resume";
+
+    const s = this.core.sessionFor(place);
+    const busy = isRunning(s);
+    const now = this.core.now();
+    const record: GoalRecord = {
+      sessionId: s.id,
+      text: rest,
+      maxRounds,
+      maxHours,
+      round: busy ? 0 : 1,
+      startedAt: now,
+      status: "active",
+      lastVerdict: null,
+    };
+    goals.set(record);
+    this.core.pushSessionStatus(s);
+    this.enqueue(s, place, out, goalStartPrompt(rest), undefined, "goal", rest);
+    const maxR = maxRounds > 0 ? String(maxRounds) : "∞";
+    const maxH = maxHours > 0 ? `${maxHours}h` : "unlimited";
+    return busy
+      ? `🎯 Goal set (starts after current run; budget ${maxR} rounds, ${maxH}): ${rest}`
+      : `🎯 Goal started (round 1/${maxR}, budget ${maxH}): ${rest}`;
   }
 
   /**

@@ -8,7 +8,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { ModelRef } from "../models/ref.ts";
 import { findModel } from "../models/runtime.ts";
-import { approvalExtension, btwPromptExtension, clockExtension, soulExtension, compactRoleExtension, liveSubagentsExtension, memoryExtension, planExtension, mcpHintExtension, skillsDirExtension, subagentExtension, type ApprovalHook, type LiveSubagentInfo } from "./extensions.ts";
+import { approvalExtension, btwPromptExtension, clockExtension, goalExtension, soulExtension, compactRoleExtension, liveSubagentsExtension, memoryExtension, planExtension, mcpHintExtension, skillsDirExtension, subagentExtension, type ApprovalHook, type GoalPromptInfo, type LiveSubagentInfo } from "./extensions.ts";
 import type { Snapshots } from "../memory/snapshot.ts";
 import { readSoul, soulSection } from "./soul.ts";
 import type { PlanStep } from "../store/db.ts";
@@ -148,6 +148,8 @@ export interface OpenAgentOptions {
   };
   /** The session's plan, read per prompt build so it rides compactions; absent when there is none. */
   plan?: () => PlanStep[] | undefined;
+  /** The session's active `/goal`, read per prompt build so it rides compactions and restarts. */
+  goal?: () => GoalPromptInfo | undefined;
   /** True for a subagent's session: the prompt says its final message is its report, and no nudge is shown. */
   subagent?: boolean;
   /** On-demand list of live subagents belonging to a parent session, injected only when non-empty. */
@@ -358,6 +360,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
           : {})]
         : []),
       ...(o.plan ? [planExtension(o.plan)] : []),
+      ...(o.goal ? [goalExtension(o.goal)] : []),
       ...(o.subagent ? [subagentExtension()] : []),
       ...(o.liveSubagents ? [liveSubagentsExtension(o.liveSubagents)] : []),
       compactRoleExtension(o.runtime, o.compactModel, undefined, onCompact),

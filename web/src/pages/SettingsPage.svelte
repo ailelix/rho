@@ -56,6 +56,7 @@
     autoResume: true,
   });
   let genSessions = $state({ idleDisposeMinutes: 30, compactAt: 0.7 });
+  let genGoal = $state({ maxRounds: 20, maxHours: 4 });
   let genLog = $state({ level: "info" as "debug" | "info" | "warn" | "error", maxSizeMb: 10, keep: 5 });
   let genExperimental = $state({ approvalDecision: false });
   let genSearch = $state({ provider: "off", apiKeyEnv: "", apiKeyValue: "", baseUrl: "" });
@@ -104,6 +105,7 @@
     genTimezone = s.general.timezone;
     genRuns = { ...s.general.runs };
     genSessions = { ...s.general.sessions };
+    genGoal = { ...s.general.goal };
     genLog = { ...s.general.log };
     genExperimental = { ...s.general.experimental };
     genSearch = {
@@ -273,6 +275,7 @@
         timezone: genTimezone.trim(),
         runs: genRuns,
         sessions: genSessions,
+        goal: genGoal,
         log: genLog,
         experimental: genExperimental,
         search: genSearch,
@@ -747,6 +750,18 @@
           <div class="field">
             <label for="s-comp">{i18n.t("app.settings.general.compactAt")}</label>
             <input id="s-comp" type="number" min="0" max="0.95" step="0.05" class="input mono" bind:value={genSessions.compactAt} />
+          </div>
+        </div>
+
+        <h3>{i18n.t("app.settings.general.goal")}</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="g-rounds">{i18n.t("app.settings.general.goalMaxRounds")}</label>
+            <input id="g-rounds" type="number" min="0" step="1" class="input mono" bind:value={genGoal.maxRounds} />
+          </div>
+          <div class="field">
+            <label for="g-hours">{i18n.t("app.settings.general.goalMaxHours")}</label>
+            <input id="g-hours" type="number" min="0" step="0.5" class="input mono" bind:value={genGoal.maxHours} />
           </div>
         </div>
 

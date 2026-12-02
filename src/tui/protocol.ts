@@ -87,12 +87,19 @@ function isView(v: unknown): v is ApprovalView {
 const isSession = (v: unknown): v is { short: string; title: string } => isObject(v) && str(v.short) && str(v.title);
 const count = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isInteger(v) && v >= 0);
 const isStep = (v: unknown): v is { text: string; status: string } => isObject(v) && str(v.text) && str(v.status);
+const GOAL_STATUSES = new Set(["active", "paused", "blocked", "budget"]);
+const isGoal = (v: unknown): v is StatusView["goal"] =>
+  isObject(v)
+  && typeof v.round === "number" && Number.isInteger(v.round) && v.round >= 0
+  && typeof v.maxRounds === "number" && Number.isInteger(v.maxRounds) && v.maxRounds >= 0
+  && str(v.status) && GOAL_STATUSES.has(v.status);
 
 /** The status line's view as it crosses the socket. */
 function isStatus(v: unknown): v is StatusView {
   if (!isObject(v) || !str(v.model)) return false;
   if (v.session !== undefined && !isSession(v.session)) return false;
   if (v.plan !== undefined && !(Array.isArray(v.plan) && v.plan.every(isStep))) return false;
+  if (v.goal !== undefined && !isGoal(v.goal)) return false;
   if (v.running !== undefined && !bool(v.running)) return false;
   if (v.subagents !== undefined && (typeof v.subagents !== "number" || !Number.isInteger(v.subagents) || v.subagents < 0)) return false;
   return count(v.contextTokens) && count(v.contextWindow);
@@ -103,7 +110,10 @@ function parseHistoryEntry(v: unknown): HistoryEntry | undefined {
   switch (v.kind) {
     case "compacted": return { kind: "compacted" };
     case "event":
-      if (v.event === "resumed" || v.event === "revised") return { kind: "event", event: v.event };
+      if (v.event === "resumed" || v.event === "revised" || v.event === "goal_start") return { kind: "event", event: v.event };
+      if (v.event === "goal_continue" && typeof v.round === "number" && Number.isInteger(v.round) && v.round >= 1) {
+        return { kind: "event", event: "goal_continue", round: v.round };
+      }
       if (v.event === "subagent" && str(v.subagent) && bool(v.ok)) return { kind: "event", event: "subagent", subagent: v.subagent, ok: v.ok };
       return undefined;
     case "you":

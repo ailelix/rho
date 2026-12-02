@@ -36,6 +36,27 @@ export function planExtension(plan: () => PlanStep[] | undefined): ExtensionFact
   };
 }
 
+export interface GoalPromptInfo {
+  text: string;
+  round: number;
+  maxRounds: number;
+}
+
+/**
+ * Adds the session's active goal to the system prompt on every run. Because pi rebuilds the prompt
+ * from extensions per run, the goal rides compactions and restarts untouched.
+ */
+export function goalExtension(goal: () => GoalPromptInfo | undefined): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", (event) => {
+      const g = goal();
+      if (!g) return;
+      const limit = g.maxRounds > 0 ? `/${g.maxRounds}` : "";
+      event.systemPromptOptions.sections.goal = `Pinned goal (round ${g.round}${limit}): ${g.text}\nKeep working toward this goal across runs until it is genuinely reached or blocked.`;
+    });
+  };
+}
+
 /** Tells the model where rho loads skills from so new skills go into `<agentDir>/skills`. */
 export function skillsDirExtension(agentDir: string): ExtensionFactory {
   return (pi) => {

@@ -14,6 +14,7 @@ describe("config", () => {
     expect(c.paths).toEqual({ configFile: "/h/config.toml", configDir: "/h", dataDir: "/u/.local/share/rho/data", workDir: "/u/.local/share/rho/workspace" });
     expect(c.timezone).toBe("UTC");
     expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true });
+    expect(c.goal).toEqual({ maxRounds: 20, maxHours: 4 });
     expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAt: 0.7 });
     expect(c.platforms).toEqual({});
     expect(c.web).toEqual({
@@ -319,5 +320,14 @@ describe("config", () => {
       approvalDecision: true,
     });
     expect(() => parse(`${base}[experimental]\napproval_decision = "yes"\n`)).toThrow(/experimental\.approval_decision/);
+  });
+
+  test("reads [goal] defaults, overrides, and rejects negative/invalid values", () => {
+    expect(parse(base).goal).toEqual({ maxRounds: 20, maxHours: 4 });
+    expect(parse(`${base}[goal]\nmax_rounds = 0\nmax_hours = 1.5\n`).goal).toEqual({ maxRounds: 0, maxHours: 1.5 });
+    expect(() => parse(`${base}[goal]\nmax_rounds = -1\n`)).toThrow(/goal\.max_rounds/);
+    expect(() => parse(`${base}[goal]\nmax_rounds = 1.5\n`)).toThrow(/goal\.max_rounds/);
+    expect(() => parse(`${base}[goal]\nmax_hours = -0.5\n`)).toThrow(/goal\.max_hours/);
+    expect(() => parse(`${base}[goal]\nmax_hours = "4"\n`)).toThrow(/goal\.max_hours/);
   });
 });

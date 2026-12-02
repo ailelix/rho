@@ -113,6 +113,7 @@ export interface SettingsSnapshot {
     timezone: string;
     runs: RhoConfig["runs"];
     sessions: RhoConfig["sessions"];
+    goal: RhoConfig["goal"];
     log: RhoConfig["log"];
     experimental: RhoConfig["experimental"];
     search: {
@@ -342,6 +343,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         timezone: cfg.timezone,
         runs: cfg.runs,
         sessions: cfg.sessions,
+        goal: cfg.goal,
         log: cfg.log,
         experimental: cfg.experimental,
         search: {
@@ -627,6 +629,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         timezone?: unknown;
         runs?: Record<string, unknown>;
         sessions?: Record<string, unknown>;
+        goal?: Record<string, unknown>;
         log?: Record<string, unknown>;
         experimental?: Record<string, unknown>;
         search?: { provider?: unknown; baseUrl?: unknown; apiKeyEnv?: unknown; apiKeyValue?: unknown };
@@ -657,6 +660,11 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
             sess.compact_at = body.sessions.compactAt;
             delete sess.compact_at_tokens;
           }
+        }
+        if (body.goal) {
+          const g = ensureTable(toml, "goal");
+          if (typeof body.goal.maxRounds === "number") g.max_rounds = body.goal.maxRounds;
+          if (typeof body.goal.maxHours === "number") g.max_hours = body.goal.maxHours;
         }
         if (body.log) {
           const lg = ensureTable(toml, "log");

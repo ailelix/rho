@@ -35,6 +35,8 @@ export interface RouterApi {
   contextReport(place: Place): Promise<string>;
   /** Answers a side question from a snapshot of the place's active session without touching history. */
   btw(place: Place, out: Outgoing, question: string, signal?: AbortSignal): Promise<string>;
+  /** Sets, inspects, clears, or resumes this place's pinned `/goal`. */
+  goal(place: Place, out: Outgoing, args: string): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
 }

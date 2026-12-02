@@ -53,7 +53,7 @@ export class RouterViews {
 
   /** What a place's status line shows: its attached session, the model, and the context used of the window. */
   status(placeKey: string): StatusView {
-    const { store, contextWindow, plans } = this.core.o;
+    const { store, contextWindow, plans, goals } = this.core.o;
     const rec = store.attached(placeKey);
     const s = rec && this.core.sessions.get(rec.id);
     const model = this.modelOf(rec, s || undefined);
@@ -66,12 +66,14 @@ export class RouterViews {
     // A command's subagent (an /install) or a running background subagent is activity at the place even when the parent is idle.
     const running = sessionRunning || runningSubs > 0 || commandSubs > 0;
     const subagents = runningSubs + commandSubs;
+    const g = rec ? goals?.get(rec.id) : undefined;
     return {
       ...(rec ? { session: { short: s?.short ?? shortIds(store.ids()).get(rec.id) ?? rec.id, title: rec.title ?? UNTITLED } } : {}),
       model,
       contextTokens: whole(s?.agent?.contextTokens() ?? null),
       contextWindow: whole(window),
       ...(rec && plans?.get(rec.id)?.length ? { plan: plans.get(rec.id)! } : {}),
+      ...(g ? { goal: { round: g.round, maxRounds: g.maxRounds, status: g.status } } : {}),
       ...(running ? { running: true } : {}),
       ...(subagents > 0 ? { subagents } : {}),
     };
@@ -80,7 +82,7 @@ export class RouterViews {
   /** `/status`: summary of this place and rho as a whole (omitting approval mode per v3 design). */
   async statusReport(place: Place): Promise<string> {
     const key = placeId(place);
-    const { store, runs, approvals, plans, contextWindow, configuredMcpNames } = this.core.o;
+    const { store, runs, approvals, plans, goals, contextWindow, configuredMcpNames } = this.core.o;
     const rec = store.attached(key);
     const s = rec ? this.core.sessions.get(rec.id) : undefined;
     const now = this.core.now();
@@ -147,12 +149,17 @@ export class RouterViews {
         : ["MCP servers: no session open yet"];
     }
 
+    const g = rec ? goals?.get(rec.id) : undefined;
+    const maxR = g && g.maxRounds > 0 ? String(g.maxRounds) : "∞";
+    const goalLine = g ? `🎯 ${g.round}/${maxR} (${g.status}) — ${g.text}` : undefined;
+
     return [
       "This place:",
       `  Session: ${sessionLine}`,
       `  Run: ${runLine}`,
       `  Subagents: ${subLine}`,
       `  Plan: ${planLine}`,
+      ...(goalLine ? [`  Goal: ${goalLine}`] : []),
       `  Model: ${model} (context: ${contextText})`,
       `  Pending approval: ${pendingLine}`,
       "",
@@ -214,7 +221,7 @@ function planLines(steps: PlanStep[]): string[] {
   return steps.map((st) => `- [${st.status === "in_progress" ? "~" : st.status === "done" ? "x" : " "}] ${st.text}`);
 }
 
-function formatElapsed(ms: number): string {
+export function formatElapsed(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
   if (sec < 60) return `${sec}s`;
   const min = Math.floor(sec / 60);

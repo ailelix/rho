@@ -58,6 +58,10 @@ export function sessionCommands(): Command[] {
       async run(c) { return c.args ? c.router.btw(c.place, c.out, c.args, c.signal) : "Usage: /btw <question>"; },
     },
     {
+      name: "goal", aliases: [], usage: "[rounds=N] [hours=N] <text> | clear | resume", description: "Keep working toward a pinned goal across runs",
+      run: (c) => c.router.goal(c.place, c.out, c.args),
+    },
+    {
       name: "resume", aliases: [], usage: "[id]", description: "Resume a session, or list sessions",
       async run(c) {
         const arg = c.args.trim();

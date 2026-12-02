@@ -214,6 +214,7 @@ describe("web settings I API", () => {
         timezone: "Asia/Shanghai",
         runs: { maxTurns: 50, maxMinutes: 15, progressEvery: 5, progress: "detailed", cleanupProgress: true, busyInput: "queue" },
         sessions: { idleDisposeMinutes: 45, compactAt: 0.6 },
+        goal: { maxRounds: 12, maxHours: 2.5 },
         search: { provider: "brave", apiKeyEnv: "BRAVE_API_KEY", apiKeyValue: "new-brave-key" },
       }),
     });
@@ -269,6 +270,7 @@ describe("web settings I API", () => {
     expect(parsed.runs.busyInput).toBe("queue");
     expect(parsed.runs.progress).toBe("detailed");
     expect(parsed.sessions.compactAt).toBe(0.6);
+    expect(parsed.goal).toEqual({ maxRounds: 12, maxHours: 2.5 });
     expect(parsed.search?.provider).toBe("brave");
     expect(parsed.providers.myllm?.baseUrl).toBe("https://llm.example.com/v1");
     expect(parsed.models["myllm/qwen3"]?.contextWindow).toBe(32768);

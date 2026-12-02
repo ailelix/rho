@@ -19,15 +19,33 @@ export function subagentReport(short: string, r: { failed: string } | { outcome:
   return "failed" in r ? `[Subagent ${short} failed]\n⚠️ ${r.failed}` : `[Subagent ${short} finished (${r.outcome})]\n${r.rendered}`;
 }
 
+const GOAL_START_LEAD = "[Goal started]\n";
+const GOAL_CONTINUE_RE = /^\[Continuing goal \(round (\d+)\)\]\n/;
+
+/** Prompt sent to start round 1 of a `/goal`. */
+export function goalStartPrompt(goalText: string): string {
+  return `${GOAL_START_LEAD}Work toward the goal: ${goalText}`;
+}
+
+/** Prompt sent to begin the next `/goal` round after the judge returned CONTINUE. */
+export function goalContinuePrompt(round: number, whatIsLeft: string, goalText: string): string {
+  return `[Continuing goal (round ${round})]\nContinue working toward the goal: ${goalText}\nRemaining work: ${whatIsLeft}`;
+}
+
 export type InternalPrompt =
   | { event: "resumed" }
   | { event: "revised" }
+  | { event: "goal_start" }
+  | { event: "goal_continue"; round: number }
   | { event: "subagent"; subagent: string; ok: boolean };
 
 /** What a stored user message is when rho sent it, or undefined for the owner's own words. */
 export function internalPrompt(text: string): InternalPrompt | undefined {
   if (text === RESUME_PROMPT) return { event: "resumed" };
   if (text.startsWith(REVISE_LEAD)) return { event: "revised" };
+  if (text.startsWith(GOAL_START_LEAD)) return { event: "goal_start" };
+  const gm = GOAL_CONTINUE_RE.exec(text);
+  if (gm) return { event: "goal_continue", round: Number(gm[1]) };
   const m = /^\[Subagent (\S+) (finished \([^)\n]*\)|failed)\]\n/.exec(text);
   if (m) return { event: "subagent", subagent: m[1]!, ok: m[2] !== "failed" };
   return undefined;

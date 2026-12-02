@@ -63,6 +63,8 @@
       "queued": "Queued for next run",
       "resumed": "Resuming after restart…",
       "revised": "Reply revised after review",
+      "goalStarted": "Goal started",
+      "goalContinuing": "Continuing goal (round {round})",
       "subagentFinished": "Subagent {short} finished",
       "subagentFailed": "Subagent {short} failed",
       "approval": {
@@ -235,6 +237,9 @@
         "sessions": "Sessions",
         "idleDisposeMinutes": "Idle dispose (minutes)",
         "compactAt": "Auto-compact at (fraction of the context window, 0 = off)",
+        "goal": "Goal",
+        "goalMaxRounds": "Default max rounds (0 = unlimited)",
+        "goalMaxHours": "Default max hours (0 = unlimited)",
         "search": "Web search",
         "searchProvider": "Provider",
         "searchApiKeyEnv": "API key env var",

@@ -2,7 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalChoice, ApprovalHandle, ApprovalView } from "../approval/view.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
-import type { PlanStep } from "../store/db.ts";
+import type { GoalStatus, PlanStep } from "../store/db.ts";
 import type { HistoryEntry } from "./history.ts";
 
 export interface Place {
@@ -31,6 +31,8 @@ export interface StatusView {
   contextWindow: number | null;
   /** The attached session's plan, when it has one. */
   plan?: PlanStep[];
+  /** The attached session's `/goal` progress, when a goal exists. */
+  goal?: { round: number; maxRounds: number; status: GoalStatus };
   /** True while the attached session has an active or queued run. */
   running?: boolean;
   /** Number of running subagents in the attached session (omitted when 0). */

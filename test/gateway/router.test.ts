@@ -13,7 +13,8 @@ import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
 import { Router, type BtwOpenRequest, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
 import type { ModelRef } from "../../src/models/ref.ts";
 import { GrantStore, openDb, type SessionStore } from "../../src/store/db.ts";
-import { FakeAgent, memPlans, memSessions, recorder, type Recorder } from "../fakes.ts";
+import { FakeAgent, memGoals, memPlans, memSessions, recorder, type Recorder } from "../fakes.ts";
+import type { GoalVerdict } from "../../src/reflect/goal.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
 const other: Place = { platform: "discord", key: "c2", title: "t2" };
@@ -3048,5 +3049,234 @@ describe("/btw", () => {
     await btwRun;
     expect(btwAgent.aborted).toBe(1);
     expect(out.replies).toContain("Stopped.");
+  });
+});
+
+describe("/goal", () => {
+  test("CONTINUE posts progress line only, DONE posts full reply + goal reached and clears goal, skipping reflect while active", async () => {
+    const goals = memGoals();
+    const verdicts: GoalVerdict[] = [
+      { kind: "continue", left: "run the tests" },
+      { kind: "done" },
+    ];
+    let reflectCalls = 0;
+    const judgeCalls: { round: number; reply: string }[] = [];
+    const h = setup({
+      opts: {
+        goals,
+        goal: { maxRounds: 20, maxHours: 4 },
+        goalJudge: {
+          judge: async (input) => {
+            judgeCalls.push({ round: input.goal.round, reply: input.view.reply });
+            return verdicts.shift()!;
+          },
+        },
+        reflect: {
+          reflector: {
+            review: async () => {
+              reflectCalls++;
+              return { kind: "ok" };
+            },
+          },
+          maxChars: 8000,
+          withheld: [],
+          revise: async () => undefined,
+        },
+      },
+    });
+
+    const a = h.next().replyWith("Round 1 full details that are suppressed.").replyWith("Round 2 final details.");
+    const out = recorder();
+
+    await h.router.message(place, out, "/goal ship the feature");
+    await h.router.whenIdle(place);
+
+    // Round 1 posted only the progress line; Round 2 posted the full reply + goal reached.
+    expect(out.replies[0]).toContain("🎯 Goal started (round 1/20, budget 4h): ship the feature");
+    expect(out.replies).toContain("🎯 round 1/20: run the tests");
+    expect(out.replies).not.toContain("Round 1 full details that are suppressed.");
+    expect(out.replies.at(-1)).toBe("Round 2 final details.\n\n🎯 goal reached");
+    expect(judgeCalls).toEqual([
+      { round: 1, reply: "Round 1 full details that are suppressed." },
+      { round: 2, reply: "Round 2 final details." },
+    ]);
+    expect(a.prompts[0]).toContain("[Goal started]");
+    expect(a.prompts[1]).toContain("[Continuing goal (round 2)]");
+    expect(a.prompts[1]).toContain("Remaining work: run the tests");
+    expect(reflectCalls).toBe(0);
+    expect(goals.get(h.sid())).toBeUndefined();
+  });
+
+  test("rounds= and hours= overrides enforce round and time budgets and /goal resume extends budget", async () => {
+    const goals = memGoals();
+    const verdicts: GoalVerdict[] = [
+      { kind: "continue", left: "step 2" },
+      { kind: "continue", left: "step 3" },
+      { kind: "done" },
+    ];
+    const h = setup({
+      opts: {
+        goals,
+        goal: { maxRounds: 20, maxHours: 4 },
+        goalJudge: { judge: async () => verdicts.shift()! },
+      },
+    });
+    h.next().replyWith("R1").replyWith("R2").replyWith("R3");
+    const out = recorder();
+
+    await h.router.message(place, out, "/goal rounds=2 hours=6 finish work");
+    await h.router.whenIdle(place);
+
+    const gBudget = goals.get(h.sid());
+    expect(gBudget?.status).toBe("budget");
+    expect(gBudget?.round).toBe(2);
+    expect(gBudget?.maxRounds).toBe(2);
+    expect(gBudget?.maxHours).toBe(6);
+    expect(out.replies.at(-1)).toBe("R2\n\n🎯 Goal paused (round budget reached (2/2)). Remaining: step 3");
+
+    await h.router.message(place, out, "/goal resume");
+    await h.router.whenIdle(place);
+    expect(out.replies.at(-1)).toBe("R3\n\n🎯 goal reached");
+    expect(goals.get(h.sid())).toBeUndefined();
+
+    // Time budget pause when clock passes max_hours
+    const hTime = setup({
+      opts: {
+        goals,
+        goal: { maxRounds: 10, maxHours: 2 },
+        goalJudge: {
+          judge: async () => {
+            hTime.clock.t += 2 * 3_600_000 + 1000;
+            return { kind: "continue", left: "more work" };
+          },
+        },
+      },
+    });
+    hTime.next().replyWith("Did partial work.");
+    const out2 = recorder();
+    await hTime.router.message(other, out2, "/goal long task");
+    await hTime.router.whenIdle(other);
+    expect(goals.get(hTime.sid(other))?.status).toBe("budget");
+    expect(out2.replies.at(-1)).toContain("time budget reached");
+    expect(out2.replies.at(-1)).toContain("Remaining: more work");
+  });
+
+  test("BLOCKED pauses, bare /goal & /status report goal state, /stop pauses without clearing, and /goal clear clears", async () => {
+    const goals = memGoals();
+    const verdicts: GoalVerdict[] = [{ kind: "blocked", need: "need staging key" }];
+    const h = setup({
+      opts: {
+        goals,
+        goalJudge: { judge: async () => verdicts.shift() ?? { kind: "continue", left: "keep going" } },
+      },
+    });
+    const a = h.next().replyWith("Stopped short without key.");
+    const out = recorder();
+
+    await h.router.message(place, out, "/goal");
+    expect(out.replies.at(-1)).toBe("No goal set.");
+
+    await h.router.message(place, out, "/goal deploy staging");
+    await h.router.whenIdle(place);
+
+    expect(goals.get(h.sid())?.status).toBe("blocked");
+    expect(out.replies.at(-1)).toBe("Stopped short without key.\n\n🎯 Goal paused (blocked): need staging key");
+
+    h.clock.t += 65_000;
+    await h.router.message(place, out, "/goal");
+    const bare = out.replies.at(-1)!;
+    expect(bare).toContain("🎯 Goal: deploy staging");
+    expect(bare).toContain("Round: 1/20");
+    expect(bare).toContain("Status: blocked");
+    expect(bare).toContain("Last verdict: BLOCKED need staging key");
+
+    await h.router.message(place, out, "/status");
+    expect(out.replies.at(-1)).toContain("Goal: 🎯 1/20 (blocked) — deploy staging");
+    expect(h.router.status(storeKey(place)).goal).toEqual({ round: 1, maxRounds: 20, status: "blocked" });
+
+    // Hold next resumed round so /stop pauses mid-run
+    const gate = a.hold();
+    await h.router.message(place, out, "/goal resume");
+    await waitFor(() => a.isStreaming);
+    await h.router.message(place, out, "/status");
+    expect(out.replies.at(-1)).toContain("Goal: 🎯 2/20 (active)");
+    await h.router.message(place, out, "/stop");
+    gate.release("partial");
+    await h.router.whenIdle(place);
+
+    expect(out.replies).toContain("⏹️ Stopped. Goal paused.");
+    expect(goals.get(h.sid())?.status).toBe("paused");
+    expect(goals.get(h.sid())?.round).toBe(2);
+
+    await h.router.message(place, out, "/goal clear");
+    expect(out.replies.at(-1)).toBe("🎯 Goal cleared.");
+    expect(goals.get(h.sid())).toBeUndefined();
+  });
+
+  test("mid-run /goal waits for running run, queued owner messages join as next round, and active goal resumes after restart", async () => {
+    const goals = memGoals();
+    const verdicts: GoalVerdict[] = [
+      { kind: "continue", left: "after round 1" },
+      { kind: "done" },
+    ];
+    const h = setup({
+      runs: { busyInput: "queue" },
+      opts: {
+        goals,
+        goalJudge: { judge: async () => verdicts.shift()! },
+      },
+    });
+    const a = h.next();
+    const g1 = a.hold();
+    const out = recorder();
+
+    // Pre-existing non-goal run in progress
+    const first = h.router.message(place, out, "hello first");
+    await waitFor(() => a.isStreaming);
+
+    // /goal sent mid-run queues behind it without turning the pre-existing run into round 1
+    await h.router.message(place, out, "/goal automate build");
+    expect(out.replies.at(-1)).toContain("starts after current run");
+    expect(goals.get(h.sid())?.round).toBe(0);
+
+    const g2 = a.hold();
+    a.replyWith("Owner-guided round 2.");
+    g1.release("Normal first reply.");
+    await first;
+
+    // Wait until round 1 is actively streaming, then send an owner message with busy_input=queue
+    await waitFor(() => a.prompts.some((p) => p.includes("[Goal started]")) && a.isStreaming);
+    await h.router.message(place, out, "also run linter");
+    g2.release("Round 1 output.");
+    await h.router.whenIdle(place);
+
+    // The pre-existing run posted normally, round 1 triggered continue, owner's queued prompt became round 2, then DONE.
+    expect(out.replies).toContain("Normal first reply.");
+    expect(out.replies).toContain("🎯 round 1/20: after round 1");
+    expect(a.prompts).toContain("also run linter");
+    expect(out.replies.at(-1)).toBe("Owner-guided round 2.\n\n🎯 goal reached");
+    expect(goals.get(h.sid())).toBeUndefined();
+
+    // Restart with auto_resume continues an active goal whose run was interrupted
+    const sid = h.sid();
+    h.store.setRunning(sid, true);
+    goals.set({
+      sessionId: sid,
+      text: "keep going after reboot",
+      maxRounds: 20,
+      maxHours: 4,
+      round: 2,
+      startedAt: h.clock.t,
+      status: "active",
+      lastVerdict: "CONTINUE finish reboot work",
+    });
+    const outRestart = recorder();
+    h.outs.set(storeKey(place), outRestart);
+    a.replyWith("Resumed and done.");
+    verdicts.push({ kind: "done" });
+    expect(await h.router.resumeInterrupted()).toBe(1);
+    await h.router.whenIdle(place);
+    expect(outRestart.replies.at(-1)).toBe("Resumed and done.\n\n🎯 goal reached");
+    expect(goals.get(sid)).toBeUndefined();
   });
 });

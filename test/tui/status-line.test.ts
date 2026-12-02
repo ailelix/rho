@@ -141,3 +141,13 @@ test("Plan 5: spinner and +N sub appear only while attached session is running",
   expect(narrow).not.toContain("\x1b[31m");
   expect(visibleWidth(narrow)).toBe(45);
 });
+
+test("/goal shows target and round on the status line", () => {
+  const active = statusLine({ ...view, goal: { round: 2, maxRounds: 20, status: "active" } }, 80, at);
+  expect(active).toContain("🎯 2/20");
+  expect(visibleWidth(active)).toBe(80);
+
+  const unlimitedPaused = statusLine({ ...view, goal: { round: 4, maxRounds: 0, status: "paused" } }, 80, at);
+  expect(unlimitedPaused).toContain("🎯 4 (paused)");
+  expect(visibleWidth(unlimitedPaused)).toBe(80);
+});

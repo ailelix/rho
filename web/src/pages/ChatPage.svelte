@@ -97,6 +97,8 @@
   function eventText(e: Extract<HistoryEntry, { kind: "event" }>): string {
     if (e.event === "resumed") return i18n.t("app.chat.resumed");
     if (e.event === "revised") return i18n.t("app.chat.revised");
+    if (e.event === "goal_start") return i18n.t("app.chat.goalStarted");
+    if (e.event === "goal_continue") return i18n.t("app.chat.goalContinuing", { round: e.round });
     return i18n.t(e.ok ? "app.chat.subagentFinished" : "app.chat.subagentFailed", { short: e.subagent });
   }
 
@@ -614,6 +616,9 @@
                 <Icon name="expand" size={14} />
               </button>
               <span>· {formatTokens(status.contextTokens)} / {formatTokens(status.contextWindow)}</span>
+              {#if status.goal}
+                <span>· 🎯 {status.goal.round}{status.goal.maxRounds > 0 ? `/${status.goal.maxRounds}` : ""}{status.goal.status === "active" ? "" : ` (${status.goal.status})`}</span>
+              {/if}
             </div>
           {/if}
         </div>

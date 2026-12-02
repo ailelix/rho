@@ -8,10 +8,11 @@ import { log as defaultLog, type Logger } from "../log.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
 import type { ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
+import type { GoalJudge } from "../reflect/goal.ts";
 import type { Reflector } from "../reflect/reflect.ts";
 import type { Verdict } from "../reflect/verdict.ts";
-import type { RunView } from "../reflect/view.ts";
-import type { PlanStore, SessionStore } from "../store/db.ts";
+import type { RunItem, RunView } from "../reflect/view.ts";
+import type { GoalStore, PlanStore, SessionStore } from "../store/db.ts";
 import type { CommandRegistry } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type Outgoing, type Place, type StatusView } from "./platform.ts";
@@ -80,6 +81,10 @@ export interface RouterOptions {
   roles?: Map<string, ResolvedRole | null>;
   /** The session plans, for the progress line and /session info. */
   plans?: PlanStore;
+  /** Pinned `/goal` store, default budgets, and judge. */
+  goals?: GoalStore;
+  goal?: RhoConfig["goal"];
+  goalJudge?: GoalJudge;
   /** Names of MCP servers configured in `<agentDir>/mcp.json`, for `/status` before a session opens. */
   configuredMcpNames?: () => string[];
   /**
@@ -130,6 +135,8 @@ export interface SessionState {
   agent: Agent | undefined;
   chain: Promise<void>;
   pending: number;
+  /** Number of owner `"queue"` messages currently waiting in `chain` ahead of execution. */
+  queuedOwnerPrompts: number;
   running: boolean;
   /** /stop (or /new, or shutdown) asked to stop the current run. */
   stopRequested: boolean;
@@ -171,8 +178,8 @@ export interface SessionState {
   usedFallback?: boolean;
 }
 
-/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, a parent's tool call, or a post-restart resume. */
-export type Trigger = "message" | "steer" | "queue" | "cron" | "subagent" | "resume";
+/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, a parent's tool call, a `/goal` round, or a post-restart resume. */
+export type Trigger = "message" | "steer" | "queue" | "cron" | "subagent" | "resume" | "goal";
 
 export { RESUME_PROMPT } from "./internal-prompts.ts";
 
@@ -217,6 +224,8 @@ export interface RunResult {
   replyText?: string;
   /** The text the agent was prompted with, after any image description. */
   prompted: string;
+  /** Raw run details captured for `/goal` judging. */
+  judgeInfo?: { ownerText: string; reply: string; tools: RunItem[]; turns: number };
 }
 
 export const TYPING_MS = 8000;
@@ -264,7 +273,7 @@ export class RouterCore {
   newState(id: string, short: string, platform: string, persist: boolean, follow?: () => SinkMode | undefined): SessionState {
     const state: SessionState = {
       id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
-      agent: undefined, chain: Promise.resolve(), pending: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined,
+      agent: undefined, chain: Promise.resolve(), pending: 0, queuedOwnerPrompts: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined,
       lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, runOwnerMessages: [], place: undefined,
     };
     return state;

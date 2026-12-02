@@ -54,6 +54,10 @@ cleanup_progress = false       # delete the progress message after replying
 busy_input       = "steer"     # a message during a run: steer | queue
 auto_resume      = true        # resume runs cut off by a restart
 
+[goal]
+max_rounds       = 20          # default /goal round budget; 0 = unlimited
+max_hours        = 4           # default /goal time budget in hours; 0 = unlimited
+
 [sessions]
 idle_dispose_minutes = 30     # unload idle sessions from memory
 compact_at           = 0.7    # compact once the context passes this fraction of the window; 0 = off

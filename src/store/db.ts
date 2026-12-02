@@ -60,6 +60,17 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE cron_triggers ADD COLUMN resume_count INTEGER NOT NULL DEFAULT 0`,
   // v6 plan 2: the owner's own words in the running run (JSON array), so a resumed run's approvals see them.
   `ALTER TABLE sessions ADD COLUMN run_owner_texts TEXT`,
+  // /goal: per-session pinned goal state across runs and restarts.
+  `CREATE TABLE IF NOT EXISTS goals (
+    session_id TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    max_rounds INTEGER NOT NULL,
+    max_hours REAL NOT NULL,
+    round INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    last_verdict TEXT
+  )`,
 ];
 
 export function openDb(path: string): Database {
@@ -283,6 +294,75 @@ export class PlanStore {
 
   delete(sessionId: string): void {
     this.db.query("DELETE FROM plans WHERE session_id = ?").run(sessionId);
+  }
+}
+
+export type GoalStatus = "active" | "paused" | "blocked" | "budget";
+
+export interface GoalRecord {
+  sessionId: string;
+  text: string;
+  maxRounds: number;
+  maxHours: number;
+  round: number;
+  startedAt: number;
+  status: GoalStatus;
+  lastVerdict: string | null;
+}
+
+type GoalRow = {
+  session_id: string;
+  text: string;
+  max_rounds: number;
+  max_hours: number;
+  round: number;
+  started_at: number;
+  status: string;
+  last_verdict: string | null;
+};
+
+const toGoal = (r: GoalRow): GoalRecord => ({
+  sessionId: r.session_id,
+  text: r.text,
+  maxRounds: r.max_rounds,
+  maxHours: r.max_hours,
+  round: r.round,
+  startedAt: r.started_at,
+  status: r.status as GoalStatus,
+  lastVerdict: r.last_verdict,
+});
+
+/** A session's pinned `/goal` state, persisted across runs and restarts and deleted with the session. */
+export class GoalStore {
+  constructor(private readonly db: Database) {}
+
+  get(sessionId: string): GoalRecord | undefined {
+    const r = this.db.query("SELECT * FROM goals WHERE session_id = ?").get(sessionId) as GoalRow | null;
+    return r ? toGoal(r) : undefined;
+  }
+
+  set(goal: GoalRecord): void {
+    this.db.query(
+      `INSERT INTO goals(session_id, text, max_rounds, max_hours, round, started_at, status, last_verdict)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         text = excluded.text,
+         max_rounds = excluded.max_rounds,
+         max_hours = excluded.max_hours,
+         round = excluded.round,
+         started_at = excluded.started_at,
+         status = excluded.status,
+         last_verdict = excluded.last_verdict`,
+    ).run(goal.sessionId, goal.text, goal.maxRounds, goal.maxHours, goal.round, goal.startedAt, goal.status, goal.lastVerdict);
+  }
+
+  delete(sessionId: string): void {
+    this.db.query("DELETE FROM goals WHERE session_id = ?").run(sessionId);
+  }
+
+  /** All active goals across sessions, oldest started_at first, for restart auto-resume. */
+  activeGoals(): GoalRecord[] {
+    return (this.db.query("SELECT * FROM goals WHERE status = 'active' ORDER BY started_at ASC").all() as GoalRow[]).map(toGoal);
   }
 }
 

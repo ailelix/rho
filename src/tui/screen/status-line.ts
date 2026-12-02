@@ -48,12 +48,15 @@ export function statusLine(
   const activity = running ? ` ${spin}${subText}` : "";
   let model = view ? visible(view.model.includes("/") ? view.model.slice(view.model.indexOf("/") + 1) : view.model) : "";
   const count = (n: number | null | undefined) => (n == null ? "?" : compactCount(n));
+  const goalText = view?.goal
+    ? `🎯 ${view.goal.round}${view.goal.maxRounds > 0 ? `/${view.goal.maxRounds}` : ""}${view.goal.status === "active" ? "" : ` (${view.goal.status})`}`
+    : undefined;
   // The step shares the right side's budget: half of what is left after the model and the counts.
   const step = view?.plan
     ? planText(view.plan, Math.max(8, Math.floor((width - visibleWidth(model) - 24) / 2)))
     : undefined;
   const tail = view
-    ? ` · ${step ? `${step} · ` : ""}${count(view.contextTokens)}/${count(view.contextWindow)} · ${clock(now)}`
+    ? ` · ${goalText ? `${goalText} · ` : ""}${step ? `${step} · ` : ""}${count(view.contextTokens)}/${count(view.contextWindow)} · ${clock(now)}`
     : clock(now);
 
   // "── " + left + " " + at least one fill dash + " " + right + " ──".
