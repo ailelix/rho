@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from "../lib/clipboard.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import { slackManifestJson } from "../../../src/platforms/slack/manifest.ts";
   import type { PlatformsSnapshot, SettingsSnapshot } from "../../../src/web/settings.ts";
@@ -117,13 +118,9 @@
   let manifestCopied = $state(false);
 
   async function copySlackManifest(): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(SLACK_MANIFEST);
-      manifestCopied = true;
-      setTimeout(() => { manifestCopied = false; }, 1800);
-    } catch {
-      // ignore clipboard errors in restricted contexts
-    }
+    if (!(await copyText(SLACK_MANIFEST))) return;
+    manifestCopied = true;
+    setTimeout(() => { manifestCopied = false; }, 1800);
   }
 
   type DraftMap = Partial<Record<keyof PlatformsSnapshot, Record<string, string | boolean>>>;

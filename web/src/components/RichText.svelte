@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { observeTextScripts } from "../lib/fonts.ts";
+  import { copyText } from "../lib/clipboard.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import { highlightCodeWithShiki, renderMermaidSvg, renderRichText } from "../lib/markdown.ts";
   import { escapeHtml } from "../lib/rich-text-rules.ts";
@@ -10,6 +12,39 @@
   let container = $state<HTMLDivElement | null>(null);
   let html = $state("");
   let renderGen = 0;
+  /** The rendered code blocks' source, by id, for the copy buttons. */
+  let codeById = new Map<string, string>();
+
+  /**
+   * Buttons inside the rendered HTML are handled here, on the container, rather than bound after each render:
+   * the HTML may not be in the DOM yet when the render resolves, and a button bound too early never answers.
+   */
+  function onContainerClick(e: MouseEvent): void {
+    const target = e.target instanceof Element ? e.target : null;
+    const copyBtn = target?.closest<HTMLButtonElement>("button[data-copy-id]");
+    if (copyBtn) {
+      const code = codeById.get(copyBtn.dataset.copyId ?? "");
+      if (code === undefined) return;
+      const copyLabel = i18n.t("app.common.copy");
+      void copyText(code).then((ok) => {
+        copyBtn.textContent = ok ? i18n.t("app.common.copied") : i18n.t("app.common.error");
+        setTimeout(() => {
+          if (copyBtn.isConnected) copyBtn.textContent = copyLabel;
+        }, 1400);
+      });
+      return;
+    }
+    // External images load only on a click, and then without a Referer.
+    const imgBtn = target?.closest<HTMLButtonElement>("button[data-rho-img]");
+    if (imgBtn) {
+      const img = document.createElement("img");
+      img.referrerPolicy = "no-referrer";
+      img.alt = imgBtn.dataset.rhoAlt ?? "";
+      if (imgBtn.title) img.title = imgBtn.title;
+      img.src = imgBtn.dataset.rhoImg ?? "";
+      imgBtn.replaceWith(img);
+    }
+  }
 
   function isDarkNow(): boolean {
     if (theme.mode === "dark") return true;
@@ -20,7 +55,6 @@
   $effect(() => {
     const src = text;
     const copyLabel = i18n.t("app.common.copy");
-    const copiedLabel = i18n.t("app.common.copied");
     const mmdFallback = i18n.t("app.chat.mermaidFallback");
     const loadImage = (host: string) => i18n.t("app.chat.loadImage", { host });
     const dark = isDarkNow();
@@ -30,36 +64,11 @@
 
     void renderRichText(src, { copy: copyLabel, loadImage }).then(async (res) => {
       if (myGen !== renderGen) return;
+      codeById = new Map(res.codeBlocks.map((b) => [b.id, b.code]));
       html = res.html;
-      // Wait a microtask so Svelte flushes `{@html html}` into `container`.
-      await Promise.resolve();
+      // Wait for Svelte to flush `{@html html}` into `container` before reaching into it.
+      await tick();
       if (myGen !== renderGen || !container) return;
-
-      const codeMap = new Map(res.codeBlocks.map((b) => [b.id, b]));
-      for (const btn of container.querySelectorAll<HTMLButtonElement>("[data-copy-id]")) {
-        const block = codeMap.get(btn.dataset.copyId ?? "");
-        if (!block) continue;
-        btn.onclick = () => {
-          void navigator.clipboard?.writeText(block.code).then(() => {
-            btn.textContent = copiedLabel;
-            setTimeout(() => {
-              if (btn.isConnected) btn.textContent = copyLabel;
-            }, 1400);
-          });
-        };
-      }
-
-      // External images load only on a click, and then without a Referer.
-      for (const btn of container.querySelectorAll<HTMLButtonElement>("button[data-rho-img]")) {
-        btn.onclick = () => {
-          const img = document.createElement("img");
-          img.referrerPolicy = "no-referrer";
-          img.alt = btn.dataset.rhoAlt ?? "";
-          if (btn.title) img.title = btn.title;
-          img.src = btn.dataset.rhoImg ?? "";
-          btn.replaceWith(img);
-        };
-      }
 
       for (const block of res.codeBlocks) {
         if (!block.lang) continue;
@@ -88,7 +97,8 @@
   });
 </script>
 
-<div class="rho-md" bind:this={container}>
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="rho-md" bind:this={container} onclick={onContainerClick}>
   {@html html}
 </div>
 
