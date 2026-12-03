@@ -95,13 +95,14 @@ function contentText(content: unknown): string | undefined {
 }
 
 /** The ACP tool call as rho's detail line: the matching rho tool's emoji, `[ACP]`, title and preview. */
-function acpToolLine(update: SessionUpdate): string {
-  const kind = update.kind ?? "other";
+function acpToolLine(update: SessionUpdate, known?: SessionUpdate): string {
+  const kind = update.kind ?? known?.kind ?? "other";
   const tool = KIND_TOOL[kind] ?? "unknown";
-  const title = update.title?.trim() || kind;
-  const raw = isRecord(update.rawInput) ? update.rawInput : {};
-  const path = update.locations?.find((l) => typeof l.path === "string")?.path;
-  const text = contentText(update.content);
+  const title = (update.title ?? known?.title)?.trim() || kind;
+  const raw = isRecord(update.rawInput) ? update.rawInput : isRecord(known?.rawInput) ? known.rawInput : {};
+  const locations = update.locations ?? known?.locations;
+  const path = locations?.find((l) => typeof l.path === "string")?.path;
+  const text = contentText(update.content ?? known?.content);
   const preview = argPreview({ ...raw, ...(path ? { path } : {}), ...(text ? { text } : {}) });
   return `${toolEmoji(tool)} [ACP] ${stripControls(title)}: ${preview}`;
 }
@@ -144,6 +145,7 @@ export class AcpAgent implements Agent {
   private cancelled = false;
   private turnText = "";
   private steerQueue: string[] = [];
+  private readonly toolCalls = new Map<string, SessionUpdate>();
   private readonly terminals = new Map<string, Terminal>();
   private nextTerminal = 1;
   private imageSupported = false;
@@ -179,6 +181,7 @@ export class AcpAgent implements Agent {
     this.aborted = false;
     this.cancelled = false;
     this.turnText = "";
+    this.toolCalls.clear();
     let output = "";
     let current = text;
     let currentImages = images;
@@ -336,11 +339,15 @@ export class AcpAgent implements Agent {
         if (isRecord(update.content) && update.content.type === "text" && typeof update.content.text === "string") this.turnText += update.content.text;
         return;
       case "tool_call": {
+        if (update.toolCallId) this.toolCalls.set(update.toolCallId, update);
         this.o.progress?.(acpToolLine(update));
         return;
       }
-      case "tool_call_update":
+      case "tool_call_update": {
+        const known = update.toolCallId ? this.toolCalls.get(update.toolCallId) : undefined;
+        if (update.status === "completed" || update.status === "failed") this.o.progress?.(acpToolLine(update, known));
         return;
+      }
       case "plan": {
         const line = planLine(update.entries);
         if (line) this.o.progress?.(`📋 [ACP] ${oneLine(line.replace(/^📋\s*/, ""))}`);
