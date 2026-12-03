@@ -44,7 +44,9 @@ export function statusLine(
   let title = view?.session ? visible(view.session.title) : "new session";
   const running = Boolean(view?.running);
   const spin = running ? (spinnerChar ?? "⠋") : "";
-  const subText = running && view?.subagents && view.subagents > 0 ? ` +${view.subagents} sub` : "";
+  const subText = running && view?.subagents && view.subagents > 0
+    ? ` +${view.subagents} sub${view.acpSubagents ? ` (${view.acpSubagents} ACP)` : ""}`
+    : "";
   const activity = running ? ` ${spin}${subText}` : "";
   let model = view ? visible(view.model.includes("/") ? view.model.slice(view.model.indexOf("/") + 1) : view.model) : "";
   const count = (n: number | null | undefined) => (n == null ? "?" : compactCount(n));

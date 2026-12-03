@@ -66,6 +66,7 @@ export class RouterViews {
     // A command's subagent (an /install) or a running background subagent is activity at the place even when the parent is idle.
     const running = sessionRunning || runningSubs > 0 || commandSubs > 0;
     const subagents = runningSubs + commandSubs;
+    const acpSubagents = [...(rec && s ? this.subs.runningSubagents(s) : []), ...this.subs.commandSubagents(placeKey)].filter((sub) => sub.acp).length;
     const g = rec ? goals?.get(rec.id) : undefined;
     return {
       ...(rec ? { session: { short: s?.short ?? shortIds(store.ids()).get(rec.id) ?? rec.id, title: rec.title ?? UNTITLED } } : {}),
@@ -76,6 +77,7 @@ export class RouterViews {
       ...(g ? { goal: { round: g.round, maxRounds: g.maxRounds, status: g.status } } : {}),
       ...(running ? { running: true } : {}),
       ...(subagents > 0 ? { subagents } : {}),
+      ...(acpSubagents > 0 ? { acpSubagents } : {}),
     };
   }
 
@@ -98,8 +100,9 @@ export class RouterViews {
     }
 
     const subs = [...(s ? this.subs.runningSubagents(s) : []), ...this.subs.commandSubagents(key)];
+    const acpCount = subs.filter((sub) => sub.acp).length;
     const subLine = subs.length
-      ? `${subs.length} running (${subs.map((sub) => `${sub.short}: turn ${sub.turns}, ${sub.runStartedAt !== undefined ? formatElapsed(now - sub.runStartedAt) : "0s"}`).join("; ")})`
+      ? `${subs.length} running${acpCount ? ` (${acpCount} ACP)` : ""} (${subs.map((sub) => `${subTag(sub)}: turn ${sub.turns}, ${sub.runStartedAt !== undefined ? formatElapsed(now - sub.runStartedAt) : "0s"}`).join("; ")})`
       : "none";
 
     const steps = rec ? plans?.get(rec.id) : undefined;
@@ -200,6 +203,7 @@ export class RouterViews {
       `Model: ${model}`,
       `Context tokens: ${tokens ?? "unknown"}`,
       `State: ${this.stateText(s)}`,
+      `Subagents: ${s && s.subagents.size > 0 ? [...s.subagents].map((sub) => `${subTag(sub)} (${isRunning(sub) ? "running" : "idle"})`).join(", ") : "none"}`,
       `Pending approval: ${pending}`,
       ...(plan?.length ? ["", "Plan:", ...planLines(plan)] : []),
     ].join("\n");
@@ -216,6 +220,11 @@ export class RouterViews {
     if (!file) return undefined;
     return readSessionHistory(file, this.core.o.runs.progress === "detailed", this.core.o.media);
   }
+}
+
+/** `short [ACP:name]` for an ACP-backed subagent, `short` otherwise. */
+function subTag(sub: SessionState): string {
+  return sub.acp ? `${sub.short} [ACP:${sub.acp}]` : sub.short;
 }
 
 /** The plan as /session info shows it: one line per step, in checkbox form. */

@@ -37,6 +37,8 @@ export interface StatusView {
   running?: boolean;
   /** Number of running subagents in the attached session (omitted when 0). */
   subagents?: number;
+  /** How many of those are ACP-backed (omitted when none). */
+  acpSubagents?: number;
 }
 
 export interface Outgoing {

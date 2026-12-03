@@ -1681,7 +1681,7 @@ describe("loading, redirecting, listing and deleting", () => {
     const id = detached(h, { title: "Plans" });
     const text = await h.router.sessionInfo(place, id);
     expect(text).toBe([
-      "Title: Plans", `Id: ${id}`, "Where: detached → t2", "Model: p/a", "Context tokens: unknown", "State: idle", "Pending approval: none",
+      "Title: Plans", `Id: ${id}`, "Where: detached → t2", "Model: p/a", "Context tokens: unknown", "State: idle", "Subagents: none", "Pending approval: none",
     ].join("\n"));
   });
 
@@ -2723,6 +2723,33 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
 
     gate.release("done");
     h.next().script((a) => a.emit({ role: "assistant", content: [{ type: "text", text: "second" }], stopReason: "stop" }));
+    await h.router.whenIdle(place);
+  });
+
+  test("ACP subagents are marked in /status and /session info", async () => {
+    const acp = new FakeAgent();
+    const hold = acp.hold();
+    const h = setup({ opts: {
+      acpAgents: () => ["kiro"],
+      openAcp: async () => acp,
+      openSubagent: async () => new FakeAgent(),
+    } });
+    const out = recorder();
+    h.outs.set(storeKey(place), out);
+    const a = h.next();
+    a.script(async () => {
+      const s = h.router.sessionState(h.sid());
+      await h.router.runSubagent(s, "sub", "acp:kiro");
+      a.emit({ role: "assistant", content: [{ type: "text", text: "parent done" }], stopReason: "stop" });
+    });
+    const run = h.router.message(place, out, "go");
+    await waitFor(() => out.statuses.some((st) => st.acpSubagents === 1 && st.subagents === 1));
+    const report = await h.router.statusReport(place);
+    expect(report).toContain("[ACP:kiro]");
+    const info = await h.router.sessionInfo(place, h.sid());
+    expect(info).toContain("[ACP:kiro]");
+    hold.release("sub done");
+    await run;
     await h.router.whenIdle(place);
   });
 

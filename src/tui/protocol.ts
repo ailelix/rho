@@ -102,6 +102,7 @@ function isStatus(v: unknown): v is StatusView {
   if (v.goal !== undefined && !isGoal(v.goal)) return false;
   if (v.running !== undefined && !bool(v.running)) return false;
   if (v.subagents !== undefined && (typeof v.subagents !== "number" || !Number.isInteger(v.subagents) || v.subagents < 0)) return false;
+  if (v.acpSubagents !== undefined && (typeof v.acpSubagents !== "number" || !Number.isInteger(v.acpSubagents) || v.acpSubagents < 0)) return false;
   return count(v.contextTokens) && count(v.contextWindow);
 }
 
