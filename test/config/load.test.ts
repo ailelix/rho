@@ -46,6 +46,17 @@ describe("config", () => {
     expect(() => parse(`${base}[acp.agents.a]\ncommand = "x"\nenv = { "bad name" = "v" }\n`)).toThrow(/valid environment variable name/);
   });
 
+  test("reads [a2a.agents] client agents", () => {
+    const c = parse(
+      `${base}[a2a.agents.research]\nurl = "https://agent.example.com"\ntoken = "\${A2A_TOKEN}"\n`,
+      { A2A_TOKEN: "t-1" },
+    );
+    expect(c.a2a.agents.research).toEqual({ url: "https://agent.example.com", token: "t-1" });
+    expect(parse(base).a2a).toEqual({ agents: {} });
+    expect(() => parse(`${base}[a2a.agents.a]\nurl = "ftp://x"\n`)).toThrow(/a2a\.agents\.a\.url/);
+    expect(() => parse(`${base}[a2a.agents.a]\nurl = "https://x"\ntoken = "\${MISSING}"\n`)).toThrow(/MISSING/);
+  });
+
   test("reads roles in string and table form", () => {
     const c = parse(`${base}[roles.research]\nmodel = "x/y:high"\nfallback = ["z/w", "@default"]\n`);
     expect(c.roles.research).toEqual({ model: "x/y:high", fallback: ["z/w", "@default"] });

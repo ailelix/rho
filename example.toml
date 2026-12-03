@@ -53,6 +53,11 @@ hosts           = []           # extra hostnames, e.g. your proxy's domain
 # [acp.agents.claude.env]
 # ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"   # ${VAR} reads .env or the process
 
+# Remote A2A agents are called by the model with a2a_send(agent, message).
+# [a2a.agents.research]
+# url   = "https://agent.example.com"   # Agent Card URL or base URL
+# token = "${A2A_TOKEN}"                # optional Bearer token
+
 [runs]
 max_turns        = 200         # 0 = unlimited
 max_minutes      = 20          # 0 = unlimited

@@ -44,6 +44,16 @@ ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"
 - One child process and one ACP session live as long as the subagent; rho kills the process when the subagent is disposed or rho stops.
 - ACP permission requests go through rho's approval service, with the tool call's title/kind/content as the prompt. ACP file reads/writes and terminal commands are checked like rho's own tools: reads stay inside the workspace, writes outside it ask, protected files always ask, and terminal commands go through shell analysis.
 
+## A2A client
+
+```toml
+[a2a.agents.research]
+url   = "https://agent.example.com"   # Agent Card URL or base URL
+token = "${A2A_TOKEN}"                # optional Bearer token
+```
+
+The model calls `a2a_send(agent, message, contextId?)`. rho fetches and caches the remote Agent Card, sends `message/send`, polls `tasks/get` until the task is terminal (cancelling with `tasks/cancel` on a timeout or `/stop`), and returns the status text plus artifacts. It remembers the last `contextId` per agent, so follow-ups continue the conversation; pass `contextId` explicitly to switch. Outbound calls are classified as read-tier tool calls, so `[approval] ask`/`deny` rules for `a2a_send` apply.
+
 ## Platforms
 
 Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`)

@@ -2,6 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { AcpAgent } from "../acp/client.ts";
+import { a2aToolsFor } from "../a2a/tool.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { realish, resolveToolPath } from "../approval/call.ts";
@@ -316,6 +317,7 @@ export function buildRouter(d: RouterDeps): Router {
                 : []),
               updatePlanTool(slot),
               ...searchTools,
+              ...a2aToolsFor(cfg.a2a?.agents ?? {}, (call, o) => approvals.check(r.approvalKey, call, o ?? {})),
               ...d.installToolsFor(r),
               subagentTool({
                 run: (task, role, background) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background),

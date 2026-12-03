@@ -26,6 +26,13 @@ export interface AcpAgentConfig {
   /** Defaults to rho's workspace when absent. */
   cwd?: string;
 }
+export interface A2aAgentConfig {
+  /** Agent Card URL or base URL (rho fetches `<base>/.well-known/agent-card.json`). */
+  url: string;
+  /** Bearer token, `${VAR}` references already resolved. */
+  token?: string;
+}
+export interface A2aConfig { agents: Record<string, A2aAgentConfig> }
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type RoleSpec = { model: string; fallback: string[] };
@@ -55,6 +62,7 @@ export interface RhoConfig {
   web: WebConfig;
   search: SearchConfig;
   acp: { agents: Record<string, AcpAgentConfig> };
+  a2a: A2aConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
   goal: { maxRounds: number; maxHours: number };
   sessions: {
@@ -225,6 +233,31 @@ function parseAcp(raw: unknown, env: Env, configDir: string): RhoConfig["acp"] {
     const cwdRaw = str(t.cwd, `${key}.cwd`);
     const cwd = cwdRaw ? resolvePath(cwdRaw, env, configDir) : undefined;
     agents[name] = { command, args, env: childEnv, ...(cwd ? { cwd } : {}) };
+  }
+  return { agents };
+}
+
+function parseA2a(raw: unknown, env: Env): A2aConfig {
+  const a = table(raw, "a2a");
+  const agentsTable = table(a.agents, "a2a.agents");
+  const agents: Record<string, A2aAgentConfig> = {};
+  for (const [name, value] of Object.entries(agentsTable)) {
+    const key = `a2a.agents.${name}`;
+    const t = table(value, key);
+    const url = str(t.url, `${key}.url`);
+    if (!url) throw new ConfigError(`${key}.url is required`);
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new ConfigError(`${key}.url must be a valid http:// or https:// URL`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new ConfigError(`${key}.url must be a valid http:// or https:// URL`);
+    }
+    const rawToken = str(t.token, `${key}.token`);
+    const token = rawToken ? expandEnvRefs(rawToken, `${key}.token`, env) : undefined;
+    agents[name] = { url, ...(token ? { token } : {}) };
   }
   return { agents };
 }
@@ -451,6 +484,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     web: parseWebSection(doc.web, env),
     search: parseSearch(doc.search, env),
     acp: parseAcp(doc.acp, env, configDir),
+    a2a: parseA2a(doc.a2a, env),
     runs: {
       maxTurns: count(runs.max_turns, "runs.max_turns", 200),
       maxMinutes: count(runs.max_minutes, "runs.max_minutes", 20),
