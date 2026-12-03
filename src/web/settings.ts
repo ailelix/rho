@@ -86,6 +86,32 @@ export interface MatrixPlatformView {
   hasAccessToken: boolean;
 }
 
+export interface AcpAgentView {
+  name: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
+
+export interface A2aAgentView {
+  name: string;
+  url: string;
+  /** The configured `${VAR}` reference; empty when the token is literal (never returned as a value). */
+  tokenRef: string;
+  hasToken: boolean;
+}
+
+export interface A2aServerView {
+  enabled: boolean;
+  name: string;
+  description: string;
+  idleOffloadDays: number;
+  tokenEnv: string;
+  hasToken: boolean;
+  agentCardUrl: string;
+}
+
 export interface PlatformsSnapshot {
   discord: DiscordPlatformView | null;
   telegram: TelegramPlatformView | null;
@@ -138,6 +164,11 @@ export interface SettingsSnapshot {
     rulesPath?: string;
   };
   memory: RhoConfig["memory"];
+  acp: AcpAgentView[];
+  a2a: {
+    agents: A2aAgentView[];
+    server: A2aServerView | null;
+  };
 }
 
 export interface SettingsHandlerDeps {
@@ -285,6 +316,51 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       cfg.platforms.matrix?.accessTokenEnv ??
       (rawMatrix && typeof rawMatrix.access_token_env === "string" ? rawMatrix.access_token_env : "MATRIX_ACCESS_TOKEN");
 
+    const rawAcp = (toml.acp && typeof toml.acp === "object" && !Array.isArray(toml.acp) ? toml.acp : {}) as TomlObj;
+    const rawAcpAgents = (rawAcp.agents && typeof rawAcp.agents === "object" && !Array.isArray(rawAcp.agents) ? rawAcp.agents : {}) as TomlObj;
+    const acp: AcpAgentView[] = Object.entries(rawAcpAgents).map(([name, value]) => {
+      const t = (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as TomlObj;
+      const env = (t.env && typeof t.env === "object" && !Array.isArray(t.env) ? t.env : {}) as TomlObj;
+      return {
+        name,
+        command: typeof t.command === "string" ? t.command : "",
+        args: Array.isArray(t.args) ? t.args.filter((a): a is string => typeof a === "string") : [],
+        cwd: typeof t.cwd === "string" ? t.cwd : "",
+        env: Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => typeof e[1] === "string")),
+      };
+    });
+
+    const rawA2a = (toml.a2a && typeof toml.a2a === "object" && !Array.isArray(toml.a2a) ? toml.a2a : {}) as TomlObj;
+    const rawA2aAgents = (rawA2a.agents && typeof rawA2a.agents === "object" && !Array.isArray(rawA2a.agents) ? rawA2a.agents : {}) as TomlObj;
+    const a2aAgents: A2aAgentView[] = Object.entries(rawA2aAgents).map(([name, value]) => {
+      const t = (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as TomlObj;
+      const token = typeof t.token === "string" ? t.token : "";
+      return {
+        name,
+        url: typeof t.url === "string" ? t.url : "",
+        tokenRef: /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(token) ? token : "",
+        hasToken: token !== "",
+      };
+    });
+    const rawA2aServer = rawPlatforms.a2a && typeof rawPlatforms.a2a === "object" && !Array.isArray(rawPlatforms.a2a)
+      ? rawPlatforms.a2a as TomlObj
+      : null;
+    const a2aServer: A2aServerView | null = rawA2aServer
+      ? (() => {
+        const tokenEnv = cfg.platforms.a2a?.tokenEnv
+          ?? (typeof rawA2aServer.token_env === "string" ? rawA2aServer.token_env : "RHO_A2A_TOKEN");
+        return {
+          enabled: cfg.platforms.a2a?.enabled ?? (typeof rawA2aServer.enabled === "boolean" ? rawA2aServer.enabled : true),
+          name: cfg.platforms.a2a?.name ?? (typeof rawA2aServer.name === "string" ? rawA2aServer.name : "rho"),
+          description: cfg.platforms.a2a?.description ?? (typeof rawA2aServer.description === "string" ? rawA2aServer.description : "rho's personal agent"),
+          idleOffloadDays: cfg.platforms.a2a?.idleOffloadDays ?? 30,
+          tokenEnv,
+          hasToken: Boolean(env[tokenEnv]),
+          agentCardUrl: `http://${cfg.web.listen}/.well-known/agent-card.json`,
+        };
+      })()
+      : null;
+
     return {
       restartRequired,
       restarting,
@@ -368,6 +444,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         ...(deps.settings2?.rulesPath ? { rulesPath: deps.settings2.rulesPath } : {}),
       },
       memory: cfg.memory,
+      acp,
+      a2a: { agents: a2aAgents, server: a2aServer },
     };
   }
 
@@ -622,6 +700,110 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
 
       if (!res.ok) return json({ error: res.error }, 400);
       return json(res.snapshot);
+    }
+
+    if (url.pathname === "/api/settings/acp" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as { agents?: unknown } | null;
+      if (!body || !Array.isArray(body.agents)) return json({ error: "agents must be a list" }, 400);
+      const agentsBody = body.agents;
+      const res = await applyUpdate((toml) => {
+        const agents: TomlObj = {};
+        for (const raw of agentsBody) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "each ACP agent must be an object";
+          const a = raw as Record<string, unknown>;
+          const name = typeof a.name === "string" ? a.name.trim() : "";
+          const command = typeof a.command === "string" ? a.command.trim() : "";
+          if (!name || name === "__proto__" || name === "constructor" || name === "prototype") return "each ACP agent needs a name";
+          if (!command) return `ACP agent ${name} needs a command`;
+          const args = Array.isArray(a.args) ? a.args.filter((x): x is string => typeof x === "string") : [];
+          const cwd = typeof a.cwd === "string" ? a.cwd.trim() : "";
+          const env: TomlObj = {};
+          if (a.env && typeof a.env === "object" && !Array.isArray(a.env)) {
+            for (const [k, v] of Object.entries(a.env as Record<string, unknown>)) {
+              if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return `ACP agent ${name}: invalid env variable ${k}`;
+              if (typeof v !== "string") return `ACP agent ${name}: env ${k} must be a string`;
+              env[k] = v;
+            }
+          }
+          agents[name] = {
+            command,
+            ...(args.length ? { args } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(Object.keys(env).length ? { env } : {}),
+          };
+        }
+        if (Object.keys(agents).length) {
+          const acp = ensureTable(toml, "acp");
+          acp.agents = agents;
+        } else {
+          delete toml.acp;
+        }
+      });
+      return res.ok ? json(res.snapshot) : json({ error: res.error }, 400);
+    }
+
+    if (url.pathname === "/api/settings/a2a" && req.method === "PUT") {
+      const body = (await req.json().catch(() => null)) as {
+        agents?: unknown;
+        server?: unknown;
+      } | null;
+      if (!body || (body.agents === undefined && body.server === undefined)) return json({ error: "Invalid JSON" }, 400);
+      const agentsBody = body.agents;
+      const serverBody = body.server;
+      const res = await applyUpdate((toml, secrets) => {
+        const platforms = ensureTable(toml, "platforms");
+        if (agentsBody !== undefined) {
+          if (!Array.isArray(agentsBody)) return "agents must be a list";
+          const agents: TomlObj = {};
+          const existing = ((toml.a2a && typeof toml.a2a === "object" && !Array.isArray(toml.a2a) ? toml.a2a : {}) as TomlObj).agents;
+          const existingAgents = (existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {}) as TomlObj;
+          for (const raw of agentsBody) {
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "each A2A agent must be an object";
+            const a = raw as Record<string, unknown>;
+            const name = typeof a.name === "string" ? a.name.trim() : "";
+            const url = typeof a.url === "string" ? a.url.trim() : "";
+            if (!name || name === "__proto__" || name === "constructor" || name === "prototype") return "each A2A agent needs a name";
+            if (!url) return `A2A agent ${name} needs a url`;
+            const tokenRef = typeof a.tokenRef === "string" ? a.tokenRef.trim() : "";
+            if (tokenRef && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(tokenRef)) {
+              return `A2A agent ${name}: token must be a \${VAR} reference`;
+            }
+            const prior = existingAgents[name];
+            const priorToken = prior && typeof prior === "object" && !Array.isArray(prior) && typeof (prior as TomlObj).token === "string"
+              ? (prior as TomlObj).token as string
+              : undefined;
+            agents[name] = {
+              url,
+              ...(tokenRef ? { token: tokenRef } : priorToken ? { token: priorToken } : {}),
+            };
+          }
+          if (Object.keys(agents).length) {
+            const a2a = ensureTable(toml, "a2a");
+            a2a.agents = agents;
+          } else {
+            delete toml.a2a;
+          }
+        }
+        if (serverBody === null) {
+          delete platforms.a2a;
+        } else if (serverBody !== undefined) {
+          if (typeof serverBody !== "object" || Array.isArray(serverBody)) return "server must be an object";
+          const sv = serverBody as Record<string, unknown>;
+          const srv = ensureTable(platforms, "a2a");
+          srv.enabled = typeof sv.enabled === "boolean" ? sv.enabled : true;
+          if (typeof sv.name === "string") srv.name = sv.name.trim() || "rho";
+          if (typeof sv.description === "string") srv.description = sv.description;
+          const days = typeof sv.idleOffloadDays === "number" ? sv.idleOffloadDays : 30;
+          if (!Number.isInteger(days) || days < 0) return "idle_offload_days must be a non-negative integer";
+          srv.idle_offload_days = days;
+          const tokenEnv = typeof sv.tokenEnv === "string" && sv.tokenEnv.trim() ? sv.tokenEnv.trim() : "RHO_A2A_TOKEN";
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv)) return "token_env must be a valid environment variable name";
+          srv.token_env = tokenEnv;
+          if (typeof sv.tokenValue === "string" && sv.tokenValue !== "") secrets[tokenEnv] = sv.tokenValue;
+        }
+        if (Object.keys(platforms).length === 0) delete toml.platforms;
+      });
+      return res.ok ? json(res.snapshot) : json({ error: res.error }, 400);
     }
 
     if (url.pathname === "/api/settings/general" && req.method === "PUT") {

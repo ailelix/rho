@@ -104,6 +104,7 @@ describe("web settings I API", () => {
         "RHO_WEB_USER=alice",
         "RHO_WEB_PASSWORD=very-secret-pass",
         "BRAVE_API_KEY=brave-secret-123",
+        "A2A_TOKEN=test-a2a-token",
       ].join("\n") + "\n",
     );
 
@@ -130,6 +131,7 @@ describe("web settings I API", () => {
         RHO_WEB_USER: "alice",
         RHO_WEB_PASSWORD: "very-secret-pass",
         BRAVE_API_KEY: "brave-secret-123",
+        A2A_TOKEN: "test-a2a-token",
       },
       webSessions: sessions,
       onWebCredentialsChanged: () => server.closeAuthenticatedSockets(),
@@ -381,6 +383,53 @@ describe("web settings I API", () => {
     expect(snapAll.platforms.telegram).toMatchObject({ ownerId: "12345", chats: ["-1001"], hasToken: true });
     expect(snapAll.platforms.slack).toMatchObject({ ownerId: "U0123", hasBotToken: true, hasAppToken: true });
     expect(snapAll.platforms.matrix).toMatchObject({ homeserver: "https://matrix.example.org", ownerId: "@you:example.org", rooms: ["!r1:example.org"], hasAccessToken: true });
+  });
+
+  test("PUT /api/settings/acp and /api/settings/a2a round-trip agent settings without exposing tokens", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+    const acpRes = await fetch(`${h.server.url}/api/settings/acp`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ agents: [
+        { name: "kiro", command: "kiro-cli", args: ["acp"], cwd: "~/proj", env: { KIRO_MODE: "test" } },
+      ] }),
+    });
+    expect(acpRes.status).toBe(200);
+    const acpSnap = await acpRes.json() as { acp: { name: string; command: string; args: string[]; cwd: string; env: Record<string, string> }[] };
+    expect(acpSnap.acp).toEqual([{ name: "kiro", command: "kiro-cli", args: ["acp"], cwd: "~/proj", env: { KIRO_MODE: "test" } }]);
+
+    const a2aRes = await fetch(`${h.server.url}/api/settings/a2a`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        agents: [{ name: "research", url: "https://agent.example.com", tokenRef: "${A2A_TOKEN}" }],
+        server: { enabled: true, name: "rho", description: "test", idleOffloadDays: 7, tokenEnv: "A2A_TOKEN" },
+      }),
+    });
+    expect(a2aRes.status).toBe(200);
+    const a2aSnap = await a2aRes.json() as {
+      a2a: {
+        agents: { name: string; url: string; tokenRef: string; hasToken: boolean }[];
+        server: { enabled: boolean; idleOffloadDays: number; tokenEnv: string; hasToken: boolean; agentCardUrl: string };
+      };
+    };
+    expect(a2aSnap.a2a.agents).toEqual([{ name: "research", url: "https://agent.example.com", tokenRef: "${A2A_TOKEN}", hasToken: true }]);
+    expect(a2aSnap.a2a.server.enabled).toBe(true);
+    expect(a2aSnap.a2a.server.idleOffloadDays).toBe(7);
+    expect(a2aSnap.a2a.server.tokenEnv).toBe("A2A_TOKEN");
+    expect(a2aSnap.a2a.server.hasToken).toBe(true);
+    expect(a2aSnap.a2a.server.agentCardUrl).toContain("/.well-known/agent-card.json");
+
+    const clearRes = await fetch(`${h.server.url}/api/settings/a2a`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ agents: [], server: null }),
+    });
+    expect(clearRes.status).toBe(200);
+    const cleared = await clearRes.json() as { a2a: { agents: unknown[]; server: unknown } };
+    expect(cleared.a2a.agents).toEqual([]);
+    expect(cleared.a2a.server).toBeNull();
   });
 
   test("PUT /api/settings/web prevents lockout and validates CIDRs/IPs", async () => {

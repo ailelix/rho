@@ -159,7 +159,9 @@
         "cron": "Cron",
         "memory": "Memory",
         "approval": "Approval",
-        "logs": "Logs"
+        "logs": "Logs",
+        "acp": "ACP agents",
+        "a2a": "A2A"
       },
       "appearance": {
         "title": "Appearance & Language",
@@ -346,6 +348,37 @@
         "follow": "Follow",
         "loadEarlier": "Load earlier lines",
         "empty": "No matching log lines."
+      },
+      "acp": {
+        "title": "ACP agents",
+        "empty": "No ACP agents configured.",
+        "add": "Add ACP agent",
+        "name": "Name",
+        "command": "Command",
+        "args": "Arguments (one per line)",
+        "cwd": "Working directory",
+        "env": "Environment (KEY=value per line)",
+        "delete": "Delete"
+      },
+      "a2a": {
+        "agentsTitle": "A2A remote agents",
+        "serverTitle": "A2A platform (rho as an agent)",
+        "empty": "No A2A agents configured.",
+        "add": "Add A2A agent",
+        "name": "Name",
+        "url": "Agent Card or base URL",
+        "tokenRef": "Token reference",
+        "tokenHint": "${VAR} from .env; the value is never shown",
+        "tokenSet": "Token env var is set",
+        "tokenNotSet": "Token env var is not set",
+        "enabled": "Enabled",
+        "serverName": "Agent name",
+        "description": "Description",
+        "idleOffloadDays": "Idle offload days",
+        "tokenEnv": "Token env var",
+        "tokenValue": "Set token (write-only)",
+        "agentCardUrl": "Agent Card URL",
+        "delete": "Delete"
       }
     },
     "models": {

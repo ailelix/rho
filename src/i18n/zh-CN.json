@@ -159,7 +159,9 @@
         "cron": "定时任务",
         "memory": "记忆",
         "approval": "审批",
-        "logs": "日志"
+        "logs": "日志",
+        "acp": "ACP 代理",
+        "a2a": "A2A"
       },
       "appearance": {
         "title": "外观与语言",
@@ -346,6 +348,37 @@
         "follow": "实时跟踪",
         "loadEarlier": "加载更早日志",
         "empty": "没有匹配的日志行。"
+      },
+      "acp": {
+        "title": "ACP 代理",
+        "empty": "尚未配置 ACP 代理。",
+        "add": "添加 ACP 代理",
+        "name": "名称",
+        "command": "命令",
+        "args": "参数（每行一个）",
+        "cwd": "工作目录",
+        "env": "环境变量（每行 KEY=value）",
+        "delete": "删除"
+      },
+      "a2a": {
+        "agentsTitle": "A2A 远程代理",
+        "serverTitle": "A2A 平台（rho 作为代理）",
+        "empty": "尚未配置 A2A 代理。",
+        "add": "添加 A2A 代理",
+        "name": "名称",
+        "url": "Agent Card 或基础 URL",
+        "tokenRef": "令牌引用",
+        "tokenHint": "从 .env 读取 ${VAR}；不会显示值",
+        "tokenSet": "令牌环境变量已设置",
+        "tokenNotSet": "令牌环境变量未设置",
+        "enabled": "启用",
+        "serverName": "代理名称",
+        "description": "描述",
+        "idleOffloadDays": "空闲卸载天数",
+        "tokenEnv": "令牌环境变量",
+        "tokenValue": "设置令牌（只写）",
+        "agentCardUrl": "Agent Card URL",
+        "delete": "删除"
       }
     },
     "models": {

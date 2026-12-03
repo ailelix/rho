@@ -15,9 +15,9 @@
   import type { OAuthSessionState } from "../../../src/web/oauth.ts";
   import type { SettingsSnapshot } from "../../../src/web/settings.ts";
 
-  type TabId = "providers" | "roles" | "platforms" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
+  type TabId = "providers" | "roles" | "platforms" | "acp" | "a2a" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
 
-  const TABS: TabId[] = ["providers", "roles", "platforms", "general", "web", "mcp", "skills", "cron", "memory", "approval", "logs"];
+  const TABS: TabId[] = ["providers", "roles", "platforms", "acp", "a2a", "general", "web", "mcp", "skills", "cron", "memory", "approval", "logs"];
 
   let tab = $state<TabId>("providers");
   let loading = $state(true);
@@ -60,6 +60,23 @@
   let genLog = $state({ level: "info" as "debug" | "info" | "warn" | "error", maxSizeMb: 10, keep: 5 });
   let genExperimental = $state({ approvalDecision: false });
   let genSearch = $state({ provider: "off", apiKeyEnv: "", apiKeyValue: "", baseUrl: "" });
+
+  // ACP / A2A drafts
+  let acpDraft = $state<{ name: string; command: string; args: string; cwd: string; env: string }[]>([]);
+  let newAcp = $state({ name: "", command: "", args: "", cwd: "", env: "" });
+  let a2aAgentsDraft = $state<{ name: string; url: string; tokenRef: string }[]>([]);
+  let newA2aAgent = $state({ name: "", url: "", tokenRef: "" });
+  let a2aServerDraft = $state({
+    exists: false,
+    enabled: true,
+    name: "rho",
+    description: "rho's personal agent",
+    idleOffloadDays: 30,
+    tokenEnv: "RHO_A2A_TOKEN",
+    hasToken: false,
+    agentCardUrl: "",
+  });
+  let a2aTokenValue = $state("");
 
   // Web draft
   let webDraft = $state({
@@ -114,6 +131,19 @@
       apiKeyValue: "",
       baseUrl: s.general.search.baseUrl,
     };
+
+    acpDraft = s.acp.map((a) => ({
+      name: a.name,
+      command: a.command,
+      args: a.args.join("\n"),
+      cwd: a.cwd,
+      env: Object.entries(a.env).map(([k, v]) => `${k}=${v}`).join("\n"),
+    }));
+    a2aAgentsDraft = s.a2a.agents.map((a) => ({ name: a.name, url: a.url, tokenRef: a.tokenRef }));
+    a2aServerDraft = s.a2a.server
+      ? { exists: true, ...s.a2a.server }
+      : { exists: false, enabled: true, name: "rho", description: "rho's personal agent", idleOffloadDays: 30, tokenEnv: "RHO_A2A_TOKEN", hasToken: false, agentCardUrl: "" };
+    a2aTokenValue = "";
 
     webDraft = {
       enabled: s.web.enabled,
@@ -265,6 +295,83 @@
     } finally {
       saving = false;
     }
+  }
+
+  function parseEnvText(text: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      out[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+    }
+    return out;
+  }
+
+  async function saveAcp(): Promise<void> {
+    saving = true;
+    error = null;
+    try {
+      const splitLines = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const agents = acpDraft
+        .filter((a) => a.name.trim())
+        .map((a) => ({
+          name: a.name.trim(),
+          command: a.command.trim(),
+          args: splitLines(a.args),
+          cwd: a.cwd.trim(),
+          env: parseEnvText(a.env),
+        }));
+      const next = await apiPut<SettingsSnapshot>("/api/settings/acp", { agents });
+      syncDrafts(next);
+      showSaved();
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  function addAcp(): void {
+    if (!newAcp.name.trim() || !newAcp.command.trim()) return;
+    acpDraft = [...acpDraft, { ...newAcp }];
+    newAcp = { name: "", command: "", args: "", cwd: "", env: "" };
+  }
+
+  async function saveA2a(): Promise<void> {
+    saving = true;
+    error = null;
+    try {
+      const agents = a2aAgentsDraft
+        .filter((a) => a.name.trim())
+        .map((a) => ({ name: a.name.trim(), url: a.url.trim(), tokenRef: a.tokenRef.trim() }));
+      const next = await apiPut<SettingsSnapshot>("/api/settings/a2a", {
+        agents,
+        server: a2aServerDraft.exists
+          ? {
+              enabled: a2aServerDraft.enabled,
+              name: a2aServerDraft.name.trim(),
+              description: a2aServerDraft.description,
+              idleOffloadDays: Number(a2aServerDraft.idleOffloadDays),
+              tokenEnv: a2aServerDraft.tokenEnv.trim(),
+              ...(a2aTokenValue ? { tokenValue: a2aTokenValue } : {}),
+            }
+          : null,
+      });
+      syncDrafts(next);
+      showSaved();
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  function addA2aAgent(): void {
+    if (!newA2aAgent.name.trim() || !newA2aAgent.url.trim()) return;
+    a2aAgentsDraft = [...a2aAgentsDraft, { ...newA2aAgent }];
+    newA2aAgent = { name: "", url: "", tokenRef: "" };
   }
 
   async function saveGeneral(): Promise<void> {
@@ -839,6 +946,173 @@
       </section>
     {:else if tab === "platforms"}
       <PlatformsTab {snapshot} {saving} onSave={savePlatforms} />
+    {:else if tab === "acp"}
+      <section class="card section-card">
+        <h2>{i18n.t("app.settings.acp.title")}</h2>
+        {#if acpDraft.length === 0}
+          <p class="muted">{i18n.t("app.settings.acp.empty")}</p>
+        {/if}
+        {#each acpDraft as a, i (i)}
+          <div class="sublist-row">
+            <div class="form-grid" style="flex:1">
+              <div class="field">
+                <label for={`acp-name-${i}`}>{i18n.t("app.settings.acp.name")}</label>
+                <input id={`acp-name-${i}`} class="input mono" bind:value={a.name} />
+              </div>
+              <div class="field">
+                <label for={`acp-cmd-${i}`}>{i18n.t("app.settings.acp.command")}</label>
+                <input id={`acp-cmd-${i}`} class="input mono" bind:value={a.command} />
+              </div>
+              <div class="field span-2">
+                <label for={`acp-args-${i}`}>{i18n.t("app.settings.acp.args")}</label>
+                <textarea id={`acp-args-${i}`} class="input mono" rows={2} bind:value={a.args}></textarea>
+              </div>
+              <div class="field">
+                <label for={`acp-cwd-${i}`}>{i18n.t("app.settings.acp.cwd")}</label>
+                <input id={`acp-cwd-${i}`} class="input mono" bind:value={a.cwd} />
+              </div>
+              <div class="field">
+                <label for={`acp-env-${i}`}>{i18n.t("app.settings.acp.env")}</label>
+                <textarea id={`acp-env-${i}`} class="input mono" rows={2} bind:value={a.env}></textarea>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm" onclick={() => (acpDraft = acpDraft.filter((_, idx) => idx !== i))}>
+              {i18n.t("app.settings.acp.delete")}
+            </button>
+          </div>
+        {/each}
+
+        <hr class="sep" />
+        <div class="form-grid">
+          <div class="field">
+            <label for="acp-new-name">{i18n.t("app.settings.acp.name")}</label>
+            <input id="acp-new-name" class="input mono" bind:value={newAcp.name} placeholder="kiro" />
+          </div>
+          <div class="field">
+            <label for="acp-new-cmd">{i18n.t("app.settings.acp.command")}</label>
+            <input id="acp-new-cmd" class="input mono" bind:value={newAcp.command} placeholder="kiro-cli" />
+          </div>
+          <div class="field span-2">
+            <label for="acp-new-args">{i18n.t("app.settings.acp.args")}</label>
+            <textarea id="acp-new-args" class="input mono" rows={2} bind:value={newAcp.args}></textarea>
+          </div>
+          <div class="field">
+            <label for="acp-new-cwd">{i18n.t("app.settings.acp.cwd")}</label>
+            <input id="acp-new-cwd" class="input mono" bind:value={newAcp.cwd} />
+          </div>
+          <div class="field">
+            <label for="acp-new-env">{i18n.t("app.settings.acp.env")}</label>
+            <textarea id="acp-new-env" class="input mono" rows={2} bind:value={newAcp.env}></textarea>
+          </div>
+        </div>
+        <div>
+          <button type="button" class="btn" disabled={saving} onclick={addAcp}>
+            <Icon name="add" size={16} />
+            <span>{i18n.t("app.settings.acp.add")}</span>
+          </button>
+          <button type="button" class="btn btn-primary" disabled={saving} onclick={saveAcp}>
+            {i18n.t("app.common.save")}
+          </button>
+        </div>
+      </section>
+    {:else if tab === "a2a"}
+      <section class="card section-card">
+        <h2>{i18n.t("app.settings.a2a.serverTitle")}</h2>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={a2aServerDraft.exists} />
+          <span>{i18n.t("app.settings.a2a.enabled")}</span>
+        </label>
+        {#if a2aServerDraft.exists}
+          <div class="form-grid">
+            <label class="check-row">
+              <input type="checkbox" bind:checked={a2aServerDraft.enabled} />
+              <span>{i18n.t("app.settings.a2a.enabled")}</span>
+            </label>
+            <div class="field">
+              <label for="a2a-sname">{i18n.t("app.settings.a2a.serverName")}</label>
+              <input id="a2a-sname" class="input mono" bind:value={a2aServerDraft.name} />
+            </div>
+            <div class="field span-2">
+              <label for="a2a-desc">{i18n.t("app.settings.a2a.description")}</label>
+              <input id="a2a-desc" class="input" bind:value={a2aServerDraft.description} />
+            </div>
+            <div class="field">
+              <label for="a2a-days">{i18n.t("app.settings.a2a.idleOffloadDays")}</label>
+              <input id="a2a-days" type="number" min="0" class="input mono" bind:value={a2aServerDraft.idleOffloadDays} />
+            </div>
+            <div class="field">
+              <label for="a2a-env">{i18n.t("app.settings.a2a.tokenEnv")}</label>
+              <input id="a2a-env" class="input mono" bind:value={a2aServerDraft.tokenEnv} />
+            </div>
+            <div class="field">
+              <label for="a2a-token">{i18n.t("app.settings.a2a.tokenValue")}</label>
+              <input id="a2a-token" type="password" class="input mono" bind:value={a2aTokenValue} autocomplete="off" />
+            </div>
+            <div class="field">
+              <span class="muted">{a2aServerDraft.hasToken ? i18n.t("app.settings.a2a.tokenSet") : i18n.t("app.settings.a2a.tokenNotSet")}</span>
+            </div>
+            {#if a2aServerDraft.agentCardUrl}
+              <div class="field span-2">
+                <span class="muted">{i18n.t("app.settings.a2a.agentCardUrl")}: <span class="mono">{a2aServerDraft.agentCardUrl}</span></span>
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </section>
+
+      <section class="card section-card">
+        <h2>{i18n.t("app.settings.a2a.agentsTitle")}</h2>
+        {#if a2aAgentsDraft.length === 0}
+          <p class="muted">{i18n.t("app.settings.a2a.empty")}</p>
+        {/if}
+        {#each a2aAgentsDraft as a, i (i)}
+          <div class="sublist-row">
+            <div class="form-grid" style="flex:1">
+              <div class="field">
+                <label for={`a2a-name-${i}`}>{i18n.t("app.settings.a2a.name")}</label>
+                <input id={`a2a-name-${i}`} class="input mono" bind:value={a.name} />
+              </div>
+              <div class="field span-2">
+                <label for={`a2a-url-${i}`}>{i18n.t("app.settings.a2a.url")}</label>
+                <input id={`a2a-url-${i}`} class="input mono" bind:value={a.url} />
+              </div>
+              <div class="field">
+                <label for={`a2a-tokenref-${i}`}>{i18n.t("app.settings.a2a.tokenRef")}</label>
+                <input id={`a2a-tokenref-${i}`} class="input mono" bind:value={a.tokenRef} placeholder={"${A2A_TOKEN}"} />
+                <span class="muted">{i18n.t("app.settings.a2a.tokenHint")}</span>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm" onclick={() => (a2aAgentsDraft = a2aAgentsDraft.filter((_, idx) => idx !== i))}>
+              {i18n.t("app.settings.a2a.delete")}
+            </button>
+          </div>
+        {/each}
+
+        <hr class="sep" />
+        <div class="form-grid">
+          <div class="field">
+            <label for="a2a-new-name">{i18n.t("app.settings.a2a.name")}</label>
+            <input id="a2a-new-name" class="input mono" bind:value={newA2aAgent.name} placeholder="research" />
+          </div>
+          <div class="field span-2">
+            <label for="a2a-new-url">{i18n.t("app.settings.a2a.url")}</label>
+            <input id="a2a-new-url" class="input mono" bind:value={newA2aAgent.url} placeholder="https://agent.example.com" />
+          </div>
+          <div class="field">
+            <label for="a2a-new-token">{i18n.t("app.settings.a2a.tokenRef")}</label>
+            <input id="a2a-new-token" class="input mono" bind:value={newA2aAgent.tokenRef} placeholder={"${A2A_TOKEN}"} />
+          </div>
+        </div>
+        <div>
+          <button type="button" class="btn" disabled={saving} onclick={addA2aAgent}>
+            <Icon name="add" size={16} />
+            <span>{i18n.t("app.settings.a2a.add")}</span>
+          </button>
+          <button type="button" class="btn btn-primary" disabled={saving} onclick={saveA2a}>
+            {i18n.t("app.common.save")}
+          </button>
+        </div>
+      </section>
     {:else if tab === "web"}
       <section class="card section-card">
         <label class="check-row">
