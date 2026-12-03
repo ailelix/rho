@@ -76,7 +76,8 @@ export type WebServerFrame =
   | { type: "history"; history: HistoryEntry[] }
   | { type: "sessions"; sessions: WebSessionItem[] }
   | { type: "user_message"; text: string; imageCount?: number }
-  | { type: "reply"; text: string }
+  /** `command` marks a slash command's output: the WebUI shows it preformatted instead of rendering it as markdown. */
+  | { type: "reply"; text: string; command?: boolean }
   | { type: "btw"; text: string }
   | { type: "notice"; text: string }
   | { type: "cron_post"; text: string }

@@ -274,6 +274,8 @@ describe("WebPlatform", () => {
     const r2 = await tab2.waitFor("reply");
     expect(r1.text).toBe("got:deploy:s3cr3t");
     expect(r2.text).toBe("got:deploy:s3cr3t");
+    // A model reply is markdown; only slash command output is marked preformatted.
+    expect(r1.command).toBeUndefined();
 
     // Slash completion works over WS
     tab1.ws.send(JSON.stringify({ type: "complete", text: "/s", seq: 42 }));
@@ -443,6 +445,8 @@ describe("WebPlatform", () => {
     tab.ws.send(JSON.stringify({ type: "message", text: "/session list" }));
     const reply = await tab.waitFor("reply");
     expect(reply.text).toBe("s1  First  attached here");
+    // Command output must keep its line breaks in the WebUI (it is not markdown).
+    expect(reply.command).toBe(true);
     await Bun.sleep(30);
     expect(tab.frames.filter((f) => f.type === "history")).toHaveLength(0);
 

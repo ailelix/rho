@@ -23,7 +23,7 @@
     | { id: string; kind: "compacted" }
     | { id: string; kind: "you"; text: string; images?: string[]; imageCount?: number }
     | { id: string; kind: "tools"; lines: string[] }
-    | { id: string; kind: "rho"; text: string; cron?: boolean; btw?: boolean }
+    | { id: string; kind: "rho"; text: string; cron?: boolean; btw?: boolean; command?: boolean }
     | { id: string; kind: "attach"; file: WebAttachedFile }
     | { id: string; kind: "ack"; ack: "steered" | "queued" }
     | { id: string; kind: "notice"; text: string }
@@ -224,7 +224,7 @@
       case "reply":
         typing = false;
         observeTextScripts(frame.text);
-        transcript = [...transcript, { id: nextId(), kind: "rho", text: frame.text }];
+        transcript = [...transcript, { id: nextId(), kind: "rho", text: frame.text, ...(frame.command ? { command: true } : {}) }];
         void scrollToBottom();
         return;
 
@@ -698,7 +698,11 @@
               {:else if item.btw}
                 <div class="btw-badge">💬 btw</div>
               {/if}
-              <RichText text={item.text} />
+              {#if item.command}
+                <pre class="command-output mono">{item.text}</pre>
+              {:else}
+                <RichText text={item.text} />
+              {/if}
             </div>
           </div>
         {:else if item.kind === "attach"}
@@ -1213,6 +1217,14 @@
     margin-bottom: 4px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
+  }
+  /* Command output: line breaks and column alignment matter, so it is plain monospace, not markdown. */
+  .command-output {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    white-space: pre;
+    overflow-x: auto;
   }
   .msg-btw {
     border-style: dashed;

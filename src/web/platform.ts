@@ -279,6 +279,15 @@ export class WebPlatform implements Platform {
     });
   }
 
+  /** Command output keeps its line structure; a `/btw` answer still gets its own ephemeral frame. */
+  private broadcastCommandReply(text: string): void {
+    if (text.startsWith("💬 btw")) {
+      this.broadcast({ type: "btw", text: text.replace(/^💬 btw\s*/, "") });
+      return;
+    }
+    this.broadcast({ type: "reply", text, command: true });
+  }
+
   private broadcast(frame: WebServerFrame): void {
     const wire = stringifyWebFrame(frame);
     for (const ws of this.clients) {
@@ -429,9 +438,16 @@ export class WebPlatform implements Platform {
     const baseOut = this.outgoing(WEB_PLACE_ID)!;
     const matched = this.o.commands.match(text);
     const cmdName = matched?.command.name;
+    // A slash command's output is plain text with meaningful line breaks (tables, lists), unlike a model reply,
+    // which is markdown: mark it so the WebUI keeps its lines instead of collapsing them into one paragraph.
+    const commandReply = Boolean(matched) && !(cmdName && RUN_COMMANDS.has(cmdName));
     let cmdProgress = false;
     const out: Outgoing = {
       ...baseOut,
+      reply: async (text) => {
+        if (!commandReply) return baseOut.reply(text);
+        this.broadcastCommandReply(text);
+      },
       progress: async (line) => { cmdProgress = true; await baseOut.progress(line); },
       detail: async (line) => { cmdProgress = true; await baseOut.detail?.(line); },
     };
