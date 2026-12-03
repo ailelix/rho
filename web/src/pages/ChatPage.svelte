@@ -112,7 +112,7 @@
         else out.push({ id: nextId(), kind: "tools", lines: [e.line] });
       } else if (e.kind === "compacted") out.push({ id: nextId(), kind: "compacted" });
       else if (e.kind === "event") out.push({ id: nextId(), kind: "notice", text: eventText(e) });
-      else if (e.kind === "you") out.push({ id: nextId(), kind: "you", text: e.text });
+      else if (e.kind === "you") out.push({ id: nextId(), kind: "you", text: e.text, ...(e.images?.length ? { images: e.images } : {}) });
       else out.push({ id: nextId(), kind: "rho", text: e.text });
     }
     return out;
@@ -190,6 +190,7 @@
             kind: "you",
             text: frame.text,
             ...(frame.imageCount ? { imageCount: frame.imageCount } : {}),
+            ...(frame.images?.length ? { images: frame.images } : {}),
           },
         ];
         void scrollToBottom();
@@ -662,8 +663,18 @@
         {:else if item.kind === "you"}
           <div class="msg-row msg-row-user">
             <div class="msg-bubble msg-user">
-              <div class="user-text">{item.text}</div>
-              {#if item.imageCount}
+              {#if item.text}
+                <div class="user-text">{item.text}</div>
+              {/if}
+              {#if item.images?.length}
+                <div class="user-images">
+                  {#each item.images as url (url)}
+                    <a class="user-image" href={url} target="_blank" rel="noopener">
+                      <img src={url} alt={i18n.t("app.chat.image")} loading="lazy" />
+                    </a>
+                  {/each}
+                </div>
+              {:else if item.imageCount}
                 <div class="user-img-note muted">+{item.imageCount} image(s)</div>
               {/if}
             </div>
@@ -707,6 +718,11 @@
           </div>
         {:else if item.kind === "attach"}
           <div class="attach-card card">
+            {#if item.file.mimeType.startsWith("image/")}
+              <a class="attach-image" href={item.file.url} target="_blank" rel="noopener">
+                <img src={item.file.url} alt={item.file.name} loading="lazy" />
+              </a>
+            {/if}
             <div class="attach-meta">
               <Icon name="attach" size={18} />
               <div>
@@ -1239,6 +1255,30 @@
   .user-img-note {
     margin-top: 4px;
     font-size: 12px;
+  }
+  .user-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .user-image img {
+    display: block;
+    max-width: 220px;
+    max-height: 160px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    object-fit: cover;
+  }
+  .attach-card {
+    flex-wrap: wrap;
+  }
+  .attach-image img {
+    display: block;
+    max-width: 260px;
+    max-height: 180px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
   }
   /* A flex child with overflow other than visible may shrink to nothing; transcript items keep their height. */
   .transcript > * {

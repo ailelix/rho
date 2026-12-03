@@ -84,6 +84,30 @@ test("readSessionHistory renders compacted part once and keeps entries from firs
   ]);
 });
 
+test("readSessionHistory caches user image parts and carries their URLs", async () => {
+  const file = writeJsonl([
+    msg("m1", null, "user", {
+      content: [
+        { type: "text", text: "What is this?" },
+        { type: "image", data: "cG5n", mimeType: "image/png" },
+      ],
+    }),
+    msg("m2", "m1", "assistant", { content: [{ type: "text", text: "A screenshot." }], stopReason: "stop" }),
+  ]);
+  const stored: { data: string; mimeType: string }[] = [];
+  const media = {
+    async putImageBase64(data: string, mimeType: string) {
+      stored.push({ data, mimeType });
+      return `/media/${"a".repeat(64)}`;
+    },
+  };
+  expect(await readSessionHistory(file, false, media)).toEqual([
+    { kind: "you", text: "What is this?\n[image]", images: [`/media/${"a".repeat(64)}`] },
+    { kind: "rho", text: "A screenshot." },
+  ]);
+  expect(stored).toEqual([{ data: "cG5n", mimeType: "image/png" }]);
+});
+
 test("readSessionHistory skips malformed lines, follows active parentId branch, and handles missing files", async () => {
   expect(await readSessionHistory("/nonexistent/rho-missing.jsonl", false)).toEqual([]);
 

@@ -50,6 +50,7 @@ import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
 import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
 import { acquireDataDirLock } from "../store/lock.ts";
+import { MediaCache } from "../store/media.ts";
 import { recordUsageEvent, type UsageSink } from "../store/usage.ts";
 import { TuiPlatform } from "../tui/platform.ts";
 import { validateWebStartup } from "../web/auth.ts";
@@ -184,6 +185,8 @@ export interface RouterDeps {
   recordUsage?: UsageSink;
   /** The providers' model lists, for the model pickers. */
   catalog?: ModelCatalog;
+  /** The image cache history entries point at, when the platform shows images. */
+  media?: MediaCache;
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
@@ -198,7 +201,7 @@ export function buildRouter(d: RouterDeps): Router {
   const {
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
     openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
-    dataDir, workspace, home, outgoingFor,
+    dataDir, workspace, home, outgoingFor, media,
   } = d;
   const openCommon = commonAt;
   const searchTools = searchToolsFor(cfg.search);
@@ -236,6 +239,7 @@ export function buildRouter(d: RouterDeps): Router {
     ...(goals ? { goals } : {}),
     goal: cfg.goal,
     ...(goalJudge ? { goalJudge } : {}),
+    ...(media ? { media } : {}),
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
@@ -461,6 +465,7 @@ function validateRoleModels(
 async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, releaseLock?: () => void): Promise<() => Promise<void>> {
   const { dataDir, workDir } = cfg.paths;
   const db = openDb(join(dataDir, "rho.db"));
+  const media = new MediaCache(join(dataDir, "media"));
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
   const ruleFile = new RuleFile(rulesFile, log, new SavedRuleStore(db));
   try { ruleFile.load(); } catch (e) { db.close(); throw e; }
@@ -595,7 +600,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
   const webPlatform = webOn
     ? new WebPlatform({
-        workspace, inbox, commands,
+        workspace, inbox, commands, media,
         listSessions: (k) => router.sessionList(k),
         cleanupProgress: cfg.runs.cleanupProgress,
         secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
@@ -619,7 +624,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, approvals,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
-    memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home,
+    memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home, media,
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => platformNamed(id.slice(0, Math.max(0, id.indexOf(":"))))?.outgoing(id),
     configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
@@ -683,6 +688,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   webServer = webPlatform
     ? new WebServer({
         web: cfg.web, sessions: webSessions, ws: webPlatform.wsHandlers,
+        onMedia: (ctx) => media.serve(ctx.url.pathname.slice("/media/".length)),
         onApi: async (ctx) =>
           (await webPlatform.handleApi(ctx)) ??
           handleUsageApi(ctx, db, cfg.timezone) ??

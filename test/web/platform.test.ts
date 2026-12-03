@@ -7,6 +7,7 @@ import type { Gateway, Outgoing, Place, StatusView } from "../../src/gateway/pla
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import type { WebConfig } from "../../src/config/load.ts";
 import { openDb, WebSessionStore } from "../../src/store/db.ts";
+import { MediaCache } from "../../src/store/media.ts";
 import { WEB_PLACE, WEB_PLACE_ID, WebPlatform } from "../../src/web/platform.ts";
 import type { WebServerFrame, WebSessionItem } from "../../src/web/protocol.ts";
 import { WebServer } from "../../src/web/server.ts";
@@ -132,10 +133,12 @@ describe("WebPlatform", () => {
     let messageHandler: ((place: Place, out: Outgoing, text: string, images?: unknown[]) => Promise<void>) | undefined;
     let historyGate: Promise<void> | undefined;
 
+    const media = new MediaCache(join(root, "media"));
     const platform = new WebPlatform({
       workspace,
       inbox,
       commands,
+      media,
       listSessions: () => sessionItems,
     });
 
@@ -177,6 +180,7 @@ describe("WebPlatform", () => {
       assets: { "/index.html": { path: join(import.meta.dir, "../../src/serve.ts"), mime: "text/html" } },
       ws: platform.wsHandlers,
       onApi: (ctx) => platform.handleApi(ctx),
+      onMedia: (ctx) => media.serve(ctx.url.pathname.slice("/media/".length)),
     });
 
     cleanups.push(async () => {
@@ -190,6 +194,7 @@ describe("WebPlatform", () => {
       root,
       workspace,
       inbox,
+      media,
       platform,
       gateway,
       server,
@@ -356,6 +361,16 @@ describe("WebPlatform", () => {
     expect(dlRes.status).toBe(200);
     expect(await dlRes.text()).toBe("# Report\nDone.");
 
+    // An image rho sends is served inline so the WebUI can show it as a thumbnail.
+    const imagePath = join(h.workspace, "chart.png");
+    writeFileSync(imagePath, "chart bytes");
+    await out.attach(imagePath);
+    const imageFrame = await tab.waitFor("attach", (f) => f.file.name === "chart.png");
+    const imageRes = await fetch(`${h.server.url}${imageFrame.file.url}`);
+    expect(imageRes.headers.get("content-type")).toBe("image/png");
+    expect(imageRes.headers.get("content-disposition")).toStartWith("inline");
+    expect(await imageRes.text()).toBe("chart bytes");
+
     // Cron post reaches web tabs
     const posted = await h.platform.post(WEB_PLACE.platform + ":" + WEB_PLACE.key, "Cron finished");
     expect(posted.length).toBe(1);
@@ -484,6 +499,38 @@ describe("WebPlatform", () => {
     // Malformed percent encoding returns 400
     const bad = await fetch(`${h.server.url}/api/files/%ZZ`);
     expect(bad.status).toBe(400);
+  });
+
+  test("caches owner images and serves them at /media/<sha256> with an immutable cache header", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    const bytes = Buffer.from("png bytes for the webui");
+    tab.ws.send(JSON.stringify({
+      type: "message",
+      text: "look at this",
+      images: [{ type: "image", data: bytes.toString("base64"), mimeType: "image/png" }],
+    }));
+
+    const frame = await tab.waitFor("user_message", (f) => f.text === "look at this");
+    expect(frame.imageCount).toBe(1);
+    expect(frame.images).toHaveLength(1);
+    const url = frame.images![0]!;
+    expect(url).toMatch(/^\/media\/[0-9a-f]{64}$/);
+
+    const res = await fetch(`${h.server.url}${url}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/png");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes);
+
+    // Malformed and unknown hashes never reach the filesystem.
+    expect((await fetch(`${h.server.url}/media/%ZZ`)).status).toBe(404);
+    expect((await fetch(`${h.server.url}/media/${"a".repeat(64)}`)).status).toBe(404);
   });
 
   test("emits btw frame for 💬 btw replies and does not clobber active run progress on mid-run commands", async () => {

@@ -54,6 +54,7 @@
       "placeholder": "Message rho, or type / for commands…",
       "send": "Send",
       "attachFile": "Attach file or image",
+      "image": "Image",
       "dropHint": "Drop images or files here",
       "compacted": "Earlier messages compacted",
       "mermaidFallback": "Mermaid diagram could not be rendered; showing source.",

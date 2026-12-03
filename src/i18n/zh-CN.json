@@ -54,6 +54,7 @@
       "placeholder": "向 rho 发送消息，或输入 / 使用命令…",
       "send": "发送",
       "attachFile": "附加文件或图片",
+      "image": "图片",
       "dropHint": "拖拽图片或文件到此处",
       "compacted": "更早的消息已压缩",
       "mermaidFallback": "Mermaid 图表渲染失败，已显示源码。",

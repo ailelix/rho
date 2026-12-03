@@ -13,6 +13,7 @@ import type { Reflector } from "../reflect/reflect.ts";
 import type { Verdict } from "../reflect/verdict.ts";
 import type { RunItem, RunView } from "../reflect/view.ts";
 import type { GoalStore, PlanStore, SessionStore } from "../store/db.ts";
+import type { MediaStore } from "../store/media.ts";
 import type { CommandRegistry } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type Outgoing, type Place, type StatusView } from "./platform.ts";
@@ -85,6 +86,8 @@ export interface RouterOptions {
   goals?: GoalStore;
   goal?: RhoConfig["goal"];
   goalJudge?: GoalJudge;
+  /** Image cache for history entries; absent when the platform cannot show images. */
+  media?: MediaStore;
   /** Names of MCP servers configured in `<agentDir>/mcp.json`, for `/status` before a session opens. */
   configuredMcpNames?: () => string[];
   /**

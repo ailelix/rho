@@ -6,6 +6,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ServerWebSocket } from "bun";
 import type { ApprovalHandle, ApprovalView } from "../approval/view.ts";
 import type { CommandRegistry } from "../gateway/commands.ts";
+import type { MediaStore } from "../store/media.ts";
 import {
   placeId,
   type Gateway,
@@ -95,6 +96,8 @@ export interface WebPlatformOptions {
   listSessions?: (placeKey: string) => WebSessionItem[];
   cleanupProgress?: boolean;
   secretTimeoutMs?: number;
+  /** Cache for the owner's image attachments; without it the live frame only carries the count. */
+  media?: MediaStore;
 }
 
 /**
@@ -453,10 +456,12 @@ export class WebPlatform implements Platform {
     };
 
     if (!cmdName || RUN_COMMANDS.has(cmdName)) {
+      const imageUrls = images?.length ? await this.cacheImages(images) : [];
       this.broadcast({
         type: "user_message",
         text,
         ...(images?.length ? { imageCount: images.length } : {}),
+        ...(imageUrls.length ? { images: imageUrls } : {}),
       });
     }
 
@@ -474,6 +479,18 @@ export class WebPlatform implements Platform {
         this.broadcastStatusAndSessions();
       }
     }
+  }
+
+  /** Stores the owner's images so the live frame can point at them; a failed write only costs the thumbnail. */
+  private async cacheImages(images: ImageContent[]): Promise<string[]> {
+    const media = this.o.media;
+    if (!media) return [];
+    const urls = await Promise.all(images.map((img) =>
+      media.putImageBase64(img.data, img.mimeType).catch((e) => {
+        log.warn(`could not cache an image: ${errMsg(e)}`, "web");
+        return undefined;
+      })));
+    return urls.filter((u): u is string => Boolean(u));
   }
 
   /** Handles HTTP API endpoints owned by web chat (`/api/sessions*`, `/api/chat/upload`, `/api/files/:token`). */
@@ -553,10 +570,12 @@ export class WebPlatform implements Platform {
         throw e;
       }
       if (!st.isFile()) return json({ error: "File not found" }, 404);
+      // Images display inline (a send_file attachment is shown as a thumbnail); everything else downloads.
+      const disposition = entry.mimeType.startsWith("image/") ? "inline" : "attachment";
       return new Response(Bun.file(safe), {
         headers: {
           "Content-Type": entry.mimeType,
-          "Content-Disposition": `attachment; filename="${entry.name.replace(/"/g, "")}"`,
+          "Content-Disposition": `${disposition}; filename="${entry.name.replace(/"/g, "")}"`,
           "Content-Length": String(st.size),
         },
       });

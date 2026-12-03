@@ -212,7 +212,7 @@ export class RouterViews {
   async sessionHistory(sessionId: string): Promise<HistoryEntry[] | undefined> {
     const file = this.core.sessions.get(sessionId)?.agent?.sessionFile ?? this.core.o.store.get(sessionId)?.file;
     if (!file) return undefined;
-    return readSessionHistory(file, this.core.o.runs.progress === "detailed");
+    return readSessionHistory(file, this.core.o.runs.progress === "detailed", this.core.o.media);
   }
 }
 

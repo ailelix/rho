@@ -32,6 +32,8 @@ export interface WebServerOptions {
   sessions: WebSessionStore;
   assets?: Record<string, EmbeddedAsset>;
   onApi?(ctx: WebRequestContext): Promise<Response | undefined>;
+  /** Serves authenticated `/media/<sha256>` image URLs. */
+  onMedia?(ctx: WebRequestContext): Promise<Response | undefined>;
   ws?: {
     open?(ws: ServerWebSocket<WebSocketData>): void;
     message?(ws: ServerWebSocket<WebSocketData>, message: string | Buffer): void;
@@ -166,6 +168,13 @@ export class WebServer {
             200,
             { "Set-Cookie": logoutCookieHeader(auth.isHttps) },
           );
+        }
+
+        // Media is part of the chat, not an asset: the same authentication as /api, and no SPA fallback.
+        if (url.pathname.startsWith("/media/")) {
+          if (!auth.authenticated) return json({ error: "Unauthorized" }, 401);
+          const res = await this.o.onMedia?.({ req, url, auth });
+          return res ?? new Response("Not Found", { status: 404 });
         }
 
         if (url.pathname.startsWith("/api/")) {

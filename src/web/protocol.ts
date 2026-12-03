@@ -75,7 +75,8 @@ export type WebServerFrame =
   | { type: "status"; status: StatusView }
   | { type: "history"; history: HistoryEntry[] }
   | { type: "sessions"; sessions: WebSessionItem[] }
-  | { type: "user_message"; text: string; imageCount?: number }
+  /** `images` are authenticated `/media/…` URLs; `imageCount` stays for clients that only know that much. */
+  | { type: "user_message"; text: string; imageCount?: number; images?: string[] }
   /** `command` marks a slash command's output: the WebUI shows it preformatted instead of rendering it as markdown. */
   | { type: "reply"; text: string; command?: boolean }
   | { type: "btw"; text: string }

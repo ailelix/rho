@@ -6,13 +6,15 @@
 import { open, type FileHandle } from "node:fs/promises";
 import { detailLine } from "./progress.ts";
 import { visible } from "../utils/visible.ts";
+import type { MediaStore } from "../store/media.ts";
 import { internalPrompt, type InternalPrompt } from "./internal-prompts.ts";
 
 export type HistoryEntry =
   | { kind: "compacted" }
   /** A prompt rho sent itself (a resume, a reflect revision, a subagent's report), not the owner's words. */
   | ({ kind: "event" } & InternalPrompt)
-  | { kind: "you"; text: string; steer?: boolean }
+  /** `images` are `/media/…` URLs for the owner's image attachments, cached so the WebUI can show them. */
+  | { kind: "you"; text: string; steer?: boolean; images?: string[] }
   | { kind: "tool"; line: string }
   | { kind: "rho"; text: string };
 
@@ -52,6 +54,23 @@ function messageText(content: unknown, includeImageNote: boolean): string {
   return joined;
 }
 
+/** Caches the image parts of a user message, returning the URLs the WebUI can show. */
+async function cacheImages(media: MediaStore, content: unknown): Promise<string[]> {
+  if (!Array.isArray(content)) return [];
+  const urls: string[] = [];
+  for (const part of content) {
+    if (!isRecord(part) || part.type !== "image") continue;
+    if (typeof part.data !== "string" || typeof part.mimeType !== "string") continue;
+    try {
+      const url = await media.putImageBase64(part.data, part.mimeType);
+      if (url) urls.push(url);
+    } catch {
+      // A failed cache write must not break the transcript; the text still says there was an image.
+    }
+  }
+  return urls;
+}
+
 /** Walks the active branch from the last entry back to the root, falling back to file order when unlinked. */
 function activePath(entries: RawEntry[]): RawEntry[] {
   if (entries.length === 0) return [];
@@ -81,7 +100,7 @@ function activePath(entries: RawEntry[]): RawEntry[] {
  * files above `MAX_SESSION_FILE_BYTES` read the bounded tail with a compaction marker, malformed lines are skipped,
  * and tool calls are included only when `detailed` is true.
  */
-export async function readSessionHistory(file: string, detailed: boolean): Promise<HistoryEntry[]> {
+export async function readSessionHistory(file: string, detailed: boolean, media?: MediaStore): Promise<HistoryEntry[]> {
   let raw: string;
   let tailed = false;
   let fh: FileHandle | undefined;
@@ -160,7 +179,13 @@ export async function readSessionHistory(file: string, detailed: boolean): Promi
         inRun = true;
         continue;
       }
-      out.push({ kind: "you", text, ...(inRun ? { steer: true } : {}) });
+      const images = media ? await cacheImages(media, msg.content) : [];
+      out.push({
+        kind: "you",
+        text,
+        ...(inRun ? { steer: true } : {}),
+        ...(images.length ? { images } : {}),
+      });
       inRun = true;
       continue;
     }
