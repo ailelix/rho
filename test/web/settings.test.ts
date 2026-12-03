@@ -385,6 +385,37 @@ describe("web settings I API", () => {
     expect(snapAll.platforms.matrix).toMatchObject({ homeserver: "https://matrix.example.org", ownerId: "@you:example.org", rooms: ["!r1:example.org"], hasAccessToken: true });
   });
 
+  test("PUT /api/settings/platforms round-trips the A2A server and keeps its token write-only", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+    const put = (payload: Record<string, unknown>) => fetch(`${h.server.url}/api/settings/platforms`, {
+      method: "PUT", headers, body: JSON.stringify(payload),
+    });
+
+    const saved = await put({
+      a2a: { enabled: true, name: "rho", description: "test", idleOffloadDays: 7, tokenEnv: "NEW_SERVER_TOKEN", tokenValue: "server-secret" },
+    });
+    expect(saved.status).toBe(200);
+    const savedBody = await saved.text();
+    expect(savedBody).not.toContain("server-secret");
+    const snap = JSON.parse(savedBody) as {
+      platforms: { a2a: { enabled: boolean; idleOffloadDays: number; tokenEnv: string; hasToken: boolean; agentCardUrl: string } | null };
+    };
+    expect(snap.platforms.a2a?.enabled).toBe(true);
+    expect(snap.platforms.a2a?.idleOffloadDays).toBe(7);
+    expect(snap.platforms.a2a?.tokenEnv).toBe("NEW_SERVER_TOKEN");
+    expect(snap.platforms.a2a?.hasToken).toBe(true);
+    expect(snap.platforms.a2a?.agentCardUrl).toContain("/.well-known/agent-card.json");
+    expect(readFileSync(h.envFile, "utf8")).toContain("NEW_SERVER_TOKEN=server-secret");
+    expect(readFileSync(h.configFile, "utf8")).toContain("[platforms.a2a]");
+
+    const cleared = await put({ a2a: null });
+    expect(cleared.status).toBe(200);
+    const clearedSnap = await cleared.json() as { platforms: { a2a: unknown } };
+    expect(clearedSnap.platforms.a2a).toBeNull();
+    expect(readFileSync(h.configFile, "utf8")).not.toContain("[platforms.a2a]");
+  });
+
   test("PUT /api/settings/acp and /api/settings/a2a round-trip agent settings without exposing tokens", async () => {
     const h = setupHarness();
     const headers = { Origin: h.server.url, "Content-Type": "application/json" };
@@ -404,34 +435,24 @@ describe("web settings I API", () => {
       headers,
       body: JSON.stringify({
         agents: [{ name: "research", url: "https://agent.example.com", tokenRef: "${NEW_A2A_TOKEN}", tokenValue: "new-secret" }],
-        server: { enabled: true, name: "rho", description: "test", idleOffloadDays: 7, tokenEnv: "NEW_SERVER_TOKEN", tokenValue: "server-secret" },
       }),
     });
     expect(a2aRes.status).toBe(200);
     const a2aSnap = await a2aRes.json() as {
-      a2a: {
-        agents: { name: string; url: string; tokenRef: string; hasToken: boolean }[];
-        server: { enabled: boolean; idleOffloadDays: number; tokenEnv: string; hasToken: boolean; agentCardUrl: string };
-      };
+      a2a: { agents: { name: string; url: string; tokenRef: string; hasToken: boolean }[] };
     };
     expect(a2aSnap.a2a.agents).toEqual([{ name: "research", url: "https://agent.example.com", tokenRef: "${NEW_A2A_TOKEN}", hasToken: true }]);
     expect(readFileSync(h.envFile, "utf8")).toContain("NEW_A2A_TOKEN=new-secret");
-    expect(readFileSync(h.envFile, "utf8")).toContain("NEW_SERVER_TOKEN=server-secret");
-    expect(a2aSnap.a2a.server.enabled).toBe(true);
-    expect(a2aSnap.a2a.server.idleOffloadDays).toBe(7);
-    expect(a2aSnap.a2a.server.tokenEnv).toBe("NEW_SERVER_TOKEN");
-    expect(a2aSnap.a2a.server.hasToken).toBe(true);
-    expect(a2aSnap.a2a.server.agentCardUrl).toContain("/.well-known/agent-card.json");
+    expect("server" in a2aSnap.a2a).toBe(false);
 
     const clearRes = await fetch(`${h.server.url}/api/settings/a2a`, {
       method: "PUT",
       headers,
-      body: JSON.stringify({ agents: [], server: null }),
+      body: JSON.stringify({ agents: [] }),
     });
     expect(clearRes.status).toBe(200);
-    const cleared = await clearRes.json() as { a2a: { agents: unknown[]; server: unknown } };
+    const cleared = await clearRes.json() as { a2a: { agents: unknown[] } };
     expect(cleared.a2a.agents).toEqual([]);
-    expect(cleared.a2a.server).toBeNull();
   });
 
   test("a legacy literal A2A token is never returned", async () => {

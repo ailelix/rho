@@ -161,8 +161,7 @@
         "memory": "记忆",
         "approval": "审批",
         "logs": "日志",
-        "acp": "ACP 代理",
-        "a2a": "A2A"
+        "agents": "外部 Agent"
       },
       "appearance": {
         "title": "外观与语言",

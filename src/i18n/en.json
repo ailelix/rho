@@ -161,8 +161,7 @@
         "memory": "Memory",
         "approval": "Approval",
         "logs": "Logs",
-        "acp": "ACP agents",
-        "a2a": "A2A"
+        "agents": "External agents"
       },
       "appearance": {
         "title": "Appearance & Language",

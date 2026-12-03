@@ -15,9 +15,9 @@
   import type { OAuthSessionState } from "../../../src/web/oauth.ts";
   import type { SettingsSnapshot } from "../../../src/web/settings.ts";
 
-  type TabId = "providers" | "roles" | "platforms" | "acp" | "a2a" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
+  type TabId = "providers" | "roles" | "platforms" | "agents" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
 
-  const TABS: TabId[] = ["providers", "roles", "platforms", "acp", "a2a", "general", "web", "mcp", "skills", "cron", "memory", "approval", "logs"];
+  const TABS: TabId[] = ["providers", "roles", "platforms", "agents", "general", "web", "mcp", "skills", "cron", "memory", "approval", "logs"];
 
   let tab = $state<TabId>("providers");
   let loading = $state(true);
@@ -61,22 +61,11 @@
   let genExperimental = $state({ approvalDecision: false });
   let genSearch = $state({ provider: "off", apiKeyEnv: "", apiKeyValue: "", baseUrl: "" });
 
-  // ACP / A2A drafts
+  // External agents drafts
   let acpDraft = $state<{ name: string; command: string; args: string; cwd: string; env: string }[]>([]);
   let newAcp = $state({ name: "", command: "", args: "", cwd: "", env: "" });
   let a2aAgentsDraft = $state<{ name: string; url: string; tokenRef: string; tokenValue: string }[]>([]);
   let newA2aAgent = $state({ name: "", url: "", tokenRef: "", tokenValue: "" });
-  let a2aServerDraft = $state({
-    exists: false,
-    enabled: true,
-    name: "rho",
-    description: "rho's personal agent",
-    idleOffloadDays: 30,
-    tokenEnv: "RHO_A2A_TOKEN",
-    hasToken: false,
-    agentCardUrl: "",
-  });
-  let a2aTokenValue = $state("");
 
   // Web draft
   let webDraft = $state({
@@ -140,10 +129,6 @@
       env: Object.entries(a.env).map(([k, v]) => `${k}=${v}`).join("\n"),
     }));
     a2aAgentsDraft = s.a2a.agents.map((a) => ({ name: a.name, url: a.url, tokenRef: a.tokenRef, tokenValue: "" }));
-    a2aServerDraft = s.a2a.server
-      ? { exists: true, ...s.a2a.server }
-      : { exists: false, enabled: true, name: "rho", description: "rho's personal agent", idleOffloadDays: 30, tokenEnv: "RHO_A2A_TOKEN", hasToken: false, agentCardUrl: "" };
-    a2aTokenValue = "";
 
     webDraft = {
       enabled: s.web.enabled,
@@ -346,19 +331,7 @@
       const agents = a2aAgentsDraft
         .filter((a) => a.name.trim())
         .map((a) => ({ name: a.name.trim(), url: a.url.trim(), tokenRef: a.tokenRef.trim(), tokenValue: a.tokenValue }));
-      const next = await apiPut<SettingsSnapshot>("/api/settings/a2a", {
-        agents,
-        server: a2aServerDraft.exists
-          ? {
-              enabled: a2aServerDraft.enabled,
-              name: a2aServerDraft.name.trim(),
-              description: a2aServerDraft.description,
-              idleOffloadDays: Number(a2aServerDraft.idleOffloadDays),
-              tokenEnv: a2aServerDraft.tokenEnv.trim(),
-              ...(a2aTokenValue ? { tokenValue: a2aTokenValue } : {}),
-            }
-          : null,
-      });
+      const next = await apiPut<SettingsSnapshot>("/api/settings/a2a", { agents });
       syncDrafts(next);
       showSaved();
     } catch (e) {
@@ -946,7 +919,7 @@
       </section>
     {:else if tab === "platforms"}
       <PlatformsTab {snapshot} {saving} onSave={savePlatforms} />
-    {:else if tab === "acp"}
+    {:else if tab === "agents"}
       <section class="card section-card">
         <h2>{i18n.t("app.settings.acp.title")}</h2>
         {#if acpDraft.length === 0}
@@ -1016,50 +989,6 @@
             {i18n.t("app.common.save")}
           </button>
         </div>
-      </section>
-    {:else if tab === "a2a"}
-      <section class="card section-card">
-        <h2>{i18n.t("app.settings.a2a.serverTitle")}</h2>
-        <label class="check-row">
-          <input type="checkbox" bind:checked={a2aServerDraft.exists} />
-          <span>{i18n.t("app.settings.a2a.enabled")}</span>
-        </label>
-        {#if a2aServerDraft.exists}
-          <div class="form-grid">
-            <label class="check-row">
-              <input type="checkbox" bind:checked={a2aServerDraft.enabled} />
-              <span>{i18n.t("app.settings.a2a.enabled")}</span>
-            </label>
-            <div class="field">
-              <label for="a2a-sname">{i18n.t("app.settings.a2a.serverName")}</label>
-              <input id="a2a-sname" class="input mono" bind:value={a2aServerDraft.name} />
-            </div>
-            <div class="field span-2">
-              <label for="a2a-desc">{i18n.t("app.settings.a2a.description")}</label>
-              <input id="a2a-desc" class="input" bind:value={a2aServerDraft.description} />
-            </div>
-            <div class="field">
-              <label for="a2a-days">{i18n.t("app.settings.a2a.idleOffloadDays")}</label>
-              <input id="a2a-days" type="number" min="0" class="input mono" bind:value={a2aServerDraft.idleOffloadDays} />
-            </div>
-            <div class="field">
-              <label for="a2a-env">{i18n.t("app.settings.a2a.tokenEnv")}</label>
-              <input id="a2a-env" class="input mono" bind:value={a2aServerDraft.tokenEnv} />
-            </div>
-            <div class="field">
-              <label for="a2a-token">{i18n.t("app.settings.a2a.tokenValue")}</label>
-              <input id="a2a-token" type="password" class="input mono" bind:value={a2aTokenValue} autocomplete="off" />
-            </div>
-            <div class="field">
-              <span class="muted">{a2aServerDraft.hasToken ? i18n.t("app.settings.a2a.tokenSet") : i18n.t("app.settings.a2a.tokenNotSet")}</span>
-            </div>
-            {#if a2aServerDraft.agentCardUrl}
-              <div class="field span-2">
-                <span class="muted">{i18n.t("app.settings.a2a.agentCardUrl")}: <span class="mono">{a2aServerDraft.agentCardUrl}</span></span>
-              </div>
-            {/if}
-          </div>
-        {/if}
       </section>
 
       <section class="card section-card">

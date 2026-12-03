@@ -12,7 +12,7 @@
 
   let { snapshot, saving, onSave }: Props = $props();
 
-  type FieldKind = "text" | "list" | "token";
+  type FieldKind = "text" | "list" | "token" | "number";
   interface FieldSpec {
     key: string;
     labelKey: string;
@@ -112,6 +112,25 @@
         accessTokenValue: "",
       }),
     },
+    {
+      id: "a2a",
+      label: "A2A",
+      fields: [
+        { key: "name", labelKey: "app.settings.a2a.serverName", kind: "text", placeholder: "rho" },
+        { key: "description", labelKey: "app.settings.a2a.description", kind: "text" },
+        { key: "idleOffloadDays", labelKey: "app.settings.a2a.idleOffloadDays", kind: "number", placeholder: "30" },
+        { key: "tokenEnv", labelKey: "app.settings.a2a.tokenEnv", kind: "text", placeholder: "RHO_A2A_TOKEN" },
+        { key: "tokenValue", labelKey: "app.settings.a2a.tokenValue", kind: "token", hasSecretKey: "hasToken" },
+      ],
+      defaults: () => ({
+        enabled: true,
+        name: "rho",
+        description: "rho's personal agent",
+        idleOffloadDays: "30",
+        tokenEnv: "RHO_A2A_TOKEN",
+        tokenValue: "",
+      }),
+    },
   ];
 
   const SLACK_MANIFEST = slackManifestJson();
@@ -136,6 +155,8 @@
       } else if (f.kind === "list") {
         const arr = Array.isArray(view[f.key]) ? (view[f.key] as string[]) : [];
         d[f.key] = arr.join(", ");
+      } else if (f.kind === "number") {
+        d[f.key] = typeof view[f.key] === "number" ? String(view[f.key]) : "";
       } else {
         d[f.key] = typeof view[f.key] === "string" ? (view[f.key] as string) : "";
       }
@@ -171,6 +192,8 @@
         body[f.key] = val.split(",").map((x) => x.trim()).filter(Boolean);
       } else if (f.kind === "token") {
         if (val !== "") body[f.key] = val;
+      } else if (f.kind === "number") {
+        body[f.key] = Number(val);
       } else {
         body[f.key] = val.trim();
       }
@@ -244,6 +267,15 @@
                     placeholder={hasSecret ? i18n.t("app.common.set") : i18n.t("app.common.notSet")}
                     autocomplete="off"
                   />
+                {:else if field.kind === "number"}
+                  <input
+                    id={inputId}
+                    type="number"
+                    min="0"
+                    class="input mono"
+                    bind:value={draft[field.key] as string}
+                    placeholder={field.placeholder ?? ""}
+                  />
                 {:else}
                   <input
                     id={inputId}
@@ -255,6 +287,12 @@
               </div>
             {/each}
           </div>
+
+          {#if spec.id === "a2a" && typeof view?.agentCardUrl === "string" && view.agentCardUrl}
+            <div class="field">
+              <span class="muted">{i18n.t("app.settings.a2a.agentCardUrl")}: <span class="mono">{view.agentCardUrl}</span></span>
+            </div>
+          {/if}
 
           {#if spec.id === "slack"}
             <details class="manifest-box">

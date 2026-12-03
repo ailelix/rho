@@ -117,6 +117,7 @@ export interface PlatformsSnapshot {
   telegram: TelegramPlatformView | null;
   slack: SlackPlatformView | null;
   matrix: MatrixPlatformView | null;
+  a2a: A2aServerView | null;
 }
 
 export interface SettingsSnapshot {
@@ -167,7 +168,6 @@ export interface SettingsSnapshot {
   acp: AcpAgentView[];
   a2a: {
     agents: A2aAgentView[];
-    server: A2aServerView | null;
   };
 }
 
@@ -403,6 +403,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
               hasAppToken: Boolean(env[slackAppTokenEnv]),
             }
           : null,
+        a2a: a2aServer,
         matrix: rawMatrix
           ? {
               enabled: cfg.platforms.matrix?.enabled ?? (typeof rawMatrix.enabled === "boolean" ? rawMatrix.enabled : true),
@@ -445,7 +446,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       },
       memory: cfg.memory,
       acp,
-      a2a: { agents: a2aAgents, server: a2aServer },
+      a2a: { agents: a2aAgents },
     };
   }
 
@@ -589,6 +590,14 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           accessTokenEnv?: unknown;
           accessTokenValue?: unknown;
         } | null;
+        a2a?: {
+          enabled?: unknown;
+          name?: unknown;
+          description?: unknown;
+          idleOffloadDays?: unknown;
+          tokenEnv?: unknown;
+          tokenValue?: unknown;
+        } | null;
       } | null;
       if (!body || typeof body !== "object") return json({ error: "Invalid JSON" }, 400);
 
@@ -695,6 +704,23 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
             secrets[accessTokenEnv] = body.matrix.accessTokenValue;
           }
         }
+        if (body.a2a === null) {
+          delete platforms.a2a;
+        } else if (body.a2a !== undefined) {
+          const sv = body.a2a;
+          if (typeof sv !== "object" || Array.isArray(sv)) return "a2a must be an object";
+          const a2a = ensureTable(platforms, "a2a");
+          a2a.enabled = typeof sv.enabled === "boolean" ? sv.enabled : true;
+          if (typeof sv.name === "string") a2a.name = sv.name.trim() || "rho";
+          if (typeof sv.description === "string") a2a.description = sv.description;
+          const days = typeof sv.idleOffloadDays === "number" ? sv.idleOffloadDays : 30;
+          if (!Number.isInteger(days) || days < 0) return "idle_offload_days must be a non-negative integer";
+          a2a.idle_offload_days = days;
+          const tokenEnv = typeof sv.tokenEnv === "string" && sv.tokenEnv.trim() ? sv.tokenEnv.trim() : "RHO_A2A_TOKEN";
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv)) return "token_env must be a valid environment variable name";
+          a2a.token_env = tokenEnv;
+          if (typeof sv.tokenValue === "string" && sv.tokenValue !== "") secrets[tokenEnv] = sv.tokenValue;
+        }
         if (Object.keys(platforms).length === 0) delete toml.platforms;
       });
 
@@ -743,15 +769,10 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
     }
 
     if (url.pathname === "/api/settings/a2a" && req.method === "PUT") {
-      const body = (await req.json().catch(() => null)) as {
-        agents?: unknown;
-        server?: unknown;
-      } | null;
-      if (!body || (body.agents === undefined && body.server === undefined)) return json({ error: "Invalid JSON" }, 400);
+      const body = (await req.json().catch(() => null)) as { agents?: unknown } | null;
+      if (!body || body.agents === undefined) return json({ error: "Invalid JSON" }, 400);
       const agentsBody = body.agents;
-      const serverBody = body.server;
       const res = await applyUpdate((toml, secrets) => {
-        const platforms = ensureTable(toml, "platforms");
         if (agentsBody !== undefined) {
           if (!Array.isArray(agentsBody)) return "agents must be a list";
           const agents: TomlObj = {};
@@ -789,24 +810,6 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
             delete toml.a2a;
           }
         }
-        if (serverBody === null) {
-          delete platforms.a2a;
-        } else if (serverBody !== undefined) {
-          if (typeof serverBody !== "object" || Array.isArray(serverBody)) return "server must be an object";
-          const sv = serverBody as Record<string, unknown>;
-          const srv = ensureTable(platforms, "a2a");
-          srv.enabled = typeof sv.enabled === "boolean" ? sv.enabled : true;
-          if (typeof sv.name === "string") srv.name = sv.name.trim() || "rho";
-          if (typeof sv.description === "string") srv.description = sv.description;
-          const days = typeof sv.idleOffloadDays === "number" ? sv.idleOffloadDays : 30;
-          if (!Number.isInteger(days) || days < 0) return "idle_offload_days must be a non-negative integer";
-          srv.idle_offload_days = days;
-          const tokenEnv = typeof sv.tokenEnv === "string" && sv.tokenEnv.trim() ? sv.tokenEnv.trim() : "RHO_A2A_TOKEN";
-          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv)) return "token_env must be a valid environment variable name";
-          srv.token_env = tokenEnv;
-          if (typeof sv.tokenValue === "string" && sv.tokenValue !== "") secrets[tokenEnv] = sv.tokenValue;
-        }
-        if (Object.keys(platforms).length === 0) delete toml.platforms;
       });
       return res.ok ? json(res.snapshot) : json({ error: res.error }, 400);
     }
