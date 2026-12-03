@@ -74,6 +74,19 @@
   let pendingImages = $state<PendingImage[]>([]);
   let pendingFiles = $state<PendingFileRef[]>([]);
   let attachOpen = $state(false);
+  let attachTraySeen = $state(false);
+  const attachCount = $derived(pendingImages.length + pendingFiles.length);
+
+  $effect(() => {
+    if (attachCount === 0) {
+      attachTraySeen = false;
+      return;
+    }
+    if (!attachTraySeen) {
+      attachTraySeen = true;
+      attachOpen = true;
+    }
+  });
 
   let completions = $state<WebCompletionItem[]>([]);
   let completionOpen = $state(false);
@@ -143,6 +156,38 @@
     if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
   }
 
+  /**
+   * Keep the transcript at the bottom while a freshly loaded conversation lays out (lazy images, Shiki,
+   * Mermaid). It stops if the user scrolls away from the bottom.
+   */
+  function pinToBottom(ms = 2000): void {
+    const started = performance.now();
+    let lastTop = -1;
+    let lastHeight = -1;
+    const step = () => {
+      const el = scrollEl;
+      if (!el) return;
+      // A scroll with an unchanged content height is the user moving away; stop pinning.
+      const userMoved = lastTop >= 0 && el.scrollHeight === lastHeight && Math.abs(el.scrollTop - lastTop) > 2;
+      if (userMoved) return;
+      el.scrollTop = el.scrollHeight;
+      lastTop = el.scrollTop;
+      lastHeight = el.scrollHeight;
+      if (performance.now() - started < ms) requestAnimationFrame(step);
+    };
+    void tick().then(() => requestAnimationFrame(step));
+  }
+
+  function resizeComposer(): void {
+    const el = textareaEl;
+    if (!el) return;
+    el.style.height = "auto";
+    const line = Number.parseFloat(getComputedStyle(el).lineHeight) || 20;
+    const max = line * 3;
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+  }
+
   function sendWs(payload: unknown): void {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
@@ -165,7 +210,7 @@
         typing = Boolean(frame.activeProgress);
         pendingApprovals = frame.pendingApprovals;
         pendingSecrets = frame.pendingSecrets;
-        void scrollToBottom();
+        pinToBottom();
         return;
 
       case "status":
@@ -179,7 +224,7 @@
       case "history":
         transcript = mapHistory(frame.history);
         runStart = activeProgress !== undefined || activeDetails.length > 0 ? transcript.length : undefined;
-        void scrollToBottom();
+        pinToBottom();
         return;
 
       case "user_message":
@@ -357,6 +402,7 @@
     completionOpen = false;
     updateCompletions(composerText);
     textareaEl?.focus();
+    void tick().then(resizeComposer);
   }
 
   /** The model dialog: opened from the top bar or a bare `/model`; a pick is sent as `/model <ref>`. */
@@ -380,6 +426,7 @@
       completions = [];
       completionOpen = false;
       openModelDialog();
+      void tick().then(resizeComposer);
       return;
     }
     const fileLines = pendingFiles.map((f) => `[Attachment saved: ${f.path}]`);
@@ -400,6 +447,7 @@
     attachOpen = false;
     completions = [];
     completionOpen = false;
+    void tick().then(resizeComposer);
   }
 
   async function uploadFiles(files: FileList | File[]): Promise<void> {
@@ -531,6 +579,7 @@
 
   onMount(() => {
     connect();
+    void tick().then(resizeComposer);
   });
 
   onDestroy(() => {
@@ -992,7 +1041,7 @@
           rows={1}
           placeholder={i18n.t("app.chat.placeholder")}
           bind:value={composerText}
-          oninput={(e) => updateCompletions(e.currentTarget.value)}
+          oninput={(e) => { updateCompletions(e.currentTarget.value); resizeComposer(); }}
           onkeydown={handleKeyDown}
         ></textarea>
 
