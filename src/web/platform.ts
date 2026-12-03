@@ -59,6 +59,15 @@ function mimeForPath(filePath: string): string {
   return MIME_BY_EXT[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 }
 
+/** Raster images may render inline; SVG stays a download because it can run script on rho's origin. */
+const INLINE_IMAGE_MIMES: Record<string, true> = {
+  "image/png": true,
+  "image/jpeg": true,
+  "image/gif": true,
+  "image/webp": true,
+  "image/avif": true,
+};
+
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -578,8 +587,8 @@ export class WebPlatform implements Platform {
         throw e;
       }
       if (!st.isFile()) return json({ error: "File not found" }, 404);
-      // Images display inline (a send_file attachment is shown as a thumbnail); everything else downloads.
-      const disposition = entry.mimeType.startsWith("image/") ? "inline" : "attachment";
+      // Raster images display inline (a send_file attachment is shown as a thumbnail); everything else downloads.
+      const disposition = INLINE_IMAGE_MIMES[entry.mimeType] ? "inline" : "attachment";
       return new Response(Bun.file(safe), {
         headers: {
           "Content-Type": entry.mimeType,

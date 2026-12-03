@@ -379,6 +379,15 @@ describe("WebPlatform", () => {
     expect(imageRes.headers.get("content-disposition")).toStartWith("inline");
     expect(await imageRes.text()).toBe("chart bytes");
 
+    // SVG could run script on rho's origin, so it downloads instead of rendering inline.
+    const svgPath = join(h.workspace, "icon.svg");
+    writeFileSync(svgPath, "<svg/>");
+    await out.attach(svgPath);
+    const svgFrame = await tab.waitFor("attach", (f) => f.file.name === "icon.svg");
+    const svgRes = await fetch(`${h.server.url}${svgFrame.file.url}`);
+    expect(svgRes.headers.get("content-type")).toBe("image/svg+xml");
+    expect(svgRes.headers.get("content-disposition")).toStartWith("attachment");
+
     // Cron post reaches web tabs
     const posted = await h.platform.post(WEB_PLACE.platform + ":" + WEB_PLACE.key, "Cron finished");
     expect(posted.length).toBe(1);
@@ -575,7 +584,7 @@ describe("WebPlatform", () => {
     const res = await fetch(`${h.server.url}${url}`);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("image/png");
-    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(res.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
     expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes);
 
     // Malformed and unknown hashes never reach the filesystem.

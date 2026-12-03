@@ -119,7 +119,8 @@ export class MediaCache implements MediaStore {
       headers: {
         "Content-Type": hit.mime,
         "Content-Length": String(hit.size),
-        "Cache-Control": "public, max-age=31536000, immutable",
+        // Content-addressed, but private to the owner: a shared cache must not serve it after logout.
+        "Cache-Control": "private, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
       },
     });

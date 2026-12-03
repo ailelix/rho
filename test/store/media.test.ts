@@ -34,7 +34,7 @@ test("caches images by content hash and serves them with an immutable cache head
   const res = await cache.serve(sha(bytes));
   expect(res?.status).toBe(200);
   expect(res?.headers.get("content-type")).toBe("image/png");
-  expect(res?.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  expect(res?.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
   expect(await res!.text()).toBe("fake png bytes");
 });
 

@@ -97,6 +97,32 @@ describe("WebServer HTTP, auth, static assets, and cross-site guards", () => {
     expect((await fetch(`${srv.url}/api/ping`, { headers: { Cookie: cookiePair } })).status).toBe(401);
   });
 
+  test("media requires the same authentication as the rest of the web UI", async () => {
+    const db = openDb(":memory:");
+    const sessions = new WebSessionStore(db);
+    const srv = new WebServer({
+      web: webCfg({ credentials: { user: "alice", password: "pw" } }),
+      sessions,
+      log: quiet,
+      onMedia: async () => new Response("image bytes", { headers: { "Content-Type": "image/png" } }),
+    });
+    srv.start();
+    servers.push(srv);
+
+    const url = `${srv.url}/media/${"a".repeat(64)}`;
+    expect((await fetch(url)).status).toBe(401);
+
+    const login = await fetch(`${srv.url}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: srv.url },
+      body: JSON.stringify({ username: "alice", password: "pw" }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const authed = await fetch(url, { headers: { Cookie: cookie } });
+    expect(authed.status).toBe(200);
+    expect(authed.headers.get("content-type")).toBe("image/png");
+  });
+
   test("logout and credential revocation close authenticated WebSocket connections", async () => {
     const db = openDb(":memory:");
     const sessions = new WebSessionStore(db);
