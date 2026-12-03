@@ -1,5 +1,6 @@
 import { matchModels, type CatalogProvider } from "../models/catalog.ts";
 import type { Outgoing, Place } from "./platform.ts";
+import { peerCommandVisible } from "./peer-commands.ts";
 
 export interface CommandContext { place: Place; out: Outgoing; args: string; router: RouterApi; signal?: AbortSignal }
 
@@ -39,6 +40,8 @@ export interface RouterApi {
   goal(place: Place, out: Outgoing, args: string): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
+  /** Whether this place carries an external peer (A2A), for command filtering. */
+  isPeerPlace?(place: Place): boolean;
 }
 
 export interface Command {
@@ -186,8 +189,9 @@ export function approvalCommands(): Command[] {
 export function helpCommand(registry: CommandRegistry): Command {
   return {
     name: "help", icon: "❓", aliases: [], usage: "", description: "List commands",
-    async run() {
-      return registry.list().map((c) => {
+    async run(c) {
+      const peer = c.router.isPeerPlace?.(c.place) ?? false;
+      return registry.list().filter((cc) => !peer || peerCommandVisible(cc.name)).map((c) => {
         const head = c.aliases.length ? `/${c.name} (${c.aliases.map((a) => `/${a}`).join(", ")})` : `/${c.name}`;
         return `${head}${c.usage ? ` ${c.usage}` : ""} — ${c.description}`;
       }).join("\n");

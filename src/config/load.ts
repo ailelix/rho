@@ -458,6 +458,9 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
   if (doc.discord !== undefined) {
     throw new ConfigError("[discord] has moved to [platforms.discord]; run rho setup to move it, or rename the table");
   }
+  if (isTable(doc.a2a) && doc.a2a.server !== undefined) {
+    throw new ConfigError("[a2a.server] has moved to [platforms.a2a]; rename the table");
+  }
   const general = table(doc.general, "general");
   const configDir = dirname(configFile);
   const xdgData = env.XDG_DATA_HOME || join(env.HOME ?? "", ".local", "share");

@@ -57,6 +57,24 @@ describe("config", () => {
     expect(() => parse(`${base}[a2a.agents.a]\nurl = "https://x"\ntoken = "\${MISSING}"\n`)).toThrow(/MISSING/);
   });
 
+  test("reads [platforms.a2a] and rejects the old [a2a.server] table", () => {
+    const c = parse(
+      `${base}[platforms.a2a]\ntoken_env = "MY_A2A"\nname = "rho-test"\ndescription = "test rho"\nidle_offload_days = 7\n`,
+      { MY_A2A: "t" },
+    );
+    expect(c.platforms.a2a).toEqual({
+      enabled: true,
+      tokenEnv: "MY_A2A",
+      token: "t",
+      name: "rho-test",
+      description: "test rho",
+      idleOffloadDays: 7,
+    });
+    expect(parse(`${base}[platforms.a2a]\nenabled = false\n`).platforms.a2a?.enabled).toBe(false);
+    expect(parse(`${base}[platforms.a2a]\n`).platforms.a2a?.token).toBeUndefined();
+    expect(() => parse(`${base}[a2a.server]\n`)).toThrow(/moved to \[platforms\.a2a\]/);
+  });
+
   test("reads roles in string and table form", () => {
     const c = parse(`${base}[roles.research]\nmodel = "x/y:high"\nfallback = ["z/w", "@default"]\n`);
     expect(c.roles.research).toEqual({ model: "x/y:high", fallback: ["z/w", "@default"] });

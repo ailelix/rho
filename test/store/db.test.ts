@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 27 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 28 });
   db.close();
 });
 
@@ -26,7 +26,7 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 27 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 28 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
 });
@@ -44,12 +44,27 @@ test("the cron name migration names an upkeep entry seeded before names existed"
   db.run("ALTER TABLE cron_triggers DROP COLUMN session_file");
   db.run("ALTER TABLE cron_triggers DROP COLUMN resume_count");
   db.run("ALTER TABLE sessions DROP COLUMN run_owner_texts");
+  db.run("ALTER TABLE sessions DROP COLUMN run_peer");
   db.run("DROP TABLE IF EXISTS goals");
   db.run("PRAGMA user_version = 19");
   db.close();
   const reopened = openDb(path);
   const names = reopened.query("SELECT id, name FROM cron_entries ORDER BY id").all();
   expect(names).toEqual([{ id: "other", name: null }, { id: "up", name: "Memory upkeep" }]);
+  reopened.close();
+});
+
+test("a2a peer provenance survives with the running session and clears", () => {
+  const db = openDb(path);
+  const sessions = new SessionStore(db);
+  sessions.create({ id: "s1", platform: "a2a", attachedPlace: null, attachedTitle: null, reportPlace: "web:web", reportTitle: "web", now: 1 });
+  sessions.setRunPeer("s1", { from: "a2a:ctx-1", text: "external request" });
+  db.close();
+  const reopened = openDb(path);
+  const store = new SessionStore(reopened);
+  expect(store.get("s1")!.runPeer).toEqual({ from: "a2a:ctx-1", text: "external request" });
+  store.setRunPeer("s1", null);
+  expect(store.get("s1")!.runPeer).toBeNull();
   reopened.close();
 });
 

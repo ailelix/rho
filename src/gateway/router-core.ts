@@ -20,6 +20,7 @@ import { newSessionId, resolveId, shortIds } from "./ids.ts";
 import { placeId, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { SessionSink, type SinkMode } from "./sink.ts";
 import type { Titler } from "./title.ts";
+import type { PeerRequest } from "../utils/peer.ts";
 
 /** How a subagent is opened beyond its role: an install run gets only confined readers, stage, and search tools. */
 export interface SubagentOptions {
@@ -105,6 +106,10 @@ export interface RouterOptions {
   openAcp?(name: string, o: { approvalKey: string; progress(line: string): void }): Promise<Agent>;
   /** Names of the configured ACP agents, for the subagent tool's role list and for validating `acp:<name>`. */
   acpAgents?(): string[];
+  /** Platform names whose places carry external peers, not the owner (currently "a2a"). */
+  peerPlatforms?: Set<string>;
+  /** Days after which an idle peer session is offloaded; 0 keeps it. */
+  peerIdleOffloadDays?: number;
   now?(): number;
   /** Reviews a run's reply before it is posted; absent when the reflect role is unset. */
   reflect?: {
@@ -173,6 +178,8 @@ export interface SessionState {
   place: Place | undefined;
   /** The configured ACP agent a subagent drives, when its role was `acp:<name>`. */
   acp?: string;
+  /** The peer request behind the current run, inherited by subagents and never added to owner messages. */
+  peerRequest?: PeerRequest;
   /** Non-undefined for a subagent session: its parent, resolved role, short task label, and run mode flags. */
   subagent?: {
     parent: SessionState;
@@ -221,6 +228,8 @@ export interface RunInput {
   delegatedText?: string;
   /** Non-owner context for the run (e.g. a background subagent wake report). */
   nonOwnerContext?: string;
+  /** An external A2A peer's request that started this run; never the owner's words. */
+  peerRequest?: PeerRequest;
   /** Emits a succeeded-tool line when `[runs] progress = "detailed"`. */
   onDetail?(line: string): void;
   /** Subagent short id prefix passed through to `detailLine`. */
@@ -346,6 +355,16 @@ export class RouterCore {
   }
 
   /** What a session's log lines carry: its place, or for a session never stored (a cron task) its short id. */
+  isPeerPlatform(name: string): boolean {
+    return this.o.peerPlatforms?.has(name) ?? false;
+  }
+
+  /** Whether a place id ("a2a:<contextId>") belongs to a peer-carrying platform. */
+  isPeerPlace(placeKey: string): boolean {
+    const at = placeKey.indexOf(":");
+    return at > 0 && this.isPeerPlatform(placeKey.slice(0, at));
+  }
+
   ctx(s: SessionState): string {
     const r = this.o.store.get(s.id);
     return r ? (r.attachedPlace ?? r.reportPlace) : s.short;

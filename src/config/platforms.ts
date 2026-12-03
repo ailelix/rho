@@ -1,6 +1,6 @@
 import { ConfigError } from "./error.ts";
 
-export const PLATFORM_NAMES = ["discord", "telegram", "slack", "matrix"] as const;
+export const PLATFORM_NAMES = ["discord", "telegram", "slack", "matrix", "a2a"] as const;
 export type PlatformName = (typeof PLATFORM_NAMES)[number];
 
 export interface BasePlatformConfig {
@@ -39,11 +39,23 @@ export interface MatrixConfig extends BasePlatformConfig {
   rooms: string[];
 }
 
+/** The inbound A2A endpoint. It has no owner or home channel of its own and mounts on the WebUI server. */
+export interface A2aPlatformConfig {
+  enabled: boolean;
+  tokenEnv: string;
+  token?: string;
+  name: string;
+  description: string;
+  /** Offload a peer session idle this many days; 0 keeps it. */
+  idleOffloadDays: number;
+}
+
 export interface PlatformsConfig {
   discord?: DiscordConfig;
   telegram?: TelegramConfig;
   slack?: SlackConfig;
   matrix?: MatrixConfig;
+  a2a?: A2aPlatformConfig;
 }
 
 type Env = Record<string, string | undefined>;
@@ -72,6 +84,12 @@ function strList(v: unknown, key: string): string[] {
 function bool(v: unknown, key: string, dflt: boolean): boolean {
   if (v === undefined) return dflt;
   if (typeof v !== "boolean") throw new ConfigError(`${key} must be true or false`);
+  return v;
+}
+
+function count(v: unknown, key: string, dflt: number): number {
+  if (v === undefined) return dflt;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0) throw new ConfigError(`${key} must be a non-negative integer`);
   return v;
 }
 
@@ -198,6 +216,20 @@ function parseMatrix(raw: unknown, env: Env): MatrixConfig {
   };
 }
 
+function parseA2a(raw: unknown, env: Env): A2aPlatformConfig {
+  const a = table(raw, "platforms.a2a");
+  const tokenEnv = str(a.token_env, "platforms.a2a.token_env") ?? "RHO_A2A_TOKEN";
+  const token = env[tokenEnv];
+  return {
+    enabled: bool(a.enabled, "platforms.a2a.enabled", true),
+    tokenEnv,
+    ...(token ? { token } : {}),
+    name: str(a.name, "platforms.a2a.name") ?? "rho",
+    description: str(a.description, "platforms.a2a.description") ?? "rho's personal agent",
+    idleOffloadDays: count(a.idle_offload_days, "platforms.a2a.idle_offload_days", 30),
+  };
+}
+
 export function parsePlatforms(raw: unknown, env: Env): PlatformsConfig {
   if (raw === undefined) return {};
   const t = table(raw, "platforms");
@@ -211,6 +243,8 @@ export function parsePlatforms(raw: unknown, env: Env): PlatformsConfig {
       out.slack = parseSlack(val, env);
     } else if (name === "matrix") {
       out.matrix = parseMatrix(val, env);
+    } else if (name === "a2a") {
+      out.a2a = parseA2a(val, env);
     } else {
       throw new ConfigError(`unknown platform "platforms.${name}"; known platforms: ${PLATFORM_NAMES.join(", ")}`);
     }
@@ -225,10 +259,11 @@ export function platformSecretEnvNames(p: PlatformsConfig): string[] {
   if (p.telegram) names.push(p.telegram.tokenEnv);
   if (p.slack) names.push(p.slack.botTokenEnv, p.slack.appTokenEnv);
   if (p.matrix) names.push(p.matrix.accessTokenEnv);
+  if (p.a2a) names.push(p.a2a.tokenEnv);
   return names;
 }
 
 /** True when at least one configured messaging platform is enabled. */
 export function hasEnabledPlatform(p: PlatformsConfig): boolean {
-  return Boolean(p.discord?.enabled || p.telegram?.enabled || p.slack?.enabled || p.matrix?.enabled);
+  return Boolean(p.discord?.enabled || p.telegram?.enabled || p.slack?.enabled || p.matrix?.enabled || p.a2a?.enabled);
 }

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Database } from "bun:sqlite";
+import type { PeerRequest } from "../utils/peer.ts";
 
 /** Ordered migrations; index + 1 is the PRAGMA user_version after applying. Append only. */
 const MIGRATIONS: string[] = [
@@ -71,6 +72,8 @@ const MIGRATIONS: string[] = [
     status TEXT NOT NULL,
     last_verdict TEXT
   )`,
+  // A2A peer provenance for the run left running, so a resume keeps labelling it as a peer request.
+  `ALTER TABLE sessions ADD COLUMN run_peer TEXT`,
 ];
 
 export function openDb(path: string): Database {
@@ -132,6 +135,8 @@ export interface SessionRecord {
   resumeCount: number;
   /** The owner's messages in the run left running (its prompt, then any steers); [] when none were recorded. */
   runOwnerTexts: string[];
+  /** The A2A peer request behind the run left running, or null for an owner/cron run. */
+  runPeer: PeerRequest | null;
 }
 
 interface SessionRow {
@@ -149,6 +154,7 @@ interface SessionRow {
   running: number;
   resume_count: number;
   run_owner_texts: string | null;
+  run_peer: string | null;
 }
 
 const toSession = (r: SessionRow): SessionRecord => ({
@@ -166,7 +172,19 @@ const toSession = (r: SessionRow): SessionRecord => ({
   running: r.running === 1,
   resumeCount: r.resume_count,
   runOwnerTexts: parseOwnerTexts(r.run_owner_texts),
+  runPeer: parsePeer(r.run_peer),
 });
+
+function parsePeer(raw: string | null): PeerRequest | null {
+  if (!raw) return null;
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (v && typeof v === "object" && "from" in v && "text" in v && typeof v.from === "string" && typeof v.text === "string") {
+      return { from: v.from, text: v.text };
+    }
+  } catch { /* a bad row is no peer provenance */ }
+  return null;
+}
 
 function parseOwnerTexts(raw: string | null): string[] {
   if (!raw) return [];
@@ -249,10 +267,22 @@ export class SessionStore {
     this.db.query("UPDATE sessions SET run_owner_texts = ? WHERE id = ?").run(texts === null ? null : JSON.stringify(texts), id);
   }
 
+  /** Records the A2A peer behind the running run; null clears it when the run ends. */
+  setRunPeer(id: string, peer: PeerRequest | null): void {
+    this.db.query("UPDATE sessions SET run_peer = ? WHERE id = ?").run(peer === null ? null : JSON.stringify(peer), id);
+  }
+
   /** Appends an owner message steered into the running run. */
   appendRunOwnerText(id: string, text: string): void {
     const texts = [...(this.get(id)?.runOwnerTexts ?? []), text];
     this.setRunOwnerTexts(id, texts);
+  }
+
+  /** Attached sessions on `platforms` whose last activity is older than `before`. */
+  attachedIdle(platforms: ReadonlySet<string>, before: number): SessionRecord[] {
+    return (this.db.query("SELECT * FROM sessions WHERE attached_place IS NOT NULL AND last_active < ? ORDER BY last_active ASC").all(before) as SessionRow[])
+      .map(toSession)
+      .filter((r) => platforms.has(r.platform));
   }
 
   /** Sessions still marked running from before a restart or crash. */

@@ -14,6 +14,8 @@ import { shouldReflect } from "../reflect/reflect.ts";
 import { asideLine } from "../reflect/verdict.ts";
 import { buildView, type RunItem } from "../reflect/view.ts";
 import { type RouterApi, withIcon } from "./commands.ts";
+import { peerCommandAllowed, peerCommandVisible } from "./peer-commands.ts";
+import { PEER_COMMAND_DENIED } from "./peer-commands.ts";
 import type { HistoryEntry } from "./history.ts";
 import { goalContinuePrompt, goalStartPrompt } from "./internal-prompts.ts";
 import { newSessionId, shortIds } from "./ids.ts";
@@ -125,14 +127,23 @@ export class Router implements Gateway, RouterApi {
 
   // --- Gateway & command discovery ---
 
-  commandList(): CommandInfo[] {
-    return this.core.o.commands.list().map(({ name, description, usage }) => ({ name, description, usage }));
+  isPeerPlace(place: Place): boolean {
+    return this.core.isPeerPlace(placeId(place));
   }
 
-  complete(text: string): { value: string; label: string }[] {
+  commandList(place?: Place): CommandInfo[] {
+    const peer = place !== undefined && this.core.isPeerPlace(placeId(place));
+    return this.core.o.commands.list()
+      .filter((c) => !peer || peerCommandVisible(c.name))
+      .map(({ name, description, usage }) => ({ name, description, usage }));
+  }
+
+  complete(text: string, place?: Place): { value: string; label: string }[] {
     // A command's complete() reads a trailing space as "the next word starts here"; running a command trims it.
     const m = this.core.o.commands.match(text, { keepTrailing: true });
-    return m?.command.complete?.(m.args, this) ?? [];
+    if (!m) return [];
+    if (place !== undefined && this.core.isPeerPlace(placeId(place)) && !peerCommandAllowed(m.command.name, m.args)) return [];
+    return m.command.complete?.(m.args, this) ?? [];
   }
 
   async models(o?: { force?: boolean }): Promise<CatalogProvider[]> {
@@ -204,9 +215,14 @@ export class Router implements Gateway, RouterApi {
   // --- Message intake, steering, queueing, and run loop ---
 
   async message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void> {
+    const key = placeId(place);
+    const peer = this.core.isPeerPlace(key);
     const m = this.core.o.commands.match(text);
     if (m) {
-      const key = placeId(place);
+      if (peer && !peerCommandAllowed(m.command.name, m.args)) {
+        await out.reply(PEER_COMMAND_DENIED);
+        return;
+      }
       this.core.log.info(`command /${m.command.name}`, key);
       const ctrl = m.command.name === "stop" ? undefined : new AbortController();
       let set: Set<AbortController> | undefined;
@@ -233,8 +249,8 @@ export class Router implements Gateway, RouterApi {
     s.lastActive = this.core.now();
     // A reply to a cron output carries that output into this run as quoted context. The approval run is told only
     // the owner's own words, plus a fixed line: cron output is a page or a script's stdout, never the owner's voice.
-    let ownerText = text;
-    if (quoted) {
+    let ownerText = peer ? "" : text;
+    if (quoted && !peer) {
       ownerText = `${text}\n\n${CRON_REPLY_NOTE}`;
       text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
     }
@@ -255,7 +271,7 @@ export class Router implements Gateway, RouterApi {
         // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
         if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
           this.core.log.info("steered into the running run", placeId(place));
-          this.noteOwnerMessage(s, ownerText);
+          if (!peer) this.noteOwnerMessage(s, ownerText);
           await out.ack("steered");
           return;
         }
@@ -270,6 +286,7 @@ export class Router implements Gateway, RouterApi {
 
   /** An owner message steered into the running run: the approval run hears it, and a resume after a restart will too. */
   private noteOwnerMessage(s: SessionState, text: string): void {
+    if (this.core.isPeerPlatform(s.platform)) return;
     s.runOwnerMessages.push(text);
     this.core.o.approvals?.noteOwnerMessage(s.id, text);
     if (s.persist) this.core.o.store.appendRunOwnerText(s.id, text);
@@ -357,17 +374,32 @@ export class Router implements Gateway, RouterApi {
     // A background-subagent wake run (`trigger === "subagent"`) has no owner messages of its own; its report
     // goes to approvals as non-owner context and is never stored in run_owner_texts.
     const isWake = trigger === "subagent";
+    const isPeer = this.core.isPeerPlace(placeKey);
+    const peerFrom = `a2a:${placeKey.slice(placeKey.indexOf(":") + 1)}`;
+    const rec = this.core.o.store.get(s.id);
+    // A resume reads the peer from the persisted run; a background-subagent wake keeps the peer its subagent
+    // inherited; a peer place carries the current peer message. A goal round of a peer session reuses the
+    // request that started it, not rho's continuation prompt.
+    const peerRequest = trigger === "resume"
+      ? (rec?.runPeer ?? undefined)
+      : trigger === "subagent"
+        ? s.peerRequest
+        : isPeer
+          ? (trigger === "goal" ? (s.peerRequest ?? { from: peerFrom, text }) : { from: peerFrom, text })
+          : undefined;
     const ownerMessages =
       trigger === "resume"
-        ? (this.core.o.store.get(s.id)?.runOwnerTexts ?? [])
-        : isWake
+        ? (peerRequest ? [] : (rec?.runOwnerTexts ?? []))
+        : isWake || peerRequest
           ? []
           : undefined;
     const nonOwnerContext = isWake ? (ownerText ?? text) : undefined;
     s.runOwnerMessages = ownerMessages ? [...ownerMessages] : [ownerText ?? text];
+    s.peerRequest = peerRequest;
     if (s.persist) {
       this.core.o.store.setRunning(s.id, true);
       if (trigger !== "resume") this.core.o.store.setRunOwnerTexts(s.id, ownerMessages ?? [ownerText ?? text]);
+      this.core.o.store.setRunPeer(s.id, peerRequest ?? null);
       const goal = this.core.o.goals?.get(s.id);
       if (trigger === "goal" && goal && goal.status === "active" && goal.round === 0) {
         this.core.o.goals!.set({ ...goal, round: 1, startedAt: this.core.now() });
@@ -387,9 +419,10 @@ export class Router implements Gateway, RouterApi {
         text, role: this.core.o.defaultRole, attended: true, trigger,
         onDetail: (line) => { void sink.detail?.(line).catch(sendFailed("detail progress")); },
         ...(images ? { images } : {}),
-        ...(isWake ? { ownerText: "" } : ownerText === undefined ? {} : { ownerText }),
+        ...(isWake || peerRequest ? { ownerText: "" } : ownerText === undefined ? {} : { ownerText }),
         ...(ownerMessages ? { ownerMessages } : {}),
         ...(nonOwnerContext !== undefined ? { nonOwnerContext } : {}),
+        ...(peerRequest ? { peerRequest } : {}),
       });
       // A run stopped by /stop (or /new) ends silently: the command itself replies.
       const stoppedByRequest = r.outcome === "aborted" && s.stopRequested;
@@ -419,11 +452,14 @@ export class Router implements Gateway, RouterApi {
     } finally {
       clearInterval(typingTimer);
       s.running = false;
+      // A peer place keeps the last request for wake and goal rounds; every other run clears it.
+      if (!isPeer) s.peerRequest = undefined;
       s.lastActive = this.core.now();
       if (s.persist && !s.interruptedByShutdown) {
         this.core.o.store.setRunning(s.id, false);
         this.core.o.store.setResumeCount(s.id, 0);
         this.core.o.store.setRunOwnerTexts(s.id, null);
+        this.core.o.store.setRunPeer(s.id, null);
       }
     }
     if (s.reopenAfterRun) {
@@ -455,6 +491,7 @@ export class Router implements Gateway, RouterApi {
       ...(o.ownerMessages ? { ownerMessages: o.ownerMessages } : {}),
       ...(o.delegatedText !== undefined ? { delegatedMessages: [o.delegatedText] } : {}),
       ...(o.nonOwnerContext !== undefined ? { nonOwnerContext: [o.nonOwnerContext] } : {}),
+      ...(o.peerRequest ? { peerRequest: o.peerRequest } : {}),
     });
     const { runs, store } = this.core.o;
     const sendFailed = (what: string) => (e: unknown) => this.core.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
@@ -763,20 +800,40 @@ export class Router implements Gateway, RouterApi {
     }).catch((e) => this.core.log.warn(`could not name the session: ${errMsg(e)}`, ctx));
   }
 
-  /** Closes agents idle for longer than idle_dispose_minutes; their sessions reopen on the next run. */
+  /** Closes agents idle for longer than idle_dispose_minutes, and offloads expired peer sessions. */
   async sweepIdle(): Promise<void> {
     const minutes = this.core.o.sessions.idleDisposeMinutes;
-    if (minutes <= 0) return;
+    const peerDays = this.core.o.peerIdleOffloadDays ?? 30;
     const closing: Promise<void>[] = [];
     for (const s of this.core.sessions.values()) {
       if (!s.persist && s.subagent) continue;
-      if (!s.agent || s.pending > 0 || s.running || this.subs.runningSubagents(s).length > 0) continue;
-      if (this.core.now() - s.lastActive > minutes * 60_000) {
+      if (s.pending > 0 || s.running || this.subs.runningSubagents(s).length > 0) continue;
+      if (minutes > 0 && s.agent && this.core.now() - s.lastActive > minutes * 60_000) {
         this.core.log.info(`closed idle agent (idle over ${minutes} min)`, this.core.ctx(s));
         closing.push(this.subs.disposeSubagents(s).then(() => this.core.closeAgent(s)));
       }
+      if (peerDays > 0 && s.persist && this.core.isPeerPlatform(s.platform)
+        && this.core.now() - s.lastActive > peerDays * 86_400_000) {
+        const rec = this.core.o.store.get(s.id);
+        if (!rec?.attachedPlace) continue;
+        const place = this.core.placeOf(s.id);
+        this.core.log.info(`offloaded peer session idle over ${peerDays} days`, this.core.ctx(s));
+        await this.sessionOps.offload(place, s.sink);
+      }
     }
     await Promise.all(closing);
+
+    // After a restart peer sessions are loaded lazily, so expiry must come from the store too.
+    const peerPlatforms = this.core.o.peerPlatforms;
+    if (peerDays > 0 && peerPlatforms && peerPlatforms.size > 0) {
+      const cutoff = this.core.now() - peerDays * 86_400_000;
+      for (const rec of this.core.o.store.attachedIdle(peerPlatforms, cutoff)) {
+        if (this.core.sessions.has(rec.id)) continue;
+        const place = this.core.placeOf(rec.id);
+        this.core.log.info(`offloaded peer session idle over ${peerDays} days`, rec.attachedPlace ?? undefined);
+        await this.sessionOps.detachCurrent(place);
+      }
+    }
   }
 
   /** Stops accepting new runs and waits for all in-flight runs to finish naturally before shutdown. */
@@ -849,6 +906,7 @@ export class Router implements Gateway, RouterApi {
         store.setRunning(rec.id, false);
         store.setResumeCount(rec.id, 0);
         store.setRunOwnerTexts(rec.id, null);
+        store.setRunPeer(rec.id, null);
         const g = goals?.get(rec.id);
         if (g && g.status === "active") goals?.set({ ...g, status: "paused" });
         if (off) this.core.log.info(`session ${short} (${title}) ${why}`, targetKey);
@@ -919,6 +977,7 @@ export class Router implements Gateway, RouterApi {
   }
 
   private async answerFor(place: Place, choice: ApprovalChoice, id?: string): Promise<string | void> {
+    if (this.core.isPeerPlace(placeId(place))) return "Not available to A2A agents.";
     let sid: string | undefined;
     if (id) {
       const r = this.core.byId(id, true);
@@ -1301,6 +1360,7 @@ export class Router implements Gateway, RouterApi {
     const s = this.core.stateOf(rec.id, rec.platform);
     const approvalKey = btwApprovalKey(place);
     const role = rec.modelOverride && !s.usedFallback ? undefined : "default";
+    const peer = this.core.isPeerPlace(key);
     let btwAgent: Agent | undefined;
     const onAbort = () => { void btwAgent?.abort(); };
     const promise = (async () => {
@@ -1308,9 +1368,10 @@ export class Router implements Gateway, RouterApi {
       signal?.addEventListener("abort", onAbort, { once: true });
       approvals?.beginRun(approvalKey, {
         out,
-        ownerText: question,
+        ownerText: peer ? "" : question,
         attended: true,
         sessionId: s.id,
+        ...(peer ? { ownerMessages: [], peerRequest: { from: `a2a:${place.key}`, text: question } } : {}),
       });
       let cancelLimit: (() => void) | undefined;
       let abandoned = false;

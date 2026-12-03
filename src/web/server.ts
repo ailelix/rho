@@ -34,6 +34,8 @@ export interface WebServerOptions {
   onApi?(ctx: WebRequestContext): Promise<Response | undefined>;
   /** Serves authenticated `/media/<sha256>` image URLs. */
   onMedia?(ctx: WebRequestContext): Promise<Response | undefined>;
+  /** A2A's own routes and Bearer-token auth; checked after the Host gate and before the cookie login/Origin checks. */
+  a2a?: { handle(req: Request, url: URL): Promise<Response | undefined> };
   ws?: {
     open?(ws: ServerWebSocket<WebSocketData>): void;
     message?(ws: ServerWebSocket<WebSocketData>, message: string | Buffer): void;
@@ -105,12 +107,18 @@ export class WebServer {
           return json({ error: "Forbidden host" }, 403);
         }
 
+        const url = new URL(req.url);
+
+        // A2A authenticates with its own Bearer token, so it bypasses the cookie login and the browser Origin rule.
+        if (this.o.a2a) {
+          const res = await this.o.a2a.handle(req, url);
+          if (res) return res;
+        }
+
         const auth = authorizeRequest(req, remoteIp, web, sessions, this.now());
         if (!isAllowedOrigin(req, hostHeader, auth.isHttps)) {
           return json({ error: "Forbidden origin" }, 403);
         }
-
-        const url = new URL(req.url);
 
         if (url.pathname === "/ws") {
           if (!this.o.ws) return new Response("WebSocket unavailable", { status: 404 });

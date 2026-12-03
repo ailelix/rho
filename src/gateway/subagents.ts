@@ -177,6 +177,7 @@ export class RouterSubagents {
     s.isInstall = Boolean(o?.install);
     s.roleName = role;
     if (acpName !== undefined) s.acp = acpName;
+    if (parent.peerRequest) s.peerRequest = parent.peerRequest;
     s.cronEntryId = parent.cronEntryId;
     s.parentSessionId = this.core.ownerSessionId(parent);
     if (keepable) {
@@ -277,6 +278,7 @@ export class RouterSubagents {
       const inheritedOwner = parent.attended
         ? (liveOwner && liveOwner.length > 0 ? liveOwner : [...parent.runOwnerMessages])
         : [];
+      const peerRequest = parent.peerRequest ?? s.peerRequest;
       result = await this.ops.runLoop(s, {
         text,
         role: resolved,
@@ -286,6 +288,7 @@ export class RouterSubagents {
         ownerText: "",
         ownerMessages: inheritedOwner,
         delegatedText: text,
+        ...(peerRequest ? { peerRequest } : {}),
         subagentShort: s.short,
         skipReflect: true,
         onDetail: (line) => this.emitDetail(parent, line),
@@ -327,6 +330,8 @@ export class RouterSubagents {
       ? subagentReport(sub.short, { failed: errMsg(thrown) })
       : subagentReport(sub.short, { outcome: result?.outcome ?? "done", rendered: result?.rendered ?? "" });
     const note = `${SUBAGENT_WAKE_NOTE}\n\n${msg}`;
+    // A wake run inside an A2A session keeps the peer provenance: it is still work the peer's request started.
+    if (!parent.peerRequest && sub.peerRequest) parent.peerRequest = sub.peerRequest;
     if (parent.agent && this.ops.steerable(parent, parent.agent)) {
       if (await this.ops.trySteer(parent, parent.agent, msg)) {
         this.core.o.approvals?.noteNonOwnerContext?.(parent.id, note);

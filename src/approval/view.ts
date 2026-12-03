@@ -1,3 +1,5 @@
+import type { PeerRequest } from "../utils/peer.ts";
+
 export type ApprovalChoice = "once" | "session" | "always" | "deny";
 
 export interface ApprovalView {
@@ -16,6 +18,8 @@ export interface ApprovalView {
   session?: { short: string; title: string };
   /** Whether that session was attached to the place the prompt is shown in. Set by the sink. */
   attached?: boolean;
+  /** The A2A peer request behind an inbound-peer run, for platforms that forward the prompt. */
+  peerRequest?: PeerRequest;
 }
 
 export interface ApprovalHandle {

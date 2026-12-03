@@ -54,6 +54,21 @@ token = "${A2A_TOKEN}"                # optional Bearer token
 
 The model calls `a2a_send(agent, message, contextId?)`. rho fetches and caches the remote Agent Card, sends `message/send`, polls `tasks/get` until the task is terminal (cancelling with `tasks/cancel` on a timeout or `/stop`), and returns the status text plus artifacts. It remembers the last `contextId` per agent, so follow-ups continue the conversation; pass `contextId` explicitly to switch. Outbound calls are classified as read-tier tool calls, so `[approval] ask`/`deny` rules for `a2a_send` apply.
 
+## A2A platform (inbound)
+
+```toml
+[platforms.a2a]
+enabled            = true
+token_env          = "RHO_A2A_TOKEN"
+name               = "rho"
+description        = "rho's personal agent"
+idle_offload_days  = 30
+```
+
+`[platforms.a2a]` makes rho an A2A agent: `GET /.well-known/agent-card.json` describes it and `POST /a2a` speaks the JSON-RPC binding (`message/send`, `tasks/get`, `tasks/cancel`). It mounts on the WebUI's HTTP server, so it needs `[web]`; without the token rho logs and skips it. The Agent Card is public; `/a2a` requires `Authorization: Bearer <token>`.
+
+An A2A `contextId` is a place (`a2a:<contextId>`) whose session behaves like any attached session: `/session`, `/status`, the WebUI and resume see it. The sender is a peer, never the owner: its words never become owner messages, and risky calls are asked of the owner at a home channel (or the WebUI), labelled with the peer's request. Most commands stay available; install, skill/mcp removal, approvals, cron, resume, session except offload, and `/stop <id>` are refused. Peer sessions idle for `idle_offload_days` are offloaded (0 keeps them).
+
 ## Platforms
 
 Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`)

@@ -2,6 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { AcpAgent } from "../acp/client.ts";
+import { A2aPlatform } from "../platforms/a2a/platform.ts";
 import { a2aToolsFor } from "../a2a/tool.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +185,8 @@ export interface RouterDeps {
   installToolsFor(r: OpenRequest): ToolDefinition[];
   outgoingFor(placeId: string): Outgoing | undefined;
   configuredMcpNames?: () => string[];
+  peerPlatforms?: Set<string>;
+  peerIdleOffloadDays?: number;
   recordUsage?: UsageSink;
   /** The providers' model lists, for the model pickers. */
   catalog?: ModelCatalog;
@@ -203,7 +206,7 @@ export function buildRouter(d: RouterDeps): Router {
   const {
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
     openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
-    dataDir, workspace, home, outgoingFor, media,
+    dataDir, workspace, home, outgoingFor, media, peerPlatforms, peerIdleOffloadDays,
   } = d;
   const openCommon = commonAt;
   // Tests build a partial cfg; no [acp] table means no ACP agents.
@@ -441,6 +444,8 @@ export function buildRouter(d: RouterDeps): Router {
       }),
     // Detached sessions and moves post to a place no message came from, routed by the place's platform prefix.
     outgoingFor,
+    ...(peerPlatforms ? { peerPlatforms } : {}),
+    ...(peerIdleOffloadDays !== undefined ? { peerIdleOffloadDays } : {}),
     openAcp: async (name, o) => {
       const agentConfig = acpAgents[name];
       if (!agentConfig) throw new Error(`No ACP agent "${name}".`);
@@ -641,6 +646,29 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const toolsFor = (place: Place, out: Outgoing): ToolDefinition[] =>
     platformFor(place)?.messageTools(place, out) ?? [];
 
+  const a2aCfg = cfg.platforms.a2a;
+  let a2aPlatform: A2aPlatform | undefined;
+  if (a2aCfg?.enabled) {
+    if (!webOn) {
+      log.warn("platforms.a2a needs the WebUI HTTP server; not starting it", "a2a");
+    } else if (!a2aCfg.token) {
+      log.warn(`${a2aCfg.tokenEnv} is not set (platforms.a2a.token_env); not starting A2A`, "a2a");
+    } else {
+      const homeOutgoing = async (): Promise<Outgoing | undefined> => {
+        for (const p of platforms.values()) {
+          if (p.name === "a2a" || !p.homePlace) continue;
+          const id = await p.homePlace();
+          const out = id ? p.outgoing?.(id) : undefined;
+          if (out) return out;
+        }
+        return platforms.get("web")?.outgoing?.(`${WEB_PLACE.platform}:${WEB_PLACE.key}`);
+      };
+      a2aPlatform = new A2aPlatform(a2aCfg, { workspace, homeOutgoing, log });
+      messaging.push(a2aPlatform);
+      platforms.set(a2aPlatform.name, a2aPlatform);
+    }
+  }
+
   const reflectRole = roles.get("reflect");
   const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage) : undefined;
   const goalJudge = new RoleGoalJudge(runtime, reflectRole?.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage);
@@ -653,6 +681,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => platformNamed(id.slice(0, Math.max(0, id.indexOf(":"))))?.outgoing(id),
     configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
+    peerPlatforms: new Set(a2aPlatform ? ["a2a"] : []),
+    peerIdleOffloadDays: a2aCfg?.idleOffloadDays ?? 30,
     recordUsage,
     catalog,
   });
@@ -714,6 +744,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     ? new WebServer({
         web: cfg.web, sessions: webSessions, ws: webPlatform.wsHandlers,
         onMedia: (ctx) => media.serve(ctx.url.pathname.slice("/media/".length)),
+        ...(a2aPlatform ? { a2a: a2aPlatform } : {}),
         onApi: async (ctx) =>
           (await webPlatform.handleApi(ctx)) ??
           handleUsageApi(ctx, db, cfg.timezone) ??

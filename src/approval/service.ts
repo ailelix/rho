@@ -12,6 +12,7 @@ import { evaluate, piCredentialFiles, type PolicyContext } from "./policy.ts";
 import { parseRule, preGrantProblem, type Rule } from "../config/rule-syntax.ts";
 import type { RuleFile } from "./rules.ts";
 import type { ApprovalChoice, ApprovalHandle, ApprovalOut, ApprovalView } from "./view.ts";
+import { peerLabel, type PeerRequest } from "../utils/peer.ts";
 
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the user what you wanted to do and why.`;
@@ -29,6 +30,8 @@ export interface RunInfo {
   delegatedMessages?: string[];
   /** Non-owner context for the run (e.g. a background subagent wake report). */
   nonOwnerContext?: string[];
+  /** A message from an external A2A agent that started this run; never the owner's words. */
+  peerRequest?: PeerRequest;
 }
 export type AnswerResult = "answered" | "nothing" | "not-offered";
 export interface ApprovalControl {
@@ -75,6 +78,7 @@ interface RunState {
   ownerMessages: string[];
   delegatedMessages: string[];
   nonOwnerContext: string[];
+  peerRequest?: PeerRequest;
   denials: number;
   warned: Set<string>;
 }
@@ -111,6 +115,7 @@ export class Approvals implements ApprovalControl {
       ownerMessages: run.attended ? [...(run.ownerMessages ?? [run.ownerText])] : [],
       delegatedMessages: [...(run.delegatedMessages ?? [])],
       nonOwnerContext: [...(run.nonOwnerContext ?? [])],
+      ...(run.peerRequest ? { peerRequest: run.peerRequest } : {}),
       denials: 0,
       warned: new Set(),
     });
@@ -229,7 +234,10 @@ export class Approvals implements ApprovalControl {
       tool: call.tool,
       detail: desc.detail,
       ...(desc.fullDetail !== undefined ? { fullDetail: desc.fullDetail } : {}),
-      reasons: v.reasons,
+      reasons: run?.peerRequest
+        ? [...v.reasons, `an external A2A agent (${peerLabel(run.peerRequest.from)}) sent this request; it is not the owner`]
+        : v.reasons,
+      ...(run?.peerRequest ? { peerRequest: run.peerRequest } : {}),
     };
     if (!run) return deny(NOBODY);
     if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
@@ -257,6 +265,7 @@ export class Approvals implements ApprovalControl {
           ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }),
           ...(run.delegatedMessages.length ? { delegatedMessages: [...run.delegatedMessages] } : {}),
           ...(run.nonOwnerContext.length ? { nonOwnerContext: [...run.nonOwnerContext] } : {}),
+          ...(run.peerRequest ? { peerRequest: run.peerRequest } : {}),
           ...(run.info.sessionId ? { sessionId: run.info.sessionId } : {}),
           tool: call.tool,
           detail: desc.deciderDetail,

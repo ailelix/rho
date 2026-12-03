@@ -58,6 +58,14 @@ hosts           = []           # extra hostnames, e.g. your proxy's domain
 # url   = "https://agent.example.com"   # Agent Card URL or base URL
 # token = "${A2A_TOKEN}"                # optional Bearer token
 
+# rho as an A2A agent: mounted on the WebUI server, Bearer token required.
+# [platforms.a2a]
+# enabled           = true
+# token_env         = "RHO_A2A_TOKEN"
+# name              = "rho"
+# description       = "rho's personal agent"
+# idle_offload_days = 30              # 0 = never offload a peer session
+
 [runs]
 max_turns        = 200         # 0 = unlimited
 max_minutes      = 20          # 0 = unlimited

@@ -97,10 +97,12 @@ export interface CommandInfo { name: string; description: string; usage: string 
 export interface Gateway {
   message(place: Place, out: Outgoing, text: string, images?: ImageContent[], quoted?: string): Promise<void>;
   answerApproval(id: string, choice: ApprovalChoice): Promise<boolean>;
+  /** Stops the place's attached session (A2A's tasks/cancel uses this). */
+  stop?(place: Place): Promise<string>;
   /** Completions for a partly typed command line; `value` is the full argument text the command would receive. */
-  complete(text: string): { value: string; label: string }[];
-  /** The registry's commands, for a client's autocomplete. */
-  commandList(): CommandInfo[];
+  complete(text: string, place?: Place): { value: string; label: string }[];
+  /** The registry's commands, for a client's autocomplete; a peer place sees only what it may use. */
+  commandList(place?: Place): CommandInfo[];
   /** The providers' model lists for a model picker, refreshed first when stale or forced. */
   models?(o?: { force?: boolean }): Promise<CatalogProvider[]>;
   /** A place's status line, by Router id ("tui:tui"). */
