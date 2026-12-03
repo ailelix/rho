@@ -145,7 +145,7 @@ export class AcpAgent implements Agent {
   private cancelled = false;
   private turnText = "";
   private steerQueue: string[] = [];
-  private readonly toolCalls = new Map<string, SessionUpdate>();
+  private readonly toolCalls = new Map<string, { update: SessionUpdate; line: string }>();
   private readonly terminals = new Map<string, Terminal>();
   private nextTerminal = 1;
   private imageSupported = false;
@@ -339,13 +339,16 @@ export class AcpAgent implements Agent {
         if (isRecord(update.content) && update.content.type === "text" && typeof update.content.text === "string") this.turnText += update.content.text;
         return;
       case "tool_call": {
-        if (update.toolCallId) this.toolCalls.set(update.toolCallId, update);
-        this.o.progress?.(acpToolLine(update));
+        const line = acpToolLine(update);
+        if (update.toolCallId) this.toolCalls.set(update.toolCallId, { update, line });
+        this.o.progress?.(line);
         return;
       }
       case "tool_call_update": {
+        if (update.status !== "completed" && update.status !== "failed") return;
         const known = update.toolCallId ? this.toolCalls.get(update.toolCallId) : undefined;
-        if (update.status === "completed" || update.status === "failed") this.o.progress?.(acpToolLine(update, known));
+        const line = acpToolLine(update, known?.update);
+        if (line !== known?.line) this.o.progress?.(line);
         return;
       }
       case "plan": {

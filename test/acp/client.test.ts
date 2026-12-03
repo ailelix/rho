@@ -69,7 +69,7 @@ describe("ACP agent", () => {
     const result = await a.prompt("hi");
     expect(textOf(result)).toBe("hello world");
     expect(result.assistantMessages[0]?.stopReason).toBeUndefined();
-    expect(lines.filter((l) => l.startsWith("📖 [ACP] Reading a file:"))).toHaveLength(2);
+    expect(lines.filter((l) => l.startsWith("📖 [ACP] Reading a file:"))).toHaveLength(1);
     expect(lines.some((l) => l.startsWith("📋 [ACP]"))).toBe(true);
     await a.dispose();
   });
