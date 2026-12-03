@@ -91,7 +91,8 @@
         "skip": "Cancel"
       },
       "disconnected": "Disconnected — reconnecting…",
-      "changeModel": "Change model"
+      "changeModel": "Change model",
+      "subagents": "subagents"
     },
     "stats": {
       "title": "Usage Statistics",
@@ -358,7 +359,8 @@
         "args": "Arguments (one per line)",
         "cwd": "Working directory",
         "env": "Environment (KEY=value per line)",
-        "delete": "Delete"
+        "delete": "Delete",
+        "envHint": "${VAR} references read .env or the process; the variable must be set."
       },
       "a2a": {
         "agentsTitle": "A2A remote agents",
@@ -368,7 +370,7 @@
         "name": "Name",
         "url": "Agent Card or base URL",
         "tokenRef": "Token reference",
-        "tokenHint": "${VAR} from .env; the value is never shown",
+        "tokenHint": "${VAR} from .env; the variable must already exist or be set below. The value is never shown.",
         "tokenSet": "Token env var is set",
         "tokenNotSet": "Token env var is not set",
         "enabled": "Enabled",

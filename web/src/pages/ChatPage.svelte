@@ -678,6 +678,9 @@
               {#if status.goal}
                 <span>· 🎯 {status.goal.round}{status.goal.maxRounds > 0 ? `/${status.goal.maxRounds}` : ""}{status.goal.status === "active" ? "" : ` (${status.goal.status})`}</span>
               {/if}
+              {#if status.subagents}
+                <span>· {status.subagents} {i18n.t("app.chat.subagents")}{status.acpSubagents ? ` (${status.acpSubagents} ACP)` : ""}</span>
+              {/if}
             </div>
           {/if}
         </div>

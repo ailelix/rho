@@ -772,6 +772,11 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
             const priorToken = prior && typeof prior === "object" && !Array.isArray(prior) && typeof (prior as TomlObj).token === "string"
               ? (prior as TomlObj).token as string
               : undefined;
+            const tokenValue = typeof a.tokenValue === "string" ? a.tokenValue : "";
+            if (tokenRef && tokenValue) {
+              const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(tokenRef);
+              if (m) secrets[m[1]!] = tokenValue;
+            }
             agents[name] = {
               url,
               ...(tokenRef ? { token: tokenRef } : priorToken ? { token: priorToken } : {}),

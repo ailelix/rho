@@ -5,7 +5,7 @@ const params = Type.Object({
   task: Type.String({ description: "The self-contained task to run; its final reply is this tool's result" }),
   role: Type.Optional(Type.String({ description: "A configured role to run it on (default smol)" })),
   background: Type.Optional(Type.Boolean({ description: "Run in the background and return the subagent id immediately (default false)" })),
-  cwd: Type.Optional(Type.String({ description: "Working directory for an acp: subagent (relative resolves against the workspace); ignored/rejected for other roles" })),
+  cwd: Type.Optional(Type.String({ description: "Working directory for an acp: subagent (relative resolves against the workspace); rejected for other roles" })),
 });
 
 const sendParams = Type.Object({

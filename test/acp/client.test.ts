@@ -282,6 +282,20 @@ describe("ACP agent", () => {
     await a.dispose();
   });
 
+  test("a missing subagent cwd is reported clearly", async () => {
+    const a = new AcpAgent({
+      name: "fake",
+      config: { command: bun, args: [fixture], env: { ACP_SCENARIO: "echo" } },
+      workspace,
+      hiddenEnv: () => [],
+      approvalKey: "sub1",
+      cwd: "does-not-exist",
+      check: async () => ({ allow: true }),
+    });
+    await expect(a.prompt("hi")).rejects.toThrow(/cwd .*does not exist or is not a directory/);
+    await a.dispose();
+  });
+
   test("a per-subagent cwd is the default terminal cwd", async () => {
     const project = join(workspace, "project");
     mkdirSync(project, { recursive: true });

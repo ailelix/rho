@@ -91,7 +91,8 @@
         "skip": "取消"
       },
       "disconnected": "连接已断开，正在重连…",
-      "changeModel": "切换模型"
+      "changeModel": "切换模型",
+      "subagents": "子代理"
     },
     "stats": {
       "title": "用量统计",
@@ -358,7 +359,8 @@
         "args": "参数（每行一个）",
         "cwd": "工作目录",
         "env": "环境变量（每行 KEY=value）",
-        "delete": "删除"
+        "delete": "删除",
+        "envHint": "${VAR} 从 .env 或进程读取；变量必须已设置。"
       },
       "a2a": {
         "agentsTitle": "A2A 远程代理",
@@ -368,7 +370,7 @@
         "name": "名称",
         "url": "Agent Card 或基础 URL",
         "tokenRef": "令牌引用",
-        "tokenHint": "从 .env 读取 ${VAR}；不会显示值",
+        "tokenHint": "从 .env 读取 ${VAR}；变量必须已存在或在下方设置。不会显示值。",
         "tokenSet": "令牌环境变量已设置",
         "tokenNotSet": "令牌环境变量未设置",
         "enabled": "启用",

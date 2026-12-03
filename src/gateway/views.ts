@@ -203,7 +203,9 @@ export class RouterViews {
       `Model: ${model}`,
       `Context tokens: ${tokens ?? "unknown"}`,
       `State: ${this.stateText(s)}`,
-      `Subagents: ${s && s.subagents.size > 0 ? [...s.subagents].map((sub) => `${subTag(sub)} (${isRunning(sub) ? "running" : "idle"})`).join(", ") : "none"}`,
+      ...(s && s.subagents.size > 0
+        ? [`Subagents: ${[...s.subagents].map((sub) => `${subTag(sub)} (${isRunning(sub) ? "running" : "idle"})`).join(", ")}`]
+        : []),
       `Pending approval: ${pending}`,
       ...(plan?.length ? ["", "Plan:", ...planLines(plan)] : []),
     ].join("\n");

@@ -64,8 +64,8 @@
   // ACP / A2A drafts
   let acpDraft = $state<{ name: string; command: string; args: string; cwd: string; env: string }[]>([]);
   let newAcp = $state({ name: "", command: "", args: "", cwd: "", env: "" });
-  let a2aAgentsDraft = $state<{ name: string; url: string; tokenRef: string }[]>([]);
-  let newA2aAgent = $state({ name: "", url: "", tokenRef: "" });
+  let a2aAgentsDraft = $state<{ name: string; url: string; tokenRef: string; tokenValue: string }[]>([]);
+  let newA2aAgent = $state({ name: "", url: "", tokenRef: "", tokenValue: "" });
   let a2aServerDraft = $state({
     exists: false,
     enabled: true,
@@ -139,7 +139,7 @@
       cwd: a.cwd,
       env: Object.entries(a.env).map(([k, v]) => `${k}=${v}`).join("\n"),
     }));
-    a2aAgentsDraft = s.a2a.agents.map((a) => ({ name: a.name, url: a.url, tokenRef: a.tokenRef }));
+    a2aAgentsDraft = s.a2a.agents.map((a) => ({ name: a.name, url: a.url, tokenRef: a.tokenRef, tokenValue: "" }));
     a2aServerDraft = s.a2a.server
       ? { exists: true, ...s.a2a.server }
       : { exists: false, enabled: true, name: "rho", description: "rho's personal agent", idleOffloadDays: 30, tokenEnv: "RHO_A2A_TOKEN", hasToken: false, agentCardUrl: "" };
@@ -345,7 +345,7 @@
     try {
       const agents = a2aAgentsDraft
         .filter((a) => a.name.trim())
-        .map((a) => ({ name: a.name.trim(), url: a.url.trim(), tokenRef: a.tokenRef.trim() }));
+        .map((a) => ({ name: a.name.trim(), url: a.url.trim(), tokenRef: a.tokenRef.trim(), tokenValue: a.tokenValue }));
       const next = await apiPut<SettingsSnapshot>("/api/settings/a2a", {
         agents,
         server: a2aServerDraft.exists
@@ -371,7 +371,7 @@
   function addA2aAgent(): void {
     if (!newA2aAgent.name.trim() || !newA2aAgent.url.trim()) return;
     a2aAgentsDraft = [...a2aAgentsDraft, { ...newA2aAgent }];
-    newA2aAgent = { name: "", url: "", tokenRef: "" };
+    newA2aAgent = { name: "", url: "", tokenRef: "", tokenValue: "" };
   }
 
   async function saveGeneral(): Promise<void> {
@@ -974,6 +974,7 @@
               <div class="field">
                 <label for={`acp-env-${i}`}>{i18n.t("app.settings.acp.env")}</label>
                 <textarea id={`acp-env-${i}`} class="input mono" rows={2} bind:value={a.env}></textarea>
+                <span class="muted">{i18n.t("app.settings.acp.envHint")}</span>
               </div>
             </div>
             <button type="button" class="btn btn-sm" onclick={() => (acpDraft = acpDraft.filter((_, idx) => idx !== i))}>
@@ -1003,6 +1004,7 @@
           <div class="field">
             <label for="acp-new-env">{i18n.t("app.settings.acp.env")}</label>
             <textarea id="acp-new-env" class="input mono" rows={2} bind:value={newAcp.env}></textarea>
+            <span class="muted">{i18n.t("app.settings.acp.envHint")}</span>
           </div>
         </div>
         <div>
@@ -1081,6 +1083,10 @@
                 <input id={`a2a-tokenref-${i}`} class="input mono" bind:value={a.tokenRef} placeholder={"${A2A_TOKEN}"} />
                 <span class="muted">{i18n.t("app.settings.a2a.tokenHint")}</span>
               </div>
+              <div class="field">
+                <label for={`a2a-tokenvalue-${i}`}>{i18n.t("app.settings.a2a.tokenValue")}</label>
+                <input id={`a2a-tokenvalue-${i}`} type="password" class="input mono" bind:value={a.tokenValue} autocomplete="off" />
+              </div>
             </div>
             <button type="button" class="btn btn-sm" onclick={() => (a2aAgentsDraft = a2aAgentsDraft.filter((_, idx) => idx !== i))}>
               {i18n.t("app.settings.a2a.delete")}
@@ -1101,6 +1107,10 @@
           <div class="field">
             <label for="a2a-new-token">{i18n.t("app.settings.a2a.tokenRef")}</label>
             <input id="a2a-new-token" class="input mono" bind:value={newA2aAgent.tokenRef} placeholder={"${A2A_TOKEN}"} />
+          </div>
+          <div class="field">
+            <label for="a2a-new-tokenvalue">{i18n.t("app.settings.a2a.tokenValue")}</label>
+            <input id="a2a-new-tokenvalue" type="password" class="input mono" bind:value={newA2aAgent.tokenValue} autocomplete="off" />
           </div>
         </div>
         <div>

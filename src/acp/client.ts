@@ -3,7 +3,7 @@
  * existing subagent machinery (background runs, subagent_send, stop, reports) works unchanged.
  */
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { AcpAgentConfig } from "../config/load.ts";
 import type { ToolCall } from "../approval/call.ts";
@@ -247,6 +247,11 @@ export class AcpAgent implements Agent {
     if (this.exitReason) throw new Error(this.exitReason);
     if (this.conn && this.sessionId) return;
     if (this.conn) throw new Error(this.exitReason ?? `ACP agent ${this.o.name} is not ready.`);
+    try {
+      if (!statSync(this.cwd).isDirectory()) throw new Error("not a directory");
+    } catch {
+      throw new Error(`ACP agent ${this.o.name}: cwd ${this.cwd} does not exist or is not a directory`);
+    }
 
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;

@@ -403,7 +403,7 @@ describe("web settings I API", () => {
       method: "PUT",
       headers,
       body: JSON.stringify({
-        agents: [{ name: "research", url: "https://agent.example.com", tokenRef: "${A2A_TOKEN}" }],
+        agents: [{ name: "research", url: "https://agent.example.com", tokenRef: "${NEW_A2A_TOKEN}", tokenValue: "new-secret" }],
         server: { enabled: true, name: "rho", description: "test", idleOffloadDays: 7, tokenEnv: "A2A_TOKEN" },
       }),
     });
@@ -414,7 +414,8 @@ describe("web settings I API", () => {
         server: { enabled: boolean; idleOffloadDays: number; tokenEnv: string; hasToken: boolean; agentCardUrl: string };
       };
     };
-    expect(a2aSnap.a2a.agents).toEqual([{ name: "research", url: "https://agent.example.com", tokenRef: "${A2A_TOKEN}", hasToken: true }]);
+    expect(a2aSnap.a2a.agents).toEqual([{ name: "research", url: "https://agent.example.com", tokenRef: "${NEW_A2A_TOKEN}", hasToken: true }]);
+    expect(readFileSync(h.envFile, "utf8")).toContain("NEW_A2A_TOKEN=new-secret");
     expect(a2aSnap.a2a.server.enabled).toBe(true);
     expect(a2aSnap.a2a.server.idleOffloadDays).toBe(7);
     expect(a2aSnap.a2a.server.tokenEnv).toBe("A2A_TOKEN");
@@ -430,6 +431,21 @@ describe("web settings I API", () => {
     const cleared = await clearRes.json() as { a2a: { agents: unknown[]; server: unknown } };
     expect(cleared.a2a.agents).toEqual([]);
     expect(cleared.a2a.server).toBeNull();
+  });
+
+  test("a legacy literal A2A token is never returned", async () => {
+    const h = setupHarness();
+    writeFileSync(h.configFile, `${readFileSync(h.configFile, "utf8")}
+[a2a.agents.legacy]
+url = "https://legacy.example.com"
+token = "literal-secret-value"
+`);
+    const res = await fetch(`${h.server.url}/api/settings`);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain("literal-secret-value");
+    const snap = JSON.parse(body) as { a2a: { agents: { name: string; url: string; tokenRef: string; hasToken: boolean }[] } };
+    expect(snap.a2a.agents[0]).toEqual({ name: "legacy", url: "https://legacy.example.com", tokenRef: "", hasToken: true });
   });
 
   test("PUT /api/settings/web prevents lockout and validates CIDRs/IPs", async () => {

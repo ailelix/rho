@@ -1681,7 +1681,7 @@ describe("loading, redirecting, listing and deleting", () => {
     const id = detached(h, { title: "Plans" });
     const text = await h.router.sessionInfo(place, id);
     expect(text).toBe([
-      "Title: Plans", `Id: ${id}`, "Where: detached → t2", "Model: p/a", "Context tokens: unknown", "State: idle", "Subagents: none", "Pending approval: none",
+      "Title: Plans", `Id: ${id}`, "Where: detached → t2", "Model: p/a", "Context tokens: unknown", "State: idle", "Pending approval: none",
     ].join("\n"));
   });
 
