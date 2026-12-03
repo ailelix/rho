@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import Icon from "../components/Icon.svelte";
   import LogsTab from "../components/LogsTab.svelte";
+  import Modal from "../components/Modal.svelte";
   import PlatformsTab from "../components/PlatformsTab.svelte";
   import SettingsTwoTabs from "../components/SettingsTwoTabs.svelte";
   import { apiGet, apiPost, apiPut } from "../lib/api.ts";
@@ -34,6 +35,8 @@
   let customProvidersDraft = $state<{ id: string; baseUrl: string; api: string; apiKeyEnv: string; secret: string }[]>([]);
   let modelsDraft = $state<{ ref: string; contextWindow: string; vision?: boolean }[]>([]);
   let newProvider = $state({ id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" });
+  let providerDialogOpen = $state(false);
+  let providerDialogError = $state<string | null>(null);
   let newModel = $state({ ref: "", contextWindow: "128000", vision: false });
 
   // OAuth modal state
@@ -64,8 +67,12 @@
   // External agents drafts
   let acpDraft = $state<{ name: string; command: string; args: string; cwd: string; env: string }[]>([]);
   let newAcp = $state({ name: "", command: "", args: "", cwd: "", env: "" });
+  let acpDialogOpen = $state(false);
+  let acpDialogError = $state<string | null>(null);
   let a2aAgentsDraft = $state<{ name: string; url: string; tokenRef: string; tokenValue: string }[]>([]);
   let newA2aAgent = $state({ name: "", url: "", tokenRef: "", tokenValue: "" });
+  let a2aDialogOpen = $state(false);
+  let a2aDialogError = $state<string | null>(null);
 
   // Web draft
   let webDraft = $state({
@@ -179,8 +186,8 @@
     openSecretKeyFor = null;
   }
 
-  async function saveProvidersPayload(extra: { secrets?: Record<string, string> } = {}): Promise<void> {
-    if (!snapshot) return;
+  async function saveProvidersPayload(extra: { secrets?: Record<string, string> } = {}): Promise<boolean> {
+    if (!snapshot) return false;
     saving = true;
     error = null;
     try {
@@ -217,27 +224,43 @@
       const next = await apiPut<SettingsSnapshot>("/api/settings/providers", { providers, models, secrets });
       syncDrafts(next);
       showSaved();
+      return true;
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
+      return false;
     } finally {
       saving = false;
     }
   }
 
-  function addCustomProvider(): void {
-    if (!newProvider.id.trim() || !newProvider.baseUrl.trim()) return;
-    customProvidersDraft = [
-      ...customProvidersDraft,
-      {
-        id: newProvider.id.trim(),
-        baseUrl: newProvider.baseUrl.trim(),
-        api: newProvider.api.trim() || "openai-completions",
-        apiKeyEnv: newProvider.apiKeyEnv.trim(),
-        secret: newProvider.secret,
-      },
-    ];
+  function openProviderDialog(): void {
     newProvider = { id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" };
-    void saveProvidersPayload();
+    providerDialogError = null;
+    providerDialogOpen = true;
+  }
+
+  async function addCustomProvider(): Promise<void> {
+    if (!newProvider.id.trim() || !newProvider.baseUrl.trim()) {
+      providerDialogError = i18n.t("app.settings.providers.requiredFields");
+      return;
+    }
+    const candidate = {
+      id: newProvider.id.trim(),
+      baseUrl: newProvider.baseUrl.trim(),
+      api: newProvider.api.trim() || "openai-completions",
+      apiKeyEnv: newProvider.apiKeyEnv.trim(),
+      secret: newProvider.secret,
+    };
+    customProvidersDraft = [...customProvidersDraft, candidate];
+    const ok = await saveProvidersPayload();
+    if (!ok) {
+      customProvidersDraft = customProvidersDraft.filter((cp) => cp !== candidate);
+      providerDialogError = error ?? i18n.t("app.common.error");
+      return;
+    }
+    providerDialogError = null;
+    providerDialogOpen = false;
+    newProvider = { id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" };
   }
 
   function addModelOverride(): void {
@@ -318,9 +341,20 @@
     }
   }
 
+  function openAcpDialog(): void {
+    newAcp = { name: "", command: "", args: "", cwd: "", env: "" };
+    acpDialogError = null;
+    acpDialogOpen = true;
+  }
+
   function addAcp(): void {
-    if (!newAcp.name.trim() || !newAcp.command.trim()) return;
+    if (!newAcp.name.trim() || !newAcp.command.trim()) {
+      acpDialogError = i18n.t("app.settings.acp.required");
+      return;
+    }
     acpDraft = [...acpDraft, { ...newAcp }];
+    acpDialogError = null;
+    acpDialogOpen = false;
     newAcp = { name: "", command: "", args: "", cwd: "", env: "" };
   }
 
@@ -341,9 +375,24 @@
     }
   }
 
+  function openA2aDialog(): void {
+    newA2aAgent = { name: "", url: "", tokenRef: "", tokenValue: "" };
+    a2aDialogError = null;
+    a2aDialogOpen = true;
+  }
+
   function addA2aAgent(): void {
-    if (!newA2aAgent.name.trim() || !newA2aAgent.url.trim()) return;
+    if (!newA2aAgent.name.trim() || !newA2aAgent.url.trim()) {
+      a2aDialogError = i18n.t("app.settings.a2a.required");
+      return;
+    }
+    if (newA2aAgent.tokenRef.trim() && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(newA2aAgent.tokenRef.trim())) {
+      a2aDialogError = i18n.t("app.settings.a2a.tokenRefInvalid");
+      return;
+    }
     a2aAgentsDraft = [...a2aAgentsDraft, { ...newA2aAgent }];
+    a2aDialogError = null;
+    a2aDialogOpen = false;
     newA2aAgent = { name: "", url: "", tokenRef: "", tokenValue: "" };
   }
 
@@ -658,35 +707,8 @@
           </div>
         {/if}
 
-        <div class="form-grid">
-          <div class="field">
-            <label for="np-id">{i18n.t("app.settings.providers.providerId")}</label>
-            <input id="np-id" class="input mono" bind:value={newProvider.id} placeholder="myllm" />
-          </div>
-          <div class="field">
-            <label for="np-api">{i18n.t("app.settings.providers.apiFormat")}</label>
-            <select id="np-api" class="input mono" bind:value={newProvider.api}>
-              <option value="openai-completions">openai-completions</option>
-              <option value="openai-responses">openai-responses</option>
-              <option value="anthropic-messages">anthropic-messages</option>
-              <option value="google-generative-ai">google-generative-ai</option>
-            </select>
-          </div>
-          <div class="field span-2">
-            <label for="np-url">{i18n.t("app.settings.providers.baseUrl")}</label>
-            <input id="np-url" class="input mono" bind:value={newProvider.baseUrl} placeholder="https://llm.example.com/v1" />
-          </div>
-          <div class="field">
-            <label for="np-env">{i18n.t("app.settings.providers.apiKeyEnv")}</label>
-            <input id="np-env" class="input mono" bind:value={newProvider.apiKeyEnv} placeholder="MYLLM_API_KEY" />
-          </div>
-          <div class="field">
-            <label for="np-sec">{i18n.t("app.settings.providers.setApiKey")}</label>
-            <input id="np-sec" type="password" class="input mono" bind:value={newProvider.secret} autocomplete="off" />
-          </div>
-        </div>
         <div>
-          <button type="button" class="btn btn-primary" disabled={saving} onclick={addCustomProvider}>
+          <button type="button" class="btn" disabled={saving} onclick={openProviderDialog}>
             <Icon name="add" size={16} />
             <span>{i18n.t("app.settings.providers.addProvider")}</span>
           </button>
@@ -956,32 +978,8 @@
           </div>
         {/each}
 
-        <hr class="sep" />
-        <div class="form-grid">
-          <div class="field">
-            <label for="acp-new-name">{i18n.t("app.settings.acp.name")}</label>
-            <input id="acp-new-name" class="input mono" bind:value={newAcp.name} placeholder="kiro" />
-          </div>
-          <div class="field">
-            <label for="acp-new-cmd">{i18n.t("app.settings.acp.command")}</label>
-            <input id="acp-new-cmd" class="input mono" bind:value={newAcp.command} placeholder="kiro-cli" />
-          </div>
-          <div class="field span-2">
-            <label for="acp-new-args">{i18n.t("app.settings.acp.args")}</label>
-            <textarea id="acp-new-args" class="input mono" rows={2} bind:value={newAcp.args}></textarea>
-          </div>
-          <div class="field">
-            <label for="acp-new-cwd">{i18n.t("app.settings.acp.cwd")}</label>
-            <input id="acp-new-cwd" class="input mono" bind:value={newAcp.cwd} />
-          </div>
-          <div class="field">
-            <label for="acp-new-env">{i18n.t("app.settings.acp.env")}</label>
-            <textarea id="acp-new-env" class="input mono" rows={2} bind:value={newAcp.env}></textarea>
-            <span class="muted">{i18n.t("app.settings.acp.envHint")}</span>
-          </div>
-        </div>
-        <div>
-          <button type="button" class="btn" disabled={saving} onclick={addAcp}>
+        <div class="btn-row">
+          <button type="button" class="btn" disabled={saving} onclick={openAcpDialog}>
             <Icon name="add" size={16} />
             <span>{i18n.t("app.settings.acp.add")}</span>
           </button>
@@ -1023,27 +1021,8 @@
           </div>
         {/each}
 
-        <hr class="sep" />
-        <div class="form-grid">
-          <div class="field">
-            <label for="a2a-new-name">{i18n.t("app.settings.a2a.name")}</label>
-            <input id="a2a-new-name" class="input mono" bind:value={newA2aAgent.name} placeholder="research" />
-          </div>
-          <div class="field span-2">
-            <label for="a2a-new-url">{i18n.t("app.settings.a2a.url")}</label>
-            <input id="a2a-new-url" class="input mono" bind:value={newA2aAgent.url} placeholder="https://agent.example.com" />
-          </div>
-          <div class="field">
-            <label for="a2a-new-token">{i18n.t("app.settings.a2a.tokenRef")}</label>
-            <input id="a2a-new-token" class="input mono" bind:value={newA2aAgent.tokenRef} placeholder={"${A2A_TOKEN}"} />
-          </div>
-          <div class="field">
-            <label for="a2a-new-tokenvalue">{i18n.t("app.settings.a2a.tokenValue")}</label>
-            <input id="a2a-new-tokenvalue" type="password" class="input mono" bind:value={newA2aAgent.tokenValue} autocomplete="off" />
-          </div>
-        </div>
-        <div>
-          <button type="button" class="btn" disabled={saving} onclick={addA2aAgent}>
+        <div class="btn-row">
+          <button type="button" class="btn" disabled={saving} onclick={openA2aDialog}>
             <Icon name="add" size={16} />
             <span>{i18n.t("app.settings.a2a.add")}</span>
           </button>
@@ -1132,6 +1111,117 @@
   {/if}
 </div>
 </div>
+
+{#if providerDialogOpen}
+  <Modal title={i18n.t("app.settings.providers.addProvider")} onClose={() => (providerDialogOpen = false)}>
+    {#if providerDialogError}
+      <div class="alert alert-error">{providerDialogError}</div>
+    {/if}
+    <div class="form-grid">
+      <div class="field">
+        <label for="np-id">{i18n.t("app.settings.providers.providerId")}</label>
+        <input id="np-id" class="input mono" bind:value={newProvider.id} placeholder="myllm" />
+      </div>
+      <div class="field">
+        <label for="np-api">{i18n.t("app.settings.providers.apiFormat")}</label>
+        <select id="np-api" class="input mono" bind:value={newProvider.api}>
+          <option value="openai-completions">openai-completions</option>
+          <option value="openai-responses">openai-responses</option>
+          <option value="anthropic-messages">anthropic-messages</option>
+          <option value="google-generative-ai">google-generative-ai</option>
+        </select>
+      </div>
+      <div class="field span-2">
+        <label for="np-url">{i18n.t("app.settings.providers.baseUrl")}</label>
+        <input id="np-url" class="input mono" bind:value={newProvider.baseUrl} placeholder="https://llm.example.com/v1" />
+      </div>
+      <div class="field">
+        <label for="np-env">{i18n.t("app.settings.providers.apiKeyEnv")}</label>
+        <input id="np-env" class="input mono" bind:value={newProvider.apiKeyEnv} placeholder="MYLLM_API_KEY" />
+      </div>
+      <div class="field">
+        <label for="np-sec">{i18n.t("app.settings.providers.setApiKey")}</label>
+        <input id="np-sec" type="password" class="input mono" bind:value={newProvider.secret} autocomplete="off" />
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" onclick={() => (providerDialogOpen = false)}>{i18n.t("app.common.cancel")}</button>
+      <button type="button" class="btn btn-primary" disabled={saving} onclick={addCustomProvider}>
+        {i18n.t("app.settings.providers.addProvider")}
+      </button>
+    </div>
+  </Modal>
+{/if}
+
+{#if acpDialogOpen}
+  <Modal title={i18n.t("app.settings.acp.add")} onClose={() => (acpDialogOpen = false)}>
+    {#if acpDialogError}
+      <div class="alert alert-error">{acpDialogError}</div>
+    {/if}
+    <div class="form-grid">
+      <div class="field">
+        <label for="acp-new-name">{i18n.t("app.settings.acp.name")}</label>
+        <input id="acp-new-name" class="input mono" bind:value={newAcp.name} placeholder="kiro" />
+      </div>
+      <div class="field">
+        <label for="acp-new-cmd">{i18n.t("app.settings.acp.command")}</label>
+        <input id="acp-new-cmd" class="input mono" bind:value={newAcp.command} placeholder="kiro-cli" />
+      </div>
+      <div class="field span-2">
+        <label for="acp-new-args">{i18n.t("app.settings.acp.args")}</label>
+        <textarea id="acp-new-args" class="input mono" rows={2} bind:value={newAcp.args}></textarea>
+      </div>
+      <div class="field">
+        <label for="acp-new-cwd">{i18n.t("app.settings.acp.cwd")}</label>
+        <input id="acp-new-cwd" class="input mono" bind:value={newAcp.cwd} />
+      </div>
+      <div class="field">
+        <label for="acp-new-env">{i18n.t("app.settings.acp.env")}</label>
+        <textarea id="acp-new-env" class="input mono" rows={2} bind:value={newAcp.env}></textarea>
+        <span class="muted">{i18n.t("app.settings.acp.envHint")}</span>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" onclick={() => (acpDialogOpen = false)}>{i18n.t("app.common.cancel")}</button>
+      <button type="button" class="btn btn-primary" disabled={saving} onclick={addAcp}>
+        {i18n.t("app.settings.acp.add")}
+      </button>
+    </div>
+  </Modal>
+{/if}
+
+{#if a2aDialogOpen}
+  <Modal title={i18n.t("app.settings.a2a.add")} onClose={() => (a2aDialogOpen = false)}>
+    {#if a2aDialogError}
+      <div class="alert alert-error">{a2aDialogError}</div>
+    {/if}
+    <div class="form-grid">
+      <div class="field">
+        <label for="a2a-new-name">{i18n.t("app.settings.a2a.name")}</label>
+        <input id="a2a-new-name" class="input mono" bind:value={newA2aAgent.name} placeholder="research" />
+      </div>
+      <div class="field span-2">
+        <label for="a2a-new-url">{i18n.t("app.settings.a2a.url")}</label>
+        <input id="a2a-new-url" class="input mono" bind:value={newA2aAgent.url} placeholder="https://agent.example.com" />
+      </div>
+      <div class="field">
+        <label for="a2a-new-token">{i18n.t("app.settings.a2a.tokenRef")}</label>
+        <input id="a2a-new-token" class="input mono" bind:value={newA2aAgent.tokenRef} placeholder={"${A2A_TOKEN}"} />
+        <span class="muted">{i18n.t("app.settings.a2a.tokenHint")}</span>
+      </div>
+      <div class="field">
+        <label for="a2a-new-tokenvalue">{i18n.t("app.settings.a2a.tokenValue")}</label>
+        <input id="a2a-new-tokenvalue" type="password" class="input mono" bind:value={newA2aAgent.tokenValue} autocomplete="off" />
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" onclick={() => (a2aDialogOpen = false)}>{i18n.t("app.common.cancel")}</button>
+      <button type="button" class="btn btn-primary" disabled={saving} onclick={addA2aAgent}>
+        {i18n.t("app.settings.a2a.add")}
+      </button>
+    </div>
+  </Modal>
+{/if}
 
 {#if oauthState}
   <div class="modal-backdrop">

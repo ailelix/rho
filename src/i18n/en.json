@@ -195,7 +195,8 @@
           "submit": "Continue",
           "success": "Login succeeded.",
           "failed": "Login failed."
-        }
+        },
+        "requiredFields": "Provider ID and Base URL are required."
       },
       "roles": {
         "title": "Roles",
@@ -293,7 +294,8 @@
         "envVars": "Environment variables (KEY=value per line; write-only secrets use ${VAR})",
         "headers": "HTTP headers (Name: value per line)",
         "secretsTitle": "Secret values to write to .env (write-only)",
-        "applyLive": "Apply live (/refresh)"
+        "applyLive": "Apply live (/refresh)",
+        "add": "Add MCP server"
       },
       "skills": {
         "title": "Installed Skills",
@@ -359,7 +361,8 @@
         "cwd": "Working directory",
         "env": "Environment (KEY=value per line)",
         "delete": "Delete",
-        "envHint": "${VAR} references read .env or the process; the variable must be set."
+        "envHint": "${VAR} references read .env or the process; the variable must be set.",
+        "required": "Name and command are required."
       },
       "a2a": {
         "agentsTitle": "A2A remote agents",
@@ -379,7 +382,9 @@
         "tokenEnv": "Token env var",
         "tokenValue": "Set token (write-only)",
         "agentCardUrl": "Agent Card URL",
-        "delete": "Delete"
+        "delete": "Delete",
+        "required": "Name and URL are required.",
+        "tokenRefInvalid": "Token reference must be a ${VAR} reference."
       }
     },
     "models": {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import Icon from "./Icon.svelte";
+  import Modal from "./Modal.svelte";
   import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import type { InstallJobState } from "../../../src/web/settings2.ts";
@@ -91,6 +92,8 @@
   // MCP state
   let mcpServers = $state<McpServerView[]>([]);
   let mcpErrors = $state<string[]>([]);
+  let mcpDialogOpen = $state(false);
+  let mcpDialogError = $state<string | null>(null);
   let mcpForm = $state({
     name: "",
     transport: "stdio" as "stdio" | "http",
@@ -210,7 +213,7 @@
 
   async function submitMcp(): Promise<void> {
     busy = true;
-    onError("");
+    mcpDialogError = null;
     try {
       const envObj = parseKvLines(mcpForm.envVars, "=");
       const hdrObj = parseKvLines(mcpForm.headers, ":");
@@ -242,12 +245,30 @@
         secrets: "",
         replace: false,
       };
+      mcpDialogOpen = false;
       onSaved();
     } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
+      mcpDialogError = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
       busy = false;
     }
+  }
+
+  function newMcp(): void {
+    mcpForm = {
+      name: "",
+      transport: "stdio",
+      command: "",
+      args: "",
+      url: "",
+      exposure: "deferred",
+      envVars: "",
+      headers: "",
+      secrets: "",
+      replace: false,
+    };
+    mcpDialogError = null;
+    mcpDialogOpen = true;
   }
 
   function editMcp(s: McpServerView): void {
@@ -263,6 +284,8 @@
       secrets: "",
       replace: true,
     };
+    mcpDialogError = null;
+    mcpDialogOpen = true;
   }
 
   async function deleteMcp(name: string): Promise<void> {
@@ -599,65 +622,78 @@
       </div>
     {/if}
 
-    <hr class="sep" />
-    <h3>{i18n.t("app.settings.mcp.manualTitle")}</h3>
-    <div class="form-grid">
-      <div class="field">
-        <label for="m-name">{i18n.t("app.settings.mcp.name")}</label>
-        <input id="m-name" class="input mono" bind:value={mcpForm.name} placeholder="github" />
-      </div>
-      <div class="field">
-        <label for="m-tr">{i18n.t("app.settings.mcp.transport")}</label>
-        <select id="m-tr" class="input" bind:value={mcpForm.transport}>
-          <option value="stdio">{i18n.t("app.settings.mcp.stdio")}</option>
-          <option value="http">{i18n.t("app.settings.mcp.http")}</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="m-exp">{i18n.t("app.settings.mcp.exposure")}</label>
-        <select id="m-exp" class="input mono" bind:value={mcpForm.exposure}>
-          <option value="deferred">deferred</option>
-          <option value="direct">direct</option>
-          <option value="codemode">codemode</option>
-          <option value="hidden">hidden</option>
-        </select>
-      </div>
-
-      {#if mcpForm.transport === "stdio"}
-        <div class="field">
-          <label for="m-cmd">{i18n.t("app.settings.mcp.command")}</label>
-          <input id="m-cmd" class="input mono" bind:value={mcpForm.command} placeholder="npx" />
-        </div>
-        <div class="field span-2">
-          <label for="m-args">{i18n.t("app.settings.mcp.args")}</label>
-          <input id="m-args" class="input mono" bind:value={mcpForm.args} placeholder="-y @modelcontextprotocol/server-filesystem /path" />
-        </div>
-        <div class="field span-2">
-          <label for="m-env">{i18n.t("app.settings.mcp.envVars")}</label>
-          <textarea id="m-env" rows={2} class="input mono" bind:value={mcpForm.envVars}></textarea>
-        </div>
-      {:else}
-        <div class="field span-2">
-          <label for="m-url">{i18n.t("app.settings.mcp.url")}</label>
-          <input id="m-url" class="input mono" bind:value={mcpForm.url} placeholder="https://mcp.example.com/sse" />
-        </div>
-        <div class="field span-2">
-          <label for="m-hdr">{i18n.t("app.settings.mcp.headers")}</label>
-          <textarea id="m-hdr" rows={2} class="input mono" bind:value={mcpForm.headers}></textarea>
-        </div>
-      {/if}
-
-      <div class="field span-2">
-        <label for="m-sec">{i18n.t("app.settings.mcp.secretsTitle")}</label>
-        <textarea id="m-sec" rows={2} class="input mono" bind:value={mcpForm.secrets} placeholder="KEY=secret_value"></textarea>
-      </div>
-    </div>
     <div>
-      <button type="button" class="btn btn-primary" disabled={busy || !mcpForm.name.trim()} onclick={submitMcp}>
-        {i18n.t("app.common.save")}
+      <button type="button" class="btn" disabled={busy} onclick={newMcp}>
+        <Icon name="add" size={16} />
+        <span>{i18n.t("app.settings.mcp.add")}</span>
       </button>
     </div>
   </section>
+  {#if mcpDialogOpen}
+    <Modal title={i18n.t("app.settings.mcp.manualTitle")} onClose={() => (mcpDialogOpen = false)}>
+      {#if mcpDialogError}
+        <div class="alert alert-error">{mcpDialogError}</div>
+      {/if}
+      <div class="form-grid">
+        <div class="field">
+          <label for="m-name">{i18n.t("app.settings.mcp.name")}</label>
+          <input id="m-name" class="input mono" bind:value={mcpForm.name} placeholder="github" />
+        </div>
+        <div class="field">
+          <label for="m-tr">{i18n.t("app.settings.mcp.transport")}</label>
+          <select id="m-tr" class="input" bind:value={mcpForm.transport}>
+            <option value="stdio">{i18n.t("app.settings.mcp.stdio")}</option>
+            <option value="http">{i18n.t("app.settings.mcp.http")}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="m-exp">{i18n.t("app.settings.mcp.exposure")}</label>
+          <select id="m-exp" class="input mono" bind:value={mcpForm.exposure}>
+            <option value="deferred">deferred</option>
+            <option value="direct">direct</option>
+            <option value="codemode">codemode</option>
+            <option value="hidden">hidden</option>
+          </select>
+        </div>
+
+        {#if mcpForm.transport === "stdio"}
+          <div class="field">
+            <label for="m-cmd">{i18n.t("app.settings.mcp.command")}</label>
+            <input id="m-cmd" class="input mono" bind:value={mcpForm.command} placeholder="npx" />
+          </div>
+          <div class="field span-2">
+            <label for="m-args">{i18n.t("app.settings.mcp.args")}</label>
+            <input id="m-args" class="input mono" bind:value={mcpForm.args} placeholder="-y @modelcontextprotocol/server-filesystem /path" />
+          </div>
+          <div class="field span-2">
+            <label for="m-env">{i18n.t("app.settings.mcp.envVars")}</label>
+            <textarea id="m-env" rows={2} class="input mono" bind:value={mcpForm.envVars}></textarea>
+          </div>
+        {:else}
+          <div class="field span-2">
+            <label for="m-url">{i18n.t("app.settings.mcp.url")}</label>
+            <input id="m-url" class="input mono" bind:value={mcpForm.url} placeholder="https://mcp.example.com/sse" />
+          </div>
+          <div class="field span-2">
+            <label for="m-hdr">{i18n.t("app.settings.mcp.headers")}</label>
+            <textarea id="m-hdr" rows={2} class="input mono" bind:value={mcpForm.headers}></textarea>
+          </div>
+        {/if}
+
+        <div class="field span-2">
+          <label for="m-sec">{i18n.t("app.settings.mcp.secretsTitle")}</label>
+          <textarea id="m-sec" rows={2} class="input mono" bind:value={mcpForm.secrets} placeholder="KEY=secret_value"></textarea>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick={() => (mcpDialogOpen = false)}>{i18n.t("app.common.cancel")}</button>
+        <button type="button" class="btn btn-primary" disabled={busy || !mcpForm.name.trim()} onclick={submitMcp}>
+          {i18n.t("app.common.save")}
+        </button>
+      </div>
+    </Modal>
+  {/if}
+
 {:else if tab === "skills"}
   <section class="card section-card">
     <h2>{i18n.t("app.settings.skills.title")}</h2>
@@ -746,6 +782,7 @@
     {/if}
 
   </section>
+
 
   {#if cronDialogOpen}
     <div class="modal-backdrop">

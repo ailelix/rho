@@ -195,7 +195,8 @@
           "submit": "继续",
           "success": "登录成功。",
           "failed": "登录失败。"
-        }
+        },
+        "requiredFields": "提供商 ID 和 Base URL 为必填项。"
       },
       "roles": {
         "title": "角色",
@@ -293,7 +294,8 @@
         "envVars": "环境变量（每行 KEY=value；引用密钥写 ${VAR}）",
         "headers": "HTTP 请求头（每行 Name: value）",
         "secretsTitle": "写入 .env 的密钥值（仅写不读）",
-        "applyLive": "立即生效 (/refresh)"
+        "applyLive": "立即生效 (/refresh)",
+        "add": "添加 MCP 服务器"
       },
       "skills": {
         "title": "已安装技能",
@@ -359,7 +361,8 @@
         "cwd": "工作目录",
         "env": "环境变量（每行 KEY=value）",
         "delete": "删除",
-        "envHint": "${VAR} 从 .env 或进程读取；变量必须已设置。"
+        "envHint": "${VAR} 从 .env 或进程读取；变量必须已设置。",
+        "required": "名称和命令为必填项。"
       },
       "a2a": {
         "agentsTitle": "A2A 远程代理",
@@ -379,7 +382,9 @@
         "tokenEnv": "令牌环境变量",
         "tokenValue": "设置令牌（只写）",
         "agentCardUrl": "Agent Card URL",
-        "delete": "删除"
+        "delete": "删除",
+        "required": "名称和 URL 为必填项。",
+        "tokenRefInvalid": "令牌引用必须是 ${VAR} 形式。"
       }
     },
     "models": {
