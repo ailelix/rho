@@ -182,8 +182,10 @@
     const el = textareaEl;
     if (!el) return;
     el.style.height = "auto";
-    const line = Number.parseFloat(getComputedStyle(el).lineHeight) || 20;
-    const max = line * 3;
+    const style = getComputedStyle(el);
+    const line = Number.parseFloat(style.lineHeight) || 20;
+    const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+    const max = line * 3 + padding;
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
   }
@@ -1310,6 +1312,8 @@
   .msg-user {
     background: var(--primary-container);
     color: var(--on-primary-container);
+  }
+  .user-text {
     white-space: pre-wrap;
     word-break: break-word;
   }
@@ -1797,9 +1801,8 @@
     background: transparent;
     resize: none;
     outline: none;
-    min-height: 24px;
-    max-height: 180px;
-    padding: 4px 2px;
+    min-height: 34px;
+    padding: calc((34px - 1.45em) / 2) 2px;
     line-height: 1.45;
   }
   .btn-icon {
