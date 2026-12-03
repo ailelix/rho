@@ -404,7 +404,7 @@ describe("web settings I API", () => {
       headers,
       body: JSON.stringify({
         agents: [{ name: "research", url: "https://agent.example.com", tokenRef: "${NEW_A2A_TOKEN}", tokenValue: "new-secret" }],
-        server: { enabled: true, name: "rho", description: "test", idleOffloadDays: 7, tokenEnv: "A2A_TOKEN" },
+        server: { enabled: true, name: "rho", description: "test", idleOffloadDays: 7, tokenEnv: "NEW_SERVER_TOKEN", tokenValue: "server-secret" },
       }),
     });
     expect(a2aRes.status).toBe(200);
@@ -416,9 +416,10 @@ describe("web settings I API", () => {
     };
     expect(a2aSnap.a2a.agents).toEqual([{ name: "research", url: "https://agent.example.com", tokenRef: "${NEW_A2A_TOKEN}", hasToken: true }]);
     expect(readFileSync(h.envFile, "utf8")).toContain("NEW_A2A_TOKEN=new-secret");
+    expect(readFileSync(h.envFile, "utf8")).toContain("NEW_SERVER_TOKEN=server-secret");
     expect(a2aSnap.a2a.server.enabled).toBe(true);
     expect(a2aSnap.a2a.server.idleOffloadDays).toBe(7);
-    expect(a2aSnap.a2a.server.tokenEnv).toBe("A2A_TOKEN");
+    expect(a2aSnap.a2a.server.tokenEnv).toBe("NEW_SERVER_TOKEN");
     expect(a2aSnap.a2a.server.hasToken).toBe(true);
     expect(a2aSnap.a2a.server.agentCardUrl).toContain("/.well-known/agent-card.json");
 
