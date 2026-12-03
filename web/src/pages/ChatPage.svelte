@@ -73,6 +73,7 @@
   let composerText = $state("");
   let pendingImages = $state<PendingImage[]>([]);
   let pendingFiles = $state<PendingFileRef[]>([]);
+  let attachOpen = $state(false);
 
   let completions = $state<WebCompletionItem[]>([]);
   let completionOpen = $state(false);
@@ -396,6 +397,7 @@
     composerText = "";
     pendingImages = [];
     pendingFiles = [];
+    attachOpen = false;
     completions = [];
     completionOpen = false;
   }
@@ -538,7 +540,14 @@
   });
 </script>
 
-<svelte:window onkeydown={(e) => { if (modelDialogOpen && e.key === "Escape") modelDialogOpen = false; }} onpaste={handlePaste} />
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (attachOpen) attachOpen = false;
+    else if (modelDialogOpen) modelDialogOpen = false;
+  }}
+  onpaste={handlePaste}
+/>
 
 <div class="chat-shell">
   {#if drawerOpen}
@@ -907,35 +916,60 @@
         </div>
       {/if}
 
-      {#if pendingImages.length > 0 || pendingFiles.length > 0}
-        <div class="attachment-strip">
-          {#each pendingImages as img (img.id)}
-            <div class="thumb-chip">
-              <img src={img.previewUrl} alt={img.name} />
-              <button
-                type="button"
-                class="chip-remove"
-                aria-label={i18n.t("app.common.delete")}
-                onclick={() => (pendingImages = pendingImages.filter((x) => x.id !== img.id))}
-              >
-                <Icon name="close" size={14} />
-              </button>
+      {#if attachOpen}
+        <button
+          type="button"
+          class="attachment-backdrop"
+          aria-label={i18n.t("app.common.close")}
+          onclick={() => (attachOpen = false)}
+        ></button>
+        <div class="attachment-popup card" role="dialog" aria-label={i18n.t("app.chat.attachments")}>
+          <div class="attachment-head">
+            <span>{i18n.t("app.chat.attachments")}</span>
+            <button type="button" class="btn-icon attachment-close" aria-label={i18n.t("app.common.close")} onclick={() => (attachOpen = false)}>
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+          {#if pendingImages.length === 0 && pendingFiles.length === 0}
+            <p class="muted attachment-empty">{i18n.t("app.chat.noAttachments")}</p>
+          {:else}
+            <div class="attachment-list">
+              {#each pendingImages as img (img.id)}
+                <div class="attachment-thumb">
+                  <img src={img.previewUrl} alt={img.name} />
+                  <button
+                    type="button"
+                    class="chip-remove"
+                    aria-label={i18n.t("app.common.delete")}
+                    onclick={() => (pendingImages = pendingImages.filter((x) => x.id !== img.id))}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+              {/each}
+              {#each pendingFiles as f (f.id)}
+                <div class="attachment-file">
+                  <Icon name="attach" size={16} />
+                  <div class="attachment-file-info">
+                    <span class="attachment-file-name">{f.name}</span>
+                    <span class="muted attachment-file-size">{formatBytes(f.size)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="attachment-remove"
+                    aria-label={i18n.t("app.common.delete")}
+                    onclick={() => (pendingFiles = pendingFiles.filter((x) => x.id !== f.id))}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+              {/each}
             </div>
-          {/each}
-          {#each pendingFiles as f (f.id)}
-            <div class="file-chip">
-              <Icon name="attach" size={14} />
-              <span class="mono">{f.name}</span>
-              <button
-                type="button"
-                class="chip-remove-inline"
-                aria-label={i18n.t("app.common.delete")}
-                onclick={() => (pendingFiles = pendingFiles.filter((x) => x.id !== f.id))}
-              >
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-          {/each}
+          {/if}
+          <button type="button" class="btn btn-sm attachment-add" disabled={uploading} onclick={() => fileInputEl?.click()}>
+            <Icon name="attach" size={16} />
+            <span>{i18n.t("app.chat.addFiles")}</span>
+          </button>
         </div>
       {/if}
 
@@ -951,15 +985,6 @@
             target.value = "";
           }}
         />
-        <button
-          type="button"
-          class="btn-icon"
-          title={i18n.t("app.chat.attachFile")}
-          disabled={uploading}
-          onclick={() => fileInputEl?.click()}
-        >
-          <Icon name="attach" size={20} />
-        </button>
 
         <textarea
           bind:this={textareaEl}
@@ -971,15 +996,32 @@
           onkeydown={handleKeyDown}
         ></textarea>
 
-        <button
-          type="button"
-          class="btn btn-primary btn-send"
-          disabled={!connected || uploading || (!composerText.trim() && pendingImages.length === 0 && pendingFiles.length === 0)}
-          onclick={submitMessage}
-        >
-          <Icon name="send" size={18} />
-          <span class="send-label">{i18n.t("app.chat.send")}</span>
-        </button>
+        <div class="composer-actions">
+          <button
+            type="button"
+            class="btn-icon attach-btn"
+            class:active={attachOpen}
+            title={i18n.t("app.chat.attachFile")}
+            aria-label={i18n.t("app.chat.attachFile")}
+            aria-expanded={attachOpen}
+            disabled={uploading}
+            onclick={() => (attachOpen = !attachOpen)}
+          >
+            <Icon name="attach" size={20} />
+            {#if pendingImages.length + pendingFiles.length > 0}
+              <span class="attach-count">{pendingImages.length + pendingFiles.length}</span>
+            {/if}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-send"
+            disabled={!connected || uploading || (!composerText.trim() && pendingImages.length === 0 && pendingFiles.length === 0)}
+            onclick={submitMessage}
+          >
+            <Icon name="send" size={18} />
+            <span class="send-label">{i18n.t("app.chat.send")}</span>
+          </button>
+        </div>
       </div>
     </div>
   </section>
@@ -1548,30 +1590,109 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .attachment-strip {
-    display: flex;
-    gap: var(--space-2);
-    flex-wrap: wrap;
+  /* Pending attachments: a popup above the send button, not a strip that pushes the composer up. */
+  .attachment-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 14;
+    border: none;
+    background: transparent;
   }
-  .thumb-chip {
+  .attachment-popup {
+    position: absolute;
+    right: var(--space-4);
+    bottom: 100%;
+    z-index: 16;
+    width: min(360px, calc(100% - 2 * var(--space-4)));
+    max-height: 320px;
+    margin-bottom: 6px;
+    padding: var(--space-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    overflow-y: auto;
+    box-shadow: var(--shadow);
+  }
+  .attachment-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font-weight: 600;
+    font-size: 13px;
+    padding: 0 2px;
+  }
+  .attachment-close {
+    width: 26px;
+    height: 26px;
+  }
+  .attachment-empty {
+    margin: 0;
+    padding: var(--space-2);
+    font-size: 13px;
+  }
+  .attachment-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .attachment-thumb {
     position: relative;
-    width: 56px;
-    height: 56px;
+    width: 100%;
+    max-height: 140px;
     border-radius: var(--radius-sm);
     overflow: hidden;
     border: 1px solid var(--border);
+    background: var(--surface-1);
   }
-  .thumb-chip img {
+  .attachment-thumb img {
+    display: block;
     width: 100%;
-    height: 100%;
-    object-fit: cover;
+    max-height: 140px;
+    object-fit: contain;
+  }
+  .attachment-file {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    min-width: 0;
+  }
+  .attachment-file-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  .attachment-file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  .attachment-file-size {
+    font-size: 11px;
+  }
+  .attachment-remove {
+    border: none;
+    background: transparent;
+    padding: 2px;
+    display: flex;
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+  .attachment-remove:hover {
+    color: var(--text);
   }
   .chip-remove {
     position: absolute;
-    top: 2px;
-    right: 2px;
-    width: 18px;
-    height: 18px;
+    top: 4px;
+    right: 4px;
+    width: 20px;
+    height: 20px;
     border-radius: 50%;
     border: none;
     background: rgba(0, 0, 0, 0.65);
@@ -1581,27 +1702,42 @@
     justify-content: center;
     padding: 0;
   }
-  .file-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: var(--radius-pill);
-    background: var(--surface-1);
-    border: 1px solid var(--border);
-    font-size: 12px;
-  }
-  .chip-remove-inline {
-    border: none;
-    background: transparent;
-    padding: 0;
-    display: flex;
+  .attachment-add {
+    align-self: flex-start;
   }
   .composer-box {
     display: flex;
     align-items: flex-end;
     gap: var(--space-2);
     padding: 8px 10px;
+  }
+  .composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .attach-btn {
+    position: relative;
+  }
+  .attach-btn.active {
+    background: var(--surface-1);
+    color: var(--text);
+  }
+  .attach-count {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: var(--radius-pill);
+    background: var(--primary);
+    color: var(--on-primary, #fff);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    text-align: center;
   }
   .composer-input {
     flex: 1;
