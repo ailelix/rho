@@ -69,9 +69,9 @@ describe("ACP agent", () => {
     const result = await a.prompt("hi");
     expect(textOf(result)).toBe("hello world");
     expect(result.assistantMessages[0]?.stopReason).toBeUndefined();
-    expect(lines.some((l) => l.includes("Reading a file"))).toBe(true);
-    expect(lines.some((l) => l.startsWith("📋"))).toBe(true);
-    expect(lines.some((l) => l.startsWith("✅"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("🔌 [ACP] read: Reading a file"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("📋 [ACP]"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("✅ [ACP]"))).toBe(true);
     await a.dispose();
   });
 

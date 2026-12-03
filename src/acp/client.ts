@@ -72,12 +72,13 @@ function shellQuote(arg: string): string {
 }
 
 function oneLine(text: string): string {
-  return text.replace(/\r\n?|\n/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 300);
+  return text.replace(/\r\n?|\n/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 500);
 }
 
-function toolLine(kind: string | undefined, title: string | undefined, prefix?: string): string {
+/** ACP tool-call progress is always prefixed so it is never mistaken for one of rho's own tool calls. */
+function toolLine(kind: string | undefined, title: string | undefined): string {
   const k = kind ?? "other";
-  return `${prefix ?? ""}${KIND_EMOJI[k] ?? "🔧"} ${oneLine(title ?? k)}`;
+  return `🔌 [ACP] ${oneLine([k, title].filter(Boolean).join(": "))}`;
 }
 
 function planLine(entries: SessionUpdate["entries"]): string | undefined {
@@ -315,13 +316,13 @@ export class AcpAgent implements Agent {
         const status = update.status;
         if (status === "completed" || status === "failed") {
           const mark = status === "completed" ? "✅" : "⚠️";
-          this.o.progress?.(`${mark} ${oneLine(update.title ?? known?.title ?? "tool call")}`);
+          this.o.progress?.(`${mark} [ACP] ${oneLine(update.title ?? known?.title ?? "tool call")}`);
         }
         return;
       }
       case "plan": {
         const line = planLine(update.entries);
-        if (line) this.o.progress?.(line);
+        if (line) this.o.progress?.(`📋 [ACP] ${oneLine(line.replace(/^📋\s*/, ""))}`);
         return;
       }
       default:

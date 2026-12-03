@@ -317,6 +317,7 @@ export class RouterSubagents {
    * ended (Discord closed its progress message), so only the TUI keeps appending then.
    */
   private emitDetail(parent: SessionState, line: string): void {
+    if (this.core.o.runs.progress !== "detailed") return;
     const m = parent.sink.mode;
     if (m?.kind !== "attached") return;
     if (parent.persist && !parent.running && parent.platform !== "tui") return;
