@@ -106,6 +106,14 @@ describe("WebPlatform", () => {
       description: "Session commands",
       run: async (c) => `Loaded ${c.args}`,
     });
+    commands.register({
+      name: "slow",
+      aliases: [],
+      usage: "",
+      description: "Takes a while",
+      started: () => "💬 thinking…",
+      run: async () => "slow result",
+    });
 
     const sessionItems: WebSessionItem[] = [
       {
@@ -499,6 +507,48 @@ describe("WebPlatform", () => {
     // Malformed percent encoding returns 400
     const bad = await fetch(`${h.server.url}/api/files/%ZZ`);
     expect(bad.status).toBe(400);
+  });
+
+  test("a long command does not block later messages from the same connection", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    h.setMessageHandler(async (_place, out, text) => {
+      if (text === "long") {
+        await Promise.withResolvers<void>().promise;
+      }
+      await out.reply(`echo: ${text}`);
+    });
+
+    tab.ws.send(JSON.stringify({ type: "message", text: "long" }));
+    await tab.waitFor("user_message", (f) => f.text === "long");
+    tab.ws.send(JSON.stringify({ type: "message", text: "next" }));
+    const reply = await tab.waitFor("reply", (f) => f.text === "echo: next");
+    expect(reply.text).toBe("echo: next");
+  });
+
+  test("shows a command's start text at once and posts a dispatch failure as an error", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    h.setMessageHandler(async () => {
+      throw new Error("btw exploded");
+    });
+    tab.ws.send(JSON.stringify({ type: "message", text: "/slow" }));
+
+    // The start text arrives before the command's result (which here is a failure).
+    const notice = await tab.waitFor("notice", (f) => f.text === "💬 thinking…");
+    expect(notice.text).toBe("💬 thinking…");
+    const error = await tab.waitFor("error", (f) => f.message === "btw exploded");
+    expect(error.message).toBe("btw exploded");
   });
 
   test("caches owner images and serves them at /media/<sha256> with an immutable cache header", async () => {

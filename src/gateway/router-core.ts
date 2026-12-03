@@ -1,12 +1,13 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { existsSync } from "node:fs";
 import type { ApprovalControl } from "../approval/service.ts";
 import type { RhoConfig } from "../config/load.ts";
 import type { Agent, OpenAgentUsageContext, RunMessages } from "../engine/agent.ts";
 import type { BtwSnapshot } from "../engine/context.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
-import type { ModelRef } from "../models/ref.ts";
+import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import type { GoalJudge } from "../reflect/goal.ts";
 import type { Reflector } from "../reflect/reflect.ts";
@@ -262,6 +263,8 @@ export class RouterCore {
   readonly log: Logger;
   shuttingDown = false;
   private statusProvider?: (placeKey: string) => StatusView;
+  /** Agents being opened by session id, so concurrent commands and a run share one open. */
+  private readonly opening = new Map<string, Promise<Agent>>();
 
   constructor(readonly o: RouterOptions) {
     this.now = o.now ?? Date.now;
@@ -398,6 +401,37 @@ export class RouterCore {
       usageContext: () => this.usageContextFor(s),
       ...(upkeep ? { upkeep: true } : {}),
     };
+  }
+
+  /**
+   * The session's agent, opened when it is not loaded (after an idle close or a restart). Concurrent callers
+   * share one open, so `/context` or `/btw` racing a run never replaces the run's agent with a second one.
+   * Returns whether this call opened it, for the one-time MCP status notice.
+   */
+  async ensureAgent(s: SessionState, role: ResolvedRole): Promise<{ agent: Agent; opened: boolean }> {
+    if (s.agent) return { agent: s.agent, opened: false };
+    const inFlight = this.opening.get(s.id);
+    if (inFlight) return { agent: await inFlight, opened: false };
+    const p = (async () => {
+      const rec = this.o.store.get(s.id);
+      const file = rec?.file && existsSync(rec.file) ? rec.file : undefined;
+      const model = rec?.modelOverride ? parseModelRef(rec.modelOverride) : role.primary;
+      const agent = await this.o.open(this.request(s, () => this.placeOf(s.id), file, model));
+      if (s.agent) {
+        // A run that bypassed this helper opened one meanwhile; keep it and drop the extra.
+        await agent.dispose().catch((e) => this.log.warn(`closing the spare agent failed: ${errMsg(e)}`, this.ctx(s)));
+        return s.agent;
+      }
+      s.agent = agent;
+      if (s.persist && agent.sessionFile) this.o.store.setFile(s.id, agent.sessionFile);
+      return agent;
+    })();
+    this.opening.set(s.id, p);
+    try {
+      return { agent: await p, opened: true };
+    } finally {
+      if (this.opening.get(s.id) === p) this.opening.delete(s.id);
+    }
   }
 
   /** The state of a session named by id (any length of prefix), or the error text. */

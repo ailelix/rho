@@ -2846,16 +2846,20 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
 });
 
 describe("/context", () => {
-  test("says there is no active session when no agent is open", async () => {
+  test("says there is no active session only when none is attached, and opens a closed one", async () => {
     const h = setup();
     const out = recorder();
     await h.router.message(place, out, "/context");
     expect(out.replies).toEqual(["No active session."]);
 
-    // A stored session without an open agent also has no live context loaded yet.
+    // A stored session with no live agent (idle close, restart) is still attached: open it for the report.
     attachSession(h.store, place);
+    const a = h.next();
+    a.tokens = 3_000;
+    a.window = 100_000;
     await h.router.message(place, out, "/context");
-    expect(out.replies.at(-1)).toBe("No active session.");
+    expect(out.replies.at(-1)).toStartWith("Context: 3k / 100k");
+    expect(h.openCalls).toHaveLength(1);
   });
 
   test("returns plain text breakdown, respects compact_at = 0, and handles post-compaction unknown total", async () => {
@@ -2905,6 +2909,28 @@ describe("/context", () => {
     await h0.router.message(place, out0, "/context");
     expect(out0.replies[0]).toStartWith("Context: 10k / 100k (10%)\n");
     expect(out0.replies[0]).not.toContain("compacts at");
+  });
+
+  test("opens an attached session's agent on demand after an idle close", async () => {
+    const h = setup();
+    const first = h.next();
+    first.tokens = 1_000;
+    first.window = 100_000;
+    const out = recorder();
+    await h.router.message(place, out, "hi");
+    await h.router.whenIdle(place);
+    expect(h.openCalls).toHaveLength(1);
+
+    h.clock.t += 31 * 60_000;
+    await h.router.sweepIdle();
+    expect(h.router.sessionState(h.sid()).agent).toBeUndefined();
+
+    const reopened = h.next();
+    reopened.tokens = 2_000;
+    reopened.window = 100_000;
+    await h.router.message(place, out, "/context");
+    expect(out.replies.at(-1)).toStartWith("Context: 2k / 100k");
+    expect(h.openCalls).toHaveLength(2);
   });
 
   test("runs immediately during an active run without blocking or disturbing it", async () => {
@@ -2961,7 +2987,8 @@ describe("/btw", () => {
     expect(btwReqs[0]!.snapshot.messages.length).toBe(msgsBefore);
     // Parent session messages and file remain untouched.
     expect(main.messages.length).toBe(msgsBefore);
-    expect(btwAgent.disposed).toBe(true);
+    // Teardown is best effort and runs in the background, so the reply never waits for it.
+    await waitFor(() => btwAgent.disposed);
   });
 
   test("runs during an active run without disturbing it, enforces one /btw at a time per place, and routes approvals", async () => {
@@ -3024,6 +3051,78 @@ describe("/btw", () => {
     mainGate.release("Main done.");
     await h.router.whenIdle(place);
     expect(out.replies.at(-1)).toBe("Main done.");
+  });
+
+  test("reopens an attached session's agent and answers even when its teardown would never finish", async () => {
+    const btwAgent = new FakeAgent().replyWith("It bound to 4321.");
+    // A pi close that waits on a run that never settles: the answer must not be held behind it.
+    btwAgent.dispose = () => Promise.withResolvers<void>().promise;
+    const h = setup({ opts: { openBtw: async () => btwAgent } });
+
+    const main = h.next();
+    main.replyWith("Server ready.");
+    const out = recorder();
+    await h.router.message(place, out, "start server");
+    await h.router.whenIdle(place);
+
+    // The idle sweep closed the live agent; the session stays attached, so /btw reopens it.
+    h.clock.t += 31 * 60_000;
+    await h.router.sweepIdle();
+    expect(h.router.sessionState(h.sid()).agent).toBeUndefined();
+
+    const reopened = h.next();
+    out.replies.length = 0;
+    await h.router.message(place, out, "/btw what port?");
+    expect(out.replies).toEqual(["💬 btw\n\nIt bound to 4321."]);
+    expect(h.openCalls).toHaveLength(2);
+    expect(reopened.prompts).toEqual([]);
+  });
+
+  test("reports the run deadline instead of silence when the model never settles", async () => {
+    let btwAgent: FakeAgent | undefined;
+    const h = setup({
+      runs: { maxMinutes: 5 },
+      opts: {
+        openBtw: async () => {
+          btwAgent = new FakeAgent();
+          btwAgent.hold();
+          return btwAgent;
+        },
+      },
+    });
+    h.next().replyWith("ok");
+    const out = recorder();
+    await h.router.message(place, out, "hi");
+    await h.router.whenIdle(place);
+    out.replies.length = 0;
+
+    const run = h.router.message(place, out, "/btw slow");
+    await waitFor(() => Boolean(btwAgent?.isStreaming));
+    // The run's own minute timer was cleared when it ended; only /btw's deadline is left.
+    expect(h.timers).toHaveLength(1);
+    h.timers[0]!.fn();
+    await run;
+    expect(out.replies.at(-1)).toContain("/btw did not finish within 5 minutes");
+    expect(btwAgent!.aborted).toBe(1);
+  });
+
+  test("shares one agent open between a run, /context and /btw", async () => {
+    const btwAgent = new FakeAgent().replyWith("side");
+    const h = setup({ opts: { openBtw: async () => btwAgent } });
+    attachSession(h.store, place);
+    const a = h.next();
+    a.tokens = 5;
+    a.window = 100;
+    const gate = Promise.withResolvers<void>();
+    h.gate.open = gate.promise;
+
+    const out = recorder();
+    const ctx = h.router.message(place, out, "/context");
+    const btw = h.router.message(place, recorder(), "/btw q");
+    await waitFor(() => h.openCalls.length === 1);
+    gate.resolve();
+    await Promise.all([ctx, btw]);
+    expect(h.openCalls).toHaveLength(1);
   });
 
   test("/stop aborts an in-flight /btw", async () => {

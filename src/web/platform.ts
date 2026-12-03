@@ -465,8 +465,16 @@ export class WebPlatform implements Platform {
       });
     }
 
+    // A slow command (an /install, a /btw that has to open the agent first) says so at once; its result follows.
+    const started = commandReply ? matched!.command.started?.(matched!.args) : undefined;
+    if (started) this.broadcast({ type: "notice", text: started });
+
     try {
       await this.gateway.message(WEB_PLACE, out, text, images?.length ? images : undefined);
+    } catch (e) {
+      // A failure here never goes unanswered: the alert is shown even when the router could not reply.
+      log.error(`web dispatch failed: ${errMsg(e)}`, "web");
+      this.broadcast({ type: "error", message: errMsg(e) });
     } finally {
       if (cmdName && !RUN_COMMANDS.has(cmdName)) {
         if (cmdProgress || !this.gateway.status(WEB_PLACE_ID).running) {

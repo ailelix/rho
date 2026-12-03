@@ -462,18 +462,11 @@ export class Router implements Gateway, RouterApi {
     let turns = 0;
     let outcome = "failed";
     try {
-      if (!s.agent) {
-        const rec = store.get(s.id);
-        const file = rec?.file && existsSync(rec.file) ? rec.file : undefined;
-        const model = rec?.modelOverride ? parseModelRef(rec.modelOverride) : o.role.primary;
-        s.agent = await this.core.o.open(this.core.request(s, () => this.core.placeOf(s.id), file, model));
-        if (s.persist && s.agent.sessionFile) store.setFile(s.id, s.agent.sessionFile);
-        if (s.persist && s.agent.waitForMcp) {
-          const report = formatMcpReport(await s.agent.waitForMcp(10_000));
-          if (report) await sink.notice(report).catch(sendFailed("mcp status report"));
-        }
+      const { agent, opened } = await this.core.ensureAgent(s, o.role);
+      if (opened && s.persist && agent.waitForMcp) {
+        const report = formatMcpReport(await agent.waitForMcp(10_000));
+        if (report) await sink.notice(report).catch(sendFailed("mcp status report"));
       }
-      const agent = s.agent;
       const { text, images } = await this.prepare(s, agent, o.text, o.images);
 
       let limitNote: string | undefined;
@@ -1300,13 +1293,14 @@ export class Router implements Gateway, RouterApi {
     if (this.activeBtw.has(key)) return "Already answering a /btw.";
     const { store, approvals, openBtw, runs } = this.core.o;
     const rec = store.attached(key);
-    const s = rec ? this.core.sessions.get(rec.id) : undefined;
-    if (!s?.agent) return "No active session.";
+    if (!rec) return "No active session.";
     if (!openBtw) return "Side questions (/btw) are not available here.";
 
-    const snapshot = s.agent.btwSnapshot();
+    // The session may have no live agent (idle close, restart); open it like a run would, but only inside the
+    // promise: the one-per-place guard must be set before any await, or two /btw calls would both open agents.
+    const s = this.core.stateOf(rec.id, rec.platform);
     const approvalKey = btwApprovalKey(place);
-    const role = rec?.modelOverride && !s.usedFallback ? undefined : "default";
+    const role = rec.modelOverride && !s.usedFallback ? undefined : "default";
     let btwAgent: Agent | undefined;
     const onAbort = () => { void btwAgent?.abort(); };
     const promise = (async () => {
@@ -1319,7 +1313,23 @@ export class Router implements Gateway, RouterApi {
         sessionId: s.id,
       });
       let cancelLimit: (() => void) | undefined;
-      try {
+      let abandoned = false;
+      // The run bound is a real deadline, not only an abort: a model call or an open that ignores it must still
+      // turn into an error reply instead of leaving the owner with silence.
+      let deadline: Promise<never> | undefined;
+      if (runs.maxMinutes > 0) {
+        const timeout = Promise.withResolvers<never>();
+        cancelLimit = this.core.after(() => {
+          abandoned = true;
+          void btwAgent?.abort();
+          timeout.reject(new Error(`/btw did not finish within ${runs.maxMinutes} minutes`));
+        }, runs.maxMinutes * 60_000);
+        deadline = timeout.promise;
+      }
+      const body = (async () => {
+        const { agent } = await this.core.ensureAgent(s, this.core.o.defaultRole);
+        if (signal?.aborted || abandoned) return renderReply({ kind: "aborted" });
+        const snapshot = agent.btwSnapshot();
         btwAgent = await openBtw({
           sessionId: s.id,
           platform: place.platform,
@@ -1334,12 +1344,9 @@ export class Router implements Gateway, RouterApi {
             ...(role ? { role } : {}),
           }),
         });
-        if (signal?.aborted) {
+        if (signal?.aborted || abandoned) {
           await btwAgent.abort();
           return renderReply({ kind: "aborted" });
-        }
-        if (runs.maxMinutes > 0) {
-          cancelLimit = this.core.after(() => { void btwAgent?.abort(); }, runs.maxMinutes * 60_000);
         }
         const prompt = `[Side question (/btw) — answer concisely using the conversation context and available read-only tools; do not attempt to modify files or continue the main task]\n\n${question}`;
         const res = await btwAgent.prompt(prompt, undefined, {
@@ -1350,11 +1357,20 @@ export class Router implements Gateway, RouterApi {
         const reply = replyFromMessages(res.assistantMessages);
         if (reply.kind === "aborted") return renderReply(reply);
         return `💬 btw\n\n${renderReply(reply)}`;
+      })();
+      try {
+        return await (deadline ? Promise.race([body, deadline]) : body);
       } finally {
         cancelLimit?.();
         signal?.removeEventListener("abort", onAbort);
         approvals?.endRun(approvalKey);
-        await btwAgent?.dispose().catch((e) => this.core.log.warn(`btw dispose failed: ${errMsg(e)}`, key));
+        // Teardown must not hold the answer: a slow close (or a model call that ignores abort) would otherwise
+        // leave the owner with silence after the /btw already has its text.
+        const closing = btwAgent;
+        btwAgent = undefined;
+        if (closing) {
+          void closing.dispose().catch((e) => this.core.log.warn(`btw dispose failed: ${errMsg(e)}`, key));
+        }
       }
     })();
 

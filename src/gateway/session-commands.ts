@@ -55,6 +55,7 @@ export function sessionCommands(): Command[] {
     },
     {
       name: "btw", aliases: [], usage: "<question>", description: "Ask a side question without touching session history",
+      started: () => "💬 thinking…",
       async run(c) { return c.args ? c.router.btw(c.place, c.out, c.args, c.signal) : "Usage: /btw <question>"; },
     },
     {

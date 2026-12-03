@@ -172,12 +172,14 @@ export class RouterViews {
   /** `/context`: context window usage and estimated breakdown for the place's attached session. */
   async contextReport(place: Place): Promise<string> {
     const key = placeId(place);
-    const { store, sessions, contextWindow } = this.core.o;
+    const { store, sessions, contextWindow, defaultRole } = this.core.o;
     const rec = store.attached(key);
-    const s = rec ? this.core.sessions.get(rec.id) : undefined;
-    if (!s?.agent) return "No active session.";
+    if (!rec) return "No active session.";
+    // After an idle close or a restart the session is attached but its agent is gone: open it for the report.
+    const s = this.core.stateOf(rec.id, rec.platform);
+    const { agent } = await this.core.ensureAgent(s, defaultRole);
     const model = this.modelOf(rec, s);
-    const snap = s.agent.contextSnapshot(contextWindow?.(model) ?? null);
+    const snap = agent.contextSnapshot(contextWindow?.(model) ?? null);
     return formatContextReport(computeContextBreakdown(snap, sessions.compactAt));
   }
 
