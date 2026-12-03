@@ -269,7 +269,7 @@ export class RouterSubagents {
         s.agent = s.acp
           ? await this.core.o.openAcp!(s.acp, {
             approvalKey: s.id,
-            progress: (line) => this.emitDetail(parent, line),
+            progress: (line) => this.emitDetail(parent, line, s.short),
             ...(s.acpCwd ? { cwd: s.acpCwd } : {}),
           })
           : await this.core.o.openSubagent!(
@@ -316,12 +316,13 @@ export class RouterSubagents {
    * One detail line from a subagent, wherever its parent shows progress. A persisted parent's own run may have
    * ended (Discord closed its progress message), so only the TUI keeps appending then.
    */
-  private emitDetail(parent: SessionState, line: string): void {
+  private emitDetail(parent: SessionState, line: string, prefix?: string): void {
     if (this.core.o.runs.progress !== "detailed") return;
     const m = parent.sink.mode;
     if (m?.kind !== "attached") return;
     if (parent.persist && !parent.running && parent.platform !== "tui") return;
-    void m.out.detail?.(line).catch((e) => this.core.log.warn(`detail progress failed: ${errMsg(e)}`, this.core.ctx(parent)));
+    const text = prefix ? `${prefix} ${line}` : line;
+    void m.out.detail?.(text).catch((e) => this.core.log.warn(`detail progress failed: ${errMsg(e)}`, this.core.ctx(parent)));
   }
 
   private async notifyParentOfSubagent(

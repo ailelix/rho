@@ -134,6 +134,17 @@ async function prompt(params: { prompt?: { type: string; text?: string }[] }): P
     finish();
     return;
   }
+  if (scenario === "tools") {
+    update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Read", kind: "read", status: "pending", locations: [{ path: "README.md" }] });
+    update({ sessionUpdate: "tool_call", toolCallId: "t2", title: "Edit", kind: "edit", status: "pending", rawInput: { path: "src/a.ts" } });
+    update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "Search", kind: "search", status: "pending", rawInput: { query: "TODO" } });
+    update({ sessionUpdate: "tool_call", toolCallId: "t4", title: "Run", kind: "execute", status: "pending", rawInput: { command: "npm test" } });
+    update({ sessionUpdate: "tool_call", toolCallId: "t5", title: "Fetch", kind: "fetch", status: "pending", rawInput: { url: "https://example.com" } });
+    update({ sessionUpdate: "tool_call", toolCallId: "t6", title: "Think", kind: "think", status: "pending" });
+    chunk("tools");
+    finish();
+    return;
+  }
   update({ sessionUpdate: "tool_call", toolCallId: "call_1", title: "Reading a file", kind: "read", status: "pending" });
   update({
     sessionUpdate: "plan",

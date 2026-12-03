@@ -69,9 +69,23 @@ describe("ACP agent", () => {
     const result = await a.prompt("hi");
     expect(textOf(result)).toBe("hello world");
     expect(result.assistantMessages[0]?.stopReason).toBeUndefined();
-    expect(lines.some((l) => l.startsWith("🔌 [ACP] read: Reading a file"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("📖 [ACP] Reading a file:"))).toBe(true);
     expect(lines.some((l) => l.startsWith("📋 [ACP]"))).toBe(true);
-    expect(lines.some((l) => l.startsWith("✅ [ACP]"))).toBe(true);
+    await a.dispose();
+  });
+
+  test("maps ACP tool kinds to rho's tool emojis and previews", async () => {
+    const lines: string[] = [];
+    const a = agent({ scenario: "tools", progress: (l) => lines.push(l) });
+    await a.prompt("tools");
+    expect(lines).toEqual([
+      "📖 [ACP] Read: README.md",
+      "✏️ [ACP] Edit: src/a.ts",
+      "🔍 [ACP] Search: TODO",
+      "💻 [ACP] Run: npm test",
+      "🌐 [ACP] Fetch: https://example.com",
+      "🔧 [ACP] Think: {}",
+    ]);
     await a.dispose();
   });
 

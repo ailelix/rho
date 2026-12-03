@@ -2729,17 +2729,21 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
   test("ACP subagents are marked in /status and /session info", async () => {
     const acp = new FakeAgent();
     const hold = acp.hold();
+    let acpProgress!: (line: string) => void;
     const h = setup({ opts: {
       acpAgents: () => ["kiro"],
-      openAcp: async () => acp,
+      openAcp: async (_name, o) => { acpProgress = o.progress; return acp; },
       openSubagent: async () => new FakeAgent(),
-    } });
+    }, runs: { progress: "detailed" } });
     const out = recorder();
     h.outs.set(storeKey(place), out);
     const a = h.next();
     a.script(async () => {
       const s = h.router.sessionState(h.sid());
-      await h.router.runSubagent(s, "sub", "acp:kiro");
+      const sub = h.router.runSubagent(s, "sub", "acp:kiro");
+      await waitFor(() => Boolean(acpProgress));
+      acpProgress("💻 [ACP] Run: npm test");
+      await sub;
       a.emit({ role: "assistant", content: [{ type: "text", text: "parent done" }], stopReason: "stop" });
     });
     const run = h.router.message(place, out, "go");
@@ -2748,6 +2752,7 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     expect(report).toContain("[ACP:kiro]");
     const info = await h.router.sessionInfo(place, h.sid());
     expect(info).toContain("[ACP:kiro]");
+    expect(out.detailLines).toContainEqual(expect.stringMatching(/^[0-9a-f]+ 💻 \[ACP\] Run: npm test$/));
     hold.release("sub done");
     await run;
     await h.router.whenIdle(place);
