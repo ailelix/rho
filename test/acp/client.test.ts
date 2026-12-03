@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpAgent, type AcpAgentOptions } from "../../src/acp/client.ts";
@@ -97,7 +97,7 @@ describe("ACP agent", () => {
     await a.dispose();
   });
 
-  test("fs reads are confined and protected files are denied", async () => {
+  test("fs reads follow rho's read policy; protected files and symlink targets are denied", async () => {
     const inside = join(workspace, "inside.txt");
     writeFileSync(inside, "inside content");
     const secret = join(dir, "secret.txt");
@@ -130,6 +130,26 @@ describe("ACP agent", () => {
     });
     expect(textOf(await denied.prompt("read"))).toContain("read-error:");
     await denied.dispose();
+
+    const outside = join(dir, "outside-read.txt");
+    writeFileSync(outside, "outside content");
+    const open = agent({
+      scenario: "fs",
+      env: { ACP_TEST_READ: outside },
+      check: (call, o) => approvals.check("sub1", call, o ?? {}),
+    });
+    expect(textOf(await open.prompt("read"))).toBe("read:outside content");
+    await open.dispose();
+
+    const link = join(workspace, "link.txt");
+    symlinkSync(secret, link);
+    const linked = agent({
+      scenario: "fs",
+      env: { ACP_TEST_READ: link },
+      check: (call, o) => approvals.check("sub1", call, o ?? {}),
+    });
+    expect(textOf(await linked.prompt("read"))).toContain("read-error:");
+    await linked.dispose();
     approvals.endRun("sub1");
   });
 
@@ -224,7 +244,72 @@ describe("ACP agent", () => {
     const result = await a.prompt("run it");
     expect(textOf(result)).toContain("terminal:0:");
     expect(textOf(result)).toContain("terminal-output");
-    expect(calls[0]).toEqual({ tool: "bash", input: { command: "printf terminal-output" } });
+    expect(calls[0]).toEqual({ tool: "bash", input: { command: "'printf' 'terminal-output'" } });
+    await a.dispose();
+  });
+
+  test("a terminal command line with pipes and && is analysed and executed exactly as sent", async () => {
+    const calls: ToolCall[] = [];
+    const line = "printf 'one\\ntwo\\n' | grep two && printf three";
+    const a = agent({
+      scenario: "terminal",
+      env: { ACP_TERMINAL_PARAMS: JSON.stringify({ command: line, args: [], cwd: process.cwd() }) },
+      check: async (call) => {
+        calls.push(call);
+        return { allow: true };
+      },
+    });
+    const result = await a.prompt("run it");
+    expect(textOf(result)).toContain("terminal:0:");
+    expect(textOf(result)).toContain("two");
+    expect(calls[0]).toEqual({ tool: "bash", input: { command: line } });
+    await a.dispose();
+  });
+
+  test("terminal args are shell-quoted for both approval and execution", async () => {
+    const calls: ToolCall[] = [];
+    const a = agent({
+      scenario: "terminal",
+      env: { ACP_TERMINAL_PARAMS: JSON.stringify({ command: "printf", args: ["%s", "hello world"], cwd: process.cwd() }) },
+      check: async (call) => {
+        calls.push(call);
+        return { allow: true };
+      },
+    });
+    const result = await a.prompt("run it");
+    expect(textOf(result)).toContain("terminal:0:hello world");
+    expect(calls[0]).toEqual({ tool: "bash", input: { command: "'printf' '%s' 'hello world'" } });
+    await a.dispose();
+  });
+
+  test("a per-subagent cwd is the default terminal cwd", async () => {
+    const project = join(workspace, "project");
+    mkdirSync(project, { recursive: true });
+    const a = new AcpAgent({
+      name: "fake",
+      config: { command: bun, args: [fixture], env: { ACP_SCENARIO: "terminal", ACP_TERMINAL_PARAMS: JSON.stringify({ command: "pwd" }) } },
+      workspace,
+      hiddenEnv: () => [],
+      approvalKey: "sub1",
+      cwd: "project",
+      check: async () => ({ allow: true }),
+    });
+    expect(textOf(await a.prompt("where"))).toContain(`terminal:0:${project}`);
+    await a.dispose();
+  });
+
+  test("a per-subagent cwd is used for session/new", async () => {
+    mkdirSync(join(workspace, "relative-project"), { recursive: true });
+    const a = new AcpAgent({
+      name: "fake",
+      config: { command: bun, args: [fixture], env: { ACP_SCENARIO: "cwd" } },
+      workspace,
+      hiddenEnv: () => [],
+      approvalKey: "sub1",
+      cwd: "relative-project",
+      check: async () => ({ allow: true }),
+    });
+    expect(textOf(await a.prompt("where"))).toBe(`cwd:${join(workspace, "relative-project")}`);
     await a.dispose();
   });
 });

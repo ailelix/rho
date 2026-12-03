@@ -103,7 +103,7 @@ export interface RouterOptions {
    * Opens an ACP agent configured as `[acp.agents.<name>]` for one subagent. It spawns its child lazily on the
    * first prompt and keeps one ACP session for the subagent's life; progress is one line per ACP tool/plan update.
    */
-  openAcp?(name: string, o: { approvalKey: string; progress(line: string): void }): Promise<Agent>;
+  openAcp?(name: string, o: { approvalKey: string; progress(line: string): void; cwd?: string }): Promise<Agent>;
   /** Names of the configured ACP agents, for the subagent tool's role list and for validating `acp:<name>`. */
   acpAgents?(): string[];
   /** Platform names whose places carry external peers, not the owner (currently "a2a"). */
@@ -178,6 +178,8 @@ export interface SessionState {
   place: Place | undefined;
   /** The configured ACP agent a subagent drives, when its role was `acp:<name>`. */
   acp?: string;
+  /** A per-subagent working directory for an ACP session. */
+  acpCwd?: string;
   /** The peer request behind the current run, inherited by subagents and never added to owner messages. */
   peerRequest?: PeerRequest;
   /** Non-undefined for a subagent session: its parent, resolved role, short task label, and run mode flags. */

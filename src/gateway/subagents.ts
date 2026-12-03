@@ -102,11 +102,11 @@ export class RouterSubagents {
   }
 
   /** Tool-facing `subagent(task, role?, background?)`: foreground waits and labels with short id; background returns immediately. */
-  async spawnSubagent(parent: SessionState, task: string, role: string, background = false): Promise<string> {
+  async spawnSubagent(parent: SessionState, task: string, role: string, background = false, cwd?: string): Promise<string> {
     if (background && !parent.persist) {
       throw new Error("Background subagents are not available in cron tasks; run without background: true.");
     }
-    const started = await this.launchSubagent(parent, task, role, background);
+    const started = await this.launchSubagent(parent, task, role, background, undefined, cwd);
     if (background) {
       return `Started background subagent ${started.short} (role: ${role}). Use subagent_send to message it; its report will arrive when it finishes.`;
     }
@@ -151,9 +151,11 @@ export class RouterSubagents {
     role: string,
     background: boolean,
     o?: SubagentOptions,
+    cwd?: string,
   ): Promise<{ short: string; done: Promise<string> }> {
     if (!this.core.o.openSubagent) throw new Error("subagents are not available in this session.");
     const acpName = role.startsWith("acp:") ? role.slice(4) : undefined;
+    if (cwd !== undefined && acpName === undefined) throw new Error("cwd is only supported for acp: subagents.");
     if (acpName !== undefined) {
       if (!this.core.o.openAcp || !this.core.o.acpAgents?.().includes(acpName)) {
         throw new Error(`No ACP agent "${acpName}". Configured ACP agents: ${this.core.o.acpAgents?.().join(", ") || "none"}.`);
@@ -177,6 +179,7 @@ export class RouterSubagents {
     s.isInstall = Boolean(o?.install);
     s.roleName = role;
     if (acpName !== undefined) s.acp = acpName;
+    if (cwd !== undefined) s.acpCwd = cwd;
     if (parent.peerRequest) s.peerRequest = parent.peerRequest;
     s.cronEntryId = parent.cronEntryId;
     s.parentSessionId = this.core.ownerSessionId(parent);
@@ -267,6 +270,7 @@ export class RouterSubagents {
           ? await this.core.o.openAcp!(s.acp, {
             approvalKey: s.id,
             progress: (line) => this.emitDetail(parent, line),
+            ...(s.acpCwd ? { cwd: s.acpCwd } : {}),
           })
           : await this.core.o.openSubagent!(
             this.core.request(s, () => (parent.persist ? this.core.placeOf(parent.id) : parent.place!), undefined, resolved.primary),

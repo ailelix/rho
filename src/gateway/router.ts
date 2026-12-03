@@ -117,8 +117,8 @@ export class Router implements Gateway, RouterApi {
     return this.subs.runSubagent(parent, task, role, o);
   }
 
-  spawnSubagent(parent: SessionState, task: string, role: string, background = false): Promise<string> {
-    return this.subs.spawnSubagent(parent, task, role, background);
+  spawnSubagent(parent: SessionState, task: string, role: string, background = false, cwd?: string): Promise<string> {
+    return this.subs.spawnSubagent(parent, task, role, background, cwd);
   }
 
   sendToSubagent(parent: SessionState, id: string, message: string, background = false): Promise<string> {

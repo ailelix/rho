@@ -323,7 +323,7 @@ export function buildRouter(d: RouterDeps): Router {
               ...a2aToolsFor(cfg.a2a?.agents ?? {}, (call, o) => approvals.check(r.approvalKey, call, o ?? {})),
               ...d.installToolsFor(r),
               subagentTool({
-                run: (task, role, background) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background),
+                run: (task, role, background, cwd) => router.spawnSubagent(router.sessionState(r.sessionId), task, role, background, cwd),
                 roleChoices: () => [
                   ...[...roles].filter(([, v]) => v).map(([name, v]) => ({ name, model: `${v!.primary.provider}/${v!.primary.model}` })),
                   ...Object.entries(acpAgents).map(([name, a]) => ({ name: `acp:${name}`, model: `ACP agent (${a.command})` })),
@@ -458,6 +458,7 @@ export function buildRouter(d: RouterDeps): Router {
           return typeof hidden === "function" ? hidden() : hidden;
         },
         approvalKey: o.approvalKey,
+        ...(o.cwd ? { cwd: o.cwd } : {}),
         check: (call, co) => approvals.check(o.approvalKey, call, co ?? {}),
         progress: o.progress,
       });

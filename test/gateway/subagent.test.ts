@@ -85,6 +85,19 @@ describe("the subagent tool", () => {
     expect(runs2).toEqual(["summarise:smol"]);
   });
 
+  test("cwd is passed only for acp roles", async () => {
+    let got: string | undefined;
+    const tool = subagentTool({
+      run: async (_task, _role, _background, cwd) => { got = cwd; return "ok"; },
+      roleChoices: () => [{ name: "acp:kiro", model: "ACP agent (kiro-cli acp)" }],
+    });
+    expect((await tool.execute("id", { task: "t", role: "acp:kiro", cwd: "project" }, undefined, undefined, undefined as never)).isError).toBeUndefined();
+    expect(got).toBe("project");
+    const rejected = await tool.execute("id", { task: "t", role: "smol", cwd: "project" }, undefined, undefined, undefined as never);
+    expect(rejected.isError).toBe(true);
+    expect(rejected.content.map((p) => ("text" in p ? p.text : "")).join("")).toContain("only supported for acp: subagents");
+  });
+
   test("the role defaults to smol; the description lists the roles", () => {
     const runs2: string[] = [];
     const tool = subagentTool({

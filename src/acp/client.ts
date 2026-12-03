@@ -4,10 +4,9 @@
  */
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import type { AcpAgentConfig } from "../config/load.ts";
 import type { ToolCall } from "../approval/call.ts";
-import { realish } from "../approval/call.ts";
 import type { CheckResult } from "../approval/service.ts";
 import type { Agent, RunMessages } from "../engine/agent.ts";
 import type { BtwSnapshot, ContextSnapshot } from "../engine/context.ts";
@@ -22,6 +21,8 @@ export interface AcpAgentOptions {
   hiddenEnv: () => readonly string[];
   /** The approval key the subagent's run is registered under. */
   approvalKey: string;
+  /** A per-subagent working directory; relative paths resolve against the workspace. */
+  cwd?: string;
   check(call: ToolCall, o?: { signal?: AbortSignal }): Promise<CheckResult>;
   /** A single line for the parent's progress; one tool call, one completed update or one plan step per line. */
   progress?(line: string): void;
@@ -64,6 +65,11 @@ const KIND_EMOJI: Record<string, string> = {
   read: "📖", edit: "✏️", delete: "🗑️", move: "📦", search: "🔍",
   execute: "💻", think: "🤔", fetch: "🌐", switch_mode: "🔀", other: "🔧",
 };
+
+/** A single shell word; the terminal's approval line and `bash -c` line must be identical. */
+function shellQuote(arg: string): string {
+  return `'${arg.replaceAll("'", "'\\''")}'`;
+}
 
 function oneLine(text: string): string {
   return text.replace(/\r\n?|\n/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 300);
@@ -119,10 +125,13 @@ export class AcpAgent implements Agent {
   private closed = false;
   private exitReason: string | undefined;
   private readonly log: Logger;
+  private readonly cwd: string;
 
   constructor(private readonly o: AcpAgentOptions) {
     this.modelRef = `acp:${o.name}`;
     this.log = o.log ?? defaultLog;
+    const requested = o.cwd ? (isAbsolute(o.cwd) ? o.cwd : resolve(o.workspace, o.cwd)) : undefined;
+    this.cwd = requested ?? o.config.cwd ?? o.workspace;
   }
 
   get isStreaming(): boolean {
@@ -246,7 +255,7 @@ export class AcpAgent implements Agent {
     const conn = new JsonRpcConnection({
       command: this.o.config.command,
       args: this.o.config.args,
-      cwd: this.o.config.cwd ?? this.o.workspace,
+      cwd: this.cwd,
       env,
       onNotification: (method, params) => this.notification(method, params),
       onStderr: (line) => this.log.debug(`acp ${this.o.name}: ${line}`, "acp"),
@@ -276,7 +285,7 @@ export class AcpAgent implements Agent {
       });
       this.imageSupported = init?.agentCapabilities?.promptCapabilities?.image === true;
       const created = await conn.request<{ sessionId?: string }>("session/new", {
-        cwd: this.o.config.cwd ?? this.o.workspace,
+        cwd: this.cwd,
         mcpServers: [],
       });
       if (!created?.sessionId) throw new Error("ACP agent returned no sessionId");
@@ -344,14 +353,9 @@ export class AcpAgent implements Agent {
     return isAbsolute(raw) ? resolve(raw) : resolve(this.o.workspace, raw);
   }
 
-  private inWorkspace(path: string): boolean {
-    const rel = relative(realish(this.o.workspace), realish(path));
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-  }
-
   private async readTextFile(params: Record<string, unknown>): Promise<{ content: string }> {
     const path = this.requirePath(params.path);
-    if (!this.inWorkspace(path)) throw new RpcError(-32001, "path is outside the workspace");
+    // The same policy as rho's read tool: protected files and credentials ask/deny; outside the workspace is fine.
     const result = await this.o.check({ tool: "read", input: { path } });
     if (!result.allow) throw new RpcError(-32001, result.why);
     let content: string;
@@ -395,8 +399,10 @@ export class AcpAgent implements Agent {
     const command = typeof params.command === "string" ? params.command : "";
     if (!command) throw new RpcError(-32602, "command is required");
     const args = Array.isArray(params.args) ? params.args.filter((a): a is string => typeof a === "string") : [];
-    const cwd = typeof params.cwd === "string" ? (isAbsolute(params.cwd) ? params.cwd : resolve(this.o.workspace, params.cwd)) : this.o.workspace;
-    const result = await this.o.check({ tool: "bash", input: { command: [command, ...args].join(" ") } });
+    const cwd = typeof params.cwd === "string" ? (isAbsolute(params.cwd) ? params.cwd : resolve(this.cwd, params.cwd)) : this.cwd;
+    // ACP agents may send a whole shell line with no args (kiro does), or separate args; both run through bash -c.
+    const line = args.length > 0 ? [command, ...args].map(shellQuote).join(" ") : command;
+    const result = await this.o.check({ tool: "bash", input: { command: line } });
     if (!result.allow) throw new RpcError(-32001, result.why);
 
     const env: Record<string, string> = {};
@@ -411,7 +417,7 @@ export class AcpAgent implements Agent {
       }
     }
     const proc = Bun.spawn({
-      cmd: [command, ...args],
+      cmd: ["bash", "-c", line],
       cwd,
       env,
       stdin: "ignore",

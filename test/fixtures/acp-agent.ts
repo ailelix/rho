@@ -10,6 +10,7 @@ let nextId = 1000;
 const pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
 let promptId: number | null = null;
 let promptCount = 0;
+let sessionCwd = "";
 
 function send(message: unknown): void {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -91,12 +92,13 @@ async function filesystem(): Promise<void> {
 
 async function terminal(): Promise<void> {
   try {
-    const created = await callClient("terminal/create", {
-      sessionId,
+    const raw = process.env.ACP_TERMINAL_PARAMS;
+    const params = raw ? JSON.parse(raw) as Record<string, unknown> : {
       command: process.env.ACP_TERMINAL_COMMAND ?? "printf",
       args: ["terminal-output"],
       cwd: process.cwd(),
-    }) as { terminalId: string };
+    };
+    const created = await callClient("terminal/create", { sessionId, ...params }) as { terminalId: string };
     const done = await callClient("terminal/wait_for_exit", { sessionId, terminalId: created.terminalId }) as { exitCode: number | null };
     const output = await callClient("terminal/output", { sessionId, terminalId: created.terminalId }) as { output: string };
     await callClient("terminal/release", { sessionId, terminalId: created.terminalId });
@@ -116,6 +118,7 @@ async function prompt(params: { prompt?: { type: string; text?: string }[] }): P
   if (scenario === "permission") return permission();
   if (scenario === "fs") return filesystem();
   if (scenario === "terminal") return terminal();
+  if (scenario === "cwd") { chunk(`cwd:${sessionCwd}`); finish(); return; }
   if (scenario === "hang") {
     update({ sessionUpdate: "tool_call", toolCallId: "call_wait", title: "Waiting", kind: "think", status: "in_progress" });
     chunk("waiting");
@@ -160,6 +163,8 @@ function handle(message: Record<string, unknown>): void {
     return;
   }
   if (message.method === "session/new") {
+    const params = message.params as { cwd?: string } | undefined;
+    sessionCwd = params?.cwd ?? "";
     respond(message.id as number, { sessionId });
     return;
   }
