@@ -163,3 +163,31 @@ describe("entryName", () => {
     expect(entryName({ body: long })).toBe(`${"x".repeat(39)}…`);
   });
 });
+
+describe("watch entries", () => {
+  test("gate and criteria round-trip; kind watch is kept", () => {
+    const e = entry({
+      kind: "watch",
+      body: "",
+      criteria: "anything from the bank",
+      gate: { type: "mcp", server: "mail", tool: "search", args: { q: "bank" } },
+      role: "smol",
+    });
+    const got = store.get(e.id)!;
+    expect(got.kind).toBe("watch");
+    expect(got.criteria).toBe("anything from the bank");
+    expect(got.gate).toEqual({ type: "mcp", server: "mail", tool: "search", args: { q: "bank" } });
+    expect(got.role).toBe("smol");
+  });
+
+  test("a script gate round-trips and update replaces fields", () => {
+    const e = entry({ kind: "watch", body: "", criteria: "x", gate: { type: "script", script: "check.sh" } });
+    store.update(e.id, { criteria: "y", gate: { type: "script", script: "other.sh" } });
+    expect(store.get(e.id)!.criteria).toBe("y");
+    expect(store.get(e.id)!.gate).toEqual({ type: "script", script: "other.sh" });
+  });
+
+  test("entryName falls back to the criteria's first line", () => {
+    expect(entryName({ body: "", criteria: "\n  bank mail\nmore" })).toBe("bank mail");
+  });
+});

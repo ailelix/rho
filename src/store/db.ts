@@ -74,6 +74,23 @@ const MIGRATIONS: string[] = [
   )`,
   // A2A peer provenance for the run left running, so a resume keeps labelling it as a peer request.
   `ALTER TABLE sessions ADD COLUMN run_peer TEXT`,
+  // v9 plan 2: a watch's gate and criteria on the entry, plus its seen-item, state, history and pending tables.
+  `ALTER TABLE cron_entries ADD COLUMN gate TEXT`,
+  `ALTER TABLE cron_entries ADD COLUMN criteria TEXT`,
+  `CREATE TABLE watch_seen(
+     entry_id TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY(entry_id, hash))`,
+  `CREATE TABLE watch_state(
+     entry_id TEXT PRIMARY KEY, last_check_at INTEGER, last_notice_at INTEGER,
+     gate_ok INTEGER, gate_error TEXT)`,
+  `CREATE TABLE watch_history(
+     id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, at INTEGER NOT NULL,
+     item TEXT NOT NULL, important INTEGER NOT NULL, summary TEXT NOT NULL)`,
+  `CREATE INDEX watch_history_entry ON watch_history(entry_id, at DESC)`,
+  `CREATE INDEX watch_history_at ON watch_history(at DESC)`,
+  `CREATE TABLE watch_pending(
+     place TEXT NOT NULL, entry_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL)`,
+  `CREATE INDEX watch_pending_place ON watch_pending(place, at)`,
 ];
 
 export function openDb(path: string): Database {

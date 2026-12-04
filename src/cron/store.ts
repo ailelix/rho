@@ -8,9 +8,14 @@ import { nextAfter, type Schedule } from "./schedule.ts";
 /** Place marker for silent cron entries (no output is posted to any platform). */
 export const SILENT_PLACE = "";
 
+/** A watch's cheap check: one fixed MCP call, or a script whose lines are the items. */
+export type CronGate =
+  | { type: "mcp"; server: string; tool: string; args: Record<string, unknown> }
+  | { type: "script"; script: string };
+
 export interface CronEntry {
   id: string;
-  kind: "task" | "job";
+  kind: "task" | "job" | "watch";
   /** A short name for lists and usage; entries made without one show their body's first line instead. */
   name?: string;
   /** A task's prompt, or a job's script path (absolute, or relative to <data_dir>/cron/scripts). */
@@ -29,6 +34,10 @@ export interface CronEntry {
   role?: string;
   /** True for the built-in nightly memory upkeep task (attaches recent conversation material). */
   upkeep?: boolean;
+  /** A watch's gate; absent for tasks and jobs. */
+  gate?: CronGate;
+  /** A watch's criteria text: what counts as important. */
+  criteria?: string;
 }
 
 export type TriggerStatus = "claimed" | "running" | "done" | "failed" | "interrupted" | "skipped";
@@ -47,7 +56,7 @@ export interface CronTrigger {
 interface EntryRow {
   id: string; kind: string; body: string; schedule_kind: string; schedule_value: string; place: string;
   pre_grants: string; paused: number; next_at: number | null; timeout_seconds: number; created_at: number;
-  role: string | null; upkeep: number; name: string | null;
+  role: string | null; upkeep: number; name: string | null; gate: string | null; criteria: string | null;
 }
 
 interface TriggerRow {
@@ -71,6 +80,8 @@ const entryOf = (r: EntryRow): CronEntry => ({
   createdAt: new Date(r.created_at),
   ...(r.role ? { role: r.role } : {}),
   ...(r.upkeep ? { upkeep: true } : {}),
+  ...(r.gate ? { gate: JSON.parse(r.gate) as CronGate } : {}),
+  ...(r.criteria ? { criteria: r.criteria } : {}),
 });
 
 const triggerOf = (r: TriggerRow): CronTrigger => ({
@@ -86,10 +97,14 @@ const triggerOf = (r: TriggerRow): CronTrigger => ({
 
 const NAME_FALLBACK_CHARS = 40;
 
-/** What an entry is called: its name, else its body's first non-empty line, cut to a short label. */
-export function entryName(e: Pick<CronEntry, "name" | "body">): string {
+/**
+ * What an entry is called: its name, else the first non-empty line of its body (or a watch's criteria),
+ * cut to a short label.
+ */
+export function entryName(e: Pick<CronEntry, "name" | "body"> & { criteria?: string }): string {
   if (e.name?.trim()) return e.name.trim();
-  const line = e.body.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
+  const text = e.body.trim() ? e.body : e.criteria ?? "";
+  const line = text.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
   return line.length <= NAME_FALLBACK_CHARS ? line : `${line.slice(0, NAME_FALLBACK_CHARS - 1)}…`;
 }
 
@@ -111,12 +126,13 @@ export class CronStore {
     const id = e.id ?? crypto.randomUUID();
     const nextAt = nextAfter(e.schedule, e.timeZone, e.now);
     this.db.query(
-      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at, role, upkeep, name)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at, role, upkeep, name, gate, criteria)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id, e.kind, e.body, e.schedule.kind, scheduleValue(e.schedule), e.place, JSON.stringify(e.preGrants),
       e.paused ? 1 : 0, nextAt ? nextAt.getTime() : null, e.timeoutSeconds, e.now.getTime(),
       e.role ?? null, e.upkeep ? 1 : 0, e.name?.trim() || null,
+      e.gate ? JSON.stringify(e.gate) : null, e.criteria ?? null,
     );
     return this.get(id)!;
   }
@@ -127,16 +143,24 @@ export class CronStore {
     const next = { ...cur, ...patch };
     this.db.query(
       `UPDATE cron_entries SET kind = ?, body = ?, schedule_kind = ?, schedule_value = ?, place = ?, pre_grants = ?,
-       paused = ?, next_at = ?, timeout_seconds = ?, role = ?, upkeep = ?, name = ? WHERE id = ?`,
+       paused = ?, next_at = ?, timeout_seconds = ?, role = ?, upkeep = ?, name = ?, gate = ?, criteria = ? WHERE id = ?`,
     ).run(
       next.kind, next.body, next.schedule.kind, scheduleValue(next.schedule), next.place, JSON.stringify(next.preGrants),
       next.paused ? 1 : 0, next.nextAt ? next.nextAt.getTime() : null, next.timeoutSeconds,
-      next.role ?? null, next.upkeep ? 1 : 0, next.name?.trim() || null, id,
+      next.role ?? null, next.upkeep ? 1 : 0, next.name?.trim() || null,
+      next.gate ? JSON.stringify(next.gate) : null, next.criteria ?? null, id,
     );
   }
 
+  /** Deletes the entry and every watch row that belongs to it. */
   remove(id: string): void {
-    this.db.query("DELETE FROM cron_entries WHERE id = ?").run(id);
+    this.db.transaction(() => {
+      this.db.query("DELETE FROM cron_entries WHERE id = ?").run(id);
+      this.db.query("DELETE FROM watch_seen WHERE entry_id = ?").run(id);
+      this.db.query("DELETE FROM watch_state WHERE entry_id = ?").run(id);
+      this.db.query("DELETE FROM watch_history WHERE entry_id = ?").run(id);
+      this.db.query("DELETE FROM watch_pending WHERE entry_id = ?").run(id);
+    })();
   }
 
   /** Unpaused entries whose next time has arrived. */

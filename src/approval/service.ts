@@ -82,7 +82,12 @@ export interface ApprovalsOptions {
   /** Whether a cron entry named by id/prefix currently has pre-grants (for `cron_edit` checks). */
   cronHasPreGrants?: (idOrPrefix: string) => boolean;
   /** Looks up an existing cron entry by id/prefix (for `cron_edit` job/pre-grant checks). */
-  cronEntry?: (idOrPrefix: string) => { kind: "task" | "job"; body: string; preGrants?: readonly string[] } | undefined;
+  cronEntry?: (idOrPrefix: string) => {
+    kind: "task" | "job" | "watch";
+    body: string;
+    preGrants?: readonly string[];
+    gate?: { type: "mcp"; server: string; tool: string; args: Record<string, unknown> } | { type: "script"; script: string };
+  } | undefined;
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
   /** Undo records for file writes; absent when rho has no data dir. */
   undo?: UndoStore;
