@@ -203,6 +203,7 @@ export class Approvals implements ApprovalControl {
         agentExempt: this.o.agentExempt ?? [],
         scratchDirs: this.scratchDirs,
         ...(this.tmpDir ? { tmpDir: this.tmpDir } : {}),
+        canUndo: (p: string) => this.o.undo?.canSnapshot(p) ?? false,
         credentialFiles: piCredentialFiles(this.o.installPaths.agentDir),
         ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
         ...(this.o.cronHasPreGrants ? { cronHasPreGrants: this.o.cronHasPreGrants } : {}),

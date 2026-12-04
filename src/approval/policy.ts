@@ -24,6 +24,8 @@ export interface PolicyContext {
   scratchDirs?: readonly string[];
   /** `$TMPDIR`'s value, for shell operands written as `$TMPDIR/…`. */
   tmpDir?: string;
+  /** Whether an undo record can be taken for a path: a file within the snapshot limit, or one that does not exist. */
+  canUndo?: (path: string) => boolean;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
   agentExempt?: readonly string[];
   /** pi's credential stores (piCredentialFiles): any read asks once-only. Never protectedFiles, whose directory is a config directory. */
@@ -263,7 +265,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     // A write or edit is undoable, and a scratch file is disposable; neither is a reason by itself.
     const real = realish(path);
     const scratch = (ctx.scratchDirs ?? []).some((d) => within(path, realish(d)) || within(real, realish(d)));
-    if (!scratch && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
+    if (!scratch && !ctx.canUndo?.(path) && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
   }
   if (isBash) for (const p of parts) reasons.push(...p.reasons);
   if (server === undefined && CRON_WRITE_TOOLS.has(call.tool)) reasons.push("creates or changes a cron entry");

@@ -876,3 +876,29 @@ describe("undo records", () => {
     expect(undo.list()).toEqual([]);
   });
 });
+
+describe("undoable writes outside the workspace", () => {
+  test("an allowed outside write runs, and its record is taken", async () => {
+    const undo = new UndoStore(join(dir, "undo"));
+    const { svc, out } = setup("ask", { undo });
+    const path = join(dir, "outside.txt");
+    writeFileSync(path, "old");
+    const result = await svc.check(P, { tool: "write", input: { path, content: "new" } }, { sessionFile: SF });
+    expect(result.allow).toBe(true);
+    expect(out.approvals).toHaveLength(0);
+    expect(undo.list()[0]).toMatchObject({ path, hasBefore: true });
+  });
+
+  test("a file over the snapshot limit still asks", async () => {
+    const undo = new UndoStore(join(dir, "undo"));
+    const { svc, out } = setup("ask", { undo });
+    const path = join(dir, "big.txt");
+    writeFileSync(path, Buffer.alloc(10 * 1024 * 1024 + 1));
+    const pending = svc.check(P, { tool: "write", input: { path, content: "new" } }, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1);
+    expect(out.approvals[0]!.reasons).toContain(`write outside the workspace: ${path}`);
+    await svc.answer(P, "deny");
+    expect(await pending).toMatchObject({ allow: false });
+  });
+});

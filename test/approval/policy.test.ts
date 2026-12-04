@@ -779,3 +779,27 @@ describe("scratch directories", () => {
     });
   });
 });
+
+describe("undoable writes outside the workspace", () => {
+  const undoable = (canUndo: boolean): PolicyContext => ({ ...wsCtx(), canUndo: () => canUndo });
+
+  test("a write outside the workspace runs when an undo record can be taken", () => {
+    expect(evaluate(call("write", { path: "/home/o/proj/README.md", content: "x" }), undoable(true))).toEqual({ kind: "run" });
+    expect(evaluate(call("edit", { path: "/home/o/proj/README.md" }), undoable(true))).toEqual({ kind: "run" });
+  });
+
+  test("a write with no undo record keeps the outside-workspace reason", () => {
+    expect(evaluate(call("write", { path: "/home/o/proj/README.md", content: "x" }), undoable(false))).toMatchObject({
+      kind: "approve", reasons: ["write outside the workspace: /home/o/proj/README.md"],
+    });
+  });
+
+  test("~/.ssh and a write with no path still ask even when undoable", () => {
+    expect(evaluate(call("write", { path: "/home/o/.ssh/x", content: "x" }), undoable(true))).toMatchObject({
+      kind: "approve", onceOnly: true, reasons: ["writes ~/.ssh"],
+    });
+    expect(evaluate(call("write", { content: "x" }), undoable(true))).toMatchObject({
+      kind: "approve", onceOnly: true, reasons: ["a write or edit with no path"],
+    });
+  });
+});
