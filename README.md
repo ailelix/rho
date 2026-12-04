@@ -16,6 +16,13 @@ rho is mainly inspired by:
 Another thing is that rho basically **does not** take any care of security (as intended)  
 You should take care of that or trust LLM
 
+## What it does
+
+- Runs one owner's agent across Discord, Telegram, Slack, Matrix, A2A, the TUI and a WebUI, each chat a session you can move between them
+- Keeps long-term memory in `MEMORY.md` and `USER.md`, with a nightly upkeep task
+- Schedules prompts, scripts and **watches**: a watch polls a gate (an MCP call or a script) and reports only important new items, through a tool-less triage model call
+- Asks before risky work, with an approval model in auto mode, and records writes for `/undo`
+
 ## Quick Start
 Download release and you are good to go
 Or build from source:

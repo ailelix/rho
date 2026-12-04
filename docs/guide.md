@@ -44,6 +44,20 @@ Ask rho in chat, or use the command:
 /cron pause | resume | delete <id>
 ```
 
+## Watch
+
+A Watch is a cron entry that checks something for you and tells you only when it changes. It runs no agent: a **gate** (a fixed MCP call or a script) produces items, rho drops the ones it has already seen, and a small model call (**triage**, on the `smol` role by default) judges the new ones against your `criteria` and `USER.md`
+
+```text
+Ask rho: "watch my bank mail and tell me when money moves"
+```
+
+- A watch needs a place: by default the home channel of the platform where you created it; from the WebUI or TUI you must name one
+- An MCP gate is one tool call with fixed arguments; a script gate runs a script under `cron/scripts` like a job, and creating or changing it asks once, like a job
+- Only important items are posted. The notice lists a one-line summary each; the raw items wait for your next message there as quoted context, never as your own words
+- A gate that starts failing notifies once and again when it recovers; a triage failure retries the same items next check
+- `watch_history` reads what the watches saw, and every triage call is counted under the `watch` usage source
+
 ## Reflect
 
 Inspired by "advisor" in [Oh My Pi](https://omp.sh/)  

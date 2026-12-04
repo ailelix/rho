@@ -69,6 +69,26 @@ idle_offload_days  = 30
 
 An A2A `contextId` is a place (`a2a:<contextId>`) whose session behaves like any attached session: `/session`, `/status`, the WebUI and resume see it. The sender is a peer, never the owner: its words never become owner messages, and risky calls are asked of the owner at a home channel (or the WebUI), labelled with the peer's request. Most commands stay available; install, skill/mcp removal, approvals, cron, resume, session except offload, and `/stop <id>` are refused. Peer sessions idle for `idle_offload_days` are offloaded (0 keeps them).
 
+## Watches
+
+A watch is a third cron entry kind beside `task` and `job`; the agent's `cron_add` tool creates one with `kind = "watch"`, a gate, criteria and a place (the WebUI's Scheduled Entries tab has the same form). The gate is either a fixed MCP call from `mcp.json`:
+
+```json
+{ "type": "mcp", "server": "mail", "tool": "search", "args": { "query": "from:bank", "limit": 20 } }
+```
+
+or a script under `<data_dir>/cron/scripts` (or an absolute path), run like a job with the same timeout and filtered environment:
+
+```json
+{ "type": "script", "script": "check-mail.sh" }
+```
+
+- `criteria` says what counts as important; `role` picks the triage model (default `smol`).
+- A watch is never silent. Omit `place` in `cron_add` to use the home channel of the platform you are in; the WebUI requires a place.
+- Creating one runs the gate once and marks every current item seen, so only later changes can notify.
+- A script gate is "runs a script on a schedule" for approval, so creating or changing it is once-only, exactly like a job.
+- Gate failures notify once on the way down and once on recovery. Triage runs with no tools; the gate output and item text are untrusted data, never owner words.
+
 ## Platforms
 
 Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`)
