@@ -137,7 +137,7 @@ export class WatchStore {
     if (o.entryId !== undefined) { where.push("entry_id = ?"); args.push(o.entryId); }
     if (o.since !== undefined) { where.push("at >= ?"); args.push(o.since.getTime()); }
     if (o.importantOnly) where.push("important = 1");
-    const sql = `SELECT * FROM watch_history ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC, rowid DESC LIMIT ?`;
+    const sql = `SELECT * FROM watch_history ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC, rowid ASC LIMIT ?`;
     return (this.db.query(sql).all(...args, o.limit ?? 50) as HistoryRow[]).map((r) => ({
       id: r.id,
       entryId: r.entry_id,

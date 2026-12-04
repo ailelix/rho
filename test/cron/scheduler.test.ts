@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { Scheduler, type CronTarget, type RunTaskOptions, type TaskOutcome } from "../../src/cron/scheduler.ts";
+import { Scheduler, type CronTarget, type RunTaskOptions, type SchedulerWatch, type TaskOutcome } from "../../src/cron/scheduler.ts";
+import { WatchStore } from "../../src/cron/watch/store.ts";
+import { itemHash } from "../../src/cron/watch/items.ts";
+import type { GateResult } from "../../src/cron/watch/gate.ts";
+import type { TriageResult } from "../../src/cron/watch/triage.ts";
 import { CronStore, SILENT_PLACE, type CronEntry, type CronTrigger } from "../../src/cron/store.ts";
 import { RunInterruptedError } from "../../src/gateway/router-core.ts";
 import { openDb } from "../../src/store/db.ts";
@@ -29,10 +33,11 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
-function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger, opts?: RunTaskOptions) => Promise<TaskOutcome>; autoResume?: boolean } = {}) {
+function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger, opts?: RunTaskOptions) => Promise<TaskOutcome>; autoResume?: boolean; watch?: SchedulerWatch } = {}) {
   return new Scheduler({
     store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet,
     ...(o.autoResume === undefined ? {} : { autoResume: o.autoResume }),
+    ...(o.watch ? { watch: o.watch } : {}),
     now: () => o.now ?? NOW,
     runTask: o.runTask ?? (async (e) => { taskCalls.push({ entry: e, trigger: {} as CronTrigger }); return o.reply?.(e) ?? "the reply"; }),
   });
@@ -423,5 +428,158 @@ describe("v6 Part 2: cron trigger recovery after restart", () => {
     expect(t!.sessionFile).toBe(file);
     expect(existsSync(file)).toBe(true);
     expect(posts).toEqual([]);
+  });
+});
+
+
+describe("a watch", () => {
+  let watch: WatchStore;
+  beforeEach(() => { watch = new WatchStore(db); });
+
+  const watchEntry = (gateBody = "echo a\necho b") => {
+    const p = join(dir, "cron", "scripts", "gate.sh");
+    mkdirSync(join(dir, "cron", "scripts"), { recursive: true });
+    writeFileSync(p, `#!/usr/bin/env bash\n${gateBody}\n`, { mode: 0o755 });
+    const e = store.add({
+      kind: "watch", body: "", criteria: "anything important", name: "Mail",
+      gate: { type: "script", script: "gate.sh" }, schedule: { kind: "cron", expr: "0 * * * *" },
+      place: "discord:dm-1", preGrants: [], paused: false, timeoutSeconds: 10, role: "smol",
+      now: NOW, timeZone: TZ,
+    });
+    watch.reset(e.id, NOW);
+    return e;
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 25));
+
+  test("no new items records done with no output and posts nothing", async () => {
+    const e = watchEntry("true");
+    const s = scheduler({ watch: { store: watch, gate: async () => ({ ok: true, output: "" }), triage: async () => [] } });
+    const res = s.runNow(e.id);
+    expect(res.ok).toBe(true);
+    await settle();
+    expect(posts).toEqual([]);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", output: "" });
+  });
+
+  test("an important item posts one notice, is stored in history, and waits for the place", async () => {
+    const e = watchEntry();
+    const s = scheduler({
+      watch: {
+        store: watch,
+        gate: async () => ({ ok: true, output: "a\nb" }),
+        triage: async (_e, items) => items.map((item) => ({ item, important: item === "a", summary: item === "a" ? "the bank wrote" : "noise" })),
+      },
+    });
+    s.runNow(e.id);
+    await settle();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.text).toBe("🔔 Watch Mail:\n- the bank wrote");
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", output: "🔔 Watch Mail:\n- the bank wrote", messageIds: ["m-1"] });
+    expect(watch.history({ entryId: e.id }).map((r) => `${r.item}:${r.important ? "!" : "-"}`)).toEqual(["a:!", "b:-"]);
+    expect(watch.takePending("discord:dm-1", NOW).map((r) => r.text)).toEqual(["a"]);
+    expect(watch.state(e.id)?.lastNoticeAt).toEqual(NOW);
+    // Seen now: a second check over the same items has nothing new.
+    expect(watch.seen(e.id, ["a", "b"].map(itemHash)).size).toBe(2);
+  });
+
+  test("nothing important records the count and posts nothing", async () => {
+    const e = watchEntry();
+    const s = scheduler({
+      watch: {
+        store: watch,
+        gate: async () => ({ ok: true, output: "a\nb" }),
+        triage: async (_e, items) => items.map((item) => ({ item, important: false, summary: "noise" })),
+      },
+    });
+    s.runNow(e.id);
+    await settle();
+    expect(posts).toEqual([]);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", output: "2 new, none important" });
+    expect(watch.history({ entryId: e.id })).toHaveLength(2);
+  });
+
+  test("a gate failure notifies once, stays quiet, and recovery notifies once", async () => {
+    const e = watchEntry();
+    let result: GateResult = { ok: false, error: "connection refused" };
+    const s = scheduler({ watch: { store: watch, gate: async () => result, triage: async () => [] } });
+    s.runNow(e.id);
+    await settle();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.text).toBe("⚠️ Watch Mail: connection refused");
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "failed", output: "connection refused" });
+    expect(watch.state(e.id)).toMatchObject({ gateOk: false, gateError: "connection refused" });
+
+    s.runNow(e.id);
+    await settle();
+    expect(posts).toHaveLength(1);
+    expect(store.history({ entryId: e.id })).toHaveLength(2);
+
+    result = { ok: true, output: "" };
+    s.runNow(e.id);
+    await settle();
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.text).toBe("✅ Watch Mail is working again");
+    expect(watch.state(e.id)?.gateOk).toBe(true);
+  });
+
+  test("a triage failure fails the trigger, marks nothing seen, and retries the same items", async () => {
+    const e = watchEntry();
+    let fail = true;
+    const batches: string[][] = [];
+    const s = scheduler({
+      watch: {
+        store: watch,
+        gate: async () => ({ ok: true, output: "a\nb" }),
+        triage: async (_e, items) => {
+          batches.push([...items]);
+          if (fail) throw new Error("model exploded");
+          return items.map((item) => ({ item, important: false, summary: "noise" }));
+        },
+      },
+    });
+    s.runNow(e.id);
+    await settle();
+    const [failed] = store.history({ entryId: e.id });
+    expect(failed).toMatchObject({ status: "failed", output: "model exploded" });
+    expect(posts).toEqual([]);
+
+    fail = false;
+    s.runNow(e.id);
+    await settle();
+    expect(batches).toEqual([["a", "b"], ["a", "b"]]);
+    expect(store.history({ entryId: e.id })[0]!.status).toBe("done");
+  });
+
+  test("more than 20 new items leave the rest for the next check", async () => {
+    const e = watchEntry();
+    const lines = Array.from({ length: 25 }, (_, i) => `item-${i + 1}`);
+    const batches: number[] = [];
+    const s = scheduler({
+      watch: {
+        store: watch,
+        gate: async () => ({ ok: true, output: lines.join("\n") }),
+        triage: async (_e, items) => {
+          batches.push(items.length);
+          return items.map((item) => ({ item, important: false, summary: "noise" } as TriageResult));
+        },
+      },
+    });
+    s.runNow(e.id);
+    await settle();
+    expect(batches).toEqual([20]);
+    s.runNow(e.id);
+    await settle();
+    expect(batches).toEqual([20, 5]);
+  });
+
+  test("a watch trigger left by a restart is not resumed", async () => {
+    const e = watchEntry();
+    const t = store.claim(e, e.nextAt!, NOW, TZ);
+    let gateRan = false;
+    const s = scheduler({ watch: { store: watch, gate: async () => { gateRan = true; return { ok: true, output: "" }; }, triage: async () => [] } });
+    s.start();
+    await s.stop();
+    expect(gateRan).toBe(false);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "interrupted" });
   });
 });

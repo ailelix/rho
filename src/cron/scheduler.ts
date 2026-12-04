@@ -12,6 +12,8 @@ import { log as defaultLog } from "../log.ts";
 import { checkScript, resolveScript, runJob } from "./job.ts";
 import { isDue, nextAfter } from "./schedule.ts";
 import { entryName, SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
+import { runWatchCheck, type WatchGate, type WatchTriage } from "./watch/check.ts";
+import type { WatchStore } from "./watch/store.ts";
 
 /** Where a trigger's output goes. The scheduler never posts itself. */
 export interface CronTarget {
@@ -26,6 +28,12 @@ export interface RunTaskOptions {
   resume?: boolean;
   /** Called as soon as the task's session file is known so `cron_triggers.session_file` is persisted before the run. */
   onSessionFile?: (file: string) => void;
+}
+
+export interface SchedulerWatch {
+  store: WatchStore;
+  gate: WatchGate;
+  triage: WatchTriage;
 }
 
 export interface SchedulerOptions {
@@ -44,6 +52,8 @@ export interface SchedulerOptions {
   hiddenEnv: readonly string[] | (() => readonly string[]);
   /** `[runs] auto_resume`: false records a task cut off mid-run as interrupted rather than resuming it. Default true. */
   autoResume?: boolean;
+  /** A watch's state and the two steps a check runs. Absent only when cron runs without watch support. */
+  watch?: SchedulerWatch;
 }
 
 const DEFAULT_TICK_MS = 30_000;
@@ -77,6 +87,12 @@ export class Scheduler {
       const entry = this.o.store.get(t.entryId);
       if (!entry) {
         this.o.store.finish(t.id, { status: "interrupted", output: "entry deleted" });
+        this.cleanupSessionFile(t);
+        continue;
+      }
+      // A watch check is cheap and its next scheduled check covers the work: it is never resumed.
+      if (entry.kind === "watch") {
+        this.o.store.finish(t.id, { status: "interrupted", output: "interrupted by a restart; the next check covers it" });
         this.cleanupSessionFile(t);
         continue;
       }
@@ -239,6 +255,10 @@ export class Scheduler {
       trackedFile = undefined;
     };
     try {
+      if (entry.kind === "watch") {
+        await this.runWatchEntry(entry, trigger);
+        return;
+      }
       const outcome = entry.kind === "task"
         ? await this.runTask(entry, trigger, {
             resume,
@@ -284,6 +304,29 @@ export class Scheduler {
   /** A task: the Router runs it and its reply is what gets posted. */
   private async runTask(entry: CronEntry, trigger: CronTrigger, opts?: RunTaskOptions): Promise<TaskOutcome> {
     return this.o.runTask(entry, trigger, opts);
+  }
+
+  /** A watch: gate, dedup and triage with no agent; its notices go through the cron post path. */
+  private async runWatchEntry(entry: CronEntry, trigger: CronTrigger): Promise<void> {
+    const w = this.o.watch;
+    if (!w) {
+      this.o.store.finish(trigger.id, { status: "failed", output: "watch support is not configured" });
+      return;
+    }
+    const outcome = await runWatchCheck({
+      store: w.store,
+      entry,
+      now: this.now(),
+      gate: w.gate,
+      triage: w.triage,
+      log: this.log,
+    });
+    const ids: string[] = [];
+    for (const notice of outcome.notices) {
+      ids.push(...await this.post(entry.place, notice, trigger.id).catch(() => []));
+    }
+    this.o.store.finish(trigger.id, { status: outcome.status, output: outcome.output, messageIds: ids });
+    this.log.info(`cron entry ${entry.id} (watch) ${outcome.status}${outcome.notices.length ? `, ${outcome.notices.length} notice(s)` : ""}`, "cron");
   }
 
   /** A job: silent posts nothing, output posts the text, a failure posts the notice, a timeout says so. */
