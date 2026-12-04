@@ -598,6 +598,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     userText: cfg.memory.enabled ? readMemory(memPaths, memLimits).text.user : "",
     items,
     cronEntryId: entry.id,
+    roleName: entry.role ?? "smol",
     onUsage: recordUsage,
   });
   const approvalDecider = cfg.experimental.approvalDecision

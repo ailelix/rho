@@ -30,6 +30,8 @@ export interface TriageOptions {
   /** New items, in gate order; at most 20 are judged. */
   items: readonly string[];
   cronEntryId: string;
+  /** The role name recorded on the usage row (default "watch"). */
+  roleName?: string;
   onUsage?: UsageSink;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -125,7 +127,7 @@ export async function triageItems(o: TriageOptions): Promise<TriageResult[]> {
             provider: msg.provider ?? model.provider,
             model: msg.model ?? model.id,
             source: "watch",
-            role: "watch",
+            role: o.roleName ?? "watch",
             sessionId: null,
             cronEntryId: o.cronEntryId,
             usage: msg.usage,

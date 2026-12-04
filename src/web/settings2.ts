@@ -694,6 +694,9 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         if (nextKind === "task" && !existing.upkeep && nextPlace === SILENT_PLACE) {
           return json({ error: "place is required for task entries (only upkeep entries may be silent)" }, 400);
         }
+        if (nextKind === "watch" && nextPlace === SILENT_PLACE) {
+          return json({ error: "place is required for a watch" }, 400);
+        }
         if (nextPlace !== SILENT_PLACE && !/^([a-z]+):(.+)$/.test(nextPlace)) {
           return json({ error: `Invalid place "${nextPlace}" (expected platform:target)` }, 400);
         }

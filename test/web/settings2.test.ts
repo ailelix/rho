@@ -486,6 +486,16 @@ describe("web settings II APIs", () => {
     });
     expect(silentJob.status).toBe(200);
 
+    const silentWatch = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        kind: "watch", name: "W1", criteria: "x", scheduleKind: "cron", scheduleValue: "0 9 * * *", place: "",
+        gate: { type: "script", script: "x.sh" },
+      }),
+    });
+    expect(silentWatch.status).toBe(400);
+
     const okTask = await fetch(`${h.server.url}/api/cron`, {
       method: "POST",
       headers,
