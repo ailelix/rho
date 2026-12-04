@@ -33,6 +33,7 @@ export function undoCommand(c: UndoCommandContext): string {
     return latest === undefined ? "Nothing to undo in this session." : revert(c.store, latest.id, false);
   }
   if (words[0] === "list") {
+    if (words.length > 1) return USAGE;
     const records = c.store.list().slice(0, 20);
     if (records.length === 0) return "No undo records.";
     const lines = records.map((r) => {

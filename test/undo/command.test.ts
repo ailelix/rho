@@ -70,6 +70,7 @@ describe("/undo", () => {
     expect(run("nope")).toBe("No undo record nope.");
     expect(run("a b c")).toBe("Usage: /undo [list | <id> [force]]");
     expect(run("list", undefined as unknown as string)).toContain("No undo records.");
+    expect(run("list extra")).toBe("Usage: /undo [list | <id> [force]]");
     expect(undoCommand({ store, args: "", titleOf: () => undefined })).toBe("No session.");
   });
 });

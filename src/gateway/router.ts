@@ -488,6 +488,9 @@ export class Router implements Gateway, RouterApi {
     s.preGrants = o.preGrants;
     const { sink } = s;
     const ownerSid = this.core.ownerSessionId(s);
+    // Keep the run's inherited owner words on the state, so a subagent it opens still carries them.
+    if (o.ownerMessages !== undefined) s.runOwnerMessages = [...o.ownerMessages];
+    else if (!o.attended) s.runOwnerMessages = [o.ownerText ?? o.text];
     // Every run gets its own id before anything can be approved, recorded or skipped under it.
     const runId = crypto.randomUUID();
     s.runId = runId;

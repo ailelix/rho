@@ -3644,3 +3644,13 @@ test("the reply lists what was skipped while the owner was away", async () => {
   expect(out.replies[0]).toContain(`- bash: ${"x".repeat(120)}`);
   expect(out.replies[0]).not.toContain("x".repeat(121));
 });
+
+test("a cron reply lists what an owner-away run skipped", async () => {
+  const approvals = fakeApprovals();
+  const h = setup({ opts: { approvals: approvals.ctl } });
+  approvals.ctl.skippedOf = () => [{ tool: "bash", detail: "rm -rf build" }];
+  h.next().replyWith("cron done");
+  const reply = await h.router.unattended(place, "cron body", [], { primary, fallback: [] });
+  expect(reply).toContain("cron done");
+  expect(reply).toContain("⏸ Skipped, waiting for you:\n- bash: rm -rf build");
+});
