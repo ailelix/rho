@@ -833,6 +833,9 @@
                 <button type="button" class="btn btn-sm" onclick={() => toggleCronHistory(entry.id)}>
                   {i18n.t("app.settings.cron.history")}
                 </button>
+                <a class="btn btn-sm" href={`#/activity?entry=${entry.id}`}>
+                  {i18n.t("app.settings.cron.viewInActivity")}
+                </a>
                 <button type="button" class="btn btn-sm" onclick={() => editCron(entry)}>{i18n.t("app.common.edit")}</button>
                 <button type="button" class="btn btn-sm" onclick={() => deleteCron(entry.id)}>{i18n.t("app.common.delete")}</button>
               </div>
@@ -1117,6 +1120,9 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     overflow: hidden;
+  }
+  .cron-card a.btn {
+    text-decoration: none;
   }
   .cron-dialog {
     max-width: 640px;

@@ -426,6 +426,7 @@
         "resume": "恢复",
         "runNow": "立即执行一次",
         "history": "触发历史",
+        "viewInActivity": "在活动中查看",
         "watch": "Watch（重要新条目）",
         "gateType": "Gate 类型",
         "script": "脚本",
