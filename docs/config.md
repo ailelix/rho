@@ -151,4 +151,12 @@ deny   = ["Bash(rm -rf ~*)"]   # never run
 
 "Always allow" saves the rule to `rules.toml` next to `config.toml`
 
+Work in `/tmp` and, when it is set, `$TMPDIR` is never a reason to ask: those are scratch directories. `/var/tmp` is not scratch. A recursive deletion there is still a reason unless every target resolves inside scratch; a variable, a substitution, or a link out of it keeps the reason
+
+Before a `write` or `edit` changes a file, rho keeps the previous bytes as an undo record under `<data_dir>/undo/`. Records are kept for 7 days, 200 MB in total, and none is taken for a file over 10 MB. Because a file write is undoable, writing outside the workspace no longer asks by itself; `[approval] mode = "auto"`'s reviewer approves read-only or reversible local work that plausibly serves the task, and denies irreversible or outward-facing effects that clearly exceed it. rho's own config, `~/.ssh`, the agent directory, and a write with no path still ask
+
+The owner reverts a write with `/undo` (this session's latest), `/undo list` (recent records across sessions), `/undo <id>`, or `/undo <id> force` when the file changed since that write. The agent has no undo tool, and an A2A peer cannot use the command. Shell writes (`>`, `cp`, `sed -i`, …) are not covered by undo and keep their approval rules
+
+If an approval prompt times out in an attended run, rho treats the owner as away: the step is skipped rather than retried, later escalations in the same run are skipped without waiting, and the reply ends with a "Skipped, waiting for you" list. The next owner message ends that state
+
 > Approval catches common mistakes. It is not a sandbox

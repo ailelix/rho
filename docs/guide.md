@@ -55,3 +55,20 @@ Turn it on by setting the `reflect` role:
 [roles]
 reflect = "anthropic/claude-opus-5-5"
 ```
+
+## Approval
+
+rho asks before the agent does something risky. In `ask` mode you get a prompt with buttons; in `auto` mode a separate approval model decides, and asks you when a call both matters and is unclear
+
+- Work in `/tmp` or `$TMPDIR` is scratch, and a `write` or `edit` is undone with `/undo`; neither is a risk by itself
+- Irreversible or outward-facing effects, such as sending, publishing, paying, or deleting data that cannot be recovered, are denied when they clearly exceed the task
+- rho's own config, `~/.ssh`, and credential files always ask
+
+If you step away and a prompt times out, rho skips that step instead of retrying, skips later prompts in the same run, and lists what it skipped at the end of the reply. Your next message clears that state
+
+```text
+/approval [once|session|always] [id]   approve the pending call
+/deny [id]                             deny it
+/undo                                   revert this session's latest file write
+/undo list | <id> | <id> force          other records, one record, or override a changed file
+```

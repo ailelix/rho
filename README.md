@@ -71,6 +71,29 @@ rho tui
 
 > The socket is owner-only and takes one client at a time.
 
+## Commands
+
+Send these in any chat; `/help` lists them all.
+
+```text
+/stop [id]        stop a run
+/steer <text>     redirect the current run
+/queue <text>     run this after the current run
+/new              start a fresh session
+/bg <text>        run in a background session
+/resume [id]      list or load a recent session
+/session ...      inspect, move, or delete sessions
+/model [ref]      show or switch the model
+/approval [...]   approve the pending call
+/deny [id]        deny the pending call
+/undo ...         revert a recorded file write
+/cron ...         schedule work
+/compact          compact the context
+/status           what rho is doing
+/context          context window use
+/help             list every command
+```
+
 ## Docs
 
 - [Configuration Guide](docs/config.md)
