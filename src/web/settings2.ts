@@ -10,6 +10,9 @@ import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { CronStore, SILENT_PLACE, entryName, type CronEntry } from "../cron/store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
 import { nextAfter, parseCron, parseOnce, type Schedule } from "../cron/schedule.ts";
+import { itemHash, splitItems } from "../cron/watch/items.ts";
+import { parseGate } from "../cron/watch/gate.ts";
+import type { WatchToolDeps } from "../cron/tools.ts";
 import { SOUL_MAX_BYTES, soulPath } from "../engine/soul.ts";
 import { cap, fits, type MemoryLimits, type MemoryName, type MemoryPaths } from "../memory/files.ts";
 import { ensureUpkeepEntry } from "../cron/upkeep-entry.ts";
@@ -46,6 +49,8 @@ export interface Settings2Options {
   workspace: string;
   cronStore: CronStore;
   metaStore: MetaStore;
+  /** Watches' state and gate; absent in tests that do not create watches. */
+  watch?: WatchToolDeps;
   scheduler?: Scheduler;
   timeZone: string;
   cronTimeoutSeconds: number;
@@ -74,7 +79,8 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function serializeCronEntry(e: CronEntry) {
+function serializeCronEntry(e: CronEntry, watch?: WatchToolDeps) {
+  const state = e.kind === "watch" ? watch?.store.state(e.id) : undefined;
   return {
     id: e.id,
     kind: e.kind,
@@ -94,6 +100,16 @@ function serializeCronEntry(e: CronEntry) {
     createdAt: e.createdAt.getTime(),
     ...(e.role ? { role: e.role } : {}),
     ...(e.upkeep ? { upkeep: e.upkeep } : {}),
+    ...(e.gate ? { gate: e.gate } : {}),
+    ...(e.criteria ? { criteria: e.criteria } : {}),
+    ...(state ? {
+      watch: {
+        lastCheckAt: state.lastCheckAt?.getTime() ?? null,
+        lastNoticeAt: state.lastNoticeAt?.getTime() ?? null,
+        gateOk: state.gateOk ?? null,
+        gateError: state.gateError ?? null,
+      },
+    } : {}),
   };
 }
 
@@ -477,7 +493,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     // --- Cron ---
     if (url.pathname === "/api/cron" && req.method === "GET") {
       return json({
-        entries: deps.cronStore.list().map(serializeCronEntry),
+        entries: deps.cronStore.list().map((e) => serializeCronEntry(e, deps.watch)),
       });
     }
 
@@ -493,12 +509,14 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         preGrants?: unknown;
         paused?: unknown;
         timeoutSeconds?: unknown;
+        gate?: unknown;
+        criteria?: unknown;
       } | null;
       if (!body) return json({ error: "Invalid JSON" }, 400);
-      const kind = body.kind === "job" ? "job" : body.kind === "task" ? "task" : null;
-      if (!kind) return json({ error: "kind must be task or job" }, 400);
+      const kind = body.kind === "job" || body.kind === "task" || body.kind === "watch" ? body.kind : null;
+      if (!kind) return json({ error: "kind must be task, job or watch" }, 400);
       const entryBody = typeof body.body === "string" ? body.body.trim() : "";
-      if (!entryBody) return json({ error: "body is required" }, 400);
+      if (kind !== "watch" && !entryBody) return json({ error: "body is required" }, 400);
       const name = typeof body.name === "string" ? body.name.trim() : "";
       if (!name) return json({ error: "name is required" }, 400);
 
@@ -518,6 +536,9 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       if (kind === "task" && place === SILENT_PLACE) {
         return json({ error: "place is required for task entries (only upkeep entries may be silent)" }, 400);
       }
+      if (kind === "watch" && place === SILENT_PLACE) {
+        return json({ error: "place is required for a watch" }, 400);
+      }
       if (place !== SILENT_PLACE && !/^([a-z]+):(.+)$/.test(place)) {
         return json({ error: `Invalid place "${place}" (expected platform:target)` }, 400);
       }
@@ -527,6 +548,30 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           ? Math.floor(body.timeoutSeconds)
           : deps.cronTimeoutSeconds;
 
+      if (kind === "watch") {
+        const w = deps.watch;
+        if (!w) return json({ error: "watches are not available in this process" }, 400);
+        const criteria = typeof body.criteria === "string" ? body.criteria.trim() : "";
+        if (!criteria) return json({ error: "criteria is required for a watch" }, 400);
+        const gate = parseGate(body.gate);
+        if (typeof gate === "string") return json({ error: gate }, 400);
+        const problem = w.validateGate(gate);
+        if (problem) return json({ error: problem }, 400);
+        const entry = deps.cronStore.add({
+          kind: "watch", name, body: "", criteria, gate, schedule, place, preGrants,
+          paused: body.paused === true, timeoutSeconds, role: role ?? "smol", now, timeZone: deps.timeZone,
+        });
+        const gateResult = await w.runGate(entry);
+        if (!gateResult.ok) {
+          deps.cronStore.remove(entry.id);
+          return json({ error: `the gate failed: ${gateResult.error}` }, 400);
+        }
+        const current = splitItems(gateResult.output, gate.type);
+        w.store.markSeen(entry.id, current.map(itemHash), now);
+        w.store.reset(entry.id, now);
+        deps.scheduler?.nudge();
+        return json({ entry: serializeCronEntry(entry, w), seeded: current.length });
+      }
       const entry = deps.cronStore.add({
         kind,
         name,
@@ -541,7 +586,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         timeZone: deps.timeZone,
       });
       deps.scheduler?.nudge();
-      return json({ entry: serializeCronEntry(entry) });
+      return json({ entry: serializeCronEntry(entry, deps.watch) });
     }
 
     if (url.pathname.startsWith("/api/cron/")) {
@@ -582,11 +627,16 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           body?: unknown;
           preGrants?: unknown;
           paused?: unknown;
+          gate?: unknown;
+          criteria?: unknown;
         } | null;
         if (!body) return json({ error: "Invalid JSON" }, 400);
         const now = new Date();
         const patch: Partial<Omit<CronEntry, "id" | "createdAt">> = {};
-        if (body.kind === "task" || body.kind === "job") patch.kind = body.kind;
+        if (body.kind === "task" || body.kind === "job") {
+          if (existing.kind === "watch") return json({ error: "a watch's kind cannot change" }, 400);
+          patch.kind = body.kind;
+        }
         if (typeof body.name === "string") {
           const n = body.name.trim();
           if (!n) return json({ error: "name cannot be empty" }, 400);
@@ -594,11 +644,31 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         }
         if (typeof body.body === "string") {
           const b = body.body.trim();
-          if (!b) return json({ error: "body cannot be empty" }, 400);
-          patch.body = b;
+          if (!b && existing.kind !== "watch") return json({ error: "body cannot be empty" }, 400);
+          if (existing.kind !== "watch") patch.body = b;
+        }
+        if (typeof body.criteria === "string") {
+          if (existing.kind !== "watch") return json({ error: "only a watch has criteria" }, 400);
+          const c = body.criteria.trim();
+          if (!c) return json({ error: "criteria cannot be empty" }, 400);
+          patch.criteria = c;
+        }
+        let reseed: { gate: NonNullable<CronEntry["gate"]>; items: string[] } | undefined;
+        if (body.gate !== undefined) {
+          if (existing.kind !== "watch") return json({ error: "only a watch has a gate" }, 400);
+          const w = deps.watch;
+          if (!w) return json({ error: "watches are not available in this process" }, 400);
+          const gate = parseGate(body.gate);
+          if (typeof gate === "string") return json({ error: gate }, 400);
+          const problem = w.validateGate(gate);
+          if (problem) return json({ error: problem }, 400);
+          const gateResult = await w.runGate({ ...existing, gate });
+          if (!gateResult.ok) return json({ error: `the gate failed: ${gateResult.error}` }, 400);
+          patch.gate = gate;
+          reseed = { gate, items: splitItems(gateResult.output, gate.type) };
         }
         if (typeof body.place === "string") patch.place = body.place.trim();
-        if (typeof body.role === "string") patch.role = body.role.trim() || undefined;
+        if (typeof body.role === "string") patch.role = body.role.trim() || (existing.kind === "watch" ? "smol" : undefined);
         if (Array.isArray(body.preGrants)) {
           const pre = body.preGrants.map((x) => String(x).trim()).filter(Boolean);
           for (const g of pre) {
@@ -628,8 +698,13 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           return json({ error: `Invalid place "${nextPlace}" (expected platform:target)` }, 400);
         }
         deps.cronStore.update(id, patch);
+        if (reseed) {
+          const w = deps.watch!;
+          w.store.markSeen(id, reseed.items.map(itemHash), now);
+          w.store.reset(id, now);
+        }
         deps.scheduler?.nudge();
-        return json({ entry: serializeCronEntry(deps.cronStore.get(id)!) });
+        return json({ entry: serializeCronEntry(deps.cronStore.get(id)!, deps.watch) });
       }
 
       if (req.method === "DELETE") {

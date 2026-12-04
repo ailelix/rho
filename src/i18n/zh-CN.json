@@ -141,7 +141,8 @@
         "reflect": "审查角色",
         "vision": "视觉角色",
         "compaction": "上下文压缩",
-        "btw": "临时提问 (/btw)"
+        "btw": "临时提问 (/btw)",
+        "watch": "Watch 研判"
       }
     },
     "settings": {
@@ -319,7 +320,21 @@
         "pause": "暂停",
         "resume": "恢复",
         "runNow": "立即执行一次",
-        "history": "触发历史"
+        "history": "触发历史",
+        "watch": "Watch（重要新条目）",
+        "gateType": "Gate 类型",
+        "script": "脚本",
+        "gateServer": "MCP 服务器",
+        "gateTool": "MCP 工具",
+        "gateArgs": "参数（JSON 对象）",
+        "gateScript": "cron/scripts 下的脚本名（或绝对路径）",
+        "criteria": "什么算重要",
+        "noGate": "无 gate",
+        "lastCheck": "上次检查",
+        "lastNotice": "上次通知",
+        "gateFailed": "Gate 异常",
+        "gateOk": "Gate 正常",
+        "gateArgsInvalid": "参数必须是 JSON 对象。"
       },
       "memory": {
         "title": "记忆与 Soul",

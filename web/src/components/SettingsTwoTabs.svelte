@@ -36,9 +36,13 @@
     dir: string;
   }
 
+  type CronGateView =
+    | { type: "mcp"; server: string; tool: string; args: Record<string, unknown> }
+    | { type: "script"; script: string };
+
   interface CronEntryView {
     id: string;
-    kind: "task" | "job";
+    kind: "task" | "job" | "watch";
     /** What the owner named it; null for an entry made without a name. */
     name: string | null;
     /** The name, or the body's first line when it has none. */
@@ -51,6 +55,14 @@
     nextAt: number | null;
     role?: string;
     upkeep?: boolean;
+    gate?: CronGateView;
+    criteria?: string;
+    watch?: {
+      lastCheckAt: number | null;
+      lastNoticeAt: number | null;
+      gateOk: boolean | null;
+      gateError: string | null;
+    };
   }
 
   interface CronTriggerView {
@@ -119,13 +131,19 @@
   let cronForm = $state({
     editId: "",
     name: "",
-    kind: "task" as "task" | "job",
+    kind: "task" as "task" | "job" | "watch",
     scheduleKind: "cron" as "cron" | "once",
     scheduleValue: "0 9 * * *",
     place: "web:web",
     role: "",
     body: "",
     preGrantsText: "",
+    gateType: "mcp" as "mcp" | "script",
+    gateServer: "",
+    gateTool: "",
+    gateArgs: "{}",
+    gateScript: "",
+    criteria: "",
   });
 
   // Memory state
@@ -153,7 +171,7 @@
     loadedFor = t;
     if (t === "mcp") void loadMcp();
     else if (t === "skills") void loadSkills();
-    else if (t === "cron") void loadCron();
+    else if (t === "cron") { void loadCron(); void loadMcp(); }
     else if (t === "memory") void loadMemory();
   });
 
@@ -369,6 +387,21 @@
     onError("");
     try {
       const preGrants = cronForm.preGrantsText.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      let gate: CronGateView | undefined;
+      if (cronForm.kind === "watch") {
+        if (cronForm.gateType === "mcp") {
+          let args: Record<string, unknown>;
+          try {
+            args = JSON.parse(cronForm.gateArgs.trim() || "{}") as Record<string, unknown>;
+          } catch {
+            onError(i18n.t("app.settings.cron.gateArgsInvalid"));
+            return;
+          }
+          gate = { type: "mcp", server: cronForm.gateServer, tool: cronForm.gateTool.trim(), args };
+        } else {
+          gate = { type: "script", script: cronForm.gateScript.trim() };
+        }
+      }
       const payload = {
         name: cronForm.name.trim(),
         kind: cronForm.kind,
@@ -376,8 +409,10 @@
         scheduleValue: cronForm.scheduleValue.trim(),
         place: cronForm.place.trim(),
         role: cronForm.role.trim(),
-        body: cronForm.body.trim(),
-        preGrants,
+        body: cronForm.kind === "watch" ? "" : cronForm.body.trim(),
+        preGrants: cronForm.kind === "watch" ? [] : preGrants,
+        ...(gate ? { gate } : {}),
+        ...(cronForm.kind === "watch" ? { criteria: cronForm.criteria.trim() } : {}),
       };
       if (cronForm.editId) {
         await apiPut(`/api/cron/${encodeURIComponent(cronForm.editId)}`, payload);
@@ -438,6 +473,12 @@
       role: "",
       body: "",
       preGrantsText: "",
+      gateType: "mcp",
+      gateServer: "",
+      gateTool: "",
+      gateArgs: "{}",
+      gateScript: "",
+      criteria: "",
     };
     cronDialogOpen = true;
   }
@@ -457,8 +498,26 @@
       role: e.role ?? "",
       body: e.body,
       preGrantsText: e.preGrants.join("\n"),
+      gateType: e.gate?.type === "script" ? "script" : "mcp",
+      gateServer: e.gate?.type === "mcp" ? e.gate.server : "",
+      gateTool: e.gate?.type === "mcp" ? e.gate.tool : "",
+      gateArgs: e.gate?.type === "mcp" ? JSON.stringify(e.gate.args, null, 2) : "{}",
+      gateScript: e.gate?.type === "script" ? e.gate.script : "",
+      criteria: e.criteria ?? "",
     };
     cronDialogOpen = true;
+  }
+
+  function gateLabel(e: CronEntryView): string {
+    if (!e.gate) return i18n.t("app.settings.cron.noGate");
+    return e.gate.type === "mcp" ? `mcp ${e.gate.server}.${e.gate.tool}` : `${i18n.t("app.settings.cron.script")} ${e.gate.script}`;
+  }
+
+  function cronSaveDisabled(): boolean {
+    if (busy || !cronForm.name.trim()) return true;
+    if (cronForm.kind !== "watch") return !cronForm.body.trim();
+    if (!cronForm.criteria.trim()) return true;
+    return cronForm.gateType === "mcp" ? !cronForm.gateServer || !cronForm.gateTool.trim() : !cronForm.gateScript.trim();
   }
 
   async function saveMemoryFile(name: "memory" | "user" | "soul"): Promise<void> {
@@ -742,10 +801,26 @@
                     {entry.schedule.kind === "cron" ? entry.schedule.expr : new Date(entry.schedule.at).toLocaleString()}
                   </span>
                 </div>
-                <div class="cron-body muted" title={entry.body}>{entry.body}</div>
-                <div class="muted mono sub">
-                  {entry.place || "(silent)"}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · next ${new Date(entry.nextAt).toLocaleString()}` : ""}
-                </div>
+                {#if entry.kind === "watch"}
+                  <div class="cron-body muted" title={entry.criteria ?? ""}>
+                    {gateLabel(entry)} · {entry.criteria ?? ""}
+                  </div>
+                  <div class="muted mono sub">
+                    {entry.place}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · next ${new Date(entry.nextAt).toLocaleString()}` : ""}
+                    {entry.watch?.lastCheckAt ? ` · ${i18n.t("app.settings.cron.lastCheck")} ${new Date(entry.watch.lastCheckAt).toLocaleString()}` : ""}
+                    {entry.watch?.lastNoticeAt ? ` · ${i18n.t("app.settings.cron.lastNotice")} ${new Date(entry.watch.lastNoticeAt).toLocaleString()}` : ""}
+                  </div>
+                  {#if entry.watch && entry.watch.gateOk === false}
+                    <div class="muted mono sub warn-text">{i18n.t("app.settings.cron.gateFailed")}: {entry.watch.gateError ?? ""}</div>
+                  {:else if entry.watch?.gateOk === true}
+                    <div class="muted mono sub">{i18n.t("app.settings.cron.gateOk")}</div>
+                  {/if}
+                {:else}
+                  <div class="cron-body muted" title={entry.body}>{entry.body}</div>
+                  <div class="muted mono sub">
+                    {entry.place || "(silent)"}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · next ${new Date(entry.nextAt).toLocaleString()}` : ""}
+                  </div>
+                {/if}
               </div>
               <div class="btn-row">
                 <button type="button" class="btn btn-sm" onclick={() => toggleCronPause(entry)}>
@@ -803,6 +878,7 @@
             <select id="c-kind" class="input" bind:value={cronForm.kind}>
               <option value="task">{i18n.t("app.settings.cron.task")}</option>
               <option value="job">{i18n.t("app.settings.cron.job")}</option>
+              <option value="watch">{i18n.t("app.settings.cron.watch")}</option>
             </select>
           </div>
           <div class="field">
@@ -822,20 +898,58 @@
           </div>
           <div class="field">
             <label for="c-role">{i18n.t("app.settings.cron.role")}</label>
-            <input id="c-role" class="input mono" bind:value={cronForm.role} placeholder="cron" />
+            <input id="c-role" class="input mono" bind:value={cronForm.role} placeholder={cronForm.kind === "watch" ? "smol" : "cron"} />
           </div>
-          <div class="field span-2">
-            <label for="c-body">{i18n.t("app.settings.cron.body")}</label>
-            <textarea id="c-body" rows={6} class="input mono" bind:value={cronForm.body}></textarea>
-          </div>
-          <div class="field span-2">
-            <label for="c-pre">{i18n.t("app.settings.cron.preGrants")}</label>
-            <textarea id="c-pre" rows={2} class="input mono" bind:value={cronForm.preGrantsText} placeholder="read(/workspace/*)"></textarea>
-          </div>
+          {#if cronForm.kind === "watch"}
+            <div class="field">
+              <label for="c-gate-type">{i18n.t("app.settings.cron.gateType")}</label>
+              <select id="c-gate-type" class="input" bind:value={cronForm.gateType}>
+                <option value="mcp">MCP</option>
+                <option value="script">{i18n.t("app.settings.cron.script")}</option>
+              </select>
+            </div>
+            {#if cronForm.gateType === "mcp"}
+              <div class="field">
+                <label for="c-gate-server">{i18n.t("app.settings.cron.gateServer")}</label>
+                <select id="c-gate-server" class="input" bind:value={cronForm.gateServer}>
+                  <option value="">—</option>
+                  {#each mcpServers as s (s.name)}
+                    <option value={s.name}>{s.name}</option>
+                  {/each}
+                </select>
+              </div>
+              <div class="field">
+                <label for="c-gate-tool">{i18n.t("app.settings.cron.gateTool")}</label>
+                <input id="c-gate-tool" class="input mono" bind:value={cronForm.gateTool} placeholder="search" />
+              </div>
+              <div class="field span-2">
+                <label for="c-gate-args">{i18n.t("app.settings.cron.gateArgs")}</label>
+                <textarea id="c-gate-args" rows={3} class="input mono" bind:value={cronForm.gateArgs}></textarea>
+              </div>
+            {:else}
+              <div class="field span-2">
+                <label for="c-gate-script">{i18n.t("app.settings.cron.gateScript")}</label>
+                <input id="c-gate-script" class="input mono" bind:value={cronForm.gateScript} placeholder="check-mail.sh" />
+              </div>
+            {/if}
+            <div class="field span-2">
+              <label for="c-criteria">{i18n.t("app.settings.cron.criteria")}</label>
+              <textarea id="c-criteria" rows={3} class="input mono" bind:value={cronForm.criteria}></textarea>
+            </div>
+          {:else}
+            <div class="field span-2">
+              <label for="c-body">{i18n.t("app.settings.cron.body")}</label>
+              <textarea id="c-body" rows={6} class="input mono" bind:value={cronForm.body}></textarea>
+            </div>
+            <div class="field span-2">
+              <label for="c-pre">{i18n.t("app.settings.cron.preGrants")}</label>
+              <textarea id="c-pre" rows={2} class="input mono" bind:value={cronForm.preGrantsText} placeholder="read(/workspace/*)"></textarea>
+            </div>
+          {/if}
         </div>
         <div class="modal-actions">
           <button type="button" class="btn" onclick={closeCronDialog}>{i18n.t("app.common.cancel")}</button>
-          <button type="button" class="btn btn-primary" disabled={busy || !cronForm.name.trim() || !cronForm.body.trim()} onclick={submitCron}>
+          <button type="button" class="btn btn-primary" disabled={cronSaveDisabled()} onclick={submitCron}>
             {i18n.t("app.common.save")}
           </button>
         </div>

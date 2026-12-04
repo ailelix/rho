@@ -141,7 +141,8 @@
         "reflect": "Reflect role",
         "vision": "Vision role",
         "compaction": "Compaction",
-        "btw": "Side question (/btw)"
+        "btw": "Side question (/btw)",
+        "watch": "Watch triage"
       }
     },
     "settings": {
@@ -319,7 +320,21 @@
         "pause": "Pause",
         "resume": "Resume",
         "runNow": "Run once now",
-        "history": "Trigger history"
+        "history": "Trigger history",
+        "watch": "Watch (important new items)",
+        "gateType": "Gate type",
+        "script": "Script",
+        "gateServer": "MCP server",
+        "gateTool": "MCP tool",
+        "gateArgs": "Arguments (JSON object)",
+        "gateScript": "Script name under cron/scripts (or an absolute path)",
+        "criteria": "What counts as important",
+        "noGate": "no gate",
+        "lastCheck": "last check",
+        "lastNotice": "last notice",
+        "gateFailed": "gate failing",
+        "gateOk": "gate OK",
+        "gateArgsInvalid": "Arguments must be a JSON object."
       },
       "memory": {
         "title": "Memory & Soul",

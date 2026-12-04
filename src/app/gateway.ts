@@ -769,6 +769,11 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         onWebCredentialsChanged: () => webServer?.closeAuthenticatedSockets(),
         settings2: {
           dataDir, workspace, cronStore, metaStore,
+          watch: {
+            store: watchStore,
+            validateGate: (gate) => gateProblem(gate, { dataDir, mcpServers: loadRhoMcpConfig(agentDir).servers.map((m) => m.name) }),
+            runGate: watchGate,
+          },
           get scheduler() { return cronScheduler.current; },
           timeZone: cfg.timezone, cronTimeoutSeconds: cfg.cron.jobTimeoutSeconds,
           memPaths, memLimits, ruleFile, rulesPath: rulesFile,

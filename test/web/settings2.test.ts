@@ -7,6 +7,9 @@ import { RuleFile } from "../../src/approval/rules.ts";
 import type { WebConfig } from "../../src/config/load.ts";
 import { Scheduler } from "../../src/cron/scheduler.ts";
 import { CronStore } from "../../src/cron/store.ts";
+import { WatchStore } from "../../src/cron/watch/store.ts";
+import type { GateResult } from "../../src/cron/watch/gate.ts";
+import { itemHash } from "../../src/cron/watch/items.ts";
 import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
 import { soulPath } from "../../src/engine/soul.ts";
 import { UPKEEP_SEEDED_KEY } from "../../src/memory/upkeep.ts";
@@ -73,7 +76,9 @@ describe("web settings II APIs", () => {
     const db = openDb(join(dataDir, "rho.db"));
     const sessions = new WebSessionStore(db);
     const cronStore = new CronStore(db);
+    const watchStore = new WatchStore(db);
     const metaStore = new MetaStore(db);
+    let gateResult: GateResult = { ok: true, output: '["a","b"]' };
     const ranEntries: string[] = [];
     let upkeepRuns = 0;
     let refreshes = 0;
@@ -107,6 +112,11 @@ describe("web settings II APIs", () => {
         workspace,
         cronStore,
         metaStore,
+        watch: {
+          store: watchStore,
+          validateGate: (gate) => (gate.type === "mcp" && gate.server === "missing" ? 'MCP server "missing" is not configured in mcp.json' : undefined),
+          runGate: async () => gateResult,
+        },
         scheduler,
         timeZone: "UTC",
         cronTimeoutSeconds: 60,
@@ -161,6 +171,8 @@ describe("web settings II APIs", () => {
       memPaths,
       cronStore,
       metaStore,
+      watchStore,
+      setGate: (r: GateResult) => { gateResult = r; },
       scheduler,
       ruleFile,
       server,
@@ -304,6 +316,54 @@ describe("web settings II APIs", () => {
 
     expect((await fetch(`${h.server.url}/api/cron/${id}`, { method: "DELETE", headers })).status).toBe(200);
     expect(h.cronStore.get(id)).toBeUndefined();
+  });
+
+  test("Watch CRUD validates its place, gate and criteria, seeds current items, and shows state", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const make = (over: Record<string, unknown> = {}) => fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Bank mail", kind: "watch", scheduleKind: "cron", scheduleValue: "0 * * * *",
+        place: "discord:dm-1", criteria: "anything from the bank",
+        gate: { type: "mcp", server: "mail", tool: "search", args: { query: "bank" } },
+        ...over,
+      }),
+    });
+
+    expect((await make({ place: "" })).status).toBe(400);
+    expect((await make({ criteria: " " })).status).toBe(400);
+    expect((await make({ gate: { type: "mcp", server: "missing", tool: "x", args: {} } })).status).toBe(400);
+
+    h.setGate({ ok: false, error: "connection refused" });
+    const failed = await make();
+    expect(failed.status).toBe(400);
+    expect(h.cronStore.list()).toEqual([]);
+
+    h.setGate({ ok: true, output: '["a","b"]' });
+    const res = await make();
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { entry: { id: string; kind: string; criteria: string; gate: unknown; watch: { gateOk: boolean; lastCheckAt: number } }; seeded: number };
+    expect(body.seeded).toBe(2);
+    expect(body.entry).toMatchObject({ kind: "watch", criteria: "anything from the bank", gate: { type: "mcp", server: "mail", tool: "search", args: { query: "bank" } } });
+    expect(body.entry.watch.gateOk).toBe(true);
+    expect(body.entry.watch.lastCheckAt).toBeGreaterThan(0);
+    expect(h.watchStore.seen(body.entry.id, ['"a"', '"b"'].map(itemHash)).size).toBe(2);
+
+    const list = (await (await fetch(`${h.server.url}/api/cron`)).json()) as { entries: { id: string; watch?: { gateOk: boolean } }[] };
+    expect(list.entries.find((e) => e.id === body.entry.id)?.watch?.gateOk).toBe(true);
+
+    // Criteria edits are plain; a gate edit re-runs and re-seeds; a failing gate leaves the old one.
+    expect((await fetch(`${h.server.url}/api/cron/${body.entry.id}`, { method: "PUT", headers, body: JSON.stringify({ criteria: "only transfers" }) })).status).toBe(200);
+    h.setGate({ ok: true, output: '["c"]' });
+    const regated = await fetch(`${h.server.url}/api/cron/${body.entry.id}`, { method: "PUT", headers, body: JSON.stringify({ gate: { type: "script", script: "check.sh" } }) });
+    expect(regated.status).toBe(200);
+    expect((await regated.json() as { entry: { gate: unknown } }).entry.gate).toEqual({ type: "script", script: "check.sh" });
+    h.setGate({ ok: false, error: "no" });
+    expect((await fetch(`${h.server.url}/api/cron/${body.entry.id}`, { method: "PUT", headers, body: JSON.stringify({ gate: { type: "script", script: "other.sh" } }) })).status).toBe(400);
+    expect(h.cronStore.get(body.entry.id)!.gate).toEqual({ type: "script", script: "check.sh" });
   });
 
   test("Memory/Soul byte caps, direct upkeep run, upkeep re-enable, and approval rules CRUD", async () => {
