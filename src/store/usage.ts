@@ -8,6 +8,7 @@ export const USAGE_SOURCES = [
   "detached",
   "subagent",
   "cron",
+  "watch",
   "upkeep",
   "install",
   "approval",
@@ -335,7 +336,7 @@ export function usageBySource(db: Database, range: UsageRange): UsageSourceRow[]
     .all(...params) as (AggSqlRow & { source: UsageSource })[];
 
   const uWhere = whereRange(range, "u");
-  const extraCond = uWhere.clause ? `${uWhere.clause} AND u.source = 'cron'` : "WHERE u.source = 'cron'";
+  const extraCond = uWhere.clause ? `${uWhere.clause} AND u.source IN ('cron', 'watch')` : "WHERE u.source IN ('cron', 'watch')";
   const breakdownRows = db
     .query(
       `SELECT u.source, u.cron_entry_id, c.name, c.body,
@@ -346,7 +347,7 @@ export function usageBySource(db: Database, range: UsageRange): UsageSourceRow[]
        GROUP BY u.source, u.cron_entry_id
        ORDER BY ${aggOrder("u")}, u.cron_entry_id ASC`,
     )
-    .all(...uWhere.params) as (AggSqlRow & { source: "cron"; cron_entry_id: string | null; name: string | null; body: string | null })[];
+    .all(...uWhere.params) as (AggSqlRow & { source: "cron" | "watch"; cron_entry_id: string | null; name: string | null; body: string | null })[];
 
   const byEntrySource = new Map<UsageSource, UsageCronBreakdown[]>();
   for (const b of breakdownRows) {

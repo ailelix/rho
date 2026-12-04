@@ -156,3 +156,20 @@ describe("web usage stats API", () => {
     expect(badRes.status).toBe(400);
   });
 });
+
+test("buildUsageReport expands watch triage per entry like cron", () => {
+  const db = openDb(":memory:");
+  const now = Date.UTC(2026, 10, 28, 12, 0, 0);
+  const cron = new CronStore(db);
+  const watch = cron.add({
+    kind: "watch", name: "Bank mail", body: "", criteria: "bank mail", gate: { type: "script", script: "x.sh" },
+    schedule: { kind: "cron", expr: "0 9 * * *" }, place: "discord:dm-1", preGrants: [], paused: false,
+    timeoutSeconds: 60, now: new Date(now - 3600_000), timeZone: "UTC",
+  });
+  recordUsage(db, { at: now - 2000, provider: "p", model: "m", source: "watch", cronEntryId: watch.id, input: 30, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0 });
+  const report = buildUsageReport(db, { range: "24h", by: "model", timeZone: "UTC", now });
+  if ("error" in report) throw new Error(report.error);
+  const row = report.bySource.find((s) => s.source === "watch")!;
+  expect(row.entries).toEqual([{ cronEntryId: watch.id, label: "Bank mail", input: 30, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, calls: 1 }]);
+  db.close();
+});

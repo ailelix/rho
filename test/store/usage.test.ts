@@ -110,12 +110,13 @@ describe("usage ledger writer", () => {
     expect(warns).toHaveLength(2);
   });
 
-  test("USAGE_SOURCES lists all 12 sources", () => {
+  test("USAGE_SOURCES lists all 13 sources", () => {
     expect(USAGE_SOURCES).toEqual([
       "attached",
       "detached",
       "subagent",
       "cron",
+      "watch",
       "upkeep",
       "install",
       "approval",
