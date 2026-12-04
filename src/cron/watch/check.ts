@@ -6,7 +6,7 @@ import type { Logger } from "../../log.ts";
 import { entryName, type CronEntry } from "../store.ts";
 import type { GateResult } from "./gate.ts";
 import { itemHash, newItems, splitItems } from "./items.ts";
-import { HISTORY_RETENTION_MS, type WatchStore } from "./store.ts";
+import type { WatchStore } from "./store.ts";
 import { cutToBytes, ITEM_MAX_BYTES, MAX_ITEMS, type TriageResult } from "./triage.ts";
 
 export type WatchGate = (entry: CronEntry) => Promise<GateResult>;
@@ -53,7 +53,6 @@ export async function runWatchCheck(o: WatchCheckOptions): Promise<WatchCheckOut
   const all = splitItems(gate.output, gateType);
   const seen = store.seen(entry.id, all.map(itemHash));
   const fresh = newItems(all, (h) => seen.has(h), MAX_ITEMS);
-  store.pruneHistory(entry.id, new Date(now.getTime() - HISTORY_RETENTION_MS));
   if (fresh.length === 0) return { status: "done", output: "", notices };
 
   let results: TriageResult[];

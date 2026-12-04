@@ -93,6 +93,19 @@ describe("history", () => {
     expect(watch.history({ entryId: a.id }).map((r) => r.item)).toEqual(["fresh"]);
     expect(watch.history({ entryId: b.id }).map((r) => r.item)).toEqual(["b-stale"]);
   });
+
+  test("nightly prune drops old rows across every entry at once", () => {
+    const a = entry();
+    const b = entry();
+    watch.addHistory([
+      { entryId: a.id, at: new Date(NOW.getTime() - 40 * 86400_000), item: "a-stale", important: false, summary: "" },
+      { entryId: a.id, at: NOW, item: "a-fresh", important: false, summary: "" },
+      { entryId: b.id, at: new Date(NOW.getTime() - 40 * 86400_000), item: "b-stale", important: false, summary: "" },
+    ]);
+    expect(watch.pruneHistoryBefore(new Date(NOW.getTime() - 30 * 86400_000))).toBe(2);
+    expect(watch.history()).toHaveLength(1);
+    expect(watch.history()[0]!.item).toBe("a-fresh");
+  });
 });
 
 describe("pending", () => {

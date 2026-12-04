@@ -47,7 +47,7 @@ import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { memoryCapDenial } from "../memory/guard.ts";
 import { createSnapshots } from "../memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "../memory/tools.ts";
-import { runManualUpkeep, runUpkeepTask } from "../memory/upkeep-run.ts";
+import { pruneActivity, runManualUpkeep, runUpkeepTask } from "../memory/upkeep-run.ts";
 import { ModelCatalog } from "../models/catalog.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
 import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
@@ -762,8 +762,14 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   for (const c of install.commands()) commands.register(c);
 
   const UPKEEP_PLACE: Place = { platform: "cron", key: "upkeep", title: "upkeep" };
-  const runUpkeep = (o: Parameters<typeof runUpkeepTask>[2]) =>
-    runUpkeepTask(dataDir, (prompt, u) => {
+  const runUpkeep = (o: Parameters<typeof runUpkeepTask>[2]) => {
+    // The nightly upkeep's code side prunes old Activity rows before the model's pass (never by the model).
+    pruneActivity({
+      pruneRuns: (before) => runStore.pruneBefore(before),
+      pruneApprovals: (before) => approvalRecords.pruneBefore(before),
+      pruneWatchHistory: (before) => watchStore.pruneHistoryBefore(new Date(before)),
+    });
+    return runUpkeepTask(dataDir, (prompt, u) => {
       const role = roles.get(u.roleName) ?? roles.get("memory") ?? cronRole;
       return router.unattended(UPKEEP_PLACE, prompt, u.preGrants, role, {
         upkeep: true,
@@ -771,6 +777,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         roleName: u.roleName,
       });
     }, o);
+  };
 
   let stopAll: (() => Promise<void>) | undefined;
   let webServer: WebServer | undefined;

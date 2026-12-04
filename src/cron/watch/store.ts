@@ -148,9 +148,15 @@ export class WatchStore {
     }));
   }
 
-  /** Drops this entry's history older than `before` (30 days by default). */
+  /** Drops this entry's history older than `before`. */
   pruneHistory(entryId: string, before: Date): void {
     this.db.query("DELETE FROM watch_history WHERE entry_id = ? AND at < ?").run(entryId, before.getTime());
+  }
+
+  /** Retention: drops every entry's history older than `before` (nightly upkeep, not per check). */
+  pruneHistoryBefore(before: Date): number {
+    const r = this.db.query("DELETE FROM watch_history WHERE at < ?").run(before.getTime());
+    return r.changes;
   }
 
   /** Queues raw important items for the next owner message at `place`. */

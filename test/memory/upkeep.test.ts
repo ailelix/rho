@@ -14,6 +14,7 @@ import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
 import { createSnapshots } from "../../src/memory/snapshot.ts";
 import { ensureUpkeepEntry } from "../../src/cron/upkeep-entry.ts";
 import { collectUpkeepMaterial, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
+import { ACTIVITY_RETENTION_MS, pruneActivity, RUN_RETENTION_MS } from "../../src/memory/upkeep-run.ts";
 import { buildRouter } from "../../src/app/gateway.ts";
 import { GrantStore, MetaStore, openDb } from "../../src/store/db.ts";
 import { FakeAgent, memPlans, memSessions } from "../fakes.ts";
@@ -320,5 +321,23 @@ describe("upkeep execution wiring", () => {
     expect(agent.mcpStatus).toBeUndefined();
     expect(seenTools).toEqual(["edit", "memory_status", "read", "write"]);
     await agent.dispose();
+  });
+});
+
+describe("nightly retention", () => {
+  test("prunes runs at 90 days and approvals and Watch history at 30 days, using the clock it is given", () => {
+    const now = Date.UTC(2026, 11, 4, 3, 0, 0);
+    const cuts: Record<string, number> = {};
+    const removed = pruneActivity({
+      pruneRuns: (before) => { cuts.runs = before; return 3; },
+      pruneApprovals: (before) => { cuts.approvals = before; return 4; },
+      pruneWatchHistory: (before) => { cuts.watch = before; return 5; },
+    }, now);
+    expect(removed).toEqual({ runs: 3, approvals: 4, watch: 5 });
+    expect(cuts.runs).toBe(now - RUN_RETENTION_MS);
+    expect(cuts.approvals).toBe(now - ACTIVITY_RETENTION_MS);
+    expect(cuts.watch).toBe(now - ACTIVITY_RETENTION_MS);
+    expect(RUN_RETENTION_MS).toBe(90 * 86400_000);
+    expect(ACTIVITY_RETENTION_MS).toBe(30 * 86400_000);
   });
 });

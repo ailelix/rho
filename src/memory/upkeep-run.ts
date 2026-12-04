@@ -5,6 +5,25 @@ export const UPKEEP_MANUAL_LAST_KEY = "upkeep_manual_last";
 export const UPKEEP_MANUAL_SUCCESS_KEY = "upkeep_manual_last_success";
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+export const RUN_RETENTION_MS = 90 * DAY_MS;
+export const ACTIVITY_RETENTION_MS = 30 * DAY_MS;
+
+/** Where retention deletes old Activity rows; supplied by the gateway so this module imports no stores. */
+export interface ActivityRetention {
+  pruneRuns(before: number): number;
+  pruneApprovals(before: number): number;
+  pruneWatchHistory(before: number /** ms */): number;
+}
+
+/** Nightly upkeep's code side: run records 90 days, approval records and Watch history 30 days. */
+export function pruneActivity(o: ActivityRetention, now = Date.now()): { runs: number; approvals: number; watch: number } {
+  return {
+    runs: o.pruneRuns(now - RUN_RETENTION_MS),
+    approvals: o.pruneApprovals(now - ACTIVITY_RETENTION_MS),
+    watch: o.pruneWatchHistory(now - ACTIVITY_RETENTION_MS),
+  };
+}
 
 export interface UpkeepTaskOptions {
   since: Date;
