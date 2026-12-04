@@ -3627,3 +3627,16 @@ describe("the reviewer's conversation context", () => {
     }
   });
 });
+
+test("the reply lists what was skipped while the owner was away", async () => {
+  const approvals = fakeApprovals();
+  const h = setup({ opts: { approvals: approvals.ctl } });
+  approvals.ctl.skippedOf = () => [{ tool: "bash", detail: "x".repeat(200) }];
+  h.next().replyWith("did the rest");
+  const out = recorder();
+  await h.router.message(place, out, "go");
+  await h.router.whenIdle(place);
+  expect(out.replies[0]).toContain("⏸ Skipped, waiting for you:");
+  expect(out.replies[0]).toContain(`- bash: ${"x".repeat(120)}`);
+  expect(out.replies[0]).not.toContain("x".repeat(121));
+});

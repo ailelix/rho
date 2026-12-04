@@ -307,3 +307,8 @@ test("approval: an allowed write's undo id is completed by its tool result, and 
   handlers.tool_result!({ toolCallId: "c1", isError: false }, {});
   expect(done).toEqual([["u2", false], ["u1", true]]);
 });
+
+test("approval: an owner-away skip carries its own message", async () => {
+  const h = approvalHarness(async () => ({ allow: false, why: "the owner is away; the step was skipped", endRun: false, message: "OWNER AWAY" }));
+  expect(await h.handler({ toolName: "bash", toolCallId: "c", input: {} }, h.actx)).toEqual({ block: true, reason: "OWNER AWAY" });
+});

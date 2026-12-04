@@ -18,7 +18,11 @@ import type { UndoStore } from "../undo/store.ts";
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the user what you wanted to do and why.`;
 
-export type CheckResult = { allow: true; undoId?: string } | { allow: false; why: string; endRun: boolean };
+/** Told to the agent when an escalation is skipped because the owner is away; the reply lists it again at the end. */
+export const OWNER_AWAY_MESSAGE =
+  "The owner is away, so rho skipped this step instead of waiting. Do not retry it or work around it; it will be listed for the owner at the end of the reply.";
+
+export type CheckResult = { allow: true; undoId?: string } | { allow: false; why: string; endRun: boolean; message?: string };
 export interface RunInfo {
   out: ApprovalOut | undefined;
   /** The run's id: fresh per run, and what undo records and the skipped list point back to. */
@@ -45,6 +49,8 @@ export interface ApprovalControl {
   noteDelegatedMessage?(place: string, text: string): void;
   noteNonOwnerContext?(place: string, text: string): void;
   ownerMessagesOf?(place: string): string[];
+  /** What this run skipped because the owner was away, oldest first; empty when nothing was. */
+  skippedOf?(place: string): { tool: string; detail: string }[];
   endRun(place: string): void;
   pending(place: string): boolean;
   /** The tool a key's shown prompt asks about, when one is shown. */
@@ -92,6 +98,10 @@ interface RunState {
   peerRequest?: PeerRequest;
   denials: number;
   warned: Set<string>;
+  /** An escalation timed out: later approvals in this run are skipped, not prompted again. */
+  ownerAway: boolean;
+  /** The calls skipped for that reason, listed in the run's reply. */
+  skipped: { tool: string; detail: string }[];
 }
 type Signal = ApprovalChoice | "timeout" | "abort";
 interface Shown { run?: RunState; view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle; outcome: Promise<string>; settled(line: string): void }
@@ -137,12 +147,21 @@ export class Approvals implements ApprovalControl {
       ...(run.peerRequest ? { peerRequest: run.peerRequest } : {}),
       denials: 0,
       warned: new Set(),
+      ownerAway: false,
+      skipped: [],
     });
   }
-  noteOwnerMessage(place: string, text: string): void { this.runs.get(place)?.ownerMessages.push(text); }
+  noteOwnerMessage(place: string, text: string): void {
+    const run = this.runs.get(place);
+    if (!run) return;
+    run.ownerMessages.push(text);
+    // The owner is back: prompts may wait for them again.
+    run.ownerAway = false;
+  }
   noteDelegatedMessage(place: string, text: string): void { this.runs.get(place)?.delegatedMessages.push(text); }
   noteNonOwnerContext(place: string, text: string): void { this.runs.get(place)?.nonOwnerContext.push(text); }
   ownerMessagesOf(place: string): string[] { return [...(this.runs.get(place)?.ownerMessages ?? [])]; }
+  skippedOf(place: string): { tool: string; detail: string }[] { return [...(this.runs.get(place)?.skipped ?? [])]; }
   endRun(place: string): void {
     const run = this.runs.get(place);
     this.runs.delete(place);
@@ -251,6 +270,16 @@ export class Approvals implements ApprovalControl {
     return id === undefined ? result : { ...result, undoId: id };
   }
 
+  /** A call the owner cannot decide on: skipped, listed, and not counted as a denial. */
+  private skip(run: RunState, tool: string, detail: string): Outcome {
+    run.ownerAway = true;
+    run.skipped.push({ tool, detail });
+    return {
+      result: { allow: false, why: "the owner is away; the step was skipped", endRun: false, message: OWNER_AWAY_MESSAGE },
+      log: "skipped (owner away)",
+    };
+  }
+
   /** The run's pre-grants as rules. One that is malformed or too broad is dropped with a warning, not made to deny the whole run. */
   private preGrants(run: RunState | undefined, place: string): Rule[] {
     const out: Rule[] = [];
@@ -281,6 +310,8 @@ export class Approvals implements ApprovalControl {
       ...(run?.peerRequest ? { peerRequest: run.peerRequest } : {}),
     };
     if (!run) return deny(NOBODY);
+    // One timed-out prompt means the owner is away: skip the rest instead of waiting again.
+    if (run.info.attended && out && run.ownerAway) return this.skip(run, call.tool, desc.detail);
     if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
     if (v.onceOnly) return this.prompt(place, run, out as ApprovalOut, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
     // With no rule to save there is nothing to remember: a session grant stores the same rules as "always".
@@ -328,7 +359,11 @@ export class Approvals implements ApprovalControl {
       const why = `the approval model denied it${d.reason ? `: ${d.reason}` : ""}`;
       return deny(why, "denied by the approval model", run.denials >= MAX_AUTO_DENIALS && !run.info.attended);
     }
-    if (!out) return refused("the approval model escalated and nobody is present to decide");
+    if (!out) {
+      // A refused escalation is still listed for the owner at the end of the reply.
+      run.skipped.push({ tool: call.tool, detail: desc.detail });
+      return refused("the approval model escalated and nobody is present to decide");
+    }
     this.log.info(`approval ${call.tool}: escalated to the owner`, place);
     return this.prompt(place, run, out, o, { ...view, escalated: d.reason });
   }
@@ -382,7 +417,14 @@ export class Approvals implements ApprovalControl {
             line = `✅ Always allowed; saved to rules.toml: ${view.alwaysRules.join(", ").slice(0, 400)}`; break;
           case "deny": outcome = deny("the user denied it", "denied by the owner"); line = "🚫 Denied."; break;
           case "timeout":
-            outcome = deny(`no answer within ${this.o.config.timeoutSeconds} seconds`, "timed out"); line = "⌛ Timed out; not run"; break;
+            if (run) {
+              outcome = this.skip(run, view.tool, view.detail);
+              line = "⌛ Timed out; skipped, waiting for the owner";
+            } else {
+              outcome = deny(`no answer within ${this.o.config.timeoutSeconds} seconds`, "timed out");
+              line = "⌛ Timed out; not run";
+            }
+            break;
           default: outcome = stopped; line = "⏹️ Not run: the run was stopped.";
         }
       } catch (e) {

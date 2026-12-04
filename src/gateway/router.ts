@@ -634,6 +634,12 @@ export class Router implements Gateway, RouterApi {
       }
       const ok = reply.kind === "text" && !limitNote;
       outcome = limitNote ? "limit" : reply.kind;
+      // rho, not the agent, ends the reply with what the owner's absence skipped.
+      const skipped = this.core.o.approvals?.skippedOf?.(s.id) ?? [];
+      if (skipped.length > 0) {
+        const lines = skipped.map((call) => `- ${call.tool}: ${call.detail.slice(0, 120)}`);
+        rendered += `\n\n⏸ Skipped, waiting for you:\n${lines.join("\n")}`;
+      }
       return {
         rendered,
         ok,

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ToolCall } from "../../src/approval/call.ts";
 import type { ApprovalDecider, Decision, DecisionRequest } from "../../src/approval/decider.ts";
 import { RuleFile } from "../../src/approval/rules.ts";
-import { Approvals, denialMessage, type RunInfo } from "../../src/approval/service.ts";
+import { Approvals, denialMessage, OWNER_AWAY_MESSAGE, type RunInfo } from "../../src/approval/service.ts";
 import type { ApprovalChoice } from "../../src/approval/view.ts";
 import type { RhoConfig } from "../../src/config/load.ts";
 import { GrantStore, openDb } from "../../src/store/db.ts";
@@ -148,14 +148,15 @@ describe("ask mode", () => {
     expect(lines[0]).toBe(`${P} approval bash: denied by the owner`);
   });
 
-  test("timeout", async () => {
+  test("timeout skips the step and marks the owner away", async () => {
     const { svc, out, timers } = setup();
     const p = svc.check(P, rmrf, { sessionFile: SF });
     await tick();
     expect(timers[0]!.ms).toBe(300_000);
     timers[0]!.fn();
-    expect(await p).toEqual({ allow: false, why: "no answer within 300 seconds", endRun: false });
-    expect(out.settled).toEqual(["⌛ Timed out; not run"]);
+    expect(await p).toEqual({ allow: false, why: "the owner is away; the step was skipped", endRun: false, message: OWNER_AWAY_MESSAGE });
+    expect(out.settled).toEqual(["⌛ Timed out; skipped, waiting for the owner"]);
+    expect(svc.skippedOf(P)).toEqual([{ tool: "bash", detail: "rm -rf build" }]);
     expect(svc.pending(P)).toBe(false);
   });
 
@@ -250,8 +251,8 @@ describe("choices and stale answers", () => {
     expect(await p).toMatchObject({ allow: false });
     open();
     expect(await moving).toBe(false);
-    expect(out.settled).toEqual(["⌛ Timed out; not run"]);
-    expect(b.settled).toEqual(["⌛ Timed out; not run"]);
+    expect(out.settled).toEqual(["⌛ Timed out; skipped, waiting for the owner"]);
+    expect(b.settled).toEqual(["⌛ Timed out; skipped, waiting for the owner"]);
   });
 
   test("move with nothing shown returns false", async () => {
@@ -656,7 +657,7 @@ describe("confirm", () => {
     await tick();
     timers.filter((t) => !t.cancelled)[0]!.fn();
     expect(await late).toBe(false);
-    expect(out.settled.at(-1)).toBe("⌛ Timed out; not run");
+    expect(out.settled.at(-1)).toBe("⌛ Timed out; skipped, waiting for the owner");
 
     // No run under the key: it still waits and asks.
     const bare = svc.confirm("place:discord:c9", out, view);
@@ -900,5 +901,83 @@ describe("undoable writes outside the workspace", () => {
     expect(out.approvals[0]!.reasons).toContain(`write outside the workspace: ${path}`);
     await svc.answer(P, "deny");
     expect(await pending).toMatchObject({ allow: false });
+  });
+});
+
+describe("the owner away and the skipped list", () => {
+  const other = bash("rm -rf other");
+
+  test("an escalation timeout skips the call, lists it, and the next escalation is skipped at once", async () => {
+    const { svc, out, decider, timers } = setup("auto");
+    decider.next = { verdict: "ESCALATE", reason: "unsure" };
+    const first = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1);
+    timers.filter((t) => !t.cancelled)[0]!.fn();
+    expect(await first).toMatchObject({ allow: false, message: OWNER_AWAY_MESSAGE });
+    expect(svc.skippedOf(P)).toEqual([{ tool: "bash", detail: "rm -rf build" }]);
+
+    const second = svc.check(P, other, { sessionFile: SF });
+    expect(await second).toMatchObject({ allow: false, message: OWNER_AWAY_MESSAGE });
+    expect(out.approvals).toHaveLength(1);
+    expect(svc.skippedOf(P)).toEqual([
+      { tool: "bash", detail: "rm -rf build" },
+      { tool: "bash", detail: "rm -rf other" },
+    ]);
+    expect(live(timers)).toBe(0);
+  });
+
+  test("ask mode skips later prompts once one timed out", async () => {
+    const { svc, out, timers } = setup();
+    const first = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    timers.filter((t) => !t.cancelled)[0]!.fn();
+    await first;
+    const second = svc.check(P, other, { sessionFile: SF });
+    expect(await second).toMatchObject({ allow: false, message: OWNER_AWAY_MESSAGE });
+    expect(out.approvals).toHaveLength(1);
+    expect(svc.skippedOf(P)).toHaveLength(2);
+  });
+
+  test("a steer clears the away flag, so the next escalation prompts again", async () => {
+    const { svc, out, decider, timers } = setup("auto");
+    decider.next = { verdict: "ESCALATE", reason: "unsure" };
+    const first = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    timers.filter((t) => !t.cancelled)[0]!.fn();
+    await first;
+    expect(svc.skippedOf(P)).toHaveLength(1);
+
+    svc.noteOwnerMessage(P, "still here");
+    const again = svc.check(P, other, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(2);
+    await svc.answer(P, "deny");
+    expect(await again).toMatchObject({ allow: false, why: "the user denied it" });
+  });
+
+  test("an unattended run lists a refused escalation without ending the run", async () => {
+    const { svc, decider } = setup("auto");
+    const K = "c7a1d0f2e5b84c39a6d1f0e2b3c4d5e6";
+    svc.beginRun(K, { out: undefined, ownerText: "check feed", attended: false });
+    decider.next = { verdict: "ESCALATE", reason: "approval model failed: timed out" };
+    expect(await svc.check(K, rmrf, {})).toMatchObject({ allow: false, endRun: false });
+    expect(svc.skippedOf(K)).toEqual([{ tool: "bash", detail: "rm -rf build" }]);
+  });
+
+  test("skipped calls do not count toward the auto-denial stop", async () => {
+    const { svc, out, decider, timers } = setup("auto");
+    decider.next = { verdict: "ESCALATE", reason: "unsure" };
+    const first = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    timers.filter((t) => !t.cancelled)[0]!.fn();
+    await first;
+    for (let i = 0; i < 5; i++) await svc.check(P, other, { sessionFile: SF });
+    expect(svc.skippedOf(P)).toHaveLength(6);
+    expect(out.approvals).toHaveLength(1);
+    // The run still accepts an ordinary approval.
+    svc.noteOwnerMessage(P, "back");
+    decider.next = { verdict: "APPROVE", reason: "" };
+    expect(await svc.check(P, other, { sessionFile: SF })).toEqual({ allow: true });
   });
 });

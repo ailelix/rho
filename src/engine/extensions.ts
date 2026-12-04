@@ -255,7 +255,7 @@ export function approvalExtension(hook: ApprovalHook): ExtensionFactory {
           return undefined;
         }
         if (result.endRun) ctx.abort();
-        return { block: true, reason: denialMessage(result.why) };
+        return { block: true, reason: result.message ?? denialMessage(result.why) };
       } catch (e) {
         return { block: true, reason: denialMessage(`approval failed: ${(e as Error).message}`) };
       }
