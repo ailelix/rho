@@ -2479,6 +2479,11 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   const nearRoot = (words: string[], c: string | null) =>
     [...words, ...mentioned].some((w) => mentionPaths(w, c, env.home, env.agentDir, env.ownerVars).some((p) => fallback.some((r) => { const x = reach(p, r); return x.under || x.ancestor; })));
   let chain = false; // an earlier part of this pipeline names `/`, home or an ancestor
+  // A part right after a `cd` into scratch may be judged in that directory, since the cd is what puts it there.
+  // The initial directory still counts on its own unless a directory outside scratch was ever entered: then the
+  // shell may be somewhere else, and every tracked directory must agree.
+  let landedInScratch = false;
+  let enteredNonScratch = false;
   // A part feeds a later one in its pipeline that runs what it reads (`echo … | bash`, `… | xargs cp …`); a heredoc's
   // body feeds the command its `<<` belongs to (`bash <<EOF`), or what that command is piped into.
   const isPipe = (i: number) => /^\|&?$/.test(raw[i]?.sep ?? "");
@@ -2501,12 +2506,15 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
           parts[i]!.reasons.push("write outside the workspace");
         }
       }
-      // A part whose deletion operands resolve inside scratch from a directory the command may have reached
-      // loses those reasons. A cd that lands in scratch (or a link into it) is how a relative operand gets
-      // there; anything nested or substituted stays fail-closed, since its paths are not resolved here.
+      // A part whose deletion operands resolve inside scratch from every directory it may run in loses those
+      // reasons. Only a scratch landing with no directory outside it entered lets the pre-cd directory be
+      // ignored; anything nested or substituted stays fail-closed, since its paths are not resolved here.
       if (prot.scratch.length > 0 && !parts[i]!.substitution && units.length === 1) {
+        const scoped = landedInScratch && !enteredNonScratch
+          ? cwds.filter((c) => c !== null && underScratch(prot.resolve(c), prot.scratch))
+          : cwds;
         const drop = DELETE_REASONS.filter((reason) =>
-          parts[i]!.reasons.includes(reason) && cwds.some((c) => deletionInsideScratch(u.canon, reason, c, prot)));
+          parts[i]!.reasons.includes(reason) && scoped.length > 0 && scoped.every((c) => deletionInsideScratch(u.canon, reason, c, prot)));
         if (drop.length > 0) parts[i]!.reasons = parts[i]!.reasons.filter((r) => !drop.some((d) => d === r));
       }
       // A `cd` behind a control-flow keyword (`then cd x`, `a) cd x`) may not run: it adds.
@@ -2517,6 +2525,9 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
           if (t === null) return nearRoot(cdOperandWords(cd), c) ? [null, ...fallback] : [null];
           return t === BACK ? [...history] : t === undefined ? [] : [t];
         });
+        const inside = (t: string | null) => t !== null && underScratch(prot.resolve(t), prot.scratch);
+        landedInScratch = targets.length > 0 && targets.every(inside);
+        if (!landedInScratch) enteredNonScratch = true;
         settle([...cwds, ...targets]);
       }
       if (u.top) {

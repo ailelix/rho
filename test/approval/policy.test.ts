@@ -718,6 +718,15 @@ describe("scratch directories", () => {
     expect(evaluate(bash("cd /tmp && rm -rf cf-test"), sctx())).toEqual({ kind: "run" });
   });
 
+  test("leaving scratch for another directory before the deletion keeps the reason", () => {
+    expect(evaluate(bash("cd /tmp; cd /; rm -rf home/o/x"), sctx())).toMatchObject({
+      kind: "approve", reasons: ["recursive deletion"],
+    });
+    expect(evaluate(bash("cd /tmp; cd /var; rm -rf x"), sctx())).toMatchObject({
+      kind: "approve", reasons: ["recursive deletion"],
+    });
+  });
+
   test("$TMPDIR is scratch when set", () => {
     const tmp = mkdtempSync(join(tmpdir(), "rho-scratch-"));
     try {
