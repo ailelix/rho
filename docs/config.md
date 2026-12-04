@@ -131,12 +131,12 @@ rho serves a built-in WebUI (default `listen = "127.0.0.1:7300"`):
 
 ## Approval
 
-rho asks before the agent does something risky, such as deleting files or writing outside the workspace; MCP tool calls never ask
+rho asks before the agent does something risky, such as changing rho's own config, reading credentials, or running a destructive shell command. A `write` or `edit` is undoable, so an ordinary write outside the workspace does not ask; MCP tool calls never ask
 
 `[approval] mode` sets who decides:
 
 - `ask` (default): rho asks you
-- `auto`: the `approval` role decides, and asks you when unsure; `policy` is extra guidance for it
+- `auto`: the `approval` role decides. It approves read-only or reversible local work, denies irreversible or outward-facing effects that clearly exceed the task, and asks you only when such a call's intent is unclear; `policy` is extra guidance for it
 
 You answer with the buttons on the prompt, or with `/approval` and `/deny`
 

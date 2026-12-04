@@ -62,6 +62,7 @@ describe("decisionPrompt for an unattended run", () => {
     expect(systemPrompt).toContain("/tmp and $TMPDIR are scratch space");
     expect(systemPrompt).toContain("can be undone by the owner");
     expect(systemPrompt).not.toContain("plainly part of what the user asked for");
+    expect(systemPrompt).not.toContain("or the user should decide");
   });
 
   test("delegated subagent task and non-owner wake context have separate headings before owner messages", () => {
