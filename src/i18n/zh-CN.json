@@ -3,6 +3,7 @@
     "name": "rho",
     "nav": {
       "chat": "对话",
+      "activity": "活动",
       "stats": "用量统计",
       "settings": "设置",
       "logout": "退出登录",
@@ -93,6 +94,110 @@
       "disconnected": "连接已断开，正在重连…",
       "changeModel": "切换模型",
       "subagents": "子代理"
+    },
+"activity": {
+      "title": "活动",
+      "filters": {
+        "kinds": "类型",
+        "place": "位置",
+        "placePlaceholder": "位置，例如 discord:dm-1"
+      },
+      "pinned": {
+        "running": "正在运行",
+        "waiting": "等待你处理",
+        "nothingRunning": "当前没有运行中的任务。",
+        "nothingWaiting": "没有等待你处理的事项。",
+        "approvals": "审批",
+        "skipped": "跳过的步骤",
+        "stop": "停止",
+        "dismiss": "忽略"
+      },
+      "timeline": {
+        "title": "时间线",
+        "empty": "还没有运行记录。",
+        "loadMore": "正在加载…",
+        "end": "已显示全部。",
+        "entryFilter": "仅此定时条目"
+      },
+      "row": {
+        "turns": "{count} 轮",
+        "tokens": "{tokens} tokens",
+        "approvals": "{count} 次审批",
+        "skipped": "{count} 个跳过"
+      },
+      "kinds": {
+        "chat": "对话",
+        "cron": "定时任务",
+        "job": "脚本任务",
+        "watch": "监视",
+        "subagent": "子代理",
+        "goal": "目标",
+        "resume": "恢复",
+        "peer": "外部代理",
+        "upkeep": "维护"
+      },
+      "status": {
+        "running": "运行中",
+        "done": "完成",
+        "failed": "失败",
+        "stopped": "已停止",
+        "interrupted": "已中断"
+      },
+      "triggers": {
+        "message": "消息",
+        "steer": "引导",
+        "queue": "排队",
+        "cron": "定时",
+        "subagent": "子代理",
+        "resume": "恢复",
+        "goal": "目标"
+      },
+      "detail": {
+        "title": "运行详情",
+        "kind": "类型",
+        "status": "状态",
+        "trigger": "触发方式",
+        "place": "位置",
+        "started": "开始时间",
+        "duration": "耗时",
+        "turns": "轮数",
+        "tokens": "Tokens",
+        "cost": "费用",
+        "tools": "工具调用",
+        "noTools": "没有记录工具调用。",
+        "approvals": "审批记录",
+        "noApprovals": "没有审批记录。",
+        "skipped": "跳过的步骤",
+        "noSkipped": "没有跳过任何步骤。",
+        "undo": "撤销记录",
+        "noUndo": "没有撤销记录。",
+        "undoAction": "撤销",
+        "force": "强制撤销",
+        "decidedBy": "决定者",
+        "reason": "原因",
+        "openSession": "打开会话",
+        "args": "参数",
+        "result": "结果"
+      },
+      "deciders": {
+        "rule": "规则",
+        "model": "审批模型",
+        "owner": "你",
+        "none": "无人"
+      },
+      "choices": {
+        "once": "允许一次",
+        "session": "本次会话允许",
+        "always": "始终允许",
+        "deny": "拒绝"
+      },
+      "actions": {
+        "stopped": "已停止。",
+        "answered": "已处理。",
+        "undone": "已撤销。",
+        "dismissed": "已忽略。",
+        "failed": "操作失败。"
+      }
     },
     "stats": {
       "title": "用量统计",

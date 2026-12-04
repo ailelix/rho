@@ -3,6 +3,7 @@
     "name": "rho",
     "nav": {
       "chat": "Chat",
+      "activity": "Activity",
       "stats": "Stats",
       "settings": "Settings",
       "logout": "Log out",
@@ -93,6 +94,110 @@
       "disconnected": "Disconnected — reconnecting…",
       "changeModel": "Change model",
       "subagents": "subagents"
+    },
+"activity": {
+      "title": "Activity",
+      "filters": {
+        "kinds": "Kinds",
+        "place": "Place",
+        "placePlaceholder": "place, e.g. discord:dm-1"
+      },
+      "pinned": {
+        "running": "Running now",
+        "waiting": "Waiting for you",
+        "nothingRunning": "Nothing is running.",
+        "nothingWaiting": "Nothing is waiting for you.",
+        "approvals": "Approvals",
+        "skipped": "Skipped steps",
+        "stop": "Stop",
+        "dismiss": "Dismiss"
+      },
+      "timeline": {
+        "title": "Timeline",
+        "empty": "No runs recorded yet.",
+        "loadMore": "Loading more…",
+        "end": "That is everything.",
+        "entryFilter": "Only this cron entry"
+      },
+      "row": {
+        "turns": "{count} turns",
+        "tokens": "{tokens} tokens",
+        "approvals": "{count} approvals",
+        "skipped": "{count} skipped"
+      },
+      "kinds": {
+        "chat": "Chat",
+        "cron": "Cron task",
+        "job": "Job",
+        "watch": "Watch",
+        "subagent": "Subagent",
+        "goal": "Goal",
+        "resume": "Resume",
+        "peer": "Peer",
+        "upkeep": "Upkeep"
+      },
+      "status": {
+        "running": "running",
+        "done": "done",
+        "failed": "failed",
+        "stopped": "stopped",
+        "interrupted": "interrupted"
+      },
+      "triggers": {
+        "message": "message",
+        "steer": "steer",
+        "queue": "queue",
+        "cron": "cron",
+        "subagent": "subagent",
+        "resume": "resume",
+        "goal": "goal"
+      },
+      "detail": {
+        "title": "Run detail",
+        "kind": "Kind",
+        "status": "Status",
+        "trigger": "Trigger",
+        "place": "Place",
+        "started": "Started",
+        "duration": "Duration",
+        "turns": "Turns",
+        "tokens": "Tokens",
+        "cost": "Cost",
+        "tools": "Tool calls",
+        "noTools": "No tool calls recorded.",
+        "approvals": "Approvals",
+        "noApprovals": "No approval records.",
+        "skipped": "Skipped steps",
+        "noSkipped": "Nothing skipped.",
+        "undo": "Undo records",
+        "noUndo": "No undo records.",
+        "undoAction": "Undo",
+        "force": "Force",
+        "decidedBy": "Decided by",
+        "reason": "Reason",
+        "openSession": "Open session",
+        "args": "Args",
+        "result": "Result"
+      },
+      "deciders": {
+        "rule": "rule",
+        "model": "approval model",
+        "owner": "owner",
+        "none": "none"
+      },
+      "choices": {
+        "once": "Allow once",
+        "session": "Allow for session",
+        "always": "Always allow",
+        "deny": "Deny"
+      },
+      "actions": {
+        "stopped": "Stopped.",
+        "answered": "Answered.",
+        "undone": "Reverted.",
+        "dismissed": "Dismissed.",
+        "failed": "Action failed."
+      }
     },
     "stats": {
       "title": "Usage Statistics",

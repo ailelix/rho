@@ -6,12 +6,13 @@
   import { initFonts } from "./lib/fonts.ts";
   import { i18n } from "./lib/i18n.svelte.ts";
   import "./lib/theme.svelte.ts";
+  import ActivityPage from "./pages/ActivityPage.svelte";
   import ChatPage from "./pages/ChatPage.svelte";
   import LoginPage from "./pages/LoginPage.svelte";
   import SettingsPage from "./pages/SettingsPage.svelte";
   import StatsPage from "./pages/StatsPage.svelte";
 
-  type Route = "chat" | "stats" | "settings";
+  type Route = "chat" | "activity" | "stats" | "settings";
 
   interface AuthMe {
     authenticated: boolean;
@@ -25,8 +26,8 @@
 
   function parseRoute(): Route {
     if (typeof window === "undefined") return "chat";
-    const h = window.location.hash.replace(/^#\/?/, "");
-    if (h === "stats" || h === "settings") return h;
+    const h = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+    if (h === "activity" || h === "stats" || h === "settings") return h;
     return "chat";
   }
 
@@ -83,6 +84,15 @@
         <button
           type="button"
           class="rail-btn"
+          class:active={route === "activity"}
+          onclick={() => navigate("activity")}
+        >
+          <span class="rail-pill"><Icon name="activity" /></span>
+          <span class="rail-label">{i18n.t("app.nav.activity")}</span>
+        </button>
+        <button
+          type="button"
+          class="rail-btn"
           class:active={route === "stats"}
           onclick={() => navigate("stats")}
         >
@@ -110,6 +120,8 @@
     <main class="shell-main">
       {#if route === "chat"}
         <ChatPage />
+      {:else if route === "activity"}
+        <ActivityPage />
       {:else if route === "stats"}
         <StatsPage />
       {:else}
