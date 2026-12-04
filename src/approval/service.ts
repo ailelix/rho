@@ -310,8 +310,11 @@ export class Approvals implements ApprovalControl {
       ...(run?.peerRequest ? { peerRequest: run.peerRequest } : {}),
     };
     if (!run) return deny(NOBODY);
-    // One timed-out prompt means the owner is away: skip the rest instead of waiting again.
-    if (run.info.attended && out && run.ownerAway) return this.skip(run, call.tool, desc.detail);
+    // One timed-out prompt means the owner is away. In ask mode every approval is a prompt, so skip it; in
+    // auto mode the decider still judges, and only an escalation it cannot settle is skipped.
+    if (run.info.attended && out && run.ownerAway && (this.o.config.mode === "ask" || v.onceOnly)) {
+      return this.skip(run, call.tool, desc.detail);
+    }
     if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
     if (v.onceOnly) return this.prompt(place, run, out as ApprovalOut, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
     // With no rule to save there is nothing to remember: a session grant stores the same rules as "always".
@@ -364,6 +367,8 @@ export class Approvals implements ApprovalControl {
       run.skipped.push({ tool: call.tool, detail: desc.detail });
       return refused("the approval model escalated and nobody is present to decide");
     }
+    // An escalation is the one question the owner can no longer answer; the decider's approvals still run.
+    if (run.ownerAway) return this.skip(run, call.tool, desc.detail);
     this.log.info(`approval ${call.tool}: escalated to the owner`, place);
     return this.prompt(place, run, out, o, { ...view, escalated: d.reason });
   }

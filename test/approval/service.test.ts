@@ -965,6 +965,19 @@ describe("the owner away and the skipped list", () => {
     expect(svc.skippedOf(K)).toEqual([{ tool: "bash", detail: "rm -rf build" }]);
   });
 
+  test("auto mode still lets the decider approve while the owner is away", async () => {
+    const { svc, out, decider, timers } = setup("auto");
+    decider.next = { verdict: "ESCALATE", reason: "unsure" };
+    const first = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    timers.filter((t) => !t.cancelled)[0]!.fn();
+    await first;
+    decider.next = { verdict: "APPROVE", reason: "" };
+    expect(await svc.check(P, other, { sessionFile: SF })).toEqual({ allow: true });
+    expect(out.approvals).toHaveLength(1);
+    expect(svc.skippedOf(P)).toHaveLength(1);
+  });
+
   test("skipped calls do not count toward the auto-denial stop", async () => {
     const { svc, out, decider, timers } = setup("auto");
     decider.next = { verdict: "ESCALATE", reason: "unsure" };
