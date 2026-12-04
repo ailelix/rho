@@ -45,6 +45,8 @@ function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameter
   let n = 0;
   const svc = new Approvals({
     config, ruleFile, grants, decider, workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242, installPaths,
+    // The test workspace lives under /tmp; scratch is exercised only where a test asks for it.
+    scratchDirs: [],
     ...extra,
     after: (fn, ms) => { const t = { fn, ms, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; },
     log: { info: (m: string, c?: string) => lines.push(`${c} ${m}`), warn() {}, error() {}, debug() {}, setLevel() {} } as never,
@@ -828,5 +830,19 @@ describe("v3 simplified install paths in Approvals (F5/v3)", () => {
     expect(decider.reqs[0]!.ownerMessages).toEqual(["parent request"]);
     expect(decider.reqs[0]!.delegatedMessages).toEqual(["subagent task", "follow-up from parent"]);
     expect(decider.reqs[0]!.nonOwnerContext).toEqual(["background wake report"]);
+  });
+});
+
+describe("scratch directories", () => {
+  test("a deletion inside scratch runs without a prompt", async () => {
+    const { svc, out } = setup("ask", { scratchDirs: [dir], tmpDir: undefined });
+    expect(await svc.check(P, bash(`rm -rf ${dir}/x`), { sessionFile: SF })).toEqual({ allow: true });
+    expect(out.approvals).toHaveLength(0);
+  });
+
+  test("$TMPDIR is scratch when set", async () => {
+    const { svc, out } = setup("ask", { scratchDirs: undefined, tmpDir: dir });
+    expect(await svc.check(P, bash('rm -rf "$TMPDIR/a"'), { sessionFile: SF })).toEqual({ allow: true });
+    expect(out.approvals).toHaveLength(0);
   });
 });

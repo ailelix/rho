@@ -37,6 +37,7 @@ function served() {
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
     workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
     installPaths: { agentDir: "/home/o/agent" },
+    scratchDirs: [],
     after: () => () => {},
     log: quiet,
   });
@@ -113,6 +114,7 @@ describe("serve's router and Approvals", () => {
       decider: { decide: async () => { deciderCalls++; throw new Error("never"); } },
       workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
       installPaths: { agentDir },
+      scratchDirs: [],
       agentExempt: Object.values(memPaths),
       after: () => () => {},
       log: quiet,

@@ -203,6 +203,7 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       protectedFiles: [cfg.paths.configFile],
       rhoPid: process.pid,
       installPaths: { agentDir, dataDir },
+      scratchDirs: [],
     });
 
     const commands = new CommandRegistry();

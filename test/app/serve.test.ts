@@ -445,6 +445,7 @@ test("buildRouter wires web_search and web_fetch into main sessions, cron tasks,
       decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
       workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
       installPaths: { agentDir: join(dir, "a") },
+      scratchDirs: [],
       after: () => () => {},
       log: quiet,
     });
@@ -658,6 +659,7 @@ test("buildRouter wires update_plan and plan getter into main sessions and subag
     decider: { decide: async () => { throw new Error("unused"); } },
     workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
     installPaths: { agentDir: join(dir, "a") },
+    scratchDirs: [],
     after: () => () => {},
     log: quiet,
   });

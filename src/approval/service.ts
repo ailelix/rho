@@ -6,7 +6,7 @@
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
-import { describeCallForApproval, type ToolCall } from "./call.ts";
+import { describeCallForApproval, realish, type ToolCall } from "./call.ts";
 import type { ApprovalDecider, Decision } from "./decider.ts";
 import { evaluate, piCredentialFiles, type PolicyContext } from "./policy.ts";
 import { parseRule, preGrantProblem, type Rule } from "../config/rule-syntax.ts";
@@ -65,6 +65,10 @@ export interface ApprovalsOptions {
   agentExempt?: string[];
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
   ownerVars?: Readonly<Record<string, string>>;
+  /** Overrides the computed scratch directories (tests); defaults to `/tmp` plus `$TMPDIR` when set. */
+  scratchDirs?: readonly string[];
+  /** Overrides `$TMPDIR` (tests); defaults to the process's. */
+  tmpDir?: string;
   /** Whether a cron entry named by id/prefix currently has pre-grants (for `cron_edit` checks). */
   cronHasPreGrants?: (idOrPrefix: string) => boolean;
   /** Looks up an existing cron entry by id/prefix (for `cron_edit` job/pre-grant checks). */
@@ -101,12 +105,18 @@ export class Approvals implements ApprovalControl {
   private readonly after: (fn: () => void, ms: number) => () => void;
   private readonly log: Logger;
   private readonly newId: () => string;
+  private readonly scratchDirs: readonly string[];
+  private readonly tmpDir: string | undefined;
 
   constructor(private readonly o: ApprovalsOptions) {
     this.configRules = { allow: o.config.allow.map(parseRule), ask: o.config.ask.map(parseRule), deny: o.config.deny.map(parseRule) };
     this.after = o.after ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
     this.log = o.log ?? defaultLog;
     this.newId = o.newId ?? (() => crypto.randomUUID());
+    // Scratch is decided once, from the paths rho actually runs under, so every check and prompt agrees.
+    this.tmpDir = o.tmpDir ?? (process.env.TMPDIR || undefined);
+    const dirs = o.scratchDirs ?? ["/tmp", ...(this.tmpDir ? [this.tmpDir] : [])];
+    this.scratchDirs = [...new Set(dirs.map((d) => realish(d)))].filter((d) => d !== "/");
   }
 
   beginRun(place: string, run: RunInfo): void {
@@ -188,6 +198,8 @@ export class Approvals implements ApprovalControl {
         ...(this.o.installPaths.dataDir ? { dataDir: this.o.installPaths.dataDir } : {}),
         agentDir: this.o.installPaths.agentDir,
         agentExempt: this.o.agentExempt ?? [],
+        scratchDirs: this.scratchDirs,
+        ...(this.tmpDir ? { tmpDir: this.tmpDir } : {}),
         credentialFiles: piCredentialFiles(this.o.installPaths.agentDir),
         ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
         ...(this.o.cronHasPreGrants ? { cronHasPreGrants: this.o.cronHasPreGrants } : {}),

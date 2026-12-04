@@ -23,6 +23,12 @@ export interface ShellEnv {
   credentialFiles?: readonly string[];
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set: the variables that name rho's roots. */
   ownerVars?: Readonly<Record<string, string>>;
+  /** Scratch directories (`/tmp` and `$TMPDIR` when set, already resolved): work there is not a risk reason by itself. */
+  scratchDirs?: readonly string[];
+  /** `$TMPDIR`'s value, so an operand written as `$TMPDIR/…` can be resolved like the shell would. */
+  tmpDir?: string;
+  /** Resolves a path through symlinks and `..` for path checks; identity when absent (keeps the analysis pure). */
+  resolvePath?: (path: string) => string;
 }
 
 export interface CommandPart {
@@ -1160,6 +1166,8 @@ const ETC = "['\"]?/etc(?:/|(?=[\\s'\";|&]|$))";
 const NOT_SEP = "[^|;&\\n]";
 const INTERPRETERS = "(?:sh|bash|zsh|dash|ksh|ash|fish|mksh|python3?|perl|ruby|node|bun|php|lua)";
 
+const DELETE_REASONS = ["recursive deletion", "find -delete", "find -exec rm", "xargs rm"] as const;
+
 const PART_PATTERNS: [string, RegExp][] = [
   ["recursive deletion", /\brm\s+(?:\S+\s+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?=\s|$|['")])/],
   ["find -delete", new RegExp(`\\bfind\\b${NOT_SEP}*\\s-delete\\b`)],
@@ -1401,6 +1409,66 @@ function deletionReasons(canon: string, cwd: string | null, home: string, pipedF
   return reasons;
 }
 
+/** Whether a resolved path is a scratch directory or under one. */
+function underScratch(path: string, scratch: readonly string[]): boolean {
+  return scratch.some((d) => path === d || path.startsWith(`${d}/`));
+}
+
+/**
+ * Whether a deletion operand resolves, from `cwd`, to a scratch path. A variable, a substitution, a glob leaving
+ * the directory through `..`, or a word that cannot be resolved is not scratch: the reason stays.
+ */
+function scratchOperand(word: string, cwd: string | null, prot: Protected): boolean {
+  let w = normalizeOperand(word);
+  if (prot.tmpDir !== undefined) w = w.replace(/\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])/g, prot.tmpDir);
+  if (w === "" || w.startsWith("-") || /[$`(]/.test(w)) return false;
+  if (GLOB.test(w)) {
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(w)) return false;
+    const cut = w.search(/[*?[{]/);
+    const prefix = w.slice(0, cut);
+    const dir = prefix.endsWith("/") ? prefix : posix.dirname(prefix);
+    const p = resolveWord(dir === "" ? "." : dir, cwd);
+    return p !== null && underScratch(prot.resolve(p), prot.scratch);
+  }
+  const p = resolveWord(w, cwd);
+  return p !== null && underScratch(prot.resolve(p), prot.scratch);
+}
+
+/** Whether every operand a reason is about resolves inside scratch from `cwd`; false keeps the reason. */
+function deletionInsideScratch(canon: string, reason: string, cwd: string | null, prot: Protected): boolean {
+  if (reason === "recursive deletion") {
+    let seen = false;
+    for (const m of canon.matchAll(/\brm\b([^|;&\n]*)/g)) {
+      const tokens = (m[1] as string).split(/\s+/).filter(Boolean);
+      if (!tokens.some(recursiveFlag)) continue;
+      const operands = tokens.filter((t) => t === "-" || !t.startsWith("-"));
+      if (operands.length === 0 || !operands.every((t) => scratchOperand(t, cwd, prot))) return false;
+      seen = true;
+    }
+    return seen;
+  }
+  if (reason === "find -delete" || reason === "find -exec rm") {
+    let seen = false;
+    for (const m of canon.matchAll(/\bfind\b([^|;&\n]*)/g)) {
+      const tokens = (m[1] as string).split(/\s+/).filter(Boolean);
+      const deletes = tokens.includes("-delete")
+        || tokens.some((t, k) => /^-(?:exec|execdir|ok|okdir)$/.test(t) && posix.basename(tokens[k + 1] ?? "") === "rm");
+      if (!deletes) continue;
+      const roots: string[] = [];
+      for (const t of tokens) {
+        if (/^-(?:H|L|P|O\d|D\S*)$/.test(t)) continue;
+        if (t.startsWith("-") || t.startsWith("(") || t.startsWith("!")) break;
+        roots.push(normalizeOperand(t));
+      }
+      if (roots.length === 0) roots.push(".");
+      if (!roots.every((r) => scratchOperand(r, cwd, prot))) return false;
+      seen = true;
+    }
+    return seen;
+  }
+  return false;
+}
+
 const FORK_BOMB = /([^\s(){}|&;]+)\s*\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*;?\s*\}\s*;?\s*\1/;
 const FORK_BOMB_KEYWORD = /\bfunction\s+([^\s(){}|&;]+)\s*(?:\(\)\s*)?\{\s*\1\s*\|\s*\1\s*&\s*;?\s*\}\s*;?\s*\1/;
 
@@ -1447,6 +1515,12 @@ interface Protected {
   /** pi's credential stores. */
   credentials: readonly string[];
   home: string;
+  /** Scratch directories whose deletion is not a risk reason. */
+  scratch: readonly string[];
+  /** `$TMPDIR`'s value for operands that name it. */
+  tmpDir: string | undefined;
+  /** Resolves a path through symlinks and `..` before comparing it with `scratch` and the trees. */
+  resolve: (path: string) => string;
 }
 
 /** Strictly read-only commands: a path they are given is read, never written (a redirect still writes). */
@@ -2289,6 +2363,8 @@ function sedWritesOutsideWorkspace(rawText: string, cwd: string | null, prot: Pr
     for (const p of wordPaths(withPwd, cwd, prot.home, prot.agentDir ?? undefined)) {
       if (p === "/dev/null" || p === "/dev/stdout" || p === "/dev/stderr" || p === "/dev/tty") continue;
       if (isEtcPath(p)) continue;
+      // Scratch is a working tree for sed too: a scratch file is disposable.
+      if (prot.scratch.length > 0 && underScratch(prot.resolve(p), prot.scratch)) continue;
       if (prot.agentExempt.includes(p)) continue;
       if (prot.mcpJson !== null && p === prot.mcpJson) continue;
       if (inTree(p, GLOB.test(p), p, prot.trees)) continue;
@@ -2338,6 +2414,9 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
     skillsDir: agentDir ? posix.join(agentDir, "skills") : null,
     mcpJson: agentDir ? posix.join(agentDir, "mcp.json") : null,
     agentExempt: env.agentExempt ?? [], credentials: env.credentialFiles ?? [], home: env.home,
+    scratch: (env.scratchDirs ?? []).map((d) => posix.resolve(d)).filter((d) => d !== "/"),
+    tmpDir: env.tmpDir,
+    resolve: env.resolvePath ?? ((p) => p),
   };
   // The cwd tracker fails closed: it keeps every directory the command may be in. A `cd` never replaces the set,
   // since one that runs can still fail (`cd /nonexistent`, `cd ''`, `cd ~nobody`) and leave the shell where it was:
@@ -2421,6 +2500,14 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
         if (sedWritesOutsideWorkspace(u.raw, c, prot) && !parts[i]!.reasons.includes("write outside the workspace")) {
           parts[i]!.reasons.push("write outside the workspace");
         }
+      }
+      // A part whose deletion operands resolve inside scratch from a directory the command may have reached
+      // loses those reasons. A cd that lands in scratch (or a link into it) is how a relative operand gets
+      // there; anything nested or substituted stays fail-closed, since its paths are not resolved here.
+      if (prot.scratch.length > 0 && !parts[i]!.substitution && units.length === 1) {
+        const drop = DELETE_REASONS.filter((reason) =>
+          parts[i]!.reasons.includes(reason) && cwds.some((c) => deletionInsideScratch(u.canon, reason, c, prot)));
+        if (drop.length > 0) parts[i]!.reasons = parts[i]!.reasons.filter((r) => !drop.some((d) => d === r));
       }
       // A `cd` behind a control-flow keyword (`then cd x`, `a) cd x`) may not run: it adds.
       const cd = p.body !== undefined ? undefined : cdTarget(u.canon, null, env.home) !== undefined ? u.canon : flowCommands(u.canon).find((f) => cdTarget(f, null, env.home) !== undefined);

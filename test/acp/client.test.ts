@@ -126,6 +126,7 @@ describe("ACP agent", () => {
       protectedFiles: [secret],
       rhoPid: process.pid,
       installPaths: { agentDir: join(dir, "agent") },
+      scratchDirs: [],
     });
     approvals.beginRun("sub1", { out: undefined, ownerText: "hi", attended: false });
 
@@ -180,6 +181,7 @@ describe("ACP agent", () => {
       protectedFiles: [],
       rhoPid: process.pid,
       installPaths: { agentDir: join(dir, "agent") },
+      scratchDirs: [],
     });
     approvals.beginRun("sub1", { out: undefined, ownerText: "hi", attended: false });
     const ok = agent({

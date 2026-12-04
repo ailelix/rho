@@ -3,6 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall } from "../../src/approval/call.ts";
+import { realish } from "../../src/approval/call.ts";
 import { evaluate, mcpServer, tierOf, type PolicyContext, type Verdict } from "../../src/approval/policy.ts";
 import { parseRule } from "../../src/config/rule-syntax.ts";
 
@@ -698,6 +699,83 @@ describe("v4 Plan 1: memory files need no approval and cron_edit", () => {
     expect(evaluate(bash("awk '{ print $1 | \"git push\" }' f"), wsCtx({ deny: ["Bash(git push*)"] }))).toEqual({
       kind: "block",
       why: "it matches the deny rule Bash(git push*)",
+    });
+  });
+});
+
+describe("scratch directories", () => {
+  const sctx = (o: Parameters<typeof wsCtx>[0] = {}): PolicyContext => ({
+    ...wsCtx(o),
+    scratchDirs: ["/tmp"],
+    tmpDir: undefined,
+  });
+
+  test("recursive deletion in /tmp is not a reason", () => {
+    expect(evaluate(bash("rm -rf /tmp/x"), sctx())).toEqual({ kind: "run" });
+  });
+
+  test("a cd into scratch makes its relative deletion scratch", () => {
+    expect(evaluate(bash("cd /tmp && rm -rf cf-test"), sctx())).toEqual({ kind: "run" });
+  });
+
+  test("$TMPDIR is scratch when set", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "rho-scratch-"));
+    try {
+      expect(evaluate(bash('rm -rf "$TMPDIR/a"'), {
+        ...sctx(), tmpDir: tmp, scratchDirs: ["/tmp", realish(tmp)],
+      })).toEqual({ kind: "run" });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("a path that leaves scratch keeps the reason", () => {
+    expect(evaluate(bash("rm -rf /tmp/../home/x"), sctx())).toMatchObject({
+      kind: "approve", reasons: ["recursive deletion"],
+    });
+  });
+
+  test("a variable operand keeps the reason", () => {
+    expect(evaluate(bash("rm -rf /tmp/$X"), sctx())).toMatchObject({
+      kind: "approve", reasons: ["recursive deletion"],
+    });
+  });
+
+  test("one operand outside scratch keeps the reason", () => {
+    expect(evaluate(bash("rm -rf /tmp/a ~/b"), sctx())).toMatchObject({
+      kind: "approve", reasons: ["recursive deletion"],
+    });
+  });
+
+  test("a symlink in scratch that points outside keeps the reason", () => {
+    const link = join("/tmp", `rho-scratch-link-${process.pid}-${Date.now()}`);
+    symlinkSync("/", link);
+    try {
+      expect(evaluate(bash(`rm -rf ${link}`), sctx())).toMatchObject({
+        kind: "approve", reasons: ["recursive deletion"],
+      });
+    } finally {
+      rmSync(link, { force: true });
+    }
+  });
+
+  test("find -delete inside scratch is not a reason, outside it is", () => {
+    expect(evaluate(bash("find /tmp/x -delete"), sctx())).toEqual({ kind: "run" });
+    expect(evaluate(bash("find /var/tmp/x -delete"), sctx())).toMatchObject({
+      kind: "approve", reasons: ["find -delete"],
+    });
+  });
+
+  test("a write into scratch runs; /var/tmp keeps the outside-workspace reason", () => {
+    expect(evaluate(call("write", { path: "/tmp/a.txt", content: "x" }), sctx())).toEqual({ kind: "run" });
+    expect(evaluate(call("write", { path: "/var/tmp/a", content: "x" }), sctx())).toMatchObject({
+      kind: "approve", reasons: ["write outside the workspace: /var/tmp/a"],
+    });
+  });
+
+  test("never-reasons still win inside scratch", () => {
+    expect(evaluate(bash("rm -rf /tmp/.."), sctx())).toEqual({
+      kind: "block", why: "rm -rf on / or ~ is never allowed",
     });
   });
 });

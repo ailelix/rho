@@ -18,8 +18,12 @@ export interface PolicyContext {
   home: string;
   protectedFiles: readonly string[];
   rhoPid: number;
-  /** The agent dir (writes outside skills/, mcp.json, and valid memory files ask once-only). */
+  /** The agent dir (writes under it outside skills/, mcp.json, and valid memory files ask once-only). */
   agentDir?: string;
+  /** Scratch directories (`/tmp` and `$TMPDIR` when set): work there is not a risk reason by itself. */
+  scratchDirs?: readonly string[];
+  /** `$TMPDIR`'s value, for shell operands written as `$TMPDIR/…`. */
+  tmpDir?: string;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
   agentExempt?: readonly string[];
   /** pi's credential stores (piCredentialFiles): any read asks once-only. Never protectedFiles, whose directory is a config directory. */
@@ -132,7 +136,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, ...(ctx.dataDir ? { dataDir: ctx.dataDir } : {}), ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}), ...(ctx.agentExempt ? { agentExempt: ctx.agentExempt } : {}), ...(ctx.credentialFiles ? { credentialFiles: ctx.credentialFiles } : {}), ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}) });
+    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, ...(ctx.dataDir ? { dataDir: ctx.dataDir } : {}), ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}), ...(ctx.agentExempt ? { agentExempt: ctx.agentExempt } : {}), ...(ctx.credentialFiles ? { credentialFiles: ctx.credentialFiles } : {}), ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}), ...(ctx.scratchDirs ? { scratchDirs: ctx.scratchDirs } : {}), ...(ctx.tmpDir ? { tmpDir: ctx.tmpDir } : {}), resolvePath: realish });
   }
   const parts = analysis?.parts ?? [];
   // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
@@ -255,7 +259,12 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
 
   // 4. Built-in reasons.
   const reasons: string[] = [];
-  if (isWrite && path !== undefined && !unlinkedMemory && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
+  if (isWrite && path !== undefined && !unlinkedMemory) {
+    // A write or edit is undoable, and a scratch file is disposable; neither is a reason by itself.
+    const real = realish(path);
+    const scratch = (ctx.scratchDirs ?? []).some((d) => within(path, realish(d)) || within(real, realish(d)));
+    if (!scratch && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
+  }
   if (isBash) for (const p of parts) reasons.push(...p.reasons);
   if (server === undefined && CRON_WRITE_TOOLS.has(call.tool)) reasons.push("creates or changes a cron entry");
   if (tierOf(call) === "unknown") reasons.push(`unknown tool ${call.tool}`);
