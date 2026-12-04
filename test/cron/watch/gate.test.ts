@@ -94,6 +94,15 @@ describe("MCP gate", () => {
     expect(a.ok).toBe(false);
     if (!a.ok) expect(a.error).toContain("connection refused");
 
+    const authError = Object.assign(new Error("needs-auth"), { name: "McpOAuthAuthorizationRequiredError" });
+    const authFailed: McpOpener = async () => { throw authError; };
+    const authed = await runGate(gate(mcp()), opts(), authFailed);
+    expect(authed.ok).toBe(false);
+    if (!authed.ok) {
+      expect(authed.error).toContain("this MCP server needs OAuth sign-in, which watch gates do not support yet");
+      expect(authed.error).not.toContain("needs-auth");
+    }
+
     const closed = { count: 0 };
     const hang = fakeOpen(() => new Promise(() => {}), closed);
     const b = await runGate(gate(mcp(), 0.1), opts(), hang);

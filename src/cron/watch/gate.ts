@@ -3,7 +3,7 @@
  * resolution, timeout and filtered environment) without the 8 KiB output cap, because its output is split
  * into items. An MCP gate opens a short-lived client for one fixed tool call.
  */
-import type { CallToolResult } from "@earendil-works/pi-mcp";
+import { McpAuthRequiredError, type CallToolResult } from "@earendil-works/pi-mcp";
 import type { McpServerEntry } from "@earendil-works/pi-coding-agent";
 import type { CronGate } from "../store.ts";
 import { checkScript, resolveScript, runJob } from "../job.ts";
@@ -36,6 +36,16 @@ export function gateOutputOf(result: CallToolResult): string {
 }
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** A gate has no session OAuth credential store, so a sign-in-only server is a known unsupported case. */
+const OAUTH_GATE_MESSAGE = "this MCP server needs OAuth sign-in, which watch gates do not support yet";
+
+function isAuthRequired(e: unknown): boolean {
+  if (e instanceof McpAuthRequiredError) return true;
+  if (!(e instanceof Error)) return false;
+  return e.name === "McpOAuthAuthorizationRequiredError"
+    || /needs-auth|needs sign-in|authentication required/i.test(e.message);
+}
 
 /** Runs the configured gate; never throws, because a failure is a state the owner is told about. */
 export async function runGate(
@@ -114,6 +124,7 @@ async function runMcpGate(
     }
     return { ok: true, output: gateOutputOf(result) };
   } catch (e) {
+    if (isAuthRequired(e)) return { ok: false, error: `MCP gate ${gate.server}.${gate.tool} failed: ${OAUTH_GATE_MESSAGE}` };
     return { ok: false, error: `MCP gate ${gate.server}.${gate.tool} failed: ${errMsg(e)}` };
   } finally {
     if (timer !== undefined) clearTimeout(timer);

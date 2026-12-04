@@ -88,6 +88,7 @@ or a script under `<data_dir>/cron/scripts` (or an absolute path), run like a jo
 - Creating one runs the gate once and marks every current item seen, so only later changes can notify.
 - A script gate is "runs a script on a schedule" for approval, so creating or changing it is once-only, exactly like a job.
 - Gate failures notify once on the way down and once on recovery. Triage runs with no tools; the gate output and item text are untrusted data, never owner words.
+- An MCP gate cannot sign in: a server that needs OAuth (no header or env authentication) cannot be a watch gate yet, and the check fails with "this MCP server needs OAuth sign-in, which watch gates do not support yet". Servers authenticated by `headers` or `env` in `mcp.json` work.
 
 ## Platforms
 
