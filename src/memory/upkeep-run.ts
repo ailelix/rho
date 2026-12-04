@@ -1,4 +1,9 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
+import { log as defaultLog, type Logger } from "../log.ts";
 import type { MetaStore } from "../store/db.ts";
+import { isExpired, todayIn } from "./expiry.ts";
+import { MEMORY_NAMES, type MemoryPaths } from "./files.ts";
 import { collectUpkeepMaterial, UPKEEP_PROMPT } from "./upkeep.ts";
 
 export const UPKEEP_MANUAL_LAST_KEY = "upkeep_manual_last";
@@ -31,6 +36,45 @@ export interface UpkeepTaskOptions {
   preGrants?: string[];
   roleName?: string;
   cronEntryId?: string;
+  /** The memory files and the owner's zone; expiry deletion needs both and runs before any model call. */
+  paths: MemoryPaths;
+  timeZone: string;
+  now?: Date;
+  log?: Logger;
+}
+
+export type MemoryExpiryCounts = { memory: number; user: number };
+
+/**
+ * Removes expired lines from both memory files in code. Only a line with a valid past `until` goes; headers,
+ * prose, and facts without one stay. Writes a file only when something in it changed.
+ */
+export function pruneExpiredMemory(o: { paths: MemoryPaths; timeZone: string; now?: Date; log?: Logger }): MemoryExpiryCounts {
+  const today = todayIn(o.timeZone, o.now ?? new Date());
+  const log = o.log ?? defaultLog;
+  const removed: MemoryExpiryCounts = { memory: 0, user: 0 };
+  for (const name of MEMORY_NAMES) {
+    let text: string;
+    try {
+      text = readFileSync(o.paths[name], "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") log.warn(`memory expiry: cannot read ${o.paths[name]}: ${(e as Error).message}`, "memory");
+      continue;
+    }
+    const lines = text.split("\n");
+    const kept = lines.filter((line) => !isExpired(line, today));
+    const count = lines.length - kept.length;
+    if (count === 0) continue;
+    try {
+      writeFileSync(o.paths[name], kept.join("\n"));
+    } catch (e) {
+      log.warn(`memory expiry: cannot write ${o.paths[name]}: ${(e as Error).message}`, "memory");
+      continue;
+    }
+    removed[name] = count;
+    log.info(`memory expiry: removed ${count} expired line${count === 1 ? "" : "s"} from ${basename(o.paths[name])}`, "memory");
+  }
+  return removed;
 }
 
 export type RunUpkeepUnattended = (
@@ -39,14 +83,21 @@ export type RunUpkeepUnattended = (
 ) => Promise<string>;
 
 /**
- * Collects recent conversation material since `o.since` and runs an unattended upkeep pass through
- * `runUnattended`, skipping the model call when there are no new messages.
+ * Removes expired memory lines, then collects recent conversation material since `o.since` and runs an
+ * unattended upkeep pass through `runUnattended`, skipping the model call when there are no new messages.
+ * The deletion is code-side: it happens before the model and whether or not the model runs.
  */
 export async function runUpkeepTask(
   dataDir: string,
   runUnattended: RunUpkeepUnattended,
   o: UpkeepTaskOptions,
 ): Promise<string | { skipped: string }> {
+  pruneExpiredMemory({
+    paths: o.paths,
+    timeZone: o.timeZone,
+    ...(o.now ? { now: o.now } : {}),
+    ...(o.log ? { log: o.log } : {}),
+  });
   const mat = collectUpkeepMaterial({ root: dataDir, since: o.since });
   if (mat.messageCount === 0) return { skipped: "no new messages since last upkeep" };
   const roleName = o.roleName ?? "memory";

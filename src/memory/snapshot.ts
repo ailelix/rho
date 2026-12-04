@@ -72,6 +72,7 @@ export function createSnapshots(o: {
         "- Keep: the user's preferences and habits; facts about the machine and environment that stay true; lessons learned (what failed and what worked).",
         "- Do not keep: rho's own configuration or state (which MCP servers or skills are installed or working, approval rules, or .env contents — check those live with cron_list, skill_list, and mcp_list); secrets; the progress of a one-off task; anything memory_recall can find in past sessions.",
         "- Form: one fact per line with the date written or last confirmed, e.g. `(2026-11-27)`. Record facts, not guesses.",
+        "- Expiry: when a fact stops being true on a known date (a deadline, an event, a temporary situation), add `until YYYY-MM-DD` after its date, e.g. `(2026-12-03, until 2026-12-15)`; rho deletes such lines once that day has passed.",
         "- When a note disagrees with what you see now, trust what you see and fix or delete the note in the same run.",
         "- rho condenses a file rather than letting it grow past its cap.",
         "",

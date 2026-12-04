@@ -6,7 +6,7 @@
 export interface NudgeSettings { everyTurns: number; everyMinutes: number }
 
 const LINE =
-  "If this conversation holds durable preferences, environment facts, or lessons learned, write them to MEMORY.md or USER.md as one dated fact per line e.g. (2026-11-27) (never store rho config/state, secrets, one-off progress, or recallable chat; fix stale notes and condense rather than exceeding the cap).";
+  "If this conversation holds durable preferences, environment facts, or lessons learned, write them to MEMORY.md or USER.md as one dated fact per line e.g. (2026-11-27), and add `until 2026-12-15` to a fact that stops being true on a known date (never store rho config/state, secrets, one-off progress, or recallable chat; fix stale notes and condense rather than exceeding the cap).";
 
 /** The line, or undefined when it is not time. A threshold of 0 turns that trigger off. */
 export function nudgeLine(o: { turnsSinceLast: number; minutesSinceLast: number; settings: NudgeSettings }): string | undefined {

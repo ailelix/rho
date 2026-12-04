@@ -63,6 +63,7 @@ describe("the section", () => {
     expect(sec).toContain("mcp_list");
     expect(sec).toContain("memory_recall");
     expect(sec).toContain("(2026-11-27)");
+    expect(sec).toContain("until YYYY-MM-DD");
     expect(sec).toContain("disagrees with what you see now");
   });
 

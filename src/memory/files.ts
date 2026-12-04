@@ -15,9 +15,9 @@ const FILE: Record<MemoryName, string> = { memory: "MEMORY.md", user: "USER.md" 
 
 const HEADER: Record<MemoryName, string> = {
   memory:
-    "# rho's notes\n\nDurable facts and lessons worth keeping (one dated fact per line, e.g. `(2026-11-27)`). Never store rho config/state, secrets, or one-off task progress; fix or delete stale notes.\n\n",
+    "# rho's notes\n\nDurable facts and lessons worth keeping (one dated fact per line, e.g. `(2026-11-27)`; add `until 2026-12-15` to a fact that stops being true on a known date). Never store rho config/state, secrets, or one-off task progress; fix or delete stale notes.\n\n",
   user:
-    "# What rho knows about the user\n\nDurable preferences, habits, and context about the user (one dated fact per line, e.g. `(2026-11-27)`). Never store secrets.\n\n",
+    "# What rho knows about the user\n\nDurable preferences, habits, and context about the user (one dated fact per line, e.g. `(2026-11-27)`; add `until 2026-12-15` to a fact that stops being true on a known date). Never store secrets.\n\n",
 };
 
 export function memoryPaths(agentDir: string): MemoryPaths {

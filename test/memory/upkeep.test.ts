@@ -49,6 +49,7 @@ describe("ensureUpkeepEntry", () => {
     expect(first!.upkeep).toBe(true);
     expect(first!.place).toBe(SILENT_PLACE);
     expect(first!.schedule).toEqual({ kind: "cron", expr: UPKEEP_SCHEDULE });
+    expect(first!.body).toContain("until YYYY-MM-DD");
     expect(first!.nextAt?.toISOString()).toBe("2026-11-27T03:00:00.000Z");
 
     // Second startup does not duplicate.

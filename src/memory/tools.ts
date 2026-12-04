@@ -41,7 +41,7 @@ export function memoryStatusTool(snap: Snapshots, o: { paths: MemoryPaths; limit
   return {
     name: "memory_status",
     label: "Memory status",
-    description: "Show this session's memory snapshot and how full each memory file is.",
+    description: "Show this session's memory snapshot and how full each memory file is. Mark a fact that stops being true on a known date with `until YYYY-MM-DD`.",
     parameters: emptyParams,
     async execute() {
       // Taking the section is what takes the snapshot on a fresh session, so read it before the timing.

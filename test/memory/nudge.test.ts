@@ -13,6 +13,7 @@ describe("nudgeLine", () => {
     expect(line).toContain("USER.md");
     expect(line).toContain("condense");
     expect(line).toContain("2026-11-27");
+    expect(line).toContain("until 2026-12-15");
     expect(line).toContain("never store rho config/state");
     expect(line).toContain("fix stale notes");
   });

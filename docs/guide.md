@@ -20,6 +20,7 @@ rho keeps long-term memory in two markdown files under `<data_dir>/agent/`:
 - `USER.md`: what rho knows about you
 
 rho writes them as it goes, tidies them up every night, and can search past sessions when it needs to  
+A fact that stops being true on a known date (a deadline, an event, a temporary situation) carries `until YYYY-MM-DD`, e.g. `(2026-12-03, until 2026-12-15)`; the nightly upkeep deletes it once that day has passed  
 You can read and edit both files yourself
 
 ```toml

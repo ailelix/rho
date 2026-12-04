@@ -18,6 +18,7 @@ export const UPKEEP_PROMPT = [
   "- Add durable facts worth keeping: the user's preferences and habits, stable machine/environment facts, and lessons learned (what worked and what failed).",
   "- Do not keep rho's own configuration or state (installed or working MCP servers, skills, approval rules, or .env contents), secrets, one-off task progress, or details easily found via memory_recall.",
   "- Merge duplicates, condense verbose lines, and delete notes that are stale or contradicted by the material.",
+  "- Delete one-off facts whose date has passed, and add `until YYYY-MM-DD` to time-bound facts that lack it.",
   "- Write one fact per line, dated e.g. `(2026-11-27)`. Record facts, not guesses.",
   "- Stay strictly under each file's byte cap.",
   "- Use read, write, or edit on the two absolute memory file paths only, and touch nothing else.",
