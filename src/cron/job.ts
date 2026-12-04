@@ -52,6 +52,8 @@ export interface RunJobOptions {
   /** Variable names the script must not see (secrets from .env, provider keys, platform tokens): the same list as the agent's shell. */
   hiddenEnv?: readonly string[] | (() => readonly string[]);
   signal?: AbortSignal;
+  /** How much stdout to keep; a job posts it (8 KiB), a watch gate splits it into items (1 MiB). */
+  stdoutMax?: number;
 }
 
 /** Settles with `fallback` when `p` has not settled within `ms`. */
@@ -117,7 +119,7 @@ export async function runJob(o: RunJobOptions): Promise<JobResult> {
     }
     const out = stdout.trimEnd();
     if (!out.trim()) return { kind: "silent" };
-    return { kind: "output", text: cut(out, STDOUT_MAX) };
+    return { kind: "output", text: cut(out, o.stdoutMax ?? STDOUT_MAX) };
   } finally {
     clearTimeout(timer);
     o.signal?.removeEventListener("abort", onAbort);
