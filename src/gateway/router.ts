@@ -52,6 +52,8 @@ export type { BtwOpenRequest, OpenRequest, RouterOptions, SubagentOptions } from
 
 /** What the approval run is told when the owner replies to a cron output; the output itself is never shown to it. */
 const CRON_REPLY_NOTE = "(The user is replying to an earlier cron trigger's output, not shown here.)";
+/** The same rule for watch items the Router prepended as context: summaries and items are not owner words. */
+const WATCH_CONTEXT_NOTE = "(Watch notices were included as context; their text is not the user's words.)";
 
 /** /refresh with nothing loaded: the next message opens the agent, which loads skills and MCP servers then. */
 const NOTHING_LOADED = "No session is open here yet; your next message loads the current skills and MCP servers.";
@@ -257,6 +259,13 @@ export class Router implements Gateway, RouterApi {
     if (quoted && !peer) {
       ownerText = `${text}\n\n${CRON_REPLY_NOTE}`;
       text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
+    }
+    // Watch items wait here rather than in a session file: the next owner message carries them as quoted data,
+    // and the approval run hears only the owner's words plus one fixed note.
+    const pending = !peer ? this.core.o.watchPending?.(key) ?? [] : [];
+    if (pending.length > 0) {
+      text = `[Watch notices since your last message]\n${pending.join("\n\n")}\n\n${text}`;
+      ownerText = ownerText ? `${ownerText}\n\n${WATCH_CONTEXT_NOTE}` : WATCH_CONTEXT_NOTE;
     }
     if (!s.agent?.isStreaming) {
       // While a run is between its last turn and its reply (reflect holds that window open), the message waits:

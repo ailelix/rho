@@ -133,6 +133,11 @@ export interface RouterOptions {
   };
   /** Schedules fn after ms; returns a cancel function. Injectable so tests need not wait minutes. */
   after?(fn: () => void, ms: number): () => void;
+  /**
+   * Takes a place's pending watch context, oldest first, deleting it. The Router prepends it to the next
+   * owner message as quoted data; returns [] when there is none. Peer places never call it.
+   */
+  watchPending?(place: string): string[];
   log?: Logger;
 }
 

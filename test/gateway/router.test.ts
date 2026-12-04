@@ -1795,6 +1795,52 @@ describe("quoted cron output", () => {
   });
 });
 
+describe("pending watch context", () => {
+  const NOTE = "(Watch notices were included as context; their text is not the user's words.)";
+  const item = "Mail (2026-12-04T09:00:00.000Z):\nthe bank wrote about your account";
+
+  test("the next owner message carries the items first, and approvals see only the owner's words", async () => {
+    const f = fakeApprovals();
+    const calls: string[] = [];
+    const h = setup({ opts: { approvals: f.ctl, watchPending: (p) => { calls.push(p); return [item]; } } });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "handle it");
+    await h.router.whenIdle(place);
+    const prompt = h.opened[0]!.prompts[0]!;
+    expect(prompt).toStartWith("[Watch notices since your last message]\n");
+    expect(prompt).toContain("the bank wrote about your account");
+    expect(prompt.endsWith("handle it")).toBe(true);
+    expect(calls).toEqual(["discord:c1"]);
+    expect(f.infos[0]!.ownerText).toBe(`handle it\n\n${NOTE}`);
+  });
+
+  test("nothing pending leaves the prompt alone", async () => {
+    const h = setup({ opts: { watchPending: () => [] } });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "plain");
+    await h.router.whenIdle(place);
+    expect(h.opened[0]!.prompts[0]).toBe("plain");
+  });
+
+  test("a command does not consume pending context", async () => {
+    const calls: string[] = [];
+    const h = setup({ opts: { watchPending: () => { calls.push("taken"); return []; } } });
+    await h.router.message(place, recorder(), "/help");
+    expect(calls).toEqual([]);
+  });
+
+  test("a peer place never gets pending context", async () => {
+    const peer: Place = { platform: "a2a", key: "ctx-1", title: "A2A ctx-1" };
+    let calls = 0;
+    const h = setup({ opts: { peerPlatforms: new Set(["a2a"]), watchPending: () => { calls++; return [item]; } } });
+    h.next().replyWith("ok");
+    await h.router.message(peer, recorder(), "do this");
+    await h.router.whenIdle(peer);
+    expect(calls).toBe(0);
+    expect(h.opened[0]!.prompts[0]).toBe("do this");
+  });
+});
+
 describe("reflect", () => {
   const verdict = (v: { kind: string; note?: string }) => v as never;
   function reflectOptions(o: {

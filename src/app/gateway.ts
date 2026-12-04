@@ -16,7 +16,10 @@ import { UndoStore } from "../undo/store.ts";
 import { ConfigError, findConfigFile, loadConfig, loadDotenv, type RhoConfig } from "../config/load.ts";
 import { hasEnabledPlatform, type PlatformsConfig } from "../config/platforms.ts";
 import { Scheduler } from "../cron/scheduler.ts";
-import { CronStore } from "../cron/store.ts";
+import { CronStore, entryName } from "../cron/store.ts";
+import { WatchStore } from "../cron/watch/store.ts";
+import { runGate } from "../cron/watch/gate.ts";
+import { triageItems } from "../cron/watch/triage.ts";
 import { cronCommand, cronHistoryTool, cronTools, findEntry } from "../cron/tools.ts";
 import { ensureUpkeepEntry } from "../cron/upkeep-entry.ts";
 import { cronTarget, cronTaskRunner } from "../cron/wiring.ts";
@@ -38,7 +41,7 @@ import { installWiring } from "../install/wiring.ts";
 import { log, type Level } from "../log.ts";
 import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
 import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
-import { ensureFiles, memoryPaths } from "../memory/files.ts";
+import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
 import { memoryCapDenial } from "../memory/guard.ts";
 import { createSnapshots } from "../memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "../memory/tools.ts";
@@ -195,6 +198,8 @@ export interface RouterDeps {
   catalog?: ModelCatalog;
   /** The image cache history entries point at, when the platform shows images. */
   media?: MediaCache;
+  /** Takes a place's pending watch context for the next owner message. */
+  watchPending?(place: string): string[];
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
@@ -250,6 +255,7 @@ export function buildRouter(d: RouterDeps): Router {
     goal: cfg.goal,
     ...(goalJudge ? { goalJudge } : {}),
     ...(media ? { media } : {}),
+    ...(d.watchPending ? { watchPending: d.watchPending } : {}),
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
@@ -558,6 +564,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const plans = new PlanStore(db);
   const goals = new GoalStore(db);
   const cronStore = new CronStore(db);
+  const watchStore = new WatchStore(db);
   const metaStore = new MetaStore(db);
   const webSessions = new WebSessionStore(db);
   webSessions.prune();
@@ -696,6 +703,10 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     peerIdleOffloadDays: a2aCfg?.idleOffloadDays ?? 30,
     recordUsage,
     catalog,
+    watchPending: (place) => watchStore.takePending(place, new Date()).map((row) => {
+      const entry = cronStore.get(row.entryId);
+      return `${entry ? entryName(entry) : row.entryId} (${row.at.toISOString()}):\n${row.text}`;
+    }),
   });
 
   const install = installWiring({
@@ -819,6 +830,23 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         env: io.env,
         hiddenEnv: openCommon().hiddenEnv,
         autoResume: cfg.runs.autoResume,
+        watch: {
+          store: watchStore,
+          gate: (entry) => runGate(entry, {
+            dataDir, workspace, agentDir, envFile,
+            env: io.env,
+            hiddenEnv: openCommon().hiddenEnv,
+          }),
+          triage: async (entry, items) => triageItems({
+            runtime,
+            role: roles.get(entry.role ?? "smol") ?? defaultRole,
+            criteria: entry.criteria ?? "",
+            userText: cfg.memory.enabled ? readMemory(memPaths, memLimits).text.user : "",
+            items,
+            cronEntryId: entry.id,
+            onUsage: recordUsage,
+          }),
+        },
       })
     : undefined;
   cronScheduler.current = scheduler;
