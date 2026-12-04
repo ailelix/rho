@@ -11,6 +11,7 @@ import type { RhoConfig } from "../../src/config/load.ts";
 import { GrantStore, openDb } from "../../src/store/db.ts";
 import { recorder, type Recorder } from "../fakes.ts";
 import { UndoStore } from "../../src/undo/store.ts";
+import type { ApprovalRecordInput } from "../../src/store/approvals.ts";
 
 const P = "discord:dm-1";
 const SF = "/s/a.jsonl";
@@ -35,19 +36,25 @@ class FakeDecider implements ApprovalDecider {
 const AGENT = "/home/o/.local/share/rho/data/agent";
 const installPaths = { agentDir: AGENT };
 
-function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameters<typeof Approvals>[0]> = {}) {
+function setup(
+  mode: "ask" | "auto" = "ask",
+  extra: Partial<ConstructorParameters<typeof Approvals>[0]> = {},
+  configOver: Partial<RhoConfig["approval"]> = {},
+) {
   const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
   const decider = new FakeDecider();
   const rulesPath = join(dir, "rules.toml");
   const ruleFile = new RuleFile(rulesPath);
   const grants = new GrantStore(openDb(":memory:"));
   const lines: string[] = [];
-  const config: RhoConfig["approval"] = { mode, policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] };
+  const records: ApprovalRecordInput[] = [];
+  const config: RhoConfig["approval"] = { mode, policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [], ...configOver };
   let n = 0;
   const svc = new Approvals({
     config, ruleFile, grants, decider, workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242, installPaths,
     // The test workspace lives under /tmp; scratch is exercised only where a test asks for it.
     scratchDirs: [],
+    onRecord: (r) => records.push(r),
     ...extra,
     after: (fn, ms) => { const t = { fn, ms, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; },
     log: { info: (m: string, c?: string) => lines.push(`${c} ${m}`), warn() {}, error() {}, debug() {}, setLevel() {} } as never,
@@ -56,7 +63,7 @@ function setup(mode: "ask" | "auto" = "ask", extra: Partial<ConstructorParameter
   const out = recorder();
   const begin = (o: Partial<RunInfo> = {}) => svc.beginRun(P, { out, ownerText: "clean up", attended: true, ...o });
   begin();
-  return { svc, out, decider, timers, grants, rulesPath, lines, begin };
+  return { svc, out, decider, timers, grants, rulesPath, lines, records, begin };
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const live = (t: { cancelled: boolean }[]) => t.filter((x) => !x.cancelled).length;
@@ -1025,5 +1032,76 @@ describe("the owner away and the skipped list", () => {
     svc.noteOwnerMessage(P, "back");
     decider.next = { verdict: "APPROVE", reason: "" };
     expect(await svc.check(P, other, { sessionFile: SF })).toEqual({ allow: true });
+  });
+});
+
+describe("approval records", () => {
+  const bashLong = (command: string): ToolCall => ({ tool: "bash", input: { command } });
+
+  test("a call the policy simply allows is not recorded", async () => {
+    const { svc, records } = setup();
+    expect(await svc.check(P, bash("ls"), { sessionFile: SF })).toEqual({ allow: true });
+    expect(records).toEqual([]);
+  });
+
+  test("an owner's once allows is recorded with the run, tool, detail and outcome", async () => {
+    const { svc, out, records } = setup();
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    await svc.answer(P, "once");
+    await p;
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      runId: null,
+      sessionId: null,
+      place: P,
+      tool: "bash",
+      detail: "rm -rf build",
+      outcome: "allowed once",
+      decidedBy: "owner",
+    });
+    expect(out.approvals).toHaveLength(1);
+  });
+
+  test("the run id and session id link the record to its run", async () => {
+    const { svc, records } = setup("ask", {}, {});
+    svc.beginRun(P, { out: recorder(), ownerText: "clean up", attended: true, runId: "run-1", sessionId: "sess-1" });
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    await svc.answer(P, "deny");
+    await p;
+    expect(records[0]).toMatchObject({ runId: "run-1", sessionId: "sess-1", decidedBy: "owner", outcome: "denied by the owner" });
+  });
+
+  test("a block by a rule is recorded as the rule's decision", async () => {
+    const { svc, records } = setup("ask", {}, { deny: ["Bash(rm -rf*)"] });
+    const r = await svc.check(P, rmrf, { sessionFile: SF });
+    expect(r).toMatchObject({ allow: false });
+    expect(records[0]).toMatchObject({ decidedBy: "rule", tool: "bash", outcome: expect.stringContaining("deny rule") });
+    expect(records[0]!.reason).toContain("deny rule");
+    expect(records[0]!.detail).toBe("rm -rf build");
+  });
+
+  test("an approval model decision is recorded with its reason", async () => {
+    const { svc, decider, records } = setup("auto");
+    decider.next = { verdict: "DENY", reason: "deletes the build output without being asked" };
+    const r = await svc.check(P, rmrf, { sessionFile: SF });
+    expect(r).toMatchObject({ allow: false });
+    expect(records[0]).toMatchObject({
+      decidedBy: "model",
+      outcome: "denied by the approval model",
+      reason: "deletes the build output without being asked",
+    });
+  });
+
+  test("a timeout with nobody left to decide is recorded as none, and its detail is cut to 500 characters", async () => {
+    const { svc, timers, records } = setup();
+    const long = bashLong(`rm -rf ${"x".repeat(800)}`);
+    const p = svc.check(P, long, { sessionFile: SF });
+    await tick();
+    timers[0]!.fn();
+    await p;
+    expect(records[0]).toMatchObject({ decidedBy: "none", outcome: "skipped (owner away)" });
+    expect(records[0]!.detail.length).toBeLessThanOrEqual(500);
   });
 });

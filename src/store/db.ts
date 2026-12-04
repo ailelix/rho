@@ -113,6 +113,20 @@ const MIGRATIONS: string[] = [
   // v9 plan 3: the usage ledger joins a run's model calls, approvals and triage to its run record.
   `ALTER TABLE usage ADD COLUMN run_id TEXT`,
   `CREATE INDEX usage_run ON usage(run_id)`,
+  // v9 plan 3: every call that needed approval, who decided it and why, linked to its run record.
+  `CREATE TABLE approval_records(
+     id INTEGER PRIMARY KEY,
+     run_id TEXT,
+     session_id TEXT,
+     place TEXT,
+     at INTEGER NOT NULL,
+     tool TEXT NOT NULL,
+     detail TEXT NOT NULL,
+     outcome TEXT NOT NULL,
+     decided_by TEXT NOT NULL,
+     reason TEXT)`,
+  `CREATE INDEX approval_records_run ON approval_records(run_id)`,
+  `CREATE INDEX approval_records_at ON approval_records(at DESC)`,
 ];
 
 export function openDb(path: string): Database {

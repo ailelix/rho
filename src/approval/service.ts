@@ -15,6 +15,7 @@ import type { RuleFile } from "./rules.ts";
 import type { ApprovalChoice, ApprovalHandle, ApprovalOut, ApprovalView } from "./view.ts";
 import { peerLabel, type PeerRequest } from "../utils/peer.ts";
 import type { UndoStore } from "../undo/store.ts";
+import { APPROVAL_DETAIL_MAX, type ApprovalDeciderKind, type ApprovalRecordInput } from "../store/approvals.ts";
 
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the user what you wanted to do and why.`;
@@ -91,6 +92,8 @@ export interface ApprovalsOptions {
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
   /** Undo records for file writes; absent when rho has no data dir. */
   undo?: UndoStore;
+  /** Activity's approval records for calls that needed approval; absent when rho does not keep them. */
+  onRecord?: (record: ApprovalRecordInput) => void;
 }
 
 const MAX_AUTO_DENIALS = 3;
@@ -111,10 +114,27 @@ interface RunState {
 }
 type Signal = ApprovalChoice | "timeout" | "abort";
 interface Shown { run?: RunState; view: ApprovalView; resolve(s: Signal): void; handle?: ApprovalHandle; outcome: Promise<string>; settled(line: string): void }
-interface Outcome { result: CheckResult; log: string }
+interface Outcome {
+  result: CheckResult;
+  log: string;
+  /** Who settled the call: a policy rule, the approval model, the owner, or nobody (timeout, skip, no prompt). */
+  by: ApprovalDeciderKind;
+  reason?: string;
+}
 
-const deny = (why: string, log = `denied (${why})`, endRun = false): Outcome => ({ result: { allow: false, why, endRun }, log });
-const allow = (log: string): Outcome => ({ result: { allow: true }, log });
+const deny = (
+  why: string,
+  log = `denied (${why})`,
+  endRun = false,
+  by: ApprovalDeciderKind = "none",
+  reason?: string,
+): Outcome => ({ result: { allow: false, why, endRun }, log, by, ...(reason !== undefined ? { reason } : {}) });
+const allow = (log: string, by: ApprovalDeciderKind = "none", reason?: string): Outcome => ({
+  result: { allow: true },
+  log,
+  by,
+  ...(reason !== undefined ? { reason } : {}),
+});
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class Approvals implements ApprovalControl {
@@ -222,8 +242,9 @@ export class Approvals implements ApprovalControl {
   async check(place: string, call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal }): Promise<CheckResult> {
     let outcome: Outcome;
     let ran = false;
+    let run: RunState | undefined;
     try {
-      const run = this.runs.get(place);
+      run = this.runs.get(place);
       const ruleFileRules = this.o.ruleFile.rules();
       const policy: PolicyContext = {
         workspace: this.o.workspace, home: this.o.home, protectedFiles: this.o.protectedFiles, rhoPid: this.o.rhoPid,
@@ -259,12 +280,32 @@ export class Approvals implements ApprovalControl {
           return { allow: true };
         }
       }
-      outcome = v.kind === "block" ? deny(v.why) : await this.approve(place, run, call, o, v);
+      outcome = v.kind === "block" ? deny(v.why, `denied (${v.why})`, false, "rule", v.why) : await this.approve(place, run, call, o, v);
     } catch (e) {
       outcome = deny(`approval failed: ${errMsg(e)}`);
     }
-    if (!ran) this.log.info(`approval ${call.tool}: ${outcome.log}`, place);
+    if (!ran) {
+      this.log.info(`approval ${call.tool}: ${outcome.log}`, place);
+      this.recordCheck(place, run, call, outcome);
+    }
     return this.withUndo(call, this.runs.get(place), outcome.result);
+  }
+
+  /** Writes Activity's row for one call that needed approval; a call the policy simply allowed is never recorded. */
+  private recordCheck(place: string, run: RunState | undefined, call: ToolCall, outcome: Outcome): void {
+    if (!this.o.onRecord) return;
+    const desc = describeCallForApproval(call);
+    this.o.onRecord({
+      runId: run?.info.runId ?? null,
+      sessionId: run?.info.sessionId ?? null,
+      place,
+      at: Date.now(),
+      tool: call.tool,
+      detail: desc.detail.slice(0, APPROVAL_DETAIL_MAX),
+      outcome: outcome.log,
+      decidedBy: outcome.by,
+      ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
+    });
   }
 
   /** Fills a record's after-hash when the tool finished, or drops it when the tool failed. */
@@ -309,6 +350,7 @@ export class Approvals implements ApprovalControl {
     return {
       result: { allow: false, why: "the owner is away; the step was skipped", endRun: false, message: OWNER_AWAY_MESSAGE },
       log: "skipped (owner away)",
+      by: "none",
     };
   }
 
@@ -379,6 +421,7 @@ export class Approvals implements ApprovalControl {
           reasons: v.reasons,
           policy: this.o.config.policy,
           workspace: this.o.workspace,
+          ...(run.info.runId ? { runId: run.info.runId } : {}),
         },
         o.signal,
       );
@@ -387,12 +430,12 @@ export class Approvals implements ApprovalControl {
     }
     if (d.verdict === "APPROVE") {
       run.denials = 0;
-      return allow("approved by the approval model");
+      return allow("approved by the approval model", "model");
     }
     if (d.verdict === "DENY") {
       run.denials++;
       const why = `the approval model denied it${d.reason ? `: ${d.reason}` : ""}`;
-      return deny(why, "denied by the approval model", run.denials >= MAX_AUTO_DENIALS && !run.info.attended);
+      return deny(why, "denied by the approval model", run.denials >= MAX_AUTO_DENIALS && !run.info.attended, "model", d.reason);
     }
     if (!out) {
       // A refused escalation is still listed for the owner at the end of the reply.
@@ -443,16 +486,16 @@ export class Approvals implements ApprovalControl {
         entry = this.shown.get(place);
         const choice = await waiting;
         switch (choice) {
-          case "once": outcome = allow("allowed once"); line = "✅ Allowed once."; break;
+          case "once": outcome = allow("allowed once", "owner"); line = "✅ Allowed once."; break;
           case "session":
             for (const r of view.alwaysRules) this.o.grants.add(o.sessionFile!, r);
-            outcome = allow("allowed for this session"); line = "✅ Allowed for this session."; break;
+            outcome = allow("allowed for this session", "owner"); line = "✅ Allowed for this session."; break;
           case "always":
             this.o.ruleFile.append(view.alwaysRules);
-            outcome = allow("always allowed");
+            outcome = allow("always allowed", "owner");
             // A compound command can save many rules; the prompt caps its own text, and so does this.
             line = `✅ Always allowed; saved to rules.toml: ${view.alwaysRules.join(", ").slice(0, 400)}`; break;
-          case "deny": outcome = deny("the user denied it", "denied by the owner"); line = "🚫 Denied."; break;
+          case "deny": outcome = deny("the user denied it", "denied by the owner", false, "owner"); line = "🚫 Denied."; break;
           case "timeout":
             if (run) {
               outcome = this.skip(run, view.tool, view.detail);

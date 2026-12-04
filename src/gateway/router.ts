@@ -651,7 +651,7 @@ export class Router implements Gateway, RouterApi {
       let aside: string | undefined;
       if (reply.kind === "text" && this.core.o.reflect && !o.skipReflect && !goalActive && !limitNote && !s.stopRequested) {
         const decided = await this.review(
-          s, ctx, agent, text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid,
+          s, ctx, agent, text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid, runId,
         );
         if (s.stopRequested) {
           reply = { kind: "aborted" };
@@ -724,6 +724,7 @@ export class Router implements Gateway, RouterApi {
     cfg: NonNullable<RouterOptions["reflect"]>,
     promptOnce: (text: string) => Promise<RunMessages>,
     sessionId?: string,
+    runId?: string,
   ): Promise<{ aside?: string; revised?: string } | undefined> {
     if (!shouldReflect({ reply, toolCalls: transcript.length, failed: false, stopped: s.stopRequested })) return undefined;
     const abortCtrl = new AbortController();
@@ -732,7 +733,10 @@ export class Router implements Gateway, RouterApi {
       const view = buildView({
         ownerText, reply, items: transcript, turns, maxChars: cfg.maxChars, withheld: cfg.withheld,
       });
-      const verdict = await cfg.reflector.review(view, abortCtrl.signal, sessionId ? { sessionId } : undefined);
+      const verdict = await cfg.reflector.review(view, abortCtrl.signal, {
+        ...(sessionId ? { sessionId } : {}),
+        ...(runId ? { runId } : {}),
+      });
       if (s.stopRequested || abortCtrl.signal.aborted) return undefined;
       // A debug line per review, so an operator can see reflect is running at all (the info lines are for
       // the kinds that change the reply).
@@ -802,6 +806,7 @@ export class Router implements Gateway, RouterApi {
         view,
         fallbackRef,
         sessionId: s.id,
+        ...(s.runId ? { runId: s.runId } : {}),
       },
       abortCtrl.signal,
     ).finally(() => {

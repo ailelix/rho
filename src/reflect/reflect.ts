@@ -49,7 +49,7 @@ export class RoleReflector implements Reflector {
     private readonly onUsage?: UsageSink,
   ) {}
 
-  async review(view: RunView, signal?: AbortSignal, o?: { sessionId?: string }): Promise<Verdict> {
+  async review(view: RunView, signal?: AbortSignal, o?: { sessionId?: string; runId?: string }): Promise<Verdict> {
     if (signal?.aborted) return { kind: "ok" };
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,6 +78,7 @@ export class RoleReflector implements Reflector {
           source: "reflect",
           role: "reflect",
           sessionId: o?.sessionId ?? null,
+          runId: o?.runId ?? null,
           usage: msg.usage,
           modelPricing: model,
         });

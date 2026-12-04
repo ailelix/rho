@@ -20,6 +20,8 @@ export interface GoalJudgeInput {
   view: RunView;
   fallbackRef: ModelRef;
   sessionId?: string;
+  /** Activity's run, so this judgement's tokens join its run record. */
+  runId?: string;
 }
 
 export interface GoalJudge {
@@ -143,6 +145,7 @@ export class RoleGoalJudge implements GoalJudge {
           source: "reflect",
           role,
           sessionId: input.sessionId ?? null,
+          runId: input.runId ?? null,
           usage: msg.usage,
           modelPricing: model,
         });

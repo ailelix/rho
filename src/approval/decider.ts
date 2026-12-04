@@ -30,6 +30,8 @@ export interface DecisionRequest {
   reasons: string[];
   policy: string;
   sessionId?: string;
+  /** Activity's run, so this decision's tokens join its run record. */
+  runId?: string;
   /** The agent's workspace: its working area, where a command without a `cd` runs and relative paths resolve. */
   workspace?: string;
 }
@@ -179,6 +181,7 @@ export class RoleDecider implements ApprovalDecider {
                     source: "approval",
                     role: "approval",
                     sessionId: req.sessionId ?? null,
+                    runId: req.runId ?? null,
                     usage: res.usage,
                     modelPricing: model,
                   });

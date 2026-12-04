@@ -59,6 +59,7 @@ import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
 import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
 import { RunStore } from "../store/runs.ts";
+import { ApprovalRecordStore } from "../store/approvals.ts";
 import { acquireDataDirLock } from "../store/lock.ts";
 import { MediaCache } from "../store/media.ts";
 import { recordUsageEvent, type UsageSink } from "../store/usage.ts";
@@ -525,6 +526,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const runStore = new RunStore(db);
   // A row still `running` was left by a crash; a resumed run will get its own `resume` row.
   runStore.markInterrupted();
+  const approvalRecords = new ApprovalRecordStore(db);
   const media = new MediaCache(join(dataDir, "media"));
   // Undo records outlive a restart: the store rebuilds its index from the directories it kept.
   const undo = new UndoStore(join(dataDir, "undo"), { resolvePath: realish });
@@ -627,6 +629,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     rhoPid: process.pid,
     ownerVars,
     undo,
+    onRecord: (record) => approvalRecords.add(record),
     cronHasPreGrants: (id) => (findEntry(cronStore, id)?.preGrants.length ?? 0) > 0,
     cronEntry: (id) => findEntry(cronStore, id),
     installPaths: { agentDir, dataDir },

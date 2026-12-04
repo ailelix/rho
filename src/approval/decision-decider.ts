@@ -219,6 +219,7 @@ export class DecisionDecider implements ApprovalDecider {
         source: "approval",
         role: "approval",
         sessionId: req.sessionId ?? null,
+        runId: req.runId ?? null,
         usage: {
           input: usage.input,
           output: usage.output,

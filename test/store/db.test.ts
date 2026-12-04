@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test("migrations are idempotent", () => {
   openDb(path).close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 44 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 47 });
   db.close();
 });
 
@@ -26,7 +26,7 @@ test("migration 2 runs on a version-1 db", () => {
   raw.run("PRAGMA user_version = 1");
   raw.close();
   const db = openDb(path);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 44 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 47 });
   new GrantStore(db).add("s", "Bash(ls*)");
   db.close();
 });
@@ -53,6 +53,7 @@ test("the cron name migration names an upkeep entry seeded before names existed"
   db.run("DROP TABLE IF EXISTS watch_pending");
   db.run("DROP TABLE IF EXISTS goals");
   db.run("DROP TABLE IF EXISTS runs");
+  db.run("DROP TABLE IF EXISTS approval_records");
   db.run("DROP INDEX IF EXISTS usage_run");
   db.run("ALTER TABLE usage DROP COLUMN run_id");
   db.run("PRAGMA user_version = 19");
