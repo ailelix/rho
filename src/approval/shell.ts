@@ -1416,6 +1416,9 @@ function underScratch(path: string, scratch: readonly string[]): boolean {
 
 /** Whether a resolved path is strictly under a scratch directory: the directory itself is not disposable. */
 function belowScratch(path: string, scratch: readonly string[]): boolean {
+  // Equality with any scratch entry wins over being a descendant of another one: with `$TMPDIR=/tmp/x`
+  // and both in the list, `$TMPDIR` is still the scratch directory itself, not a disposable path under /tmp.
+  if (scratch.some((d) => path === d)) return false;
   return scratch.some((d) => path.startsWith(`${d}/`));
 }
 

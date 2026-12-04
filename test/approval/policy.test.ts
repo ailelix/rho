@@ -743,6 +743,16 @@ describe("scratch directories", () => {
       expect(evaluate(bash("rm -rf /tmp/"), c)).toMatchObject({ kind: "approve", reasons: ["recursive deletion"] });
       expect(evaluate(bash('rm -rf "$TMPDIR"'), c)).toMatchObject({ kind: "approve", reasons: ["recursive deletion"] });
       expect(evaluate(bash("rm -rf /tmp/x"), c)).toEqual({ kind: "run" });
+
+      // A TMPDIR under /tmp is still a scratch directory itself, not just a path under another scratch entry.
+      const nested = mkdtempSync(join("/tmp", "rho-scratch-nested-"));
+      try {
+        const n = { ...sctx(), tmpDir: nested, scratchDirs: ["/tmp", realish(nested)] };
+        expect(evaluate(bash('rm -rf "$TMPDIR"'), n)).toMatchObject({ kind: "approve", reasons: ["recursive deletion"] });
+        expect(evaluate(bash('rm -rf "$TMPDIR/a"'), n)).toEqual({ kind: "run" });
+      } finally {
+        rmSync(nested, { recursive: true, force: true });
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
