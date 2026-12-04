@@ -58,6 +58,18 @@ Ask rho: "watch my bank mail and tell me when money moves"
 - A gate that starts failing notifies once and again when it recovers; a triage failure retries the same items next check
 - `watch_history` reads what the watches saw, and every triage call is counted under the `watch` usage source
 
+## Activity
+
+The WebUI's **Activity** page is rho's record of what it did. Each **run** gets a row: a chat message, a cron task, a job trigger, a Watch check with new items or a failure, a subagent, a goal round, a resumed run, an A2A peer request, or a memory upkeep pass.
+
+- Pinned at the top: **Running now** (stop it from here) and **Waiting for you** (pending approvals, and runs whose steps were skipped because you were away until they are dismissed)
+- Below, a timeline newest first, filterable by kind and place; a cron entry links straight to its own rows
+- A run opens to its trigger, tool calls, **approval records** (who decided and why), skipped steps, and **undo records** you can revert (force, when the file changed since)
+- Every call that needed approval is recorded; calls the policy simply allowed are not
+- Tokens and cost come from the usage ledger, joined to the run
+
+Runs are kept for 90 days; approval records and Watch history for 30. The nightly upkeep prunes them in code, not with a model call. Activity is read-mostly: stop, answer, undo and open the session, but it never re-runs a past run.
+
 ## Reflect
 
 Inspired by "advisor" in [Oh My Pi](https://omp.sh/)  

@@ -346,9 +346,11 @@
                 <span class="strong">{placeOf(run)}</span>
                 <span class="muted mono sub">{kindLabel(run.kind)} · {triggerLabel(run.trigger)} · {elapsed(run.startedAt)}</span>
               </button>
-              <button type="button" class="btn btn-sm" onclick={() => stopRun(run.id)}>
-                {t("pinned.stop")}
-              </button>
+              {#if run.sessionId}
+                <button type="button" class="btn btn-sm" onclick={() => stopRun(run.id)}>
+                  {t("pinned.stop")}
+                </button>
+              {/if}
             </div>
           {/each}
         {/if}
