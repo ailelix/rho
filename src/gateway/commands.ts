@@ -40,6 +40,10 @@ export interface RouterApi {
   goal(place: Place, out: Outgoing, args: string): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
+  /** Reverts one undo record: `/undo`, `/undo list`, `/undo <id>`, `/undo <id> force`. */
+  undo(place: Place, args: string): Promise<string>;
+  /** Autocomplete for `/undo`: recorded ids, newest first. */
+  undoChoices(prefix: string): { value: string; label: string }[];
   /** Whether this place carries an external peer (A2A), for command filtering. */
   isPeerPlace?(place: Place): boolean;
 }
@@ -181,6 +185,16 @@ export function approvalCommands(): Command[] {
       name: "deny", aliases: [], usage: "[id]", description: "Deny the pending call",
       run: (c) => c.router.deny(c.place, c.args.trim() || undefined),
       complete: (args, router) => router.sessionChoices(args.trim()),
+    },
+  ];
+}
+
+export function undoCommands(): Command[] {
+  return [
+    {
+      name: "undo", aliases: [], usage: "[list | <id> [force]]", description: "Revert this session's latest file write",
+      run: (c) => c.router.undo(c.place, c.args),
+      complete: (args, router) => router.undoChoices(args.trim()),
     },
   ];
 }

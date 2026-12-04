@@ -12,6 +12,8 @@ describe("peer command gate", () => {
       ["deny", ""],
       ["cron", "list"],
       ["resume", ""],
+      ["undo", ""],
+      ["undo", "list"],
       ["session", "list"],
       ["session", "load a3f9"],
       ["stop", "a3f9"],
@@ -44,7 +46,7 @@ describe("peer command gate", () => {
   test("help shows only commands a peer can use", async () => {
     const registry = new CommandRegistry();
     const command = (name: string) => ({ name, aliases: [], usage: "", description: name, run: async () => "" });
-    for (const name of ["install", "approval", "deny", "cron", "resume", "session", "model"]) registry.register(command(name));
+    for (const name of ["install", "approval", "deny", "cron", "resume", "undo", "session", "model"]) registry.register(command(name));
     registry.register(helpCommand(registry));
     const help = await registry.list().find((c) => c.name === "help")!.run({
       place: { platform: "a2a", key: "ctx", title: "A2A ctx" },
@@ -57,6 +59,7 @@ describe("peer command gate", () => {
     expect(help).not.toContain("/deny");
     expect(help).not.toContain("/cron");
     expect(help).not.toContain("/resume");
+    expect(help).not.toContain("/undo");
     expect(help).toContain("/session");
     expect(help).toContain("/model");
     expect(peerCommandVisible("offload")).toBe(true);

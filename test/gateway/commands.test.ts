@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
-import { approvalCommands, CommandRegistry, withIcon, helpCommand, coreCommands, type CommandContext, type RouterApi } from "../../src/gateway/commands.ts";
+import { approvalCommands, CommandRegistry, withIcon, helpCommand, coreCommands, undoCommands, type CommandContext, type RouterApi } from "../../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../../src/gateway/platform.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -29,6 +29,8 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
     listSessions: async () => { calls.push("list"); return "list"; },
     sessionInfo: async (_p, id) => { calls.push(`info:${id}`); return "info"; },
     sessionChoices: () => [],
+    undo: async (_p, a) => { calls.push(`undo:${a}`); return `undo:${a}`; },
+    undoChoices: () => [],
     ...over,
   };
   return { router, calls };
@@ -39,6 +41,7 @@ function registry() {
   for (const c of coreCommands()) r.register(c);
   for (const c of sessionCommands()) r.register(c);
   for (const c of approvalCommands()) r.register(c);
+  for (const c of undoCommands()) r.register(c);
   r.register(helpCommand(r));
   return r;
 }
@@ -74,8 +77,8 @@ describe("CommandRegistry.match", () => {
     expect(m.command.name).toBe("new");
     expect(m.args).toBe("");
   });
-  test("list returns all 17", () => {
-    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "bg", "btw", "compact", "context", "deny", "goal", "help", "model", "new", "queue", "refresh", "resume", "session", "status", "steer", "stop"]);
+  test("list returns all 18", () => {
+    expect(r.list().map((c) => c.name).sort()).toEqual(["approval", "bg", "btw", "compact", "context", "deny", "goal", "help", "model", "new", "queue", "refresh", "resume", "session", "status", "steer", "stop", "undo"]);
   });
 });
 
@@ -130,13 +133,13 @@ describe("v1 commands", () => {
   test("help lists one line per command", async () => {
     const text = (await run("help", "", fakeRouter().router)) as string;
     const lines = text.split("\n");
-    expect(lines).toHaveLength(17);
+    expect(lines).toHaveLength(18);
     expect(lines.some((l) => l.startsWith("/queue (/q) <text> — "))).toBe(true);
     expect(lines.some((l) => l.startsWith("/refresh — "))).toBe(true);
     expect(lines.some((l) => l.startsWith("/new "))).toBe(true);
     expect(lines).toContain("/approval [once|session|always] [<id>] — Approve the pending call");
     expect(lines.at(-1)!.startsWith("/help")).toBe(true);
-    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/stop", "/steer", "/queue", "/compact", "/model", "/session", "/new", "/bg", "/refresh", "/status", "/context", "/btw", "/goal", "/resume", "/approval", "/deny", "/help"]);
+    expect(lines.map((l) => l.split(/[ ]/)[0])).toEqual(["/stop", "/steer", "/queue", "/compact", "/model", "/session", "/new", "/bg", "/refresh", "/status", "/context", "/btw", "/goal", "/resume", "/approval", "/deny", "/undo", "/help"]);
   });
 });
 
@@ -269,4 +272,14 @@ describe("/model completion", () => {
     for (const c of coreCommands()) r.register(c);
     expect(r.match("/model")!.command.complete).toBeUndefined();
   });
+});
+
+test("/undo passes its arguments and completes recorded ids", async () => {
+  const { router, calls } = fakeRouter();
+  expect(await run("undo", "list", router)).toBe("undo:list");
+  expect(await run("undo", "a1b2 force", router)).toBe("undo:a1b2 force");
+  expect(calls).toEqual(["undo:list", "undo:a1b2 force"]);
+  const command = undoCommands()[0]!;
+  const choices = command.complete!("", fakeRouter({ undoChoices: (p) => [{ value: p || "a1b2", label: "a1b2  /tmp/a" }] }).router);
+  expect(choices).toEqual([{ value: "a1b2", label: "a1b2  /tmp/a" }]);
 });

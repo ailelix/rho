@@ -10,6 +10,7 @@ export function peerCommandAllowed(name: string, args: string): boolean {
     case "deny":
     case "cron":
     case "resume":
+    case "undo":
       return false;
     case "skill":
     case "mcp":
@@ -25,5 +26,5 @@ export function peerCommandAllowed(name: string, args: string): boolean {
 
 /** Whether `/help` shows the command at all to a peer (session is shown because `offload` is allowed). */
 export function peerCommandVisible(name: string): boolean {
-  return name !== "install" && name !== "approval" && name !== "deny" && name !== "cron" && name !== "resume";
+  return name !== "install" && name !== "approval" && name !== "deny" && name !== "cron" && name !== "resume" && name !== "undo";
 }

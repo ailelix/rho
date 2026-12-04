@@ -26,7 +26,7 @@ import { hiddenEnvNames } from "../engine/shell.ts";
 import { soulWarning } from "../engine/soul.ts";
 import { subagentSendTool, subagentTool } from "../engine/subagent.ts";
 import { makeImageDescriber } from "../engine/vision.ts";
-import { CommandRegistry, approvalCommands, coreCommands, helpCommand } from "../gateway/commands.ts";
+import { CommandRegistry, approvalCommands, coreCommands, helpCommand, undoCommands } from "../gateway/commands.ts";
 import type { Outgoing, Place, Platform } from "../gateway/platform.ts";
 import { Router, type OpenRequest } from "../gateway/router.ts";
 import { revisePrompt } from "../gateway/internal-prompts.ts";
@@ -599,6 +599,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   for (const c of coreCommands({ models: catalog })) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
+  for (const c of undoCommands()) commands.register(c);
 
   const memSnaps = new Map<string, ReturnType<typeof createSnapshots>>();
   const snapshotFor = (r: OpenRequest) => {

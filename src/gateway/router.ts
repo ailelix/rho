@@ -46,6 +46,7 @@ import {
 import { RouterSessionOps } from "./session-ops.ts";
 import { RouterSubagents } from "./subagents.ts";
 import { formatElapsed, RouterViews } from "./views.ts";
+import { undoCommand } from "../undo/command.ts";
 
 export type { BtwOpenRequest, OpenRequest, RouterOptions, SubagentOptions } from "./router-core.ts";
 
@@ -995,6 +996,27 @@ export class Router implements Gateway, RouterApi {
 
   async deny(place: Place, id?: string): Promise<string | void> {
     return this.answerFor(place, "deny", id);
+  }
+
+  async undo(place: Place, args: string): Promise<string> {
+    const { undo, store } = this.core.o;
+    if (undo === undefined) return "Undo is not available.";
+    const attached = store.attached(placeId(place));
+    return undoCommand({
+      store: undo,
+      args,
+      ...(attached ? { sessionId: attached.id } : {}),
+      titleOf: (id) => (id === undefined ? undefined : (store.get(id)?.title ?? undefined)),
+    });
+  }
+
+  undoChoices(prefix: string): { value: string; label: string }[] {
+    const undo = this.core.o.undo;
+    if (undo === undefined) return [];
+    return undo.list()
+      .filter((r) => r.id.startsWith(prefix))
+      .slice(0, 20)
+      .map((r) => ({ value: r.id, label: `${r.id.slice(0, 8)}  ${r.path}` }));
   }
 
   private async answerFor(place: Place, choice: ApprovalChoice, id?: string): Promise<string | void> {

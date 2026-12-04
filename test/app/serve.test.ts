@@ -280,7 +280,7 @@ test("approval.mode = \"yolo\" exits 1", async () => {
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });
 
-test("a good config registers 19 command names (aliases included), approval, deny, status, context, btw, goal, resume and cron included", async () => {
+test("a good config registers 20 command names (aliases included), approval, deny, status, context, btw, goal, resume and cron included", async () => {
   process.env.OPENROUTER_API_KEY = "k";
   writeFileSync(join(home, "config.toml"), base(`default = "${TEXT_ONLY}"`));
   let names: string[] = [];
@@ -293,7 +293,7 @@ test("a good config registers 19 command names (aliases included), approval, den
       await stop();
     });
     expect(r.error).toBeUndefined();
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(20);
     expect(names).toContain("approval");
     expect(names).toContain("deny");
     expect(names).toContain("status");
@@ -320,7 +320,7 @@ test("with noPlatforms the same config registers the same commands minus cron", 
       await stop();
     });
     expect(r.error).toBeUndefined();
-    expect(names).toHaveLength(18);
+    expect(names).toHaveLength(19);
     expect(names).not.toContain("cron");
   } finally { delete process.env.OPENROUTER_API_KEY; }
 });

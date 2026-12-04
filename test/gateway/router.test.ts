@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { RuleFile } from "../../src/approval/rules.ts";
 import { Approvals, type AnswerResult, type ApprovalControl, type RunInfo } from "../../src/approval/service.ts";
 import type { ApprovalChoice } from "../../src/approval/view.ts";
-import { approvalCommands, CommandRegistry, helpCommand, coreCommands } from "../../src/gateway/commands.ts";
+import { approvalCommands, CommandRegistry, helpCommand, coreCommands, undoCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import type { Agent } from "../../src/engine/agent.ts";
 import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
@@ -57,6 +57,7 @@ function setup(over: { runs?: Partial<typeof runs>; sessions?: Partial<typeof se
   for (const c of coreCommands()) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
   for (const c of approvalCommands()) commands.register(c);
+  for (const c of undoCommands()) commands.register(c);
   commands.register(helpCommand(commands));
   const router = new Router({
     store,
@@ -3456,10 +3457,13 @@ describe("A2A peer places", () => {
     expect(out.replies.at(-1)).toBe("Not available to A2A agents.");
     await h.router.message(peer, out, "/deny");
     expect(out.replies.at(-1)).toBe("Not available to A2A agents.");
+    await h.router.message(peer, out, "/undo list");
+    expect(out.replies.at(-1)).toBe("Not available to A2A agents.");
     await h.router.message(peer, out, "/help");
     const help = out.replies.at(-1)!;
     expect(help).not.toContain("/approval");
     expect(help).not.toContain("/deny");
+    expect(help).not.toContain("/undo");
   });
 
   test("a peer place cannot answer its own approval", async () => {
