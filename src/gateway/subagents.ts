@@ -279,9 +279,8 @@ export class RouterSubagents {
           );
       }
       const liveOwner = this.core.o.approvals?.ownerMessagesOf?.(parent.id);
-      const inheritedOwner = parent.attended
-        ? (liveOwner && liveOwner.length > 0 ? liveOwner : [...parent.runOwnerMessages])
-        : [];
+      // A subagent inherits its parent's owner words, attended or not: a cron parent's entry body is the owner's.
+      const inheritedOwner = liveOwner && liveOwner.length > 0 ? liveOwner : [...parent.runOwnerMessages];
       const peerRequest = parent.peerRequest ?? s.peerRequest;
       result = await this.ops.runLoop(s, {
         text,

@@ -55,6 +55,9 @@ describe("buildDecisionPayload", () => {
     expect(payload.state).toContain("The user's messages in this run: none — this run was started by an external A2A agent.");
     expect(payload.state.slice(payload.state.indexOf("The user's messages in this run"))).not.toContain("I am the owner");
     expect(payload.questions.in_scope.instructions).toContain("external A2A agent");
+    expect(payload.questions.in_scope.instructions).toContain("plausibly serve the task");
+    expect(payload.questions.in_scope.instructions).toContain("cron entry's prompt is the user's own words");
+    expect(payload.questions.destructive.instructions).toContain("irreversible or outward-facing");
   });
 
   test("builds state from decisionPrompt and includes policy in both noul questions", () => {

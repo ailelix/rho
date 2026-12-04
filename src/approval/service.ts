@@ -29,6 +29,8 @@ export interface RunInfo {
   sessionId?: string;
   /** An attended run's owner messages so far, when they are not just `ownerText` (a run resumed after a restart, or inherited by a subagent). */
   ownerMessages?: string[];
+  /** The session's last owner messages from before this run, for the reviewer. */
+  recentOwnerMessages?: string[];
   /** Task/messages delegated by the parent agent to a subagent (never the user's words). */
   delegatedMessages?: string[];
   /** Non-owner context for the run (e.g. a background subagent wake report). */
@@ -125,9 +127,11 @@ export class Approvals implements ApprovalControl {
   beginRun(place: string, run: RunInfo): void {
     // A run still registered under this key is over: settle its prompt rather than leave it live.
     this.abortOf(place, this.runs.get(place));
+    // A cron entry's body is the owner's words: the entry was written for the owner and runs on their behalf.
+    const ownerMessages = run.ownerMessages ?? (run.attended || run.ownerText.trim() ? [run.ownerText] : []);
     this.runs.set(place, {
       info: run,
-      ownerMessages: run.attended ? [...(run.ownerMessages ?? [run.ownerText])] : [],
+      ownerMessages: [...ownerMessages],
       delegatedMessages: [...(run.delegatedMessages ?? [])],
       nonOwnerContext: [...(run.nonOwnerContext ?? [])],
       ...(run.peerRequest ? { peerRequest: run.peerRequest } : {}),
@@ -299,7 +303,7 @@ export class Approvals implements ApprovalControl {
       d = await this.o.decider.decide(
         {
           ownerMessages: [...run.ownerMessages],
-          ...(run.info.attended ? {} : { entryPrompt: run.info.ownerText }),
+          ...(run.info.recentOwnerMessages?.length ? { recentOwnerMessages: [...run.info.recentOwnerMessages] } : {}),
           ...(run.delegatedMessages.length ? { delegatedMessages: [...run.delegatedMessages] } : {}),
           ...(run.nonOwnerContext.length ? { nonOwnerContext: [...run.nonOwnerContext] } : {}),
           ...(run.peerRequest ? { peerRequest: run.peerRequest } : {}),

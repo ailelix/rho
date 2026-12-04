@@ -17,6 +17,7 @@ import { type RouterApi, withIcon } from "./commands.ts";
 import { peerCommandAllowed, peerCommandVisible } from "./peer-commands.ts";
 import { PEER_COMMAND_DENIED } from "./peer-commands.ts";
 import type { HistoryEntry } from "./history.ts";
+import { readSessionHistory } from "./history.ts";
 import { goalContinuePrompt, goalStartPrompt } from "./internal-prompts.ts";
 import { newSessionId, shortIds } from "./ids.ts";
 import { type GoalRecord } from "../store/db.ts";
@@ -183,6 +184,8 @@ export class Router implements Gateway, RouterApi {
     s.cronEntryId = o?.cronEntryId;
     s.roleName = o?.roleName ?? (o?.upkeep ? "memory" : "cron");
     s.interruptedByShutdown = false;
+    // The entry's body is the run's owner message, so a subagent it opens inherits the owner's words.
+    s.runOwnerMessages = [o?.ownerText ?? text];
     this.core.sessions.set(id, s);
     s.running = true;
     try {
@@ -487,11 +490,20 @@ export class Router implements Gateway, RouterApi {
     // Every run gets its own id before anything can be approved, recorded or skipped under it.
     const runId = crypto.randomUUID();
     s.runId = runId;
+    // The reviewer also sees the conversation before this run. Read once here, not per call; a peer run is no
+    // conversation of the owner's, so it gets none.
+    const historyFile = s.agent?.sessionFile ?? (s.persist ? this.core.o.store.get(s.id)?.file ?? undefined : undefined);
+    let recentOwnerMessages: string[] | undefined;
+    if (historyFile !== undefined && o.peerRequest === undefined) {
+      const words = (await readSessionHistory(historyFile, false)).flatMap((e) => (e.kind === "you" ? [e.text] : []));
+      if (words.length > 0) recentOwnerMessages = words.slice(-5);
+    }
     this.core.o.approvals?.beginRun(s.id, {
       out: sink, runId, ownerText: o.ownerText ?? o.text, attended: o.attended,
       ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
       ...(ownerSid ? { sessionId: ownerSid } : {}),
       ...(o.ownerMessages ? { ownerMessages: o.ownerMessages } : {}),
+      ...(recentOwnerMessages ? { recentOwnerMessages } : {}),
       ...(o.delegatedText !== undefined ? { delegatedMessages: [o.delegatedText] } : {}),
       ...(o.nonOwnerContext !== undefined ? { nonOwnerContext: [o.nonOwnerContext] } : {}),
       ...(o.peerRequest ? { peerRequest: o.peerRequest } : {}),
