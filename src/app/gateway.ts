@@ -16,10 +16,11 @@ import { UndoStore } from "../undo/store.ts";
 import { ConfigError, findConfigFile, loadConfig, loadDotenv, type RhoConfig } from "../config/load.ts";
 import { hasEnabledPlatform, type PlatformsConfig } from "../config/platforms.ts";
 import { Scheduler } from "../cron/scheduler.ts";
-import { CronStore, entryName } from "../cron/store.ts";
+import { CronStore, entryName, type CronEntry } from "../cron/store.ts";
 import { WatchStore } from "../cron/watch/store.ts";
-import { runGate } from "../cron/watch/gate.ts";
+import { gateProblem, runGate } from "../cron/watch/gate.ts";
 import { triageItems } from "../cron/watch/triage.ts";
+import { watchHistoryTool } from "../cron/watch/history.ts";
 import { cronCommand, cronHistoryTool, cronTools, findEntry } from "../cron/tools.ts";
 import { ensureUpkeepEntry } from "../cron/upkeep-entry.ts";
 import { cronTarget, cronTaskRunner } from "../cron/wiring.ts";
@@ -42,6 +43,7 @@ import { log, type Level } from "../log.ts";
 import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
 import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
 import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
+import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { memoryCapDenial } from "../memory/guard.ts";
 import { createSnapshots } from "../memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "../memory/tools.ts";
@@ -178,6 +180,7 @@ export interface RouterDeps {
   cronOn: boolean;
   cronCtx: Omit<Parameters<typeof cronTools>[0], "ownPlace">;
   cronStore: CronStore;
+  watchStore?: WatchStore;
   memPaths: ReturnType<typeof memoryPaths>;
   memLimits: { memoryBytes: number; userBytes: number };
   snapshotFor(r: OpenRequest): ReturnType<typeof createSnapshots>;
@@ -213,7 +216,7 @@ export function searchToolsFor(search?: RhoConfig["search"], fetchOpts?: FetchDe
 export function buildRouter(d: RouterDeps): Router {
   const {
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
-    openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
+    openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, watchStore, memPaths, memLimits, snapshotFor,
     dataDir, workspace, home, outgoingFor, media, peerPlatforms, peerIdleOffloadDays, undo,
   } = d;
   const openCommon = commonAt;
@@ -323,7 +326,11 @@ export function buildRouter(d: RouterDeps): Router {
             customTools: [
               ...toolsFor(r.place(), r.sink),
               ...(cronOn
-                ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
+                ? [
+              ...cronTools({ ...cronCtx, ownPlace: r.place }),
+              cronHistoryTool(cronStore),
+              ...(watchStore ? [watchHistoryTool(watchStore, cronStore, { timeZone: cfg.timezone })] : []),
+            ]
                 : []),
               ...(snap
                 ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
@@ -418,7 +425,11 @@ export function buildRouter(d: RouterDeps): Router {
         ephemeral: true,
         customTools: [
           ...(cronOn
-            ? [...cronTools({ ...cronCtx, ownPlace: r.place }), cronHistoryTool(cronStore)]
+            ? [
+              ...cronTools({ ...cronCtx, ownPlace: r.place }),
+              cronHistoryTool(cronStore),
+              ...(watchStore ? [watchHistoryTool(watchStore, cronStore, { timeZone: cfg.timezone })] : []),
+            ]
             : []),
           ...(snap
             ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
@@ -574,6 +585,21 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   for (const n of ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "RHO_CONFIG"]) if (io.env[n]) ownerVars[n] = io.env[n]!;
   const memPaths = memoryPaths(agentDir);
   const memLimits = { memoryBytes: cfg.memory.memoryBytes, userBytes: cfg.memory.userBytes };
+  /** A watch's gate and triage, shared by the scheduler and by `cron_add`/`cron_edit`'s one-off check. */
+  const watchGate = (entry: CronEntry) => runGate(entry, {
+    dataDir, workspace, agentDir, envFile,
+    env: io.env,
+    hiddenEnv: openCommon().hiddenEnv,
+  });
+  const watchTriage = (entry: CronEntry, items: readonly string[]) => triageItems({
+    runtime,
+    role: roles.get(entry.role ?? "smol") ?? defaultRole,
+    criteria: entry.criteria ?? "",
+    userText: cfg.memory.enabled ? readMemory(memPaths, memLimits).text.user : "",
+    items,
+    cronEntryId: entry.id,
+    onUsage: recordUsage,
+  });
   const approvalDecider = cfg.experimental.approvalDecision
     ? new DecisionDecider({
         runtime,
@@ -629,6 +655,13 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     timeoutSeconds: cfg.cron.jobTimeoutSeconds,
     now: () => new Date(),
     scheduler: { nudge: () => cronScheduler.current?.nudge() },
+    watch: {
+      store: watchStore,
+      validateGate: (gate: Parameters<typeof gateProblem>[0]) =>
+        gateProblem(gate, { dataDir, mcpServers: loadRhoMcpConfig(agentDir).servers.map((m) => m.name) }),
+      runGate: watchGate,
+    },
+    homePlaceOf: async (place: Place) => platformFor(place)?.homePlace?.(),
   };
   const cronOn = cfg.cron.enabled && !io.noPlatforms;
   if (cronOn) commands.register(cronCommand(cronCtx));
@@ -694,7 +727,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, approvals,
     undo,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
-    describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
+    describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, watchStore,
     memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home, media,
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => platformNamed(id.slice(0, Math.max(0, id.indexOf(":"))))?.outgoing(id),
@@ -830,23 +863,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         env: io.env,
         hiddenEnv: openCommon().hiddenEnv,
         autoResume: cfg.runs.autoResume,
-        watch: {
-          store: watchStore,
-          gate: (entry) => runGate(entry, {
-            dataDir, workspace, agentDir, envFile,
-            env: io.env,
-            hiddenEnv: openCommon().hiddenEnv,
-          }),
-          triage: async (entry, items) => triageItems({
-            runtime,
-            role: roles.get(entry.role ?? "smol") ?? defaultRole,
-            criteria: entry.criteria ?? "",
-            userText: cfg.memory.enabled ? readMemory(memPaths, memLimits).text.user : "",
-            items,
-            cronEntryId: entry.id,
-            onUsage: recordUsage,
-          }),
-        },
+        watch: { store: watchStore, gate: watchGate, triage: watchTriage },
       })
     : undefined;
   cronScheduler.current = scheduler;

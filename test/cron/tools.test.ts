@@ -7,6 +7,9 @@ import { CommandRegistry, coreCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import { cronCommand, cronHistoryTool, cronTools, describeEntry, findEntry, scheduleOf } from "../../src/cron/tools.ts";
 import { CronStore, SILENT_PLACE, type CronEntry } from "../../src/cron/store.ts";
+import { WatchStore } from "../../src/cron/watch/store.ts";
+import { itemHash } from "../../src/cron/watch/items.ts";
+import type { GateResult } from "../../src/cron/watch/gate.ts";
 import { openDb } from "../../src/store/db.ts";
 
 const TZ = "UTC";
@@ -16,17 +19,25 @@ const place: Place = { platform: "discord", key: "dm-1", title: "DM" };
 let dir: string;
 let db: ReturnType<typeof openDb>;
 let store: CronStore;
+let watch: WatchStore;
 let nudges: number;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "rho-ctools-"));
   db = openDb(join(dir, "rho.db"));
   store = new CronStore(db);
+  watch = new WatchStore(db);
   nudges = 0;
 });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
-const ctx = () => ({
+const ctx = (o: { home?: string | undefined; gate?: GateResult; validate?: string | undefined } = {}) => ({
   store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, ownPlace: () => place, scheduler: { nudge: () => { nudges++; } },
+  watch: {
+    store: watch,
+    validateGate: () => o.validate,
+    runGate: async () => o.gate ?? { ok: true as const, output: "" },
+  },
+  homePlaceOf: async () => (o.home === undefined ? "discord:home" : o.home),
 });
 
 /** The engine passes more arguments than these tools use; the tests call them the way the engine does. */
@@ -312,5 +323,105 @@ describe("the command is not in coreCommands", () => {
     expect(reg.match("/cron")).toBeNull();
     reg.register(cronCommand({ store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, scheduler: { nudge: () => {} } }));
     expect(reg.match("/cron")?.command.name).toBe("cron");
+  });
+});
+
+
+describe("cron_add watch", () => {
+  const args = (over: Record<string, unknown> = {}) => ({
+    name: "Bank mail", kind: "watch", criteria: "anything from the bank",
+    gate: { type: "script", script: "check.sh" }, schedule: "0 * * * *", ...over,
+  });
+  test("creates at the platform's home channel, runs the gate once, and seeds seen items", async () => {
+    const [add] = cronTools(ctx({ gate: { ok: true, output: "a\nb\na" } }));
+    const r = (await run(add, args())) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBeUndefined();
+    expect(r.content[0]!.text).toContain("seeded 2 current items");
+    const [e] = store.list();
+    expect(e).toMatchObject({ kind: "watch", body: "", place: "discord:home", role: "smol", criteria: "anything from the bank" });
+    expect(e!.gate).toEqual({ type: "script", script: "check.sh" });
+    expect(watch.seen(e!.id, ["a", "b"].map(itemHash)).size).toBe(2);
+    expect(watch.state(e!.id)?.gateOk).toBe(true);
+    expect(nudges).toBe(1);
+  });
+
+  test("a named place wins over the home channel", async () => {
+    const [add] = cronTools(ctx());
+    await run(add, args({ place: "telegram:123" }));
+    expect(store.list()[0]!.place).toBe("telegram:123");
+  });
+
+  test("no place and no home channel is refused", async () => {
+    const [add] = cronTools(ctx({ home: "" }));
+    const r = (await run(add, args())) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBe(true);
+    expect(r.content[0]!.text).toContain("needs a place");
+    expect(store.list()).toEqual([]);
+  });
+
+  test("criteria, gate and an invalid gate are refused before anything is stored", async () => {
+    const [add] = cronTools(ctx());
+    expect(((await run(add, args({ criteria: " " }))) as { isError?: boolean }).isError).toBe(true);
+    expect(((await run(add, args({ gate: undefined }))) as { isError?: boolean }).isError).toBe(true);
+    const bad = (await run(add, args({ gate: { type: "nope" } }))) as { isError?: boolean; content: { text: string }[] };
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0]!.text).toContain("gate type");
+    const [add2] = cronTools(ctx({ validate: "script not found: x" }));
+    expect(((await run(add2, args())) as { isError?: boolean }).isError).toBe(true);
+    expect(store.list()).toEqual([]);
+  });
+
+  test("a failing first gate creates nothing", async () => {
+    const [add] = cronTools(ctx({ gate: { ok: false, error: "connection refused" } }));
+    const r = (await run(add, args())) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBe(true);
+    expect(r.content[0]!.text).toContain("the gate failed: connection refused");
+    expect(store.list()).toEqual([]);
+    expect(nudges).toBe(0);
+  });
+
+  test("a watch line shows its gate and criteria", () => {
+    const e = entry({ kind: "watch", body: "", criteria: "bank mail", gate: { type: "mcp", server: "mail", tool: "search", args: {} }, role: "smol" });
+    const line = describeEntry(e);
+    expect(line).toContain("watch");
+    expect(line).toContain("mcp mail.search");
+    expect(line).toContain("bank mail");
+    expect(line).toContain("(smol)");
+  });
+});
+
+describe("cron_edit watch", () => {
+  const edit = () => cronTools(ctx()).find((t) => t.name === "cron_edit")!;
+  const watchEntry = () => entry({
+    kind: "watch", body: "", criteria: "old", gate: { type: "script", script: "old.sh" }, role: "smol",
+  });
+
+  test("changes criteria and role, and refuses a body", async () => {
+    const e = watchEntry();
+    const r = (await run(edit(), { id: e.id, criteria: "new criteria", role: "smol" })) as { isError?: boolean };
+    expect(r.isError).toBeUndefined();
+    expect(store.get(e.id)).toMatchObject({ criteria: "new criteria", role: "smol" });
+    const bad = (await run(edit(), { id: e.id, body: "x" })) as { isError?: boolean };
+    expect(bad.isError).toBe(true);
+  });
+
+  test("a changed gate runs once, seeds its items and resets watch state", async () => {
+    const e = watchEntry();
+    watch.setGate(e.id, false, "was failing", NOW);
+    const tool = cronTools(ctx({ gate: { ok: true, output: '["x","y"]' } })).find((t) => t.name === "cron_edit")!;
+    const r = (await run(tool, { id: e.id, gate: { type: "mcp", server: "mail", tool: "search", args: {} } })) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBeUndefined();
+    expect(r.content[0]!.text).toContain("seeded 2 current items");
+    expect(store.get(e.id)!.gate).toEqual({ type: "mcp", server: "mail", tool: "search", args: {} });
+    expect(watch.seen(e.id, ['"x"', '"y"'].map(itemHash)).size).toBe(2);
+    expect(watch.state(e.id)?.gateOk).toBe(true);
+  });
+
+  test("a failing new gate leaves the old one in place", async () => {
+    const e = watchEntry();
+    const tool = cronTools(ctx({ gate: { ok: false, error: "no such server" } })).find((t) => t.name === "cron_edit")!;
+    const r = (await run(tool, { id: e.id, gate: { type: "mcp", server: "nope", tool: "x", args: {} } })) as { isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(store.get(e.id)!.gate).toEqual({ type: "script", script: "old.sh" });
   });
 });

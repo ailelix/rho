@@ -122,6 +122,24 @@ async function runMcpGate(
   }
 }
 
+/** Reads a gate from untrusted tool or WebUI input; a string is the reason it is not a gate. */
+export function parseGate(value: unknown): CronGate | string {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "gate must be an object";
+  const v = value as Record<string, unknown>;
+  if (v.type === "script") {
+    if (typeof v.script !== "string" || !v.script.trim()) return "a script gate needs a script name";
+    return { type: "script", script: v.script.trim() };
+  }
+  if (v.type === "mcp") {
+    if (typeof v.server !== "string" || !v.server.trim()) return "an MCP gate needs a server";
+    if (typeof v.tool !== "string" || !v.tool.trim()) return "an MCP gate needs a tool";
+    const args = v.args === undefined ? {} : v.args;
+    if (typeof args !== "object" || args === null || Array.isArray(args)) return "an MCP gate's args must be an object";
+    return { type: "mcp", server: v.server.trim(), tool: v.tool.trim(), args: args as Record<string, unknown> };
+  }
+  return 'gate type must be "mcp" or "script"';
+}
+
 /** Why a gate can or cannot be saved; used by `cron_add`, `cron_edit` and the WebUI. */
 export function gateProblem(gate: CronGate, o: { dataDir: string; mcpServers: readonly string[] }): string | undefined {
   if (gate.type === "script") {

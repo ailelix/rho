@@ -852,3 +852,43 @@ describe("undoable writes outside the workspace", () => {
     });
   });
 });
+
+
+describe("watch gates and approval", () => {
+  test("a script gate is once-only and names the script, exactly like a job", () => {
+    const v = evaluate(call("cron_add", {
+      name: "Mail", kind: "watch", criteria: "bank mail", schedule: "0 * * * *",
+      gate: { type: "script", script: "check-mail.sh" },
+    }), ctx({ allow: ["cron_add"], grants: ["cron_add"] }));
+    expect(v).toEqual({
+      kind: "approve", onceOnly: true, alwaysRules: [],
+      reasons: ["runs a script on a schedule: check-mail.sh"],
+    });
+  });
+
+  test("an MCP gate is ordinary write tier", () => {
+    const v = evaluate(call("cron_add", {
+      name: "Mail", kind: "watch", criteria: "bank mail", schedule: "0 * * * *",
+      gate: { type: "mcp", server: "mail", tool: "search", args: {} },
+    }), ctx());
+    expect(v).toEqual({ kind: "approve", reasons: ["creates or changes a cron entry"], onceOnly: false, alwaysRules: ["cron_add"] });
+  });
+
+  test("editing a watch with a script gate is once-only, whether the gate is new or unchanged", () => {
+    const watchCtx = {
+      ...ctx({ allow: ["cron_edit"], grants: ["cron_edit"] }),
+      cronEntry: (id: string) => id === "w1"
+        ? { kind: "watch" as const, body: "", preGrants: [], gate: { type: "script" as const, script: "check.sh" } }
+        : undefined,
+    };
+    expect(evaluate(call("cron_edit", { id: "w1", schedule: "0 5 * * *" }), watchCtx)).toEqual({
+      kind: "approve", reasons: ["runs a script on a schedule: check.sh"], onceOnly: true, alwaysRules: [],
+    });
+    expect(evaluate(call("cron_edit", { id: "w1", gate: { type: "script", script: "other.sh" } }), watchCtx)).toEqual({
+      kind: "approve", reasons: ["runs a script on a schedule: other.sh"], onceOnly: true, alwaysRules: [],
+    });
+    expect(evaluate(call("cron_edit", { id: "w1", criteria: "new" }), watchCtx)).toEqual({
+      kind: "approve", reasons: ["runs a script on a schedule: check.sh"], onceOnly: true, alwaysRules: [],
+    });
+  });
+});

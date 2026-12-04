@@ -4,16 +4,25 @@
  * any of them ("creates or changes a cron entry"), and a `cron_add` with pre-grants is once-only.
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { preGrantProblem } from "../config/rule-syntax.ts";
 import { ConfigError } from "../config/load.ts";
 import type { Command, CommandContext } from "../gateway/commands.ts";
 import type { Place } from "../gateway/platform.ts";
 import { placeId } from "../gateway/platform.ts";
 import { parseCron, parseOnce, nextAfter, type Schedule } from "./schedule.ts";
-import { SILENT_PLACE, entryName, type CronEntry, type CronStore } from "./store.ts";
+import { SILENT_PLACE, entryName, type CronEntry, type CronGate, type CronStore } from "./store.ts";
+import { gateProblem, parseGate, type GateResult } from "./watch/gate.ts";
+import { itemHash, splitItems } from "./watch/items.ts";
+import type { WatchStore } from "./watch/store.ts";
 
-const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError ? { isError } : {}) });
+export interface ToolResult {
+  content: { type: "text"; text: string }[];
+  details: undefined;
+  isError?: boolean;
+}
+
+const result = (text: string, isError = false): ToolResult => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError ? { isError } : {}) });
 
 const when = (e: CronEntry): string =>
   e.schedule.kind === "once"
@@ -25,10 +34,19 @@ const shorten = (s: string, max = 80): string => (s.length <= max ? s : `${s.sli
 /** One entry as a line, for the tools and `/cron`. */
 export function describeEntry(e: CronEntry): string {
   const state = e.paused ? "paused" : e.nextAt ? `next ${e.nextAt.toISOString()}` : "finished";
-  const role = e.role && e.role !== "cron" ? ` (${e.role})` : "";
+  const role = e.role && (e.role !== "cron" || e.kind === "watch") ? ` (${e.role})` : "";
   const target = e.place === SILENT_PLACE ? "(silent)" : e.place;
   const name = e.name ? ` "${e.name}"` : "";
-  return `${e.id.slice(0, 8)}${name} ${e.kind}${role} ${when(e)} → ${target} (${state}): ${shorten(e.body)}`;
+  const what = e.kind === "watch"
+    ? `${gateLabel(e.gate)} · ${shorten(e.criteria ?? "")}`
+    : shorten(e.body);
+  return `${e.id.slice(0, 8)}${name} ${e.kind}${role} ${when(e)} → ${target} (${state}): ${what}`;
+}
+
+/** A gate as lists show it: the MCP call, or the script. */
+export function gateLabel(gate: CronGate | undefined): string {
+  if (!gate) return "no gate";
+  return gate.type === "mcp" ? `mcp ${gate.server}.${gate.tool}` : `script ${gate.script}`;
 }
 
 /** The agent's own trigger history: read tier, no approval. */
@@ -70,12 +88,24 @@ const controlParams = Type.Object({
   action: Type.Union([Type.Literal("pause"), Type.Literal("resume"), Type.Literal("delete")]),
 });
 
+const gateParams = Type.Optional(Type.Object({
+  type: Type.Union([Type.Literal("mcp"), Type.Literal("script")]),
+  server: Type.Optional(Type.String()),
+  tool: Type.Optional(Type.String()),
+  args: Type.Optional(Type.Object({}, { additionalProperties: true })),
+  script: Type.Optional(Type.String()),
+}, { additionalProperties: true }));
+
 const addParams = Type.Object({
   name: Type.String({ description: 'A short name for the entry, a few words saying what it does ("Morning news digest")' }),
-  kind: Type.Union([Type.Literal("task"), Type.Literal("job")], { description: "A task is a prompt; a job is a script." }),
-  body: Type.String({ description: "The task's prompt, or the job's script name under cron/scripts (or an absolute path)" }),
+  kind: Type.Union([Type.Literal("task"), Type.Literal("job"), Type.Literal("watch")], { description: "A task is a prompt; a job is a script; a watch checks a gate and reports important new items." }),
+  body: Type.Optional(Type.String({ description: "The task's prompt, or the job's script name under cron/scripts (or an absolute path); ignored for a watch" })),
   schedule: Type.String({ description: 'A five-field cron expression ("0 9 * * 1-5"), or a one-off time ("2026-11-20 09:00")' }),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Allow rules this entry's runs may use, e.g. Bash(rm -r*). They never override a hard limit." })),
+  gate: gateParams,
+  criteria: Type.Optional(Type.String({ description: "For a watch: what counts as important. Required." })),
+  place: Type.Optional(Type.String({ description: 'For a watch: the Router place to post into ("discord:dm-123"); defaults to the home channel of the platform you are in' })),
+  role: Type.Optional(Type.String({ description: "For a watch: the role that triages (default smol)" })),
 });
 
 const editParams = Type.Object({
@@ -84,7 +114,18 @@ const editParams = Type.Object({
   schedule: Type.Optional(Type.String({ description: 'New five-field cron expression ("0 9 * * 1-5"), or one-off time ("2026-11-20 09:00")' })),
   body: Type.Optional(Type.String({ description: "New task prompt, or job script path" })),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Replacement allow rules this entry's runs may use" })),
+  gate: gateParams,
+  criteria: Type.Optional(Type.String({ description: "For a watch: new criteria" })),
+  role: Type.Optional(Type.String({ description: "For a watch: the role that triages" })),
 });
+
+export interface WatchToolDeps {
+  store: WatchStore;
+  /** Why the gate cannot be saved, or undefined when it can. */
+  validateGate(gate: CronGate): string | undefined;
+  /** Runs the gate once, for creation and a changed gate. */
+  runGate(entry: CronEntry): Promise<GateResult>;
+}
 
 export interface CronToolContext {
   store: CronStore;
@@ -96,6 +137,10 @@ export interface CronToolContext {
   ownPlace(): Place;
   scheduler: { nudge(): void };
   onCreated?(entry: CronEntry): void;
+  /** Watches' state and gate; absent when cron runs without watch support. */
+  watch?: WatchToolDeps;
+  /** A platform's home channel, for a watch created without an explicit place. */
+  homePlaceOf?(place: Place): Promise<string | undefined>;
 }
 
 /**
@@ -106,7 +151,7 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
   const add: ToolDefinition<typeof addParams> = {
     name: "cron_add",
     label: "Add a cron entry",
-    description: "Create a cron entry in this place: a task (a prompt rho runs) or a job (a script).",
+    description: "Create a cron entry in this place: a task (a prompt rho runs), a job (a script), or a watch (a gate whose important new items rho reports).",
     parameters: addParams,
     async execute(_id, args) {
       try {
@@ -116,21 +161,26 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
         }
         const name = args.name.trim();
         if (!name) return result("Not created: give the entry a short name.", true);
+        const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
+        const now = c.now();
+        if (args.kind === "watch") return await addWatch({ name, schedule, now, args });
+
+        const body = args.body ?? "";
+        if (!body.trim()) return result("Not created: a task or job needs a body.", true);
         const place = placeId(c.ownPlace());
         if (args.kind === "task" && (!place || place === SILENT_PLACE || !/^([a-z]+):(.+)$/.test(place))) {
           return result("Not created: task entries require a target place (only upkeep entries may be silent).", true);
         }
-        const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
         const entry = c.store.add({
           name,
           kind: args.kind,
-          body: args.body,
+          body,
           schedule,
           place,
           preGrants: args.pre_grants ?? [],
           paused: false,
           timeoutSeconds: c.timeoutSeconds,
-          now: c.now(),
+          now,
           timeZone: c.timeZone,
         });
         c.scheduler.nudge();
@@ -142,6 +192,57 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
       }
     },
   };
+
+  /**
+   * A watch: validate the gate, place and criteria, run the gate once, and mark every current item seen.
+   * Nothing is triaged or posted, so the first scheduled check reports only what changed after creation.
+   * A failed gate leaves no entry: an entry that cannot check is not worth keeping.
+   */
+  async function addWatch(o: { name: string; schedule: Schedule; now: Date; args: Static<typeof addParams> }): Promise<ToolResult> {
+    const w = c.watch;
+    if (!w) return result("Not created: watches are not available in this process.", true);
+    const criteria = o.args.criteria?.trim() ?? "";
+    if (!criteria) return result("Not created: a watch needs criteria saying what counts as important.", true);
+    if (o.args.gate === undefined) return result("Not created: a watch needs a gate ({type: \"mcp\", ...} or {type: \"script\", ...}).", true);
+    const gate = parseGate(o.args.gate);
+    if (typeof gate === "string") return result(`Not created: ${gate}.`, true);
+    const problem = w.validateGate(gate);
+    if (problem) return result(`Not created: ${problem}.`, true);
+
+    const own = c.ownPlace();
+    const explicit = o.args.place?.trim();
+    const place = explicit || (await c.homePlaceOf?.(own)) || "";
+    if (!place || place === SILENT_PLACE || !/^([a-z]+):(.+)$/.test(place)) {
+      return result("Not created: a watch needs a place to post into. Name one with place, or create it from a platform that has a home channel.", true);
+    }
+    const role = o.args.role?.trim() || "smol";
+    const entry = c.store.add({
+      name: o.name,
+      kind: "watch",
+      body: "",
+      criteria,
+      gate,
+      schedule: o.schedule,
+      place,
+      preGrants: o.args.pre_grants ?? [],
+      paused: false,
+      timeoutSeconds: c.timeoutSeconds,
+      role,
+      now: o.now,
+      timeZone: c.timeZone,
+    });
+    const gateResult = await w.runGate(entry);
+    if (!gateResult.ok) {
+      c.store.remove(entry.id);
+      return result(`Not created: the gate failed: ${gateResult.error}`, true);
+    }
+    const current = splitItems(gateResult.output, gate.type);
+    w.store.markSeen(entry.id, current.map(itemHash), o.now);
+    w.store.reset(entry.id, o.now);
+    c.scheduler.nudge();
+    c.onCreated?.(entry);
+    return result(`Created ${entry.id}: ${describeEntry(entry)} (seeded ${current.length} current item${current.length === 1 ? "" : "s"}; nothing triaged)`);
+  }
 
   const listTool: ToolDefinition<typeof emptyParams> = {
     name: "cron_list",
@@ -173,13 +274,14 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
   const edit: ToolDefinition<typeof editParams> = {
     name: "cron_edit",
     label: "Edit a cron entry",
-    description: "Change an existing cron entry's name, schedule, prompt/script body, or pre-grants without altering its kind, place, or role.",
+    description: "Change an existing cron entry's name, schedule, prompt/script body, pre-grants, or a watch's gate, criteria and role. Kind and place do not change.",
     parameters: editParams,
     async execute(_id, args) {
       const entry = findEntry(c.store, args.id);
       if (!entry) return result(`No cron entry ${args.id}.`, true);
-      if (args.name === undefined && args.schedule === undefined && args.body === undefined && args.pre_grants === undefined) {
-        return result("Provide at least one of name, schedule, body, or pre_grants to change.", true);
+      const touched = [args.name, args.schedule, args.body, args.pre_grants, args.gate, args.criteria, args.role];
+      if (touched.every((v) => v === undefined)) {
+        return result("Provide at least one of name, schedule, body, pre_grants, gate, criteria, or role to change.", true);
       }
       try {
         const patch: Partial<Omit<CronEntry, "id" | "createdAt">> = {};
@@ -199,9 +301,43 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
           if (!args.name.trim()) return result("Name cannot be empty.", true);
           patch.name = args.name.trim();
         }
-        if (args.body !== undefined) {
-          if (!args.body.trim()) return result("Body cannot be empty.", true);
-          patch.body = args.body;
+        if (entry.kind === "watch") {
+          if (args.body !== undefined) return result("A watch has no body; change criteria instead.", true);
+          if (args.criteria !== undefined) {
+            const criteria = args.criteria.trim();
+            if (!criteria) return result("Criteria cannot be empty.", true);
+            patch.criteria = criteria;
+          }
+          if (args.role !== undefined) {
+            patch.role = args.role.trim() || "smol";
+          }
+          if (args.gate !== undefined) {
+            const w = c.watch;
+            if (!w) return result("Not updated: watches are not available in this process.", true);
+            const gate = parseGate(args.gate);
+            if (typeof gate === "string") return result(`Not updated: ${gate}.`, true);
+            const problem = w.validateGate(gate);
+            if (problem) return result(`Not updated: ${problem}.`, true);
+            // Run the new gate before saving it: a broken gate must not replace a working one.
+            const gateResult = await w.runGate({ ...entry, gate });
+            if (!gateResult.ok) return result(`Not updated: the gate failed: ${gateResult.error}`, true);
+            patch.gate = gate;
+            const current = splitItems(gateResult.output, gate.type);
+            c.store.update(entry.id, patch);
+            w.store.markSeen(entry.id, current.map(itemHash), c.now());
+            w.store.reset(entry.id, c.now());
+            c.scheduler.nudge();
+            const updated = c.store.get(entry.id)!;
+            return result(`Updated ${entry.id.slice(0, 8)}: ${describeEntry(updated)} (seeded ${current.length} current item${current.length === 1 ? "" : "s"})`);
+          }
+        } else {
+          if (args.criteria !== undefined) return result("Only a watch has criteria.", true);
+          if (args.gate !== undefined) return result("Only a watch has a gate.", true);
+          if (args.role !== undefined) return result("Only a watch has an editable role.", true);
+          if (args.body !== undefined) {
+            if (!args.body.trim()) return result("Body cannot be empty.", true);
+            patch.body = args.body;
+          }
         }
         c.store.update(entry.id, patch);
         if (args.schedule !== undefined && !entry.paused) c.scheduler.nudge();

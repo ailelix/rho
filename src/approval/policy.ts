@@ -60,7 +60,7 @@ export function piCredentialFiles(agentDir: string): string[] {
   return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json"), join(agentDir, "models.json")];
 }
 
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "a2a_send", "install", "cron_history", "cron_list", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "subagent_send", "update_plan"]);
+const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "web_search", "web_fetch", "a2a_send", "install", "cron_history", "cron_list", "watch_history", "skill_list", "mcp_list", "memory_recall", "memory_status", "codemode", "tool_search", "subagent", "subagent_send", "update_plan"]);
 
 /** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
 const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control", "cron_edit"]);
@@ -221,11 +221,21 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   }
   // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
   // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.
-  // A cron job runs a script on a schedule, so creating or editing one is always once-only and names the script.
+  // A cron job — and a watch with a script gate — runs a script on a schedule, so creating or editing one is
+  // always once-only and names the script.
+  const scriptGate = (gate: unknown): string | undefined => {
+    if (typeof gate !== "object" || gate === null) return undefined;
+    const g = gate as Record<string, unknown>;
+    if (g.type === "script") return typeof g.script === "string" && g.script ? g.script : "(no script)";
+    return undefined;
+  };
   if (server === undefined && call.tool === "cron_add") {
     if (call.input.kind === "job") {
       const script = typeof call.input.body === "string" && call.input.body ? call.input.body : "(no script)";
       always.push(`runs a script on a schedule: ${script}`);
+    } else if (call.input.kind === "watch") {
+      const script = scriptGate(call.input.gate);
+      if (script !== undefined) always.push(`runs a script on a schedule: ${script}`);
     }
     const grants = call.input.pre_grants;
     if (Array.isArray(grants) && grants.length > 0) {
@@ -239,6 +249,9 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
     if (existing?.kind === "job") {
       const script = typeof call.input.body === "string" && call.input.body ? call.input.body : existing.body;
       always.push(`runs a script on a schedule: ${script || "(no script)"}`);
+    } else if (existing?.kind === "watch") {
+      const script = scriptGate(call.input.gate) ?? (existing.gate?.type === "script" ? existing.gate.script : undefined);
+      if (script !== undefined) always.push(`runs a script on a schedule: ${script}`);
     }
     const grants = call.input.pre_grants;
     const hasPreGrants = (existing?.preGrants?.length ?? 0) > 0 || (id !== undefined && Boolean(ctx.cronHasPreGrants?.(id)));
