@@ -484,8 +484,11 @@ export class Router implements Gateway, RouterApi {
     s.preGrants = o.preGrants;
     const { sink } = s;
     const ownerSid = this.core.ownerSessionId(s);
+    // Every run gets its own id before anything can be approved, recorded or skipped under it.
+    const runId = crypto.randomUUID();
+    s.runId = runId;
     this.core.o.approvals?.beginRun(s.id, {
-      out: sink, ownerText: o.ownerText ?? o.text, attended: o.attended,
+      out: sink, runId, ownerText: o.ownerText ?? o.text, attended: o.attended,
       ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
       ...(ownerSid ? { sessionId: ownerSid } : {}),
       ...(o.ownerMessages ? { ownerMessages: o.ownerMessages } : {}),
@@ -1368,6 +1371,7 @@ export class Router implements Gateway, RouterApi {
       signal?.addEventListener("abort", onAbort, { once: true });
       approvals?.beginRun(approvalKey, {
         out,
+        runId: crypto.randomUUID(),
         ownerText: peer ? "" : question,
         attended: true,
         sessionId: s.id,

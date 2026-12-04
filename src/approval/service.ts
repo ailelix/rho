@@ -20,6 +20,8 @@ export const denialMessage = (why: string): string =>
 export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
 export interface RunInfo {
   out: ApprovalOut | undefined;
+  /** The run's id: fresh per run, and what undo records and the skipped list point back to. */
+  runId?: string;
   ownerText: string;
   attended: boolean;
   preGrants?: string[];

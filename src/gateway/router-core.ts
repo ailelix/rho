@@ -166,6 +166,8 @@ export interface SessionState {
   turns: number;
   /** Timestamp when the active run started (`undefined` when idle), for `/status`. */
   runStartedAt: number | undefined;
+  /** The current (or last) run's id, shared by its approval records and undo records. */
+  runId: string | undefined;
   lastActive: number;
   /** The subagents this session's run has going: their prompts follow it, and /approval answers them. */
   subagents: Set<SessionState>;
@@ -299,7 +301,7 @@ export class RouterCore {
   newState(id: string, short: string, platform: string, persist: boolean, follow?: () => SinkMode | undefined): SessionState {
     const state: SessionState = {
       id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
-      agent: undefined, chain: Promise.resolve(), pending: 0, queuedOwnerPrompts: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined,
+      agent: undefined, chain: Promise.resolve(), pending: 0, queuedOwnerPrompts: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined, runId: undefined,
       lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, runOwnerMessages: [], place: undefined,
     };
     return state;
