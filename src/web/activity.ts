@@ -22,8 +22,8 @@ export interface ActivityDeps {
   undo?: UndoStore;
   pendingAll(): PendingApproval[];
   answerById(id: string, choice: ApprovalChoice): Promise<boolean>;
-  /** Stops a session's run the way `/stop <session id>` does. */
-  stopRun(sessionId: string): Promise<string>;
+  /** Stops the live run whose current run id is `runId`; undefined when nothing is running it. */
+  stopRun(runId: string): Promise<string | undefined>;
   /** The stored session's JSONL file, for the run detail's tool calls. */
   sessionFile(sessionId: string): string | undefined;
   now?: () => number;
@@ -135,11 +135,8 @@ export async function handleActivityApi(ctx: WebRequestContext, deps: ActivityDe
 
   if (action === "stop") {
     if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
-    const run = deps.runs.get(id);
-    if (!run) return json({ error: "Run not found" }, 404);
-    if (run.status !== "running") return json({ error: "This run is not running" }, 409);
-    if (!run.sessionId) return json({ error: "This run has no session to stop" }, 409);
-    const text = await deps.stopRun(run.sessionId);
+    const text = await deps.stopRun(id);
+    if (text === undefined) return json({ error: "No running run with this id." }, 404);
     return json({ ok: true, text });
   }
 

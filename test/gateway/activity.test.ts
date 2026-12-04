@@ -35,11 +35,16 @@ function setup() {
     },
   });
   const parentAgents: FakeAgent[] = [];
+  const openedParentAgents: FakeAgent[] = [];
   const subAgents: FakeAgent[] = [];
   const router = new Router({
     store,
     runStore,
-    open: async () => parentAgents.shift() ?? new FakeAgent(),
+    open: async () => {
+      const agent = parentAgents.shift() ?? new FakeAgent();
+      openedParentAgents.push(agent);
+      return agent;
+    },
     openSubagent: async () => subAgents.shift() ?? new FakeAgent(),
     outgoingFor: () => recorder(),
     defaultRole: { primary, fallback: [] },
@@ -62,13 +67,24 @@ function setup() {
     waiters.push({ pred, resolve });
     return promise;
   };
-  return { db, store, runStore, router, clock, parentAgents, subAgents, id, waitForRun };
+  return { db, store, runStore, router, clock, parentAgents, openedParentAgents, subAgents, id, waitForRun };
 }
 
 type Internals = {
   sessions: Map<string, SessionState>;
   runLoop(s: SessionState, o: { text: string; role: ResolvedRole; attended: boolean; trigger: Trigger }): Promise<unknown>;
 };
+
+/** Resolves once the agent's prompt starts, so a stop lands while the run is really streaming. */
+function promptBarrier(agent: FakeAgent): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const original = agent.prompt.bind(agent);
+  agent.prompt = async (...args: Parameters<FakeAgent["prompt"]>) => {
+    resolve();
+    return original(...args);
+  };
+  return promise;
+}
 
 describe("Activity run records from the Router", () => {
   test("a chat run is stored with its session, place, turns and reply head", async () => {
@@ -137,6 +153,65 @@ describe("Activity run records from the Router", () => {
     await waitForRun((r) => r.status !== "running");
     await router.whenIdle(place);
     expect(runStore.list()[0]).toMatchObject({ sessionId: id, status: "failed" });
+    db.close();
+  });
+});
+
+describe("Router.stopRun", () => {
+  test("stops an attended run by its run id", async () => {
+    const { db, runStore, router, parentAgents } = setup();
+    const agent = new FakeAgent();
+    agent.hold();
+    const prompted = promptBarrier(agent);
+    parentAgents.push(agent);
+    await router.message(place, recorder(), "work");
+    await prompted;
+    const runId = runStore.running()[0]!.id;
+    expect(await router.stopRun(runId)).toBe("Stopped.");
+    await router.whenIdle(place);
+    expect(agent.aborted).toBe(1);
+    expect(runStore.get(runId)).toMatchObject({ status: "stopped" });
+    expect(await router.stopRun(runId)).toBeUndefined();
+    db.close();
+  });
+
+  test("stops a running cron task by its run id even though the record has no session", async () => {
+    const { db, runStore, router, parentAgents } = setup();
+    const agent = new FakeAgent();
+    agent.hold();
+    const prompted = promptBarrier(agent);
+    parentAgents.push(agent);
+    const role = roles.get("default")!;
+    const done = router.unattended(place, "summarise", [], role, { cronEntryId: "entry-1", roleName: "cron" });
+    await prompted;
+    const run = runStore.list({ kinds: ["cron"] })[0]!;
+    expect(run).toMatchObject({ status: "running", sessionId: null });
+    expect(await router.stopRun(run.id)).toBe("Stopped.");
+    expect(await done).toContain("Stopped");
+    expect(agent.aborted).toBe(1);
+    expect(runStore.get(run.id)).toMatchObject({ status: "stopped" });
+    db.close();
+  });
+
+  test("stopping a subagent run stops only the subagent, not its parent", async () => {
+    const { db, store, runStore, router, openedParentAgents, subAgents, id } = setup();
+    await router.message(place, recorder(), "hello");
+    await router.whenIdle(place);
+    const parentAgent = openedParentAgents[0]!;
+    const state = (router as unknown as Internals).sessions.get(id)!;
+    const sub = new FakeAgent();
+    sub.hold();
+    const prompted = promptBarrier(sub);
+    subAgents.push(sub);
+    const done = router.runSubagent(state, "do it", "smol");
+    await prompted;
+    const run = runStore.list({ kinds: ["subagent"] }).find((r) => r.status === "running")!;
+    expect(await router.stopRun(run.id)).toBe("Stopped.");
+    await done;
+    expect(sub.aborted).toBe(1);
+    expect(parentAgent.aborted).toBe(0);
+    expect(runStore.get(run.id)).toMatchObject({ status: "stopped", place: null });
+    expect(store.attached("discord:c1")!.id).toBe(id);
     db.close();
   });
 });

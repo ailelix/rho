@@ -63,7 +63,11 @@ async function setup(): Promise<Harness> {
     undo,
     pendingAll: () => pending,
     answerById: async (id, choice) => { answers.push({ id, choice }); return id === "a1"; },
-    stopRun: async (sessionId) => { stopped.push(sessionId); return harness.stopText; },
+    stopRun: async (runId) => {
+      if (runs.get(runId)?.status !== "running") return undefined;
+      stopped.push(runId);
+      return harness.stopText;
+    },
     sessionFile: (sessionId) => (sessionId === "s1" ? join(dir, "s1.jsonl") : undefined),
     now: () => NOW,
   };
@@ -211,10 +215,12 @@ describe("Activity API", () => {
     const stopped = await authed(h, "/api/activity/runs/live/stop", { method: "POST", body: "{}" });
     expect(stopped.status).toBe(200);
     expect(await stopped.json()).toEqual({ ok: true, text: "Stopped." });
-    expect(h.stopped).toEqual(["s1"]);
+    expect(h.stopped).toEqual(["live"]);
     // The run loop writes the stopped status when the abort settles; then stopping again is refused.
     h.runs.finish("live", { status: "stopped" });
-    expect((await authed(h, "/api/activity/runs/live/stop", { method: "POST", body: "{}" })).status).toBe(409);
+    const again = await authed(h, "/api/activity/runs/live/stop", { method: "POST", body: "{}" });
+    expect(again.status).toBe(404);
+    expect(((await again.json()) as { error: string }).error).toContain("No running run");
 
     const answered = await authed(h, "/api/activity/approvals/a1", { method: "POST", body: JSON.stringify({ choice: "deny" }) });
     expect(await answered.json()).toEqual({ ok: true });

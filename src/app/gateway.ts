@@ -840,7 +840,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
             ...(undo ? { undo } : {}),
             pendingAll: () => approvals.pendingAll(),
             answerById: (id, choice) => approvals.answerById(id, choice),
-            stopRun: (sessionId) => router.stop(WEB_PLACE, sessionId),
+            stopRun: (runId) => router.stopRun(runId),
             sessionFile: (sessionId) => store.get(sessionId)?.file ?? undefined,
           })) ??
           handleUsageApi(ctx, db, cfg.timezone) ??

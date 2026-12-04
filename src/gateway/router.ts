@@ -1121,14 +1121,28 @@ export class Router implements Gateway, RouterApi {
       }
       s = this.core.attachedState(place);
     }
-    const pausedGoal = s && this.pauseGoalOnStop(s);
-    const runningSubs = s ? this.subs.runningSubagents(s) : [];
-    const targetRunning = Boolean(s && (s.running || s.agent?.isStreaming));
-    if (!targetRunning && runningSubs.length === 0) {
-      if (pausedGoal) return "Goal paused.";
-      return stoppedCommand ? "Stopped." : "Nothing is running.";
-    }
-    if (s && targetRunning) {
+    if (!s) return stoppedCommand ? "Stopped." : "Nothing is running.";
+    const text = await this.stopState(s, true);
+    return stoppedCommand && text === "Nothing is running." ? "Stopped." : text;
+  }
+
+  /**
+   * Activity's stop: the live state whose current run is `runId`, stopped exactly as `/stop` stops it.
+   * A subagent stops only itself; its parent run is untouched. Undefined when no state is running that run.
+   */
+  async stopRun(runId: string): Promise<string | undefined> {
+    const s = [...this.core.sessions.values()].find((x) => x.runId === runId && x.running);
+    if (!s) return undefined;
+    return this.stopState(s, s.subagent === undefined);
+  }
+
+  /** Stops one state and, when asked, the subagents its run has going. */
+  private async stopState(s: SessionState, includeSubagents: boolean): Promise<string> {
+    const pausedGoal = this.pauseGoalOnStop(s);
+    const runningSubs = includeSubagents ? this.subs.runningSubagents(s) : [];
+    const targetRunning = Boolean(s.running || s.agent?.isStreaming);
+    if (!targetRunning && runningSubs.length === 0) return pausedGoal ? "Goal paused." : "Nothing is running.";
+    if (targetRunning) {
       if (s.subagent) s.subagent.bgStopped = true;
       s.stopRequested = true;
       s.abortRequested = true;
