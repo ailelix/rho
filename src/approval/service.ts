@@ -3,6 +3,7 @@
  * blocks it, asks the owner through the platform (one prompt at a time per place, with a timeout), or asks
  * the approval-role decider in auto mode. Any error blocks the call.
  */
+import { sep } from "node:path";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
@@ -238,10 +239,20 @@ export class Approvals implements ApprovalControl {
         },
         grants: [...(o.sessionFile ? this.o.grants.list(o.sessionFile) : []).map(parseRule), ...this.preGrants(run, place)],
       };
-      const v = evaluate(call, policy);
+      let v = evaluate(call, policy);
       if (v.kind === "run") {
-        ran = true;
-        return this.withUndo(call, run, { allow: true });
+        const allowed = this.withUndo(call, run, { allow: true });
+        if (!this.undoMissed(call, allowed)) {
+          ran = true;
+          return allowed;
+        }
+        // The policy let an outside-workspace write run because a snapshot seemed possible, but the store could
+        // not take one. Review it as it was before undo existed, even if a rule would still allow it separately.
+        v = evaluate(call, { ...policy, canUndo: () => false });
+        if (v.kind === "run") {
+          ran = true;
+          return { allow: true };
+        }
       }
       outcome = v.kind === "block" ? deny(v.why) : await this.approve(place, run, call, o, v);
     } catch (e) {
@@ -256,12 +267,28 @@ export class Approvals implements ApprovalControl {
     this.o.undo?.complete(id, succeeded);
   }
 
+  /** Whether an allowed write got no record although it is outside the workspace and scratch. */
+  private undoMissed(call: ToolCall, result: CheckResult): boolean {
+    if (!result.allow || result.undoId !== undefined || this.o.undo === undefined) return false;
+    const path = this.undoPath(call);
+    if (path === undefined) return false;
+    const real = realish(path);
+    const within = (p: string, dir: string) => p === dir || p.startsWith(`${dir}${sep}`);
+    const covered = [...this.scratchDirs, realish(this.o.workspace)].some((d) => within(path, d) || within(real, d));
+    return !covered;
+  }
+
+  private undoPath(call: ToolCall): string | undefined {
+    const raw = typeof call.input.path === "string" ? call.input.path : "";
+    if (raw === "" || (call.tool !== "write" && call.tool !== "edit")) return undefined;
+    return resolveToolPath(raw, { workspace: this.o.workspace, home: this.o.home });
+  }
+
   /** Takes the undo record a `write` or `edit` was allowed on, and carries its id to the tool result. */
   private withUndo(call: ToolCall, run: RunState | undefined, result: CheckResult): CheckResult {
-    if (!result.allow) return result;
-    const raw = typeof call.input.path === "string" ? call.input.path : "";
-    if (this.o.undo === undefined || raw === "" || (call.tool !== "write" && call.tool !== "edit")) return result;
-    const path = resolveToolPath(raw, { workspace: this.o.workspace, home: this.o.home });
+    if (!result.allow || this.o.undo === undefined) return result;
+    const path = this.undoPath(call);
+    if (path === undefined) return result;
     const id = this.o.undo.take({
       path,
       ...(run?.info.sessionId ? { sessionId: run.info.sessionId } : {}),

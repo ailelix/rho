@@ -890,6 +890,39 @@ describe("undoable writes outside the workspace", () => {
     expect(undo.list()[0]).toMatchObject({ path, hasBefore: true });
   });
 
+  const snapshotFails = { canSnapshot: () => true, take: () => undefined } as unknown as UndoStore;
+
+  test("a snapshot that fails sends an outside write to the decider", async () => {
+    const { svc, decider } = setup("auto", { undo: snapshotFails });
+    const path = join(dir, "outside.txt");
+    decider.next = { verdict: "APPROVE", reason: "" };
+    const result = await svc.check(P, { tool: "write", input: { path, content: "x" } }, { sessionFile: SF });
+    expect(result).toEqual({ allow: true });
+    expect(decider.reqs).toHaveLength(1);
+    expect(decider.reqs[0]!.reasons).toContain(`write outside the workspace: ${path}`);
+  });
+
+  test("a snapshot that fails asks the owner for an outside write", async () => {
+    const { svc, out } = setup("ask", { undo: snapshotFails });
+    const path = join(dir, "outside.txt");
+    const pending = svc.check(P, { tool: "write", input: { path, content: "x" } }, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1);
+    expect(out.approvals[0]!.reasons).toContain(`write outside the workspace: ${path}`);
+    await svc.answer(P, "deny");
+    expect(await pending).toMatchObject({ allow: false });
+  });
+
+  test("a snapshot that fails inside the workspace changes nothing", async () => {
+    const { svc, decider, out } = setup("auto", { undo: snapshotFails });
+    const ws = join(dir, "ws");
+    mkdirSync(ws, { recursive: true });
+    const path = join(ws, "a.txt");
+    expect(await svc.check(P, { tool: "write", input: { path, content: "x" } }, { sessionFile: SF })).toEqual({ allow: true });
+    expect(decider.reqs).toHaveLength(0);
+    expect(out.approvals).toHaveLength(0);
+  });
+
   test("a file over the snapshot limit still asks", async () => {
     const undo = new UndoStore(join(dir, "undo"));
     const { svc, out } = setup("ask", { undo });
