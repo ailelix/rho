@@ -1414,6 +1414,11 @@ function underScratch(path: string, scratch: readonly string[]): boolean {
   return scratch.some((d) => path === d || path.startsWith(`${d}/`));
 }
 
+/** Whether a resolved path is strictly under a scratch directory: the directory itself is not disposable. */
+function belowScratch(path: string, scratch: readonly string[]): boolean {
+  return scratch.some((d) => path.startsWith(`${d}/`));
+}
+
 /**
  * Whether a deletion operand resolves, from `cwd`, to a scratch path. A variable, a substitution, a glob leaving
  * the directory through `..`, or a word that cannot be resolved is not scratch: the reason stays.
@@ -1428,10 +1433,10 @@ function scratchOperand(word: string, cwd: string | null, prot: Protected): bool
     const prefix = w.slice(0, cut);
     const dir = prefix.endsWith("/") ? prefix : posix.dirname(prefix);
     const p = resolveWord(dir === "" ? "." : dir, cwd);
-    return p !== null && underScratch(prot.resolve(p), prot.scratch);
+    return p !== null && belowScratch(prot.resolve(p), prot.scratch);
   }
   const p = resolveWord(w, cwd);
-  return p !== null && underScratch(prot.resolve(p), prot.scratch);
+  return p !== null && belowScratch(prot.resolve(p), prot.scratch);
 }
 
 /** Whether every operand a reason is about resolves inside scratch from `cwd`; false keeps the reason. */
@@ -2494,6 +2499,9 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
   });
   raw.forEach((p, i) => {
     const piped = /^\|&?$/.test(p.sep);
+    // Only an unbroken `&&` chain promises the part runs where the earlier `cd` put it; any other separator
+    // may leave the shell in the original directory when that `cd` failed.
+    if (p.sep.trim() !== "&&") landedInScratch = false;
     const units = [
       ...nestedParts(p.text).map((t) => ({ raw: t, canon: canonical(t, env), marked: canonical(t, env, true), top: false })),
       { raw: p.text, canon: canons[i] as string, marked: marked[i] as string, top: true },
@@ -2517,17 +2525,24 @@ export function analyzeCommand(command: string, env: ShellEnv): CommandAnalysis 
           parts[i]!.reasons.includes(reason) && scoped.length > 0 && scoped.every((c) => deletionInsideScratch(u.canon, reason, c, prot)));
         if (drop.length > 0) parts[i]!.reasons = parts[i]!.reasons.filter((r) => !drop.some((d) => d === r));
       }
-      // A `cd` behind a control-flow keyword (`then cd x`, `a) cd x`) may not run: it adds.
-      const cd = p.body !== undefined ? undefined : cdTarget(u.canon, null, env.home) !== undefined ? u.canon : flowCommands(u.canon).find((f) => cdTarget(f, null, env.home) !== undefined);
+      // A `cd` behind a control-flow keyword (`then cd x`, `a) cd x`), or in a nested part, may not run at the
+      // top level: it adds nothing to the scratch landing and invalidates it.
+      const direct = p.body === undefined && cdTarget(u.canon, null, env.home) !== undefined;
+      const cd = direct ? u.canon : p.body !== undefined ? undefined : flowCommands(u.canon).find((f) => cdTarget(f, null, env.home) !== undefined);
       if (cd !== undefined) {
         const targets = cwds.flatMap((c) => {
           const t = cdTarget(cd, c, env.home);
           if (t === null) return nearRoot(cdOperandWords(cd), c) ? [null, ...fallback] : [null];
           return t === BACK ? [...history] : t === undefined ? [] : [t];
         });
-        const inside = (t: string | null) => t !== null && underScratch(prot.resolve(t), prot.scratch);
-        landedInScratch = targets.length > 0 && targets.every(inside);
-        if (!landedInScratch) enteredNonScratch = true;
+        if (u.top && direct) {
+          const inside = (t: string | null) => t !== null && underScratch(prot.resolve(t), prot.scratch);
+          landedInScratch = targets.length > 0 && targets.every(inside);
+          if (!landedInScratch) enteredNonScratch = true;
+        } else {
+          landedInScratch = false;
+          enteredNonScratch = true;
+        }
         settle([...cwds, ...targets]);
       }
       if (u.top) {

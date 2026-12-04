@@ -718,6 +718,36 @@ describe("scratch directories", () => {
     expect(evaluate(bash("cd /tmp && rm -rf cf-test"), sctx())).toEqual({ kind: "run" });
   });
 
+  test("a scratch cd only covers an unbroken && chain", () => {
+    expect(evaluate(bash("cd /tmp/x && rm -rf proj"), sctx())).toEqual({ kind: "run" });
+    expect(evaluate(bash("cd /tmp && mkdir b && rm -rf proj"), sctx())).toEqual({ kind: "run" });
+    for (const cmd of [
+      "cd /tmp/x; rm -rf proj",
+      "cd /tmp/x || rm -rf proj",
+      "cd /tmp/x & rm -rf proj",
+      "cd /tmp/x\nrm -rf proj",
+      "cd /tmp/x | rm -rf proj",
+      "cd /tmp && true; rm -rf proj",
+      "cd /tmp && echo $(cd /) && rm -rf proj",
+    ]) {
+      expect([cmd, evaluate(bash(cmd), sctx())]).toMatchObject([cmd, { kind: "approve", reasons: ["recursive deletion"] }]);
+    }
+  });
+
+  test("a scratch directory itself is not disposable", () => {
+    // Outside /tmp, so the TMPDIR path is the scratch directory itself rather than a path under another one.
+    const tmp = mkdtempSync(join("/var/tmp", "rho-scratch-"));
+    try {
+      const c = { ...sctx(), tmpDir: tmp, scratchDirs: ["/tmp", realish(tmp)] };
+      expect(evaluate(bash("rm -rf /tmp"), c)).toMatchObject({ kind: "approve", reasons: ["recursive deletion"] });
+      expect(evaluate(bash("rm -rf /tmp/"), c)).toMatchObject({ kind: "approve", reasons: ["recursive deletion"] });
+      expect(evaluate(bash('rm -rf "$TMPDIR"'), c)).toMatchObject({ kind: "approve", reasons: ["recursive deletion"] });
+      expect(evaluate(bash("rm -rf /tmp/x"), c)).toEqual({ kind: "run" });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("leaving scratch for another directory before the deletion keeps the reason", () => {
     expect(evaluate(bash("cd /tmp; cd /; rm -rf home/o/x"), sctx())).toMatchObject({
       kind: "approve", reasons: ["recursive deletion"],
