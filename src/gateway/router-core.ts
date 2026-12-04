@@ -2,6 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import type { ApprovalControl } from "../approval/service.ts";
+import type { UndoStore } from "../undo/store.ts";
 import type { RhoConfig } from "../config/load.ts";
 import type { Agent, OpenAgentUsageContext, RunMessages } from "../engine/agent.ts";
 import type { BtwSnapshot } from "../engine/context.ts";
@@ -69,6 +70,8 @@ export interface RouterOptions {
   sessions: RhoConfig["sessions"];
   commands: CommandRegistry;
   approvals?: ApprovalControl;
+  /** Undo records for file writes, for `/undo`; absent when rho runs without a data dir. */
+  undo?: UndoStore;
   /** Describes images as text for agents whose model cannot see them. */
   describeImages?(images: ImageContent[], o?: { sessionId?: string }): Promise<string>;
   agentSeesImages?(agent: Agent): boolean;

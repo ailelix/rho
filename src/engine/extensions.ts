@@ -236,21 +236,38 @@ export function compactRoleExtension(
 
 export interface ApprovalHook {
   check(call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal }): Promise<CheckResult>;
+  /** Fills an undo record's after-hash when the tool finished, or drops it when the tool failed. */
+  after?(undoId: string, succeeded: boolean): void;
 }
 
 /** Sends every tool call, nested codemode calls included, through the approval hook. Any error blocks the call. */
 export function approvalExtension(hook: ApprovalHook): ExtensionFactory {
   return (pi) => {
+    // The call's id is what pairs an allowed write with its result, so the undo record can be completed.
+    const undos = new Map<string, string>();
     pi.on("tool_call", async (event, ctx) => {
       try {
         const info = pi.getAllTools().find((t) => t.name === event.toolName);
         const call: ToolCall = { tool: event.toolName, input: event.input, annotations: info?.annotations, namespace: info?.namespace?.name };
         const result = await hook.check(call, { sessionFile: ctx.sessionManager.getSessionFile(), signal: ctx.signal });
-        if (result.allow) return undefined;
+        if (result.allow) {
+          if (result.undoId !== undefined) undos.set(event.toolCallId, result.undoId);
+          return undefined;
+        }
         if (result.endRun) ctx.abort();
         return { block: true, reason: denialMessage(result.why) };
       } catch (e) {
         return { block: true, reason: denialMessage(`approval failed: ${(e as Error).message}`) };
+      }
+    });
+    pi.on("tool_result", (event) => {
+      const id = undos.get(event.toolCallId);
+      if (id === undefined) return;
+      undos.delete(event.toolCallId);
+      try {
+        hook.after?.(id, !event.isError);
+      } catch {
+        // Bookkeeping only: a record that cannot be completed stays without an after-hash, and /undo refuses it.
       }
     });
   };

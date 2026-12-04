@@ -286,3 +286,24 @@ describe("compaction parts", () => {
     expect(reported).toHaveLength(4);
   });
 });
+
+test("approval: an allowed write's undo id is completed by its tool result, and a failure drops it", async () => {
+  const done: [string, boolean][] = [];
+  const handlers: Record<string, Handler> = {};
+  let n = 0;
+  void approvalExtension({
+    check: async () => ({ allow: true, undoId: `u${++n}` }),
+    after: (id, ok) => { done.push([id, ok]); },
+  })({
+    on: (name: string, h: Handler) => { handlers[name] = h; },
+    getAllTools: () => [],
+  } as any);
+  const ctx = { sessionManager: { getSessionFile: () => "/s/a.jsonl" }, signal: new AbortController().signal, abort() {} };
+  const call = (toolCallId: string) => handlers.tool_call!({ toolName: "write", toolCallId, input: { path: "/x" } }, ctx);
+  expect(await call("c1")).toBeUndefined();
+  expect(await call("c2")).toBeUndefined();
+  handlers.tool_result!({ toolCallId: "c2", isError: true }, {});
+  handlers.tool_result!({ toolCallId: "unknown", isError: false }, {});
+  handlers.tool_result!({ toolCallId: "c1", isError: false }, {});
+  expect(done).toEqual([["u2", false], ["u1", true]]);
+});

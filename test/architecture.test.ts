@@ -57,6 +57,7 @@ const MODULE_LAYER: Record<string, Layer> = {
   search: "domain",
   reflect: "domain",
   engine: "domain",
+  undo: "domain",
   gateway: "gateway",
   cron: "features",
   install: "features",

@@ -9,6 +9,7 @@ import type { ApprovalDecider } from "../../src/approval/decider.ts";
 import { Approvals } from "../../src/approval/service.ts";
 import type { RhoConfig } from "../../src/config/load.ts";
 import { GrantStore, openDb } from "../../src/store/db.ts";
+import { sha256Bytes, UndoStore } from "../../src/undo/store.ts";
 
 const fixture = join(import.meta.dir, "..", "fixtures", "acp-agent.ts");
 const bun = process.execPath;
@@ -36,6 +37,7 @@ function agent(o: {
   scenario?: string;
   env?: Record<string, string>;
   check?: AcpAgentOptions["check"];
+  completeUndo?: AcpAgentOptions["completeUndo"];
   progress?: (line: string) => void;
 } = {}): AcpAgent {
   return new AcpAgent({
@@ -49,6 +51,7 @@ function agent(o: {
     hiddenEnv: () => [],
     approvalKey: "sub1",
     check: o.check ?? (async () => ({ allow: true })),
+    ...(o.completeUndo ? { completeUndo: o.completeUndo } : {}),
     ...(o.progress ? { progress: o.progress } : {}),
   });
 }
@@ -342,4 +345,36 @@ describe("ACP agent", () => {
     expect(textOf(await a.prompt("where"))).toBe(`cwd:${join(workspace, "relative-project")}`);
     await a.dispose();
   });
+});
+
+test("an ACP write takes its undo record between the check and the write", async () => {
+  const undo = new UndoStore(join(dir, "undo"));
+  const approvals = new Approvals({
+    config: { mode: "ask", policy: "", timeoutSeconds: 5, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
+    ruleFile: new RuleFile(join(dir, "rules.toml")),
+    grants: new GrantStore(openDb(":memory:")),
+    decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,
+    workspace,
+    home: dir,
+    protectedFiles: [],
+    rhoPid: process.pid,
+    installPaths: { agentDir: join(dir, "agent") },
+    scratchDirs: [],
+    undo,
+  });
+  approvals.beginRun("sub1", { out: undefined, ownerText: "hi", attended: false });
+  const path = join(workspace, "undone.txt");
+  writeFileSync(path, "old");
+  const a = agent({
+    scenario: "fs",
+    env: { ACP_TEST_WRITE: path },
+    check: (call, o) => approvals.check("sub1", call, o ?? {}),
+    completeUndo: (id, ok) => approvals.completeUndo(id, ok),
+  });
+  expect(textOf(await a.prompt("write"))).toBe("write:ok");
+  await a.dispose();
+  const [record] = undo.list();
+  expect(record).toMatchObject({ path, hasBefore: true, afterHash: sha256Bytes(Buffer.from("written by acp")) });
+  expect(undo.revert(record!.id)).toEqual({ ok: true, path, deleted: false });
+  expect(readFileSync(path, "utf8")).toBe("old");
 });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall } from "../../src/approval/call.ts";
@@ -10,6 +10,7 @@ import type { ApprovalChoice } from "../../src/approval/view.ts";
 import type { RhoConfig } from "../../src/config/load.ts";
 import { GrantStore, openDb } from "../../src/store/db.ts";
 import { recorder, type Recorder } from "../fakes.ts";
+import { UndoStore } from "../../src/undo/store.ts";
 
 const P = "discord:dm-1";
 const SF = "/s/a.jsonl";
@@ -844,5 +845,34 @@ describe("scratch directories", () => {
     const { svc, out } = setup("ask", { scratchDirs: undefined, tmpDir: dir });
     expect(await svc.check(P, bash('rm -rf "$TMPDIR/a"'), { sessionFile: SF })).toEqual({ allow: true });
     expect(out.approvals).toHaveLength(0);
+  });
+});
+
+describe("undo records", () => {
+  test("an allowed write carries its record id, and completion hashes the result", async () => {
+    const undo = new UndoStore(join(dir, "undo"));
+    const { svc } = setup("ask", { undo });
+    const ws = join(dir, "ws");
+    mkdirSync(ws, { recursive: true });
+    const path = join(ws, "a.txt");
+    writeFileSync(path, "old");
+    const result = await svc.check(P, { tool: "write", input: { path, content: "new" } }, { sessionFile: SF });
+    expect(result.allow).toBe(true);
+    const id = result.allow ? result.undoId : undefined;
+    expect(id).toBeString();
+    writeFileSync(path, "new");
+    svc.completeUndo(id!, true);
+    expect(undo.list()[0]).toMatchObject({ id, path, hasBefore: true });
+  });
+
+  test("a failed write drops the record it took", async () => {
+    const undo = new UndoStore(join(dir, "undo"));
+    const { svc } = setup("ask", { undo });
+    const path = join(dir, "ws", "b.txt");
+    const result = await svc.check(P, { tool: "write", input: { path, content: "x" } }, { sessionFile: SF });
+    const id = result.allow ? result.undoId : undefined;
+    expect(id).toBeString();
+    svc.completeUndo(id!, false);
+    expect(undo.list()).toEqual([]);
   });
 });

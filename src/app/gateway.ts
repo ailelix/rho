@@ -12,6 +12,7 @@ import { DecisionDecider } from "../approval/decision-decider.ts";
 import { isUnlinkedMemoryFile } from "../approval/policy.ts";
 import { RuleFile } from "../approval/rules.ts";
 import { Approvals } from "../approval/service.ts";
+import { UndoStore } from "../undo/store.ts";
 import { ConfigError, findConfigFile, loadConfig, loadDotenv, type RhoConfig } from "../config/load.ts";
 import { hasEnabledPlatform, type PlatformsConfig } from "../config/platforms.ts";
 import { Scheduler } from "../cron/scheduler.ts";
@@ -181,6 +182,8 @@ export interface RouterDeps {
   dataDir: string;
   workspace: string;
   home: string;
+  /** Undo records for file writes; absent in tests that do not exercise /undo. */
+  undo?: UndoStore;
   /** A session's install tools, built when it opens; they ask and vet through that session. */
   installToolsFor(r: OpenRequest): ToolDefinition[];
   outgoingFor(placeId: string): Outgoing | undefined;
@@ -206,7 +209,7 @@ export function buildRouter(d: RouterDeps): Router {
   const {
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
     openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, memPaths, memLimits, snapshotFor,
-    dataDir, workspace, home, outgoingFor, media, peerPlatforms, peerIdleOffloadDays,
+    dataDir, workspace, home, outgoingFor, media, peerPlatforms, peerIdleOffloadDays, undo,
   } = d;
   const openCommon = commonAt;
   // Tests build a partial cfg; no [acp] table means no ACP agents.
@@ -251,6 +254,7 @@ export function buildRouter(d: RouterDeps): Router {
     sessions: cfg.sessions,
     commands,
     approvals,
+    undo,
     describeImages,
     agentSeesImages: (agent) => {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
@@ -460,6 +464,7 @@ export function buildRouter(d: RouterDeps): Router {
         approvalKey: o.approvalKey,
         ...(o.cwd ? { cwd: o.cwd } : {}),
         check: (call, co) => approvals.check(o.approvalKey, call, co ?? {}),
+        completeUndo: (id, ok) => approvals.completeUndo(id, ok),
         progress: o.progress,
       });
     },
@@ -497,6 +502,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const { dataDir, workDir } = cfg.paths;
   const db = openDb(join(dataDir, "rho.db"));
   const media = new MediaCache(join(dataDir, "media"));
+  // Undo records outlive a restart: the store rebuilds its index from the directories it kept.
+  const undo = new UndoStore(join(dataDir, "undo"), { resolvePath: realish });
   const rulesFile = join(cfg.paths.configDir, "rules.toml");
   const ruleFile = new RuleFile(rulesFile, log, new SavedRuleStore(db));
   try { ruleFile.load(); } catch (e) { db.close(); throw e; }
@@ -577,6 +584,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
     rhoPid: process.pid,
     ownerVars,
+    undo,
     cronHasPreGrants: (id) => (findEntry(cronStore, id)?.preGrants.length ?? 0) > 0,
     cronEntry: (id) => findEntry(cronStore, id),
     installPaths: { agentDir, dataDir },
@@ -676,6 +684,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const titleRole = roles.get("title");
   const router = buildRouter({
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, approvals,
+    undo,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore,
     memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home, media,

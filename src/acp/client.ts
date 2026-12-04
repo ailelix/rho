@@ -26,6 +26,8 @@ export interface AcpAgentOptions {
   /** A per-subagent working directory; relative paths resolve against the workspace. */
   cwd?: string;
   check(call: ToolCall, o?: { signal?: AbortSignal }): Promise<CheckResult>;
+  /** Fills or drops the undo record an approved file write took. */
+  completeUndo?(id: string, succeeded: boolean): void;
   /** A single line for the parent's progress; one tool call, one completed update or one plan step per line. */
   progress?(line: string): void;
   log?: Logger;
@@ -411,12 +413,15 @@ export class AcpAgent implements Agent {
     if (typeof params.content !== "string") throw new RpcError(-32602, "content is required");
     const result = await this.o.check({ tool: "write", input: { path, content: params.content } });
     if (!result.allow) throw new RpcError(-32001, result.why);
+    const undoId = result.undoId;
     try {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, params.content, "utf8");
     } catch (e) {
+      if (undoId !== undefined) this.o.completeUndo?.(undoId, false);
       throw new RpcError(-32001, e instanceof Error ? e.message : String(e));
     }
+    if (undoId !== undefined) this.o.completeUndo?.(undoId, true);
     return {};
   }
 

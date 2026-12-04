@@ -6,18 +6,19 @@
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
-import { describeCallForApproval, realish, type ToolCall } from "./call.ts";
+import { describeCallForApproval, realish, resolveToolPath, type ToolCall } from "./call.ts";
 import type { ApprovalDecider, Decision } from "./decider.ts";
 import { evaluate, piCredentialFiles, type PolicyContext } from "./policy.ts";
 import { parseRule, preGrantProblem, type Rule } from "../config/rule-syntax.ts";
 import type { RuleFile } from "./rules.ts";
 import type { ApprovalChoice, ApprovalHandle, ApprovalOut, ApprovalView } from "./view.ts";
 import { peerLabel, type PeerRequest } from "../utils/peer.ts";
+import type { UndoStore } from "../undo/store.ts";
 
 export const denialMessage = (why: string): string =>
   `Not run: ${why}. rho's approval blocked this call. Do not try to get around it with another tool or command; tell the user what you wanted to do and why.`;
 
-export type CheckResult = { allow: true } | { allow: false; why: string; endRun: boolean };
+export type CheckResult = { allow: true; undoId?: string } | { allow: false; why: string; endRun: boolean };
 export interface RunInfo {
   out: ApprovalOut | undefined;
   /** The run's id: fresh per run, and what undo records and the skipped list point back to. */
@@ -74,6 +75,8 @@ export interface ApprovalsOptions {
   /** Looks up an existing cron entry by id/prefix (for `cron_edit` job/pre-grant checks). */
   cronEntry?: (idOrPrefix: string) => { kind: "task" | "job"; body: string; preGrants?: readonly string[] } | undefined;
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
+  /** Undo records for file writes; absent when rho has no data dir. */
+  undo?: UndoStore;
 }
 
 const MAX_AUTO_DENIALS = 3;
@@ -214,14 +217,33 @@ export class Approvals implements ApprovalControl {
       const v = evaluate(call, policy);
       if (v.kind === "run") {
         ran = true;
-        return { allow: true };
+        return this.withUndo(call, run, { allow: true });
       }
       outcome = v.kind === "block" ? deny(v.why) : await this.approve(place, run, call, o, v);
     } catch (e) {
       outcome = deny(`approval failed: ${errMsg(e)}`);
     }
     if (!ran) this.log.info(`approval ${call.tool}: ${outcome.log}`, place);
-    return outcome.result;
+    return this.withUndo(call, this.runs.get(place), outcome.result);
+  }
+
+  /** Fills a record's after-hash when the tool finished, or drops it when the tool failed. */
+  completeUndo(id: string, succeeded: boolean): void {
+    this.o.undo?.complete(id, succeeded);
+  }
+
+  /** Takes the undo record a `write` or `edit` was allowed on, and carries its id to the tool result. */
+  private withUndo(call: ToolCall, run: RunState | undefined, result: CheckResult): CheckResult {
+    if (!result.allow) return result;
+    const raw = typeof call.input.path === "string" ? call.input.path : "";
+    if (this.o.undo === undefined || raw === "" || (call.tool !== "write" && call.tool !== "edit")) return result;
+    const path = resolveToolPath(raw, { workspace: this.o.workspace, home: this.o.home });
+    const id = this.o.undo.take({
+      path,
+      ...(run?.info.sessionId ? { sessionId: run.info.sessionId } : {}),
+      ...(run?.info.runId ? { runId: run.info.runId } : {}),
+    });
+    return id === undefined ? result : { ...result, undoId: id };
   }
 
   /** The run's pre-grants as rules. One that is malformed or too broad is dropped with a warning, not made to deny the whole run. */
