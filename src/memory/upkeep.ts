@@ -11,6 +11,24 @@ export const UPKEEP_SCHEDULE = "0 3 * * *";
 export const UPKEEP_NAME = "Memory upkeep";
 export const DEFAULT_MATERIAL_MAX_CHARS = 40_000;
 
+/**
+ * The built-in prompt before memory expiry (plan 04), kept verbatim: an install that still stores it in its
+ * seeded upkeep entry is upgraded at startup, while any owner edit is left alone.
+ */
+export const UPKEEP_PROMPT_V1 = [
+  "Maintain rho's memory files (MEMORY.md and USER.md) using the recent conversation material below and the current contents shown in <memory>.",
+  "",
+  "What to do:",
+  "- Add durable facts worth keeping: the user's preferences and habits, stable machine/environment facts, and lessons learned (what worked and what failed).",
+  "- Do not keep rho's own configuration or state (installed or working MCP servers, skills, approval rules, or .env contents), secrets, one-off task progress, or details easily found via memory_recall.",
+  "- Merge duplicates, condense verbose lines, and delete notes that are stale or contradicted by the material.",
+  "- Write one fact per line, dated e.g. `(2026-11-27)`. Record facts, not guesses.",
+  "- Stay strictly under each file's byte cap.",
+  "- Use read, write, or edit on the two absolute memory file paths only, and touch nothing else.",
+  "- Do not verify claims by running commands; work only from the material and the current memory files.",
+  "- Reply briefly summarizing what changed (or that no changes were needed).",
+].join("\n");
+
 export const UPKEEP_PROMPT = [
   "Maintain rho's memory files (MEMORY.md and USER.md) using the recent conversation material below and the current contents shown in <memory>.",
   "",

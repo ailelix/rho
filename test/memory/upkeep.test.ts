@@ -13,7 +13,7 @@ import { CommandRegistry } from "../../src/gateway/commands.ts";
 import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
 import { createSnapshots } from "../../src/memory/snapshot.ts";
 import { ensureUpkeepEntry } from "../../src/cron/upkeep-entry.ts";
-import { collectUpkeepMaterial, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
+import { collectUpkeepMaterial, UPKEEP_PROMPT, UPKEEP_PROMPT_V1, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
 import { ACTIVITY_RETENTION_MS, pruneActivity, RUN_RETENTION_MS } from "../../src/memory/upkeep-run.ts";
 import { buildRouter } from "../../src/app/gateway.ts";
 import { GrantStore, MetaStore, openDb } from "../../src/store/db.ts";
@@ -69,6 +69,32 @@ describe("ensureUpkeepEntry", () => {
     expect(entry.nextAt?.toISOString()).toBe("2026-11-27T08:00:00.000Z"); // 03:00 EST
     const next = nextAfter(entry.schedule, "America/New_York", entry.nextAt!);
     expect(next?.toISOString()).toBe("2026-11-28T08:00:00.000Z");
+  });
+
+  test("upgrades a stored older built-in prompt, leaves an owner edit and the current body alone", () => {
+    const now = new Date("2026-11-27T01:00:00Z");
+    const first = ensureUpkeepEntry(cronStore, metaStore, { now, timeZone: "UTC", timeoutSeconds: 300, log: quiet })!;
+    expect(first.body).toBe(UPKEEP_PROMPT);
+
+    // An install from before plan 04 still stores the v1 body: upgrade it once and log that.
+    cronStore.update(first.id, { body: UPKEEP_PROMPT_V1 });
+    const lines: string[] = [];
+    const logger = { ...quiet, info: (m: string) => { lines.push(m); } };
+    expect(ensureUpkeepEntry(cronStore, metaStore, { now, timeZone: "UTC", timeoutSeconds: 300, log: logger })).toBeUndefined();
+    expect(cronStore.get(first.id)!.body).toBe(UPKEEP_PROMPT);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("prompt");
+
+    // Already current: untouched, no second log line.
+    ensureUpkeepEntry(cronStore, metaStore, { now, timeZone: "UTC", timeoutSeconds: 300, log: logger });
+    expect(cronStore.get(first.id)!.body).toBe(UPKEEP_PROMPT);
+    expect(lines).toHaveLength(1);
+
+    // An owner-edited body is left alone.
+    cronStore.update(first.id, { body: "my own upkeep instructions" });
+    ensureUpkeepEntry(cronStore, metaStore, { now, timeZone: "UTC", timeoutSeconds: 300, log: logger });
+    expect(cronStore.get(first.id)!.body).toBe("my own upkeep instructions");
+    expect(lines).toHaveLength(1);
   });
 });
 
