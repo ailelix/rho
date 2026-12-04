@@ -179,6 +179,23 @@ export class UndoStore {
     return { error: `${prefix} matches several undo records: ${hits.map((r) => r.id.slice(0, 4)).join(", ")}.` };
   }
 
+  /** Whether `revert(id)` would succeed without `force` (the current bytes are still the write's own). */
+  canRevert(id: string): { ok: true } | { ok: false; why: string } {
+    const entry = this.entries.get(id);
+    if (!entry) return { ok: false, why: "that undo record no longer exists" };
+    const { meta } = entry;
+    if (meta.afterHash === undefined) return { ok: false, why: "the write never finished, so its result cannot be checked" };
+    let current: string | undefined;
+    try {
+      current = sha256File(meta.path);
+    } catch (e) {
+      if (errCode(e) !== "ENOENT") return { ok: false, why: `cannot read ${meta.path}` };
+    }
+    if (current === undefined) return { ok: false, why: `${meta.path} is gone since that write` };
+    if (current !== meta.afterHash) return { ok: false, why: `${meta.path} changed since that write` };
+    return { ok: true };
+  }
+
   /**
    * Restores the file the record names, or deletes it when the write created it. Without `force` the current
    * bytes must be the ones the write left, so a later edit is never silently overwritten.

@@ -58,7 +58,7 @@ import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
 import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
 import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
-import { RunStore } from "../store/runs.ts";
+import { RunStore, type RunRecord } from "../store/runs.ts";
 import { ApprovalRecordStore } from "../store/approvals.ts";
 import { acquireDataDirLock } from "../store/lock.ts";
 import { MediaCache } from "../store/media.ts";
@@ -70,6 +70,7 @@ import { WebServer } from "../web/server.ts";
 import { createSettingsHandler } from "../web/settings.ts";
 import { handleLogsApi } from "../web/logs.ts";
 import { handleUsageApi } from "../web/stats.ts";
+import { handleActivityApi } from "../web/activity.ts";
 import { restartServe } from "./restart.ts";
 
 /** A startup failure that is not a config problem (for example a platform refusing to connect). */
@@ -523,7 +524,9 @@ function validateRoleModels(
 async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, releaseLock?: () => void): Promise<() => Promise<void>> {
   const { dataDir, workDir } = cfg.paths;
   const db = openDb(join(dataDir, "rho.db"));
-  const runStore = new RunStore(db);
+  // The WebUI's platform is built later; this holder carries Activity's live frames once it exists.
+  const activityLive: { run?: (record: RunRecord) => void; pinned?: () => void } = {};
+  const runStore = new RunStore(db, { onChange: (record) => activityLive.run?.(record) });
   // A row still `running` was left by a crash; a resumed run will get its own `resume` row.
   runStore.markInterrupted();
   const approvalRecords = new ApprovalRecordStore(db);
@@ -630,6 +633,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     ownerVars,
     undo,
     onRecord: (record) => approvalRecords.add(record),
+    onPromptChange: () => activityLive.pinned?.(),
     cronHasPreGrants: (id) => (findEntry(cronStore, id)?.preGrants.length ?? 0) > 0,
     cronEntry: (id) => findEntry(cronStore, id),
     installPaths: { agentDir, dataDir },
@@ -698,6 +702,10 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
       })
     : undefined;
+  if (webPlatform) {
+    activityLive.run = (record) => webPlatform.broadcastActivityRun(record);
+    activityLive.pinned = () => webPlatform.broadcastActivityPinned();
+  }
   const platforms = new Map<string, Platform>();
   for (const p of messaging) platforms.set(p.name, p);
   if (tui) platforms.set(tui.name, tui);
@@ -826,6 +834,15 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         ...(a2aPlatform ? { a2a: a2aPlatform } : {}),
         onApi: async (ctx) =>
           (await webPlatform.handleApi(ctx)) ??
+          (await handleActivityApi(ctx, {
+            runs: runStore,
+            approvals: approvalRecords,
+            ...(undo ? { undo } : {}),
+            pendingAll: () => approvals.pendingAll(),
+            answerById: (id, choice) => approvals.answerById(id, choice),
+            stopRun: (sessionId) => router.stop(WEB_PLACE, sessionId),
+            sessionFile: (sessionId) => store.get(sessionId)?.file ?? undefined,
+          })) ??
           handleUsageApi(ctx, db, cfg.timezone) ??
           (await handleLogsApi(ctx, join(dataDir, "logs"))) ??
           (await settingsHandler?.(ctx)),

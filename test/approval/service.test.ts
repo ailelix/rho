@@ -1035,6 +1035,34 @@ describe("the owner away and the skipped list", () => {
   });
 });
 
+describe("pending approvals", () => {
+  test("pendingAll lists every place's prompt and notifies when a prompt shows or settles", async () => {
+    let changes = 0;
+    const { svc, out, begin } = setup("ask", { onPromptChange: () => { changes++; } });
+    const Q = "discord:dm-2";
+    begin({ out, ownerText: "second", attended: true });
+    const p1 = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    svc.beginRun(Q, { out, ownerText: "second", attended: true });
+    const p2 = svc.check(Q, kill, { sessionFile: SF });
+    await tick();
+
+    const pending = svc.pendingAll();
+    expect(pending.map((x) => x.place).sort()).toEqual([P, Q]);
+    expect(pending.find((x) => x.place === P)).toMatchObject({ tool: "bash", detail: "rm -rf build", choices: ["once", "session", "always", "deny"] });
+    expect(changes).toBe(2);
+
+    await svc.answer(P, "deny");
+    await p1;
+    expect(svc.pendingAll().map((x) => x.place)).toEqual([Q]);
+    expect(changes).toBe(3);
+    await svc.answer(Q, "deny");
+    await p2;
+    expect(svc.pendingAll()).toEqual([]);
+    expect(changes).toBe(4);
+  });
+});
+
 describe("approval records", () => {
   const bashLong = (command: string): ToolCall => ({ tool: "bash", input: { command } });
 

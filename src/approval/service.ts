@@ -45,6 +45,18 @@ export interface RunInfo {
   peerRequest?: PeerRequest;
 }
 export type AnswerResult = "answered" | "nothing" | "not-offered";
+
+/** A prompt waiting right now, as Activity's pinned list shows it (read-only; no handle). */
+export interface PendingApproval {
+  id: string;
+  place: string;
+  tool: string;
+  detail: string;
+  fullDetail?: string;
+  reasons: string[];
+  choices: ApprovalChoice[];
+  escalated?: string;
+}
 export interface ApprovalControl {
   beginRun(place: string, run: RunInfo): void;
   noteOwnerMessage(place: string, text: string): void;
@@ -94,6 +106,8 @@ export interface ApprovalsOptions {
   undo?: UndoStore;
   /** Activity's approval records for calls that needed approval; absent when rho does not keep them. */
   onRecord?: (record: ApprovalRecordInput) => void;
+  /** A prompt appeared or settled: Activity's pinned "Waiting for you" changed. */
+  onPromptChange?: () => void;
 }
 
 const MAX_AUTO_DENIALS = 3;
@@ -199,6 +213,19 @@ export class Approvals implements ApprovalControl {
     if (run !== undefined && s?.run === run) s.resolve("abort");
   }
   pending(place: string): boolean { return this.shown.has(place); }
+  /** Every prompt waiting right now, across all places (Activity's pinned list). */
+  pendingAll(): PendingApproval[] {
+    return [...this.shown.entries()].map(([place, s]) => ({
+      id: s.view.id,
+      place,
+      tool: s.view.tool,
+      detail: s.view.detail,
+      ...(s.view.fullDetail !== undefined ? { fullDetail: s.view.fullDetail } : {}),
+      reasons: [...s.view.reasons],
+      choices: [...s.view.choices],
+      ...(s.view.escalated !== undefined ? { escalated: s.view.escalated } : {}),
+    }));
+  }
   pendingTool(place: string): string | undefined { return this.shown.get(place)?.view.tool; }
   attended(place: string): boolean { const r = this.runs.get(place); return r === undefined ? true : r.info.attended; }
   clearSession(sessionFile: string): void { this.o.grants.clear(sessionFile); }
@@ -546,6 +573,7 @@ export class Approvals implements ApprovalControl {
         signal?.removeEventListener("abort", onAbort);
         this.shown.delete(place);
         this.byId.delete(view.id);
+        this.o.onPromptChange?.();
         resolve(s);
       };
       cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
@@ -553,6 +581,7 @@ export class Approvals implements ApprovalControl {
       const outcome = new Promise<string>((r) => { settled = r; });
       this.shown.set(place, { ...(run ? { run } : {}), view, resolve: finish, handle, outcome, settled });
       this.byId.set(view.id, place);
+      this.o.onPromptChange?.();
       if (signal?.aborted) finish("abort");
       else signal?.addEventListener("abort", onAbort, { once: true });
     });

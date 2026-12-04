@@ -24,6 +24,7 @@ interface RawEntry {
   type?: unknown;
   id?: unknown;
   parentId?: unknown;
+  timestamp?: unknown;
   firstKeptEntryId?: unknown;
   message?: {
     role?: unknown;
@@ -95,19 +96,15 @@ function activePath(entries: RawEntry[]): RawEntry[] {
   return path;
 }
 
-/**
- * Projects a session's JSONL conversation into transcript entries. Missing or unreadable files yield `[]`,
- * files above `MAX_SESSION_FILE_BYTES` read the bounded tail with a compaction marker, malformed lines are skipped,
- * and tool calls are included only when `detailed` is true.
- */
-export async function readSessionHistory(file: string, detailed: boolean, media?: MediaStore): Promise<HistoryEntry[]> {
+/** Reads a session file (bounded to its tail) and parses its JSONL entries, skipping malformed lines. */
+async function readSessionEntries(file: string): Promise<{ parsed: RawEntry[]; tailed: boolean }> {
   let raw: string;
   let tailed = false;
   let fh: FileHandle | undefined;
   try {
     fh = await open(file, "r");
     const stat = await fh.stat();
-    if (!stat.isFile()) return [];
+    if (!stat.isFile()) return { parsed: [], tailed: false };
     const len = Math.min(stat.size, MAX_SESSION_FILE_BYTES);
     const offset = Math.max(0, stat.size - MAX_SESSION_FILE_BYTES);
     tailed = offset > 0;
@@ -119,7 +116,7 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
       raw = nl >= 0 ? raw.slice(nl + 1) : "";
     }
   } catch {
-    return [];
+    return { parsed: [], tailed: false };
   } finally {
     if (fh !== undefined) try { await fh.close(); } catch { /* ignore */ }
   }
@@ -135,6 +132,16 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
       // Skip malformed lines cleanly.
     }
   }
+  return { parsed, tailed };
+}
+
+/**
+ * Projects a session's JSONL conversation into transcript entries. Missing or unreadable files yield `[]`,
+ * files above `MAX_SESSION_FILE_BYTES` read the bounded tail with a compaction marker, malformed lines are skipped,
+ * and tool calls are included only when `detailed` is true.
+ */
+export async function readSessionHistory(file: string, detailed: boolean, media?: MediaStore): Promise<HistoryEntry[]> {
+  const { parsed, tailed } = await readSessionEntries(file);
 
   const path = activePath(parsed);
   let compactionIdx = -1;
@@ -225,5 +232,61 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
     }
   }
 
+  return out;
+}
+
+/** One tool call inside a run's time window, for Activity's run detail. */
+export interface RunToolCall {
+  tool: string;
+  argsHead: string;
+  resultHead?: string;
+  isError?: boolean;
+}
+
+const atMillis = (v: unknown): number | undefined => {
+  if (typeof v !== "string") return undefined;
+  const ms = Date.parse(v);
+  return Number.isNaN(ms) ? undefined : ms;
+};
+
+const headOf = (v: unknown): string => {
+  if (typeof v === "string") return v.slice(0, 200);
+  try {
+    return JSON.stringify(v ?? {}).slice(0, 200);
+  } catch {
+    return "";
+  }
+};
+
+/** Tool calls whose assistant message falls between `fromMs` and `toMs`, paired with their results when present. */
+export async function readRunToolCalls(file: string, fromMs: number, toMs: number): Promise<RunToolCall[]> {
+  const { parsed } = await readSessionEntries(file);
+  const path = activePath(parsed);
+  const awaiting = new Map<string, RunToolCall>();
+  const out: RunToolCall[] = [];
+
+  for (const entry of path) {
+    if (entry.type !== "message" || !isRecord(entry.message)) continue;
+    const msg = entry.message;
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      const at = atMillis(entry.timestamp);
+      if (at === undefined || at < fromMs || at > toMs) continue;
+      for (const part of msg.content) {
+        if (!isRecord(part) || part.type !== "toolCall") continue;
+        if (typeof part.name !== "string") continue;
+        const call: RunToolCall = { tool: part.name, argsHead: headOf(part.arguments) };
+        if (typeof part.id === "string") awaiting.set(part.id, call);
+        out.push(call);
+      }
+      continue;
+    }
+    if (msg.role !== "toolResult") continue;
+    const id = typeof msg.toolCallId === "string" ? msg.toolCallId : undefined;
+    const call = id ? awaiting.get(id) : undefined;
+    if (!call) continue;
+    if (id) awaiting.delete(id);
+    call.resultHead = messageText(msg.content, false).slice(0, 200);
+    if (msg.isError === true) call.isError = true;
+  }
   return out;
 }

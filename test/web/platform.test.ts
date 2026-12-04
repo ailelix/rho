@@ -7,6 +7,7 @@ import type { Gateway, Outgoing, Place, StatusView } from "../../src/gateway/pla
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import type { WebConfig } from "../../src/config/load.ts";
 import { openDb, WebSessionStore } from "../../src/store/db.ts";
+import type { RunRecord } from "../../src/store/runs.ts";
 import { MediaCache } from "../../src/store/media.ts";
 import { WEB_PLACE, WEB_PLACE_ID, WebPlatform } from "../../src/web/platform.ts";
 import type { WebServerFrame, WebSessionItem } from "../../src/web/protocol.ts";
@@ -649,5 +650,25 @@ describe("WebPlatform", () => {
     expect(tab.frames.filter((f) => f.type === "user_message")).toHaveLength(0);
 
     running = false;
+  });
+
+  test("broadcasts Activity run and pinned frames to an authenticated tab", async () => {
+    const h = setupHarness();
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    const run: RunRecord = {
+      id: "r1", kind: "chat", sessionId: "sess-1", place: "web:web", cronEntryId: null, trigger: "message",
+      startedAt: 1000, endedAt: 2000, status: "done", turns: 1, replyHead: "hi", skipped: [], skippedDismissed: false,
+    };
+    h.platform.broadcastActivityRun(run);
+    const frame = await tab.waitFor("activity_run");
+    expect(frame.run).toEqual(run);
+
+    h.platform.broadcastActivityPinned();
+    await tab.waitFor("activity_pinned");
   });
 });

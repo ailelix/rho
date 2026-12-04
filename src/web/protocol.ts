@@ -2,6 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ApprovalChoice } from "../approval/view.ts";
 import type { CommandInfo, StatusView } from "../gateway/platform.ts";
 import type { HistoryEntry } from "../gateway/history.ts";
+import type { RunRecord } from "../store/runs.ts";
 
 export interface WebCompletionItem {
   value: string;
@@ -93,6 +94,10 @@ export type WebServerFrame =
   | { type: "secret_request"; request: WebSecretRequest }
   | { type: "secret_settled"; id: string; submitted: boolean }
   | { type: "completions"; items: WebCompletionItem[]; seq?: number }
+  /** Activity: a run record was inserted or updated. */
+  | { type: "activity_run"; run: RunRecord }
+  /** Activity: the pinned "Running now" / "Waiting for you" lists may have changed. */
+  | { type: "activity_pinned" }
   | { type: "error"; message: string };
 
 const APPROVAL_CHOICES = new Set<ApprovalChoice>(["once", "session", "always", "deny"]);

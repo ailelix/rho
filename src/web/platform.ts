@@ -7,6 +7,7 @@ import type { ServerWebSocket } from "bun";
 import type { ApprovalHandle, ApprovalView } from "../approval/view.ts";
 import type { CommandRegistry } from "../gateway/commands.ts";
 import type { MediaStore } from "../store/media.ts";
+import type { RunRecord } from "../store/runs.ts";
 import {
   placeId,
   type Gateway,
@@ -289,6 +290,15 @@ export class WebPlatform implements Platform {
       this.pendingSecrets.set(id, { request, resolve: finish, cleanup });
       this.broadcast({ type: "secret_request", request });
     });
+  }
+
+  /** Activity's live frames; only authenticated sockets are in `clients`, so no other client sees them. */
+  broadcastActivityRun(run: RunRecord): void {
+    this.broadcast({ type: "activity_run", run });
+  }
+
+  broadcastActivityPinned(): void {
+    this.broadcast({ type: "activity_pinned" });
   }
 
   /** Command output keeps its line structure; a `/btw` answer still gets its own ephemeral frame. */
