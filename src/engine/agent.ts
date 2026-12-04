@@ -26,6 +26,8 @@ export interface OpenAgentUsageContext {
   source: UsageSource;
   sessionId?: string;
   cronEntryId?: string;
+  /** The current run, so Activity can join this call's tokens and cost to its run record. */
+  runId?: string;
   role?: string;
 }
 
@@ -293,6 +295,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
       role: "compact",
       sessionId: c.sessionId ?? null,
       cronEntryId: c.cronEntryId ?? null,
+      runId: c.runId ?? null,
       usage: result.usage,
       modelPricing: cModel,
     });
@@ -458,6 +461,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
             role: c.role ?? null,
             sessionId: c.sessionId ?? null,
             cronEntryId: c.cronEntryId ?? null,
+            runId: c.runId ?? null,
             usage: msg.usage,
             modelPricing: o.runtime.getModel(msg.provider, msg.model),
           });
@@ -477,6 +481,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
               role: isCompactModel ? "compact" : (c.role ?? null),
               sessionId: c.sessionId ?? null,
               cronEntryId: c.cronEntryId ?? null,
+              runId: c.runId ?? null,
               usage: ev.result.usage,
               modelPricing: m,
             });

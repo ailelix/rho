@@ -21,6 +21,7 @@ import { readSessionHistory } from "./history.ts";
 import { goalContinuePrompt, goalStartPrompt } from "./internal-prompts.ts";
 import { newSessionId, shortIds } from "./ids.ts";
 import { type GoalRecord } from "../store/db.ts";
+import type { RunKind, RunStatus } from "../store/runs.ts";
 import { placeId, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { detailLine, progressLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
@@ -503,6 +504,38 @@ export class Router implements Gateway, RouterApi {
     // Every run gets its own id before anything can be approved, recorded or skipped under it.
     const runId = crypto.randomUUID();
     s.runId = runId;
+    // Activity's row exists from the first moment: a crash leaves `running`, which startup turns into `interrupted`.
+    const activityKind: RunKind = s.isSubagent || o.trigger === "subagent"
+      ? "subagent"
+      : s.upkeep
+        ? "upkeep"
+        : o.trigger === "resume"
+          ? "resume"
+          : o.trigger === "goal"
+            ? "goal"
+            : o.peerRequest
+              ? "peer"
+              : !s.persist || o.trigger === "cron"
+                ? "cron"
+                : "chat";
+    const activityPlace = s.isSubagent || o.trigger === "subagent"
+      ? undefined
+      : s.persist
+        ? this.core.ctx(s)
+        : s.place
+          ? placeId(s.place)
+          : undefined;
+    this.core.o.runStore?.start({
+      id: runId,
+      kind: activityKind,
+      trigger: o.trigger,
+      startedAt: started,
+      ...(ownerSid ? { sessionId: ownerSid } : {}),
+      ...(activityPlace ? { place: activityPlace } : {}),
+      ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+    });
+    let activityStatus: RunStatus = "failed";
+    let activityHead: string | undefined;
     // The reviewer also sees the conversation before this run. Read once here, not per call; a peer run is no
     // conversation of the owner's, so it gets none.
     const historyFile = s.agent?.sessionFile ?? (s.persist ? this.core.o.store.get(s.id)?.file ?? undefined : undefined);
@@ -647,6 +680,8 @@ export class Router implements Gateway, RouterApi {
       }
       const ok = reply.kind === "text" && !limitNote;
       outcome = limitNote ? "limit" : reply.kind;
+      activityStatus = outcome === "text" ? "done" : outcome === "aborted" || outcome === "limit" ? "stopped" : "failed";
+      activityHead = rendered.slice(0, 200);
       // rho, not the agent, ends the reply with what the owner's absence skipped.
       const skipped = this.core.o.approvals?.skippedOf?.(s.id) ?? [];
       if (skipped.length > 0) {
@@ -664,6 +699,15 @@ export class Router implements Gateway, RouterApi {
     } finally {
       s.usedFallback = false;
       s.runStartedAt = undefined;
+      // Read the skipped list before endRun clears the run's state.
+      const skippedNow = this.core.o.approvals?.skippedOf?.(s.id) ?? [];
+      this.core.o.runStore?.finish(runId, {
+        status: activityStatus,
+        endedAt: this.core.now(),
+        turns,
+        ...(activityHead !== undefined ? { replyHead: activityHead } : {}),
+        ...(skippedNow.length > 0 ? { skipped: skippedNow } : {}),
+      });
       this.core.o.approvals?.endRun(s.id);
       cancelLimit?.();
       this.core.log.info(`run end: ${turns} turns, ${outcome}, ${this.core.now() - started} ms`, ctx);

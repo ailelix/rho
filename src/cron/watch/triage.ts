@@ -31,6 +31,8 @@ export interface TriageOptions {
   /** New items, in gate order; at most 20 are judged. */
   items: readonly string[];
   cronEntryId: string;
+  /** Activity's watch run, so this call's tokens join its record. */
+  runId?: string;
   /** The role name recorded on the usage row (default "watch"). */
   roleName?: string;
   onUsage?: UsageSink;
@@ -144,6 +146,7 @@ export async function triageItems(o: TriageOptions): Promise<TriageResult[]> {
             role: o.roleName ?? "watch",
             sessionId: null,
             cronEntryId: o.cronEntryId,
+            runId: o.runId ?? null,
             usage: msg.usage,
             modelPricing: model,
           });

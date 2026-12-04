@@ -29,6 +29,8 @@ export interface UsageRow {
   role?: string | null;
   sessionId?: string | null;
   cronEntryId?: string | null;
+  /** The run this call belongs to (Activity's token/cost join); null for a call outside any run. */
+  runId?: string | null;
   input: number;
   output: number;
   cacheRead: number;
@@ -45,6 +47,8 @@ export interface UsageCallEvent {
   role?: string | null;
   sessionId?: string | null;
   cronEntryId?: string | null;
+  /** The run this call belongs to (Activity's token/cost join); null for a call outside any run. */
+  runId?: string | null;
   usage: Usage;
   modelPricing?: ModelPricing | undefined;
 }
@@ -179,8 +183,8 @@ export function recordUsage(
   const at = row.at ?? now();
   try {
     db.query(
-      `INSERT INTO usage(at, provider, model, source, role, session_id, cron_entry_id, input, output, cache_read, cache_write, reasoning, cost)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO usage(at, provider, model, source, role, session_id, cron_entry_id, run_id, input, output, cache_read, cache_write, reasoning, cost)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       at,
       row.provider,
@@ -189,6 +193,7 @@ export function recordUsage(
       row.role ?? null,
       row.sessionId ?? null,
       row.cronEntryId ?? null,
+      row.runId ?? null,
       input,
       output,
       cacheRead,
@@ -222,6 +227,7 @@ export function recordUsageEvent(
       role: ev.role ?? null,
       sessionId: ev.sessionId ?? null,
       cronEntryId: ev.cronEntryId ?? null,
+      runId: ev.runId ?? null,
       input: u.input ?? 0,
       output: u.output ?? 0,
       cacheRead: u.cacheRead ?? 0,

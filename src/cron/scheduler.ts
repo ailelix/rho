@@ -9,6 +9,7 @@ import type { Place } from "../gateway/platform.ts";
 import { RunInterruptedError } from "../gateway/router-core.ts";
 import type { Logger } from "../log.ts";
 import { log as defaultLog } from "../log.ts";
+import type { RunStore } from "../store/runs.ts";
 import { checkScript, resolveScript, runJob } from "./job.ts";
 import { isDue, nextAfter } from "./schedule.ts";
 import { entryName, SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
@@ -54,6 +55,8 @@ export interface SchedulerOptions {
   autoResume?: boolean;
   /** A watch's state and the two steps a check runs. Absent only when cron runs without watch support. */
   watch?: SchedulerWatch;
+  /** Activity's rows for job triggers and Watch checks, which run no agent. */
+  runs?: RunStore;
 }
 
 const DEFAULT_TICK_MS = 30_000;
@@ -245,6 +248,18 @@ export class Scheduler {
 
   private async execute(entry: CronEntry, trigger: CronTrigger, resume = false): Promise<void> {
     this.o.store.finish(trigger.id, { status: "running" });
+    // A job trigger and a Watch check run no agent, so the scheduler itself writes their Activity row.
+    const activityId = entry.kind === "job" || entry.kind === "watch" ? crypto.randomUUID() : undefined;
+    if (activityId) {
+      this.o.runs?.start({
+        id: activityId,
+        kind: entry.kind === "watch" ? "watch" : "job",
+        trigger: "cron",
+        startedAt: this.now().getTime(),
+        place: entry.place,
+        cronEntryId: entry.id,
+      });
+    }
     this.log.info(`cron entry ${entry.id} (${entry.kind}) ${resume ? "resumed" : "started"}`, "cron");
     const silent = entry.place === SILENT_PLACE;
     let trackedFile = trigger.sessionFile;
@@ -256,7 +271,7 @@ export class Scheduler {
     };
     try {
       if (entry.kind === "watch") {
-        await this.runWatchEntry(entry, trigger);
+        await this.runWatchEntry(entry, trigger, activityId);
         return;
       }
       const outcome = entry.kind === "task"
@@ -268,6 +283,13 @@ export class Scheduler {
             },
           })
         : await this.runJobEntry(entry, trigger);
+      if (activityId) {
+        this.o.runs?.finish(activityId, {
+          status: "done",
+          endedAt: this.now().getTime(),
+          ...(typeof outcome === "string" ? { replyHead: outcome.slice(0, 200) } : {}),
+        });
+      }
       clearTrackedFile();
       if (outcome === undefined) {
         this.o.store.finish(trigger.id, { status: "done" });
@@ -292,6 +314,13 @@ export class Scheduler {
       }
       clearTrackedFile();
       const why = e instanceof Error ? e.message : String(e);
+      if (activityId) {
+        this.o.runs?.finish(activityId, {
+          status: "failed",
+          endedAt: this.now().getTime(),
+          replyHead: why.slice(0, 200),
+        });
+      }
       this.o.store.finish(trigger.id, { status: "failed", output: why });
       this.log.warn(`cron entry ${entry.id} failed: ${why}`, "cron");
       if (!silent) {
@@ -307,7 +336,7 @@ export class Scheduler {
   }
 
   /** A watch: gate, dedup and triage with no agent; its notices go through the cron post path. */
-  private async runWatchEntry(entry: CronEntry, trigger: CronTrigger): Promise<void> {
+  private async runWatchEntry(entry: CronEntry, trigger: CronTrigger, activityId?: string): Promise<void> {
     const w = this.o.watch;
     if (!w) {
       this.o.store.finish(trigger.id, { status: "failed", output: "watch support is not configured" });
@@ -319,6 +348,7 @@ export class Scheduler {
       now: this.now(),
       gate: w.gate,
       triage: w.triage,
+      ...(activityId ? { runId: activityId } : {}),
       log: this.log,
     });
     const ids: string[] = [];
@@ -326,6 +356,17 @@ export class Scheduler {
       ids.push(...await this.post(entry.place, notice, trigger.id).catch(() => []));
     }
     this.o.store.finish(trigger.id, { status: outcome.status, output: outcome.output, messageIds: ids });
+    // A check with nothing new is already recorded by its trigger row; storing it would flood Activity.
+    if (activityId) {
+      if (outcome.output === "") this.o.runs?.remove(activityId);
+      else {
+        this.o.runs?.finish(activityId, {
+          status: outcome.status === "failed" ? "failed" : "done",
+          endedAt: this.now().getTime(),
+          replyHead: outcome.output.slice(0, 200),
+        });
+      }
+    }
     this.log.info(`cron entry ${entry.id} (watch) ${outcome.status}${outcome.notices.length ? `, ${outcome.notices.length} notice(s)` : ""}`, "cron");
   }
 

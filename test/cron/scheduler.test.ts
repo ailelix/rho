@@ -11,6 +11,7 @@ import type { TriageResult } from "../../src/cron/watch/triage.ts";
 import { CronStore, SILENT_PLACE, type CronEntry, type CronTrigger } from "../../src/cron/store.ts";
 import { RunInterruptedError } from "../../src/gateway/router-core.ts";
 import { openDb } from "../../src/store/db.ts";
+import { RunStore } from "../../src/store/runs.ts";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
 const TZ = "UTC";
@@ -33,11 +34,12 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
-function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger, opts?: RunTaskOptions) => Promise<TaskOutcome>; autoResume?: boolean; watch?: SchedulerWatch } = {}) {
+function scheduler(o: { reply?: (e: CronEntry) => string; now?: Date; runTask?: (e: CronEntry, t: CronTrigger, opts?: RunTaskOptions) => Promise<TaskOutcome>; autoResume?: boolean; watch?: SchedulerWatch; runs?: RunStore } = {}) {
   return new Scheduler({
     store, target, dataDir: dir, workspace: dir, hiddenEnv: [], timeZone: TZ, log: quiet,
     ...(o.autoResume === undefined ? {} : { autoResume: o.autoResume }),
     ...(o.watch ? { watch: o.watch } : {}),
+    ...(o.runs ? { runs: o.runs } : {}),
     now: () => o.now ?? NOW,
     runTask: o.runTask ?? (async (e) => { taskCalls.push({ entry: e, trigger: {} as CronTrigger }); return o.reply?.(e) ?? "the reply"; }),
   });
@@ -119,6 +121,19 @@ describe("a job", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(posts[0]!.text).toBe("the disk is 90% full");
     expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", messageIds: ["m-1"] });
+  });
+
+  test("a job trigger gets an Activity row with its output head", async () => {
+    const e = entry({ kind: "job", body: script("row.sh", "echo 'the disk is 90% full'"), nextAt: NOW });
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    const s = scheduler({ runs });
+    await s.tick();
+    await new Promise((r) => setTimeout(r, 30));
+    const [run] = runs.list();
+    expect(run).toMatchObject({
+      kind: "job", cronEntryId: e.id, place: "discord:dm-1", trigger: "cron",
+      status: "done", replyHead: "the disk is 90% full", sessionId: null, turns: null,
+    });
   });
 
   test("a failure posts the notice and records failed", async () => {
@@ -459,6 +474,42 @@ describe("a watch", () => {
     await settle();
     expect(posts).toEqual([]);
     expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "done", output: "" });
+  });
+
+  test("a check with new items gets an Activity row; one with none gets none", async () => {
+    const e = watchEntry("true");
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    const gate = { output: "a" as string | null };
+    const s = scheduler({
+      runs,
+      watch: {
+        store: watch,
+        gate: async () => (gate.output === null ? { ok: true, output: "" } : { ok: true, output: gate.output }),
+        triage: async (_e, items) => items.map((item) => ({ item, important: true, summary: item })),
+      },
+    });
+    s.runNow(e.id);
+    await settle();
+    const [run] = runs.list();
+    expect(run).toMatchObject({ kind: "watch", cronEntryId: e.id, place: "discord:dm-1", status: "done", replyHead: "🔔 Watch Mail:\n- a" });
+
+    // A second check sees nothing new: its trigger row is enough, Activity keeps only the first.
+    gate.output = null;
+    s.runNow(e.id);
+    await settle();
+    expect(runs.list()).toHaveLength(1);
+  });
+
+  test("a failing watch check gets an Activity row", async () => {
+    const e = watchEntry();
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    const s = scheduler({
+      runs,
+      watch: { store: watch, gate: async () => ({ ok: false, error: "connection refused" }), triage: async () => [] },
+    });
+    s.runNow(e.id);
+    await settle();
+    expect(runs.list()[0]).toMatchObject({ kind: "watch", cronEntryId: e.id, status: "failed", replyHead: "connection refused" });
   });
 
   test("an important item posts one notice, is stored in history, and waits for the place", async () => {

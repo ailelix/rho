@@ -58,6 +58,7 @@ import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
 import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
 import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
+import { RunStore } from "../store/runs.ts";
 import { acquireDataDirLock } from "../store/lock.ts";
 import { MediaCache } from "../store/media.ts";
 import { recordUsageEvent, type UsageSink } from "../store/usage.ts";
@@ -170,6 +171,8 @@ export interface RouterDeps {
   titler?: Titler;
   /** The real service: the Router begins each run on it and answers its prompts, and every session's tool hook asks it. */
   approvals: Approvals;
+  /** Activity's run records; absent in tests that do not exercise Activity. */
+  runStore?: RunStore;
   describeImages: (images: ImageContent[], o?: { sessionId?: string }) => Promise<string>;
   /** Replaceable so a test need not open pi. */
   openAgent: typeof openAgent;
@@ -217,7 +220,7 @@ export function buildRouter(d: RouterDeps): Router {
   const {
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, titler, approvals, describeImages,
     openAgent, common: commonAt, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, watchStore, memPaths, memLimits, snapshotFor,
-    dataDir, workspace, home, outgoingFor, media, peerPlatforms, peerIdleOffloadDays, undo,
+    dataDir, workspace, home, outgoingFor, media, peerPlatforms, peerIdleOffloadDays, undo, runStore,
   } = d;
   const openCommon = commonAt;
   // Tests build a partial cfg; no [acp] table means no ACP agents.
@@ -264,6 +267,7 @@ export function buildRouter(d: RouterDeps): Router {
     commands,
     approvals,
     undo,
+    ...(d.runStore ? { runStore: d.runStore } : {}),
     describeImages,
     agentSeesImages: (agent) => {
       try { return supportsImages(findModel(runtime, parseModelRef(agent.modelRef))); } catch { return false; }
@@ -518,6 +522,9 @@ function validateRoleModels(
 async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, releaseLock?: () => void): Promise<() => Promise<void>> {
   const { dataDir, workDir } = cfg.paths;
   const db = openDb(join(dataDir, "rho.db"));
+  const runStore = new RunStore(db);
+  // A row still `running` was left by a crash; a resumed run will get its own `resume` row.
+  runStore.markInterrupted();
   const media = new MediaCache(join(dataDir, "media"));
   // Undo records outlive a restart: the store rebuilds its index from the directories it kept.
   const undo = new UndoStore(join(dataDir, "undo"), { resolvePath: realish });
@@ -591,13 +598,14 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     env: io.env,
     hiddenEnv: openCommon().hiddenEnv,
   });
-  const watchTriage = (entry: CronEntry, items: readonly string[]) => triageItems({
+  const watchTriage = (entry: CronEntry, items: readonly string[], runId?: string) => triageItems({
     runtime,
     role: roles.get(entry.role ?? "smol") ?? defaultRole,
     criteria: entry.criteria ?? "",
     userText: cfg.memory.enabled ? readMemory(memPaths, memLimits).text.user : "",
     items,
     cronEntryId: entry.id,
+    ...(runId ? { runId } : {}),
     roleName: entry.role ?? "smol",
     onUsage: recordUsage,
   });
@@ -726,7 +734,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const titleRole = roles.get("title");
   const router = buildRouter({
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, approvals,
-    undo,
+    undo, runStore,
     ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, watchStore,
     memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home, media,
@@ -870,6 +878,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         hiddenEnv: openCommon().hiddenEnv,
         autoResume: cfg.runs.autoResume,
         watch: { store: watchStore, gate: watchGate, triage: watchTriage },
+        runs: runStore,
       })
     : undefined;
   cronScheduler.current = scheduler;

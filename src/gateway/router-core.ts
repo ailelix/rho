@@ -15,6 +15,7 @@ import type { Reflector } from "../reflect/reflect.ts";
 import type { Verdict } from "../reflect/verdict.ts";
 import type { RunItem, RunView } from "../reflect/view.ts";
 import type { GoalStore, PlanStore, SessionStore } from "../store/db.ts";
+import type { RunStore } from "../store/runs.ts";
 import type { MediaStore } from "../store/media.ts";
 import type { CommandRegistry } from "./commands.ts";
 import { newSessionId, resolveId, shortIds } from "./ids.ts";
@@ -72,6 +73,8 @@ export interface RouterOptions {
   approvals?: ApprovalControl;
   /** Undo records for file writes, for `/undo`; absent when rho runs without a data dir. */
   undo?: UndoStore;
+  /** Activity's run records; absent in tests that do not exercise Activity. */
+  runStore?: RunStore;
   /** Describes images as text for agents whose model cannot see them. */
   describeImages?(images: ImageContent[], o?: { sessionId?: string }): Promise<string>;
   agentSeesImages?(agent: Agent): boolean;
@@ -393,6 +396,7 @@ export class RouterCore {
         source: "install",
         ...(sid ? { sessionId: sid } : {}),
         ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        ...(s.runId ? { runId: s.runId } : {}),
         role: s.roleName ?? "default",
       };
     }
@@ -401,6 +405,7 @@ export class RouterCore {
         source: "subagent",
         ...(sid ? { sessionId: sid } : {}),
         ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        ...(s.runId ? { runId: s.runId } : {}),
         ...(s.roleName ? { role: s.roleName } : {}),
       };
     }
@@ -408,6 +413,7 @@ export class RouterCore {
       return {
         source: "upkeep",
         ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        ...(s.runId ? { runId: s.runId } : {}),
         role: s.roleName ?? "memory",
       };
     }
@@ -415,6 +421,7 @@ export class RouterCore {
       return {
         source: "cron",
         ...(s.cronEntryId ? { cronEntryId: s.cronEntryId } : {}),
+        ...(s.runId ? { runId: s.runId } : {}),
         role: s.roleName ?? "cron",
       };
     }
@@ -423,6 +430,7 @@ export class RouterCore {
     return {
       source: rec?.attachedPlace ? "attached" : "detached",
       sessionId: s.id,
+      ...(s.runId ? { runId: s.runId } : {}),
       ...(role ? { role } : {}),
     };
   }

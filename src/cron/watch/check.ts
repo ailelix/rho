@@ -10,7 +10,7 @@ import { HISTORY_RETENTION_MS, type WatchStore } from "./store.ts";
 import { cutToBytes, ITEM_MAX_BYTES, MAX_ITEMS, type TriageResult } from "./triage.ts";
 
 export type WatchGate = (entry: CronEntry) => Promise<GateResult>;
-export type WatchTriage = (entry: CronEntry, items: readonly string[]) => Promise<TriageResult[]>;
+export type WatchTriage = (entry: CronEntry, items: readonly string[], runId?: string) => Promise<TriageResult[]>;
 
 export interface WatchCheckOptions {
   store: WatchStore;
@@ -18,6 +18,8 @@ export interface WatchCheckOptions {
   now: Date;
   gate: WatchGate;
   triage: WatchTriage;
+  /** Activity's row for this check, so triage usage joins it. */
+  runId?: string;
   log?: Logger;
 }
 
@@ -56,7 +58,7 @@ export async function runWatchCheck(o: WatchCheckOptions): Promise<WatchCheckOut
 
   let results: TriageResult[];
   try {
-    results = await o.triage(entry, fresh.map((f) => f.item));
+    results = await o.triage(entry, fresh.map((f) => f.item), o.runId);
     if (results.length !== fresh.length) throw new Error(`triage answered ${results.length} of ${fresh.length} items`);
   } catch (e) {
     const why = errMsg(e);

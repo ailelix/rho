@@ -91,6 +91,28 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE watch_pending(
      place TEXT NOT NULL, entry_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL)`,
   `CREATE INDEX watch_pending_place ON watch_pending(place, at)`,
+  // v9 plan 3: one row per run (agent or trigger), with Activity's status, reply head and skipped steps.
+  `CREATE TABLE runs(
+     id TEXT PRIMARY KEY,
+     kind TEXT NOT NULL,
+     session_id TEXT,
+     place TEXT,
+     cron_entry_id TEXT,
+     trigger TEXT NOT NULL,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     status TEXT NOT NULL,
+     turns INTEGER,
+     reply_head TEXT,
+     skipped TEXT NOT NULL DEFAULT '[]',
+     skipped_dismissed INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE INDEX runs_started ON runs(started_at DESC)`,
+  `CREATE INDEX runs_status ON runs(status)`,
+  `CREATE INDEX runs_session ON runs(session_id)`,
+  `CREATE INDEX runs_cron_entry ON runs(cron_entry_id)`,
+  // v9 plan 3: the usage ledger joins a run's model calls, approvals and triage to its run record.
+  `ALTER TABLE usage ADD COLUMN run_id TEXT`,
+  `CREATE INDEX usage_run ON usage(run_id)`,
 ];
 
 export function openDb(path: string): Database {
