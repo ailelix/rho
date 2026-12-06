@@ -452,7 +452,16 @@
         "runUpkeepNow": "Run upkeep now",
         "runningUpkeep": "Running upkeep…",
         "lastRun": "Last upkeep",
-        "neverRan": "No upkeep run recorded yet."
+        "neverRan": "No upkeep run recorded yet.",
+        "notesTitle": "Notes",
+        "notesSearchPlaceholder": "Search notes…",
+        "notesEmpty": "No notes yet.",
+        "newNote": "New note",
+        "newNoteSlugPlaceholder": "note-slug",
+        "links": "Links",
+        "backlinks": "Linked from",
+        "missing": "missing",
+        "deleteNoteConfirm": "Delete note {slug}?"
       },
       "approval": {
         "mode": "Approval mode",

@@ -452,7 +452,16 @@
         "runUpkeepNow": "立即执行维护",
         "runningUpkeep": "正在运行维护…",
         "lastRun": "上次维护",
-        "neverRan": "暂无维护运行记录。"
+        "neverRan": "暂无维护运行记录。",
+        "notesTitle": "笔记",
+        "notesSearchPlaceholder": "搜索笔记…",
+        "notesEmpty": "暂无笔记。",
+        "newNote": "新建笔记",
+        "newNoteSlugPlaceholder": "note-slug",
+        "links": "链接",
+        "backlinks": "反向链接",
+        "missing": "缺失",
+        "deleteNoteConfirm": "删除笔记 {slug}？"
       },
       "approval": {
         "mode": "审批模式",

@@ -851,6 +851,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
           get scheduler() { return cronScheduler.current; },
           timeZone: cfg.timezone, cronTimeoutSeconds: cfg.cron.jobTimeoutSeconds,
           memPaths, memLimits, ruleFile, rulesPath: rulesFile,
+          ...(noteIndex ? { notes: { index: noteIndex, dir: memNotesDir, noteBytes: cfg.memory.noteBytes } } : {}),
           runInstall: (request, callbacks, signal) => install.runWeb(request, WEB_PLACE, callbacks, signal),
           runUpkeepNow: async () => {
             const upkeep = cronStore.list().find((e) => e.upkeep);

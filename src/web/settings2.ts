@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, chmodSync, constants, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RuleFile } from "../approval/rules.ts";
 import { preGrantProblem } from "../config/rule-syntax.ts";
@@ -15,6 +15,8 @@ import { parseGate } from "../cron/watch/gate.ts";
 import type { WatchToolDeps } from "../cron/tools.ts";
 import { SOUL_MAX_BYTES, soulPath } from "../engine/soul.ts";
 import { cap, fits, type MemoryLimits, type MemoryName, type MemoryPaths } from "../memory/files.ts";
+import { validateNote } from "../memory/guard.ts";
+import { searchNotes, SLUG_RE, type NoteIndex } from "../memory/notes.ts";
 import { ensureUpkeepEntry } from "../cron/upkeep-entry.ts";
 import { UPKEEP_SEEDED_KEY } from "../memory/upkeep.ts";
 import { UPKEEP_MANUAL_LAST_KEY } from "../memory/upkeep-run.ts";
@@ -56,6 +58,7 @@ export interface Settings2Options {
   cronTimeoutSeconds: number;
   memPaths: MemoryPaths;
   memLimits: MemoryLimits;
+  notes?: { index: NoteIndex; dir: string; noteBytes: number };
   ruleFile?: RuleFile;
   rulesPath?: string;
   runInstall: (
@@ -292,6 +295,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         user: readEditableFile(deps.memPaths.user, cap("user", deps.memLimits)),
         soul: readEditableFile(soulPath(deps.agentDir), SOUL_MAX_BYTES),
       },
+      noteMaxBytes: deps.notes?.noteBytes ?? 2048,
       upkeep: {
         entry: upkeepEntry ? serializeCronEntry(upkeepEntry) : null,
         lastTrigger,
@@ -746,6 +750,84 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       }
       deps.scheduler?.nudge();
       return json(buildMemoryView());
+    }
+
+    if (url.pathname === "/api/memory/notes" && req.method === "GET") {
+      const q = url.searchParams.get("q") ?? "";
+      const notes = deps.notes
+        ? searchNotes(deps.notes.index, q).map((n) => ({
+            slug: n.slug,
+            title: n.title,
+            keywords: n.keywords,
+            bytes: n.bytes,
+            mtimeMs: n.mtimeMs,
+          }))
+        : [];
+      return json({ notes });
+    }
+
+    if (url.pathname.startsWith("/api/memory/notes/")) {
+      const slug = decodeParam(url.pathname.slice("/api/memory/notes/".length));
+      if (!slug || !SLUG_RE.test(slug)) {
+        return json({ error: "Invalid note slug" }, 400);
+      }
+      if (!deps.notes) {
+        return json({ error: "Memory notes are disabled" }, 404);
+      }
+      const noteView = (noteSlug: string, content: string) => {
+        const note = deps.notes!.index.get(noteSlug);
+        return {
+          slug: noteSlug,
+          content,
+          links: (note?.links ?? []).map((s) => ({ slug: s, missing: !deps.notes!.index.get(s) })),
+          backlinks: deps.notes!.index.backlinks(noteSlug),
+        };
+      };
+      if (req.method === "GET") {
+        const note = deps.notes.index.get(slug);
+        if (!note) return json({ error: "Note not found" }, 404);
+        let content: string;
+        try {
+          content = readFileSync(note.path, "utf8");
+        } catch (e) {
+          return json({ error: errMsg(e) }, 500);
+        }
+        return json(noteView(slug, content));
+      }
+      if (req.method === "PUT") {
+        const body = (await req.json().catch(() => null)) as { content?: unknown } | null;
+        if (!body || typeof body.content !== "string") {
+          return json({ error: "content string is required" }, 400);
+        }
+        const reason = validateNote(slug, body.content, deps.notes.noteBytes);
+        if (reason) return json({ error: reason }, 400);
+        const targetPath = join(deps.notes.dir, `${slug}.md`);
+        try {
+          const st = statSync(targetPath);
+          if (!st.isFile()) return json({ error: `${targetPath} is not a file` }, 400);
+          accessSync(targetPath, constants.R_OK);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+            return json({ error: `${targetPath} is unreadable: ${errMsg(e)}` }, 400);
+          }
+        }
+        mkdirSync(deps.notes.dir, { recursive: true });
+        const tmp = `${targetPath}.tmp`;
+        writeFileSync(tmp, body.content, "utf8");
+        renameSync(tmp, targetPath);
+        return json(noteView(slug, body.content));
+      }
+      if (req.method === "DELETE") {
+        const note = deps.notes.index.get(slug);
+        if (!note) return json({ error: "Note not found" }, 404);
+        try {
+          unlinkSync(note.path);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") return json({ error: "Note not found" }, 404);
+          return json({ error: errMsg(e) }, 500);
+        }
+        return new Response(null, { status: 204 });
+      }
     }
 
     if (url.pathname.startsWith("/api/memory/") && req.method === "PUT") {

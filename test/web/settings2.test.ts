@@ -11,6 +11,7 @@ import { WatchStore } from "../../src/cron/watch/store.ts";
 import type { GateResult } from "../../src/cron/watch/gate.ts";
 import { itemHash } from "../../src/cron/watch/items.ts";
 import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
+import { createNoteIndex, notesDir } from "../../src/memory/notes.ts";
 import { soulPath } from "../../src/engine/soul.ts";
 import { UPKEEP_SEEDED_KEY } from "../../src/memory/upkeep.ts";
 import { MetaStore, openDb, WebSessionStore } from "../../src/store/db.ts";
@@ -68,6 +69,9 @@ describe("web settings II APIs", () => {
     const memPaths = memoryPaths(agentDir);
     const memLimits = { memoryBytes: 100, userBytes: 80 };
     ensureFiles(memPaths);
+    const nDir = notesDir(agentDir);
+    mkdirSync(nDir, { recursive: true });
+    const noteIndex = createNoteIndex(nDir);
 
     const ruleFile = new RuleFile(rulesFile);
     ruleFile.append(["bash(ls *)", "read(*)"]);
@@ -122,6 +126,7 @@ describe("web settings II APIs", () => {
         cronTimeoutSeconds: 60,
         memPaths,
         memLimits,
+        notes: { index: noteIndex, dir: nDir, noteBytes: 2048 },
         ruleFile,
         rulesPath: rulesFile,
         runInstall: async (_req, o) => {
@@ -169,6 +174,7 @@ describe("web settings II APIs", () => {
       configFile,
       envFile,
       memPaths,
+      notesDir: nDir,
       cronStore,
       metaStore,
       watchStore,
@@ -537,5 +543,81 @@ describe("web settings II APIs", () => {
     expect(mcpRes.status).toBe(200);
     const mcpPath = join(h.agentDir, "mcp.json");
     expect(statSync(mcpPath).mode & 0o777).toBe(0o600);
+  });
+
+  test("memory notes list, filter, get, PUT validation, DELETE, bad slug, and existing /api/memory/user", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    writeFileSync(
+      join(h.notesDir, "nas.md"),
+      "---\nkeywords: [NAS, 2080Ti]\n---\n# NAS\n(2026-11-02) 22G VRAM [[homelab]] [[missing-ref]]\n",
+    );
+    writeFileSync(
+      join(h.notesDir, "homelab.md"),
+      "---\nkeywords: [homelab, server]\n---\n# Homelab\nSee [[nas]]\n",
+    );
+
+    const listAll = (await (await fetch(`${h.server.url}/api/memory/notes`)).json()) as {
+      notes: { slug: string; title: string; keywords: string[]; bytes: number; mtimeMs: number }[];
+    };
+    expect(listAll.notes.map((n) => n.slug).sort()).toEqual(["homelab", "nas"]);
+
+    const listFiltered = (await (await fetch(`${h.server.url}/api/memory/notes?q=2080Ti`)).json()) as {
+      notes: { slug: string }[];
+    };
+    expect(listFiltered.notes.map((n) => n.slug)).toEqual(["nas"]);
+
+    const getNas = await fetch(`${h.server.url}/api/memory/notes/nas`);
+    expect(getNas.status).toBe(200);
+    const nasData = (await getNas.json()) as {
+      slug: string;
+      content: string;
+      links: { slug: string; missing: boolean }[];
+      backlinks: string[];
+    };
+    expect(nasData.slug).toBe("nas");
+    expect(nasData.content).toContain("22G VRAM");
+    expect(nasData.links).toEqual([
+      { slug: "homelab", missing: false },
+      { slug: "missing-ref", missing: true },
+    ]);
+    expect(nasData.backlinks).toEqual(["homelab"]);
+
+    const invalidPut = await fetch(`${h.server.url}/api/memory/notes/bad`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ content: "# No keywords\nfact" }),
+    });
+    expect(invalidPut.status).toBe(400);
+    expect(((await invalidPut.json()) as { error: string }).error).toBe("a note needs keywords in its frontmatter");
+
+    const validPut = await fetch(`${h.server.url}/api/memory/notes/gpu`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ content: "---\nkeywords: [gpu]\n---\n# GPU\nSee [[nas]]\n" }),
+    });
+    expect(validPut.status).toBe(200);
+    expect(existsSync(join(h.notesDir, "gpu.md"))).toBe(true);
+    const gpuView = (await validPut.json()) as { slug: string; links: { slug: string; missing: boolean }[] };
+    expect(gpuView.slug).toBe("gpu");
+    expect(gpuView.links).toEqual([{ slug: "nas", missing: false }]);
+
+    const badSlug = await fetch(`${h.server.url}/api/memory/notes/..%2Fx`);
+    expect(badSlug.status).toBe(400);
+
+    const delGpu = await fetch(`${h.server.url}/api/memory/notes/gpu`, { method: "DELETE", headers });
+    expect(delGpu.status).toBe(204);
+    expect(existsSync(join(h.notesDir, "gpu.md"))).toBe(false);
+    expect((await fetch(`${h.server.url}/api/memory/notes/gpu`, { method: "DELETE", headers })).status).toBe(404);
+
+    // Existing file editor branch remains intact
+    const putUser = await fetch(`${h.server.url}/api/memory/user`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ content: "Prefers concise answers." }),
+    });
+    expect(putUser.status).toBe(200);
+    expect(readFileSync(h.memPaths.user, "utf8")).toBe("Prefers concise answers.");
   });
 });

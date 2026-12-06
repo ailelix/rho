@@ -80,12 +80,28 @@
     error?: string;
   }
 
+  interface MemoryNoteSummary {
+    slug: string;
+    title: string;
+    keywords: string[];
+    bytes: number;
+    mtimeMs: number;
+  }
+
+  interface MemoryNoteDetail {
+    slug: string;
+    content: string;
+    links: { slug: string; missing: boolean }[];
+    backlinks: string[];
+  }
+
   interface MemoryDataView {
     files: {
       memory: MemoryFileView;
       user: MemoryFileView;
       soul: MemoryFileView;
     };
+    noteMaxBytes?: number;
     upkeep: {
       entry: CronEntryView | null;
       lastTrigger: CronTriggerView | null;
@@ -150,6 +166,13 @@
   let memoryData = $state<MemoryDataView | null>(null);
   let memDraft = $state({ memory: "", user: "", soul: "" });
   let upkeepRunning = $state(false);
+  let notesList = $state<MemoryNoteSummary[]>([]);
+  let noteQuery = $state("");
+  let activeNote = $state<MemoryNoteDetail | null>(null);
+  let noteDraft = $state("");
+  let noteIsNew = $state(false);
+  let newNoteOpen = $state(false);
+  let newNoteSlug = $state("");
 
   // Approval state
   let apMode = $state<"ask" | "auto">("ask");
@@ -205,15 +228,95 @@
 
   async function loadMemory(): Promise<void> {
     try {
-      const res = await apiGet<MemoryDataView>("/api/memory");
+      const [res, notesRes] = await Promise.all([
+        apiGet<MemoryDataView>("/api/memory"),
+        apiGet<{ notes: MemoryNoteSummary[] }>(`/api/memory/notes?q=${encodeURIComponent(noteQuery)}`),
+      ]);
       memoryData = res;
       memDraft = {
         memory: res.files.memory.content,
         user: res.files.user.content,
         soul: res.files.soul.content,
       };
+      notesList = notesRes.notes;
     } catch (e) {
       onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
+    }
+  }
+
+  async function loadNotes(): Promise<void> {
+    try {
+      const res = await apiGet<{ notes: MemoryNoteSummary[] }>(`/api/memory/notes?q=${encodeURIComponent(noteQuery)}`);
+      notesList = res.notes;
+    } catch (e) {
+      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
+    }
+  }
+
+  async function openNote(slug: string): Promise<void> {
+    onError("");
+    try {
+      const detail = await apiGet<MemoryNoteDetail>(`/api/memory/notes/${encodeURIComponent(slug)}`);
+      activeNote = detail;
+      noteDraft = detail.content;
+      noteIsNew = false;
+    } catch (e) {
+      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
+    }
+  }
+
+  function startNewNote(): void {
+    const slug = newNoteSlug.trim();
+    if (!slug) return;
+    onError("");
+    activeNote = { slug, content: "", links: [], backlinks: [] };
+    noteDraft = `---\nkeywords: [${slug}]\n---\n# ${slug}\n\n`;
+    noteIsNew = true;
+    newNoteOpen = false;
+    newNoteSlug = "";
+  }
+
+  async function saveNote(): Promise<void> {
+    if (!activeNote) return;
+    busy = true;
+    onError("");
+    try {
+      const saved = await apiPut<MemoryNoteDetail>(`/api/memory/notes/${encodeURIComponent(activeNote.slug)}`, {
+        content: noteDraft,
+      });
+      activeNote = saved;
+      noteDraft = saved.content;
+      noteIsNew = false;
+      await loadNotes();
+      onSaved();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteNote(): Promise<void> {
+    if (!activeNote) return;
+    if (noteIsNew) {
+      activeNote = null;
+      noteDraft = "";
+      noteIsNew = false;
+      return;
+    }
+    if (!confirm(i18n.t("app.settings.memory.deleteNoteConfirm", { slug: activeNote.slug }))) return;
+    busy = true;
+    onError("");
+    try {
+      await apiDelete(`/api/memory/notes/${encodeURIComponent(activeNote.slug)}`);
+      activeNote = null;
+      noteDraft = "";
+      await loadNotes();
+      onSaved();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
+    } finally {
+      busy = false;
     }
   }
 
@@ -1012,6 +1115,111 @@
       </div>
     </section>
   {/each}
+
+  <section class="card section-card">
+    <div class="row-between">
+      <h3>{i18n.t("app.settings.memory.notesTitle")}</h3>
+      <button type="button" class="btn btn-sm" onclick={() => { newNoteOpen = !newNoteOpen; }}>
+        <Icon name="add" size={15} />
+        <span>{i18n.t("app.settings.memory.newNote")}</span>
+      </button>
+    </div>
+
+    {#if newNoteOpen}
+      <form class="install-bar" onsubmit={(e) => { e.preventDefault(); startNewNote(); }}>
+        <input
+          class="input mono"
+          placeholder={i18n.t("app.settings.memory.newNoteSlugPlaceholder")}
+          bind:value={newNoteSlug}
+        />
+        <button type="submit" class="btn btn-primary btn-sm" disabled={!newNoteSlug.trim()}>
+          {i18n.t("app.common.save")}
+        </button>
+        <button type="button" class="btn btn-sm" onclick={() => { newNoteOpen = false; newNoteSlug = ""; }}>
+          {i18n.t("app.common.cancel")}
+        </button>
+      </form>
+    {/if}
+
+    <input
+      type="search"
+      class="input"
+      placeholder={i18n.t("app.settings.memory.notesSearchPlaceholder")}
+      bind:value={noteQuery}
+      oninput={() => void loadNotes()}
+    />
+
+    {#if notesList.length === 0}
+      <p class="muted">{i18n.t("app.settings.memory.notesEmpty")}</p>
+    {:else}
+      <div class="item-list">
+        {#each notesList as n (n.slug)}
+          <button
+            type="button"
+            class="item-row note-row"
+            class:note-active={activeNote?.slug === n.slug}
+            onclick={() => void openNote(n.slug)}
+          >
+            <div>
+              <strong>{n.title}</strong>
+              <span class="muted mono sub"> ({n.slug})</span>
+              <div class="btn-row" style="margin-top: 4px;">
+                {#each n.keywords as kw}
+                  <span class="pill">{kw}</span>
+                {/each}
+              </div>
+            </div>
+            <span class="muted mono sub">{n.bytes} B</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if activeNote}
+      {@const maxNoteBytes = memoryData.noteMaxBytes ?? 2048}
+      {@const usedNoteBytes = utf8Bytes(noteDraft)}
+      {@const overNote = usedNoteBytes > maxNoteBytes}
+      <hr class="sep" />
+      <div class="row-between">
+        <h4 class="mono">{activeNote.slug}.md</h4>
+        <span class="mono sub" class:over-limit={overNote}>
+          {i18n.t("app.settings.memory.bytesUsed", { used: usedNoteBytes, max: maxNoteBytes })}
+        </span>
+      </div>
+      {#if overNote}
+        <div class="alert alert-warning">{i18n.t("app.settings.memory.overLimitHint")}</div>
+      {/if}
+      <textarea rows={8} class="input mono" bind:value={noteDraft}></textarea>
+      {#if activeNote.links.length > 0}
+        <div class="btn-row sub">
+          <span class="muted">{i18n.t("app.settings.memory.links")}:</span>
+          {#each activeNote.links as link (link.slug)}
+            {#if link.missing}
+              <span class="pill note-missing">{link.slug} ({i18n.t("app.settings.memory.missing")})</span>
+            {:else}
+              <button type="button" class="pill note-chip" onclick={() => void openNote(link.slug)}>{link.slug}</button>
+            {/if}
+          {/each}
+        </div>
+      {/if}
+      {#if activeNote.backlinks.length > 0}
+        <div class="btn-row sub">
+          <span class="muted">{i18n.t("app.settings.memory.backlinks")}:</span>
+          {#each activeNote.backlinks as back (back)}
+            <button type="button" class="pill note-chip" onclick={() => void openNote(back)}>{back}</button>
+          {/each}
+        </div>
+      {/if}
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary" disabled={busy || overNote} onclick={saveNote}>
+          {i18n.t("app.common.save")}
+        </button>
+        <button type="button" class="btn" disabled={busy} onclick={deleteNote}>
+          {i18n.t("app.common.delete")}
+        </button>
+      </div>
+    {/if}
+  </section>
 {:else if tab === "approval"}
   <section class="card section-card">
     <div class="form-grid">
@@ -1171,6 +1379,27 @@
   .over-limit {
     color: var(--danger);
     font-weight: 600;
+  }
+  .note-row {
+    width: 100%;
+    text-align: left;
+    border: 1px solid transparent;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+  .note-row:hover,
+  .note-active {
+    border-color: var(--border);
+  }
+  .note-chip {
+    border: none;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+  .note-missing {
+    opacity: 0.55;
   }
   .form-grid {
     display: grid;
