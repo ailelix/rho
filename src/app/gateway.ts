@@ -45,9 +45,9 @@ import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
 import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { memoryCapDenial, noteDenial } from "../memory/guard.ts";
-import { createNoteIndex, notesDir, recaller } from "../memory/notes.ts";
+import { createNoteIndex, notesDir, recaller, type NoteIndex } from "../memory/notes.ts";
 import { createSnapshots } from "../memory/snapshot.ts";
-import { memoryStatusTool, recallTool } from "../memory/tools.ts";
+import { memorySearchTool, memoryStatusTool } from "../memory/tools.ts";
 import { pruneActivity, runManualUpkeep, runUpkeepTask, type UpkeepTaskOptions } from "../memory/upkeep-run.ts";
 import { ModelCatalog } from "../models/catalog.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
@@ -211,6 +211,8 @@ export interface RouterDeps {
   watchPending?(place: string): string[];
   /** Builds a recall block of matching memory notes for an owner message. */
   recall?(text: string, seen: (slug: string, rev: string) => boolean): string | undefined;
+  /** Shared index of linked memory notes when memory is enabled. */
+  noteIndex?: NoteIndex;
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
@@ -230,6 +232,15 @@ export function buildRouter(d: RouterDeps): Router {
   const openCommon = commonAt;
   const agentDirPath = openCommon().agentDir ?? (typeof memPaths?.memory === "string" ? dirname(memPaths.memory) : undefined);
   const memNotesDir = agentDirPath ? notesDir(agentDirPath) : undefined;
+  const noteIndex = d.noteIndex ?? (memNotesDir ? createNoteIndex(memNotesDir, log) : undefined);
+  const memoryToolsFor = (snap: ReturnType<typeof createSnapshots> | undefined): ToolDefinition[] => {
+    if (!snap) return [];
+    const noteOpts = noteIndex && memNotesDir ? { index: noteIndex, dir: memNotesDir, noteBytes: cfg.memory.noteBytes ?? 2048 } : undefined;
+    return [
+      ...(noteIndex ? [memorySearchTool({ index: noteIndex, sessions: { root: dataDir } })] : []),
+      memoryStatusTool(snap, { paths: memPaths, limits: memLimits, ...(noteOpts ? { notes: noteOpts } : {}) }),
+    ];
+  };
   const memoryGuardDenial = (call: { tool: string; input: Record<string, unknown> }) =>
     memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) ??
     (memNotesDir
@@ -349,9 +360,7 @@ export function buildRouter(d: RouterDeps): Router {
               ...(watchStore ? [watchHistoryTool(watchStore, cronStore, { timeZone: cfg.timezone })] : []),
             ]
                 : []),
-              ...(snap
-                ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
-                : []),
+              ...(snap ? memoryToolsFor(snap) : []),
               updatePlanTool(slot),
               ...searchTools,
               ...a2aToolsFor(cfg.a2a?.agents ?? {}, (call, o) => approvals.check(r.approvalKey, call, o ?? {})),
@@ -448,9 +457,7 @@ export function buildRouter(d: RouterDeps): Router {
               ...(watchStore ? [watchHistoryTool(watchStore, cronStore, { timeZone: cfg.timezone })] : []),
             ]
             : []),
-          ...(snap
-            ? [recallTool({ root: dataDir }), memoryStatusTool(snap, { paths: memPaths, limits: memLimits })]
-            : []),
+          ...(snap ? memoryToolsFor(snap) : []),
           updatePlanTool(slot),
           ...searchTools,
         ],
@@ -662,11 +669,13 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   for (const c of approvalCommands()) commands.register(c);
   for (const c of undoCommands()) commands.register(c);
 
+  const memNotesDir = notesDir(agentDir);
+  const noteIndex = cfg.memory.enabled ? createNoteIndex(memNotesDir, log) : undefined;
   const memSnaps = new Map<string, ReturnType<typeof createSnapshots>>();
   const snapshotFor = (r: OpenRequest) => {
     let snap = memSnaps.get(r.sessionId);
     if (!snap) {
-      snap = createSnapshots({ paths: memPaths, limits: memLimits });
+      snap = createSnapshots({ paths: memPaths, limits: memLimits, notesDir: memNotesDir });
       if (r.persist) memSnaps.set(r.sessionId, snap);
     }
     return snap;
@@ -674,7 +683,6 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const releaseSnapshot = (sessionId: string) => {
     memSnaps.delete(sessionId);
   };
-  const noteIndex = cfg.memory.enabled ? createNoteIndex(notesDir(agentDir), log) : undefined;
   const recallFn = noteIndex
     ? recaller(noteIndex, {
         maxNotes: cfg.memory.injectMaxNotes,
@@ -684,7 +692,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     : undefined;
   if (cfg.memory.enabled) {
     ensureFiles(memPaths);
-    mkdirSync(notesDir(agentDir), { recursive: true });
+    mkdirSync(memNotesDir, { recursive: true });
   }
 
   const cronScheduler: { current?: Scheduler } = {};
@@ -784,6 +792,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
       return `${entry ? entryName(entry) : row.entryId} (${row.at.toISOString()}):\n${row.text}`;
     }),
     ...(recallFn ? { recall: recallFn } : {}),
+    ...(noteIndex ? { noteIndex } : {}),
   });
 
   const install = installWiring({

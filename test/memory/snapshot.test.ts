@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureFiles, memoryPaths, type MemoryLimits } from "../../src/memory/files.ts";
+import { notesDir } from "../../src/memory/notes.ts";
 import { createSnapshots } from "../../src/memory/snapshot.ts";
 
 let dir: string;
@@ -18,7 +19,8 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const snap = (now = () => new Date("2026-11-20T09:00:00Z")) => createSnapshots({ paths: p, limits, now, log: quiet });
+const snap = (now = () => new Date("2026-11-20T09:00:00Z")) =>
+  createSnapshots({ paths: p, limits, notesDir: notesDir(dir), now, log: quiet });
 
 describe("snapshot stability", () => {
   test("the files are read once; a disk change is invisible until refresh", () => {
@@ -54,6 +56,7 @@ describe("the section", () => {
     // The agent must know the absolute paths, or it writes a MEMORY.md in the workspace instead.
     expect(sec).toContain(p.memory);
     expect(sec).toContain(p.user);
+    expect(sec).toContain(notesDir(dir));
     expect(sec.endsWith("</memory>")).toBe(true);
     // v4 Plan 1 Task 2 rules: keep, don't keep, dated lines, and correcting disagreeing notes.
     expect(sec).toContain("preferences");
@@ -61,7 +64,8 @@ describe("the section", () => {
     expect(sec).toContain("cron_list, skill_list, and mcp_list");
     expect(sec).toContain("skill_list");
     expect(sec).toContain("mcp_list");
-    expect(sec).toContain("memory_recall");
+    expect(sec).toContain("memory_search");
+    expect(sec).not.toContain("memory_recall");
     expect(sec).toContain("(2026-11-27)");
     expect(sec).toContain("until YYYY-MM-DD");
     expect(sec).toContain("disagrees with what you see now");

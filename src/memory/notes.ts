@@ -436,6 +436,18 @@ export function recaller(
   };
 }
 
+export function searchNotes(index: NoteIndex, query: string, limit?: number): Note[] {
+  const notes = index.all();
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = terms.length === 0
+    ? notes
+    : notes.filter((n) => {
+        const hay = `${n.slug}\n${n.title}\n${n.keywords.join(" ")}\n${n.body}`.toLowerCase();
+        return terms.every((t) => hay.includes(t));
+      });
+  return limit !== undefined && limit >= 0 ? hits.slice(0, limit) : hits;
+}
+
 export function noteMarkers(text: string): { slug: string; rev: string }[] {
   const out: { slug: string; rev: string }[] = [];
   for (const m of text.matchAll(/<note\s+id="([^"]+)"\s+rev="([^"]+)"\s*>/g)) {

@@ -11,6 +11,8 @@ describe("nudgeLine", () => {
     const line = nudgeLine({ turnsSinceLast: 20, minutesSinceLast: 0, settings })!;
     expect(line).toContain("MEMORY.md");
     expect(line).toContain("USER.md");
+    expect(line).toContain("notes");
+    expect(line).toContain("memory/");
     expect(line).toContain("condense");
     expect(line).toContain("2026-11-27");
     expect(line).toContain("until 2026-12-15");

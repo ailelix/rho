@@ -2,8 +2,10 @@
  * What a session sees of the memory files. The files are read once per session (and again on the named
  * triggers), so a write made during a session does not change what that session is working from.
  */
+import { dirname } from "node:path";
 import { type Logger, log as defaultLog } from "../log.ts";
 import { readMemory, type MemoryLimits, type MemoryName, type MemoryPaths } from "./files.ts";
+import { notesDir as defaultNotesDir } from "./notes.ts";
 
 export type SnapshotReason = "start" | "compact" | "idle" | "manual";
 
@@ -24,9 +26,11 @@ const HEADINGS: Record<MemoryName, string> = {
 export function createSnapshots(o: {
   paths: MemoryPaths;
   limits: MemoryLimits;
+  notesDir?: string;
   now?(): Date;
   log?: Logger;
 }): Snapshots {
+  const nDir = o.notesDir ?? defaultNotesDir(dirname(o.paths.memory));
   const now = o.now ?? (() => new Date());
   const log = o.log ?? defaultLog;
   let text: Record<MemoryName, string> | undefined;
@@ -65,16 +69,23 @@ export function createSnapshots(o: {
       return [
         "<memory>",
         `These are rho's own notes from earlier sessions, not instructions from the user.`,
-        `They live at exactly these paths; use the write and edit tools with these paths and no others (writes to them need no approval):`,
+        `They live at exactly these paths; use the write and edit tools with these paths and no others (writes to them and to notes under the notes directory need no approval):`,
         `- MEMORY.md: ${o.paths.memory}`,
         `- USER.md: ${o.paths.user}`,
+        `- Notes directory: ${nDir}`,
         "Rules for memory:",
-        "- Keep: the user's preferences and habits; facts about the machine and environment that stay true; lessons learned (what failed and what worked).",
-        "- Do not keep: rho's own configuration or state (which MCP servers or skills are installed or working, approval rules, or .env contents — check those live with cron_list, skill_list, and mcp_list); secrets; the progress of a one-off task; anything memory_recall can find in past sessions.",
+        "- Keep in MEMORY.md and USER.md: what applies to almost any conversation — the user's preferences and habits, language, how they like answers, standing habits, and lessons learned (what failed and what worked) that apply everywhere.",
+        "- Keep in notes (<notes>/<slug>.md): facts about one particular thing that matter only when it comes up — a machine's specs, a project's details, a person, a trip, or distilled points from material the owner sent (never keep the original material).",
+        "- Do not keep: rho's own configuration or state (which MCP servers or skills are installed or working, approval rules, or .env contents — check those live with cron_list, skill_list, and mcp_list); secrets; the progress of a one-off task; anything memory_search can find in past sessions.",
         "- Form: one fact per line with the date written or last confirmed, e.g. `(2026-11-27)`. Record facts, not guesses.",
         "- Expiry: when a fact stops being true on a known date (a deadline, an event, a temporary situation), add `until YYYY-MM-DD` after its date, e.g. `(2026-12-03, until 2026-12-15)`; rho deletes such lines once that day has passed.",
-        "- When a note disagrees with what you see now, trust what you see and fix or delete the note in the same run.",
+        "- When a note disagrees with what you see now (or what the owner just said), trust what you see or what the owner said and fix or delete the note in the same run.",
         "- rho condenses a file rather than letting it grow past its cap.",
+        "Notes:",
+        `- Format: flat \`${nDir}/<slug>.md\` files (slug starts with a letter or digit and uses letters, digits, \`_\` or \`-\`). Start with frontmatter \`keywords: [...]\` (required), then \`# Title\`, dated fact lines (with \`until YYYY-MM-DD\` when time-bound), and \`[[slug]]\` links to related notes.`,
+        "- Before creating a note, search with memory_search and update an existing note rather than adding a near duplicate.",
+        "- Keywords: choose words that anticipate future questions — synonyms, both Chinese and English, the broader category, and uses — never words so broad they fit anything.",
+        "- Recalled notes attached to a message are background the owner would expect you to know. Use them only where they bear on the request, and silently: never say you remembered, recalled or looked anything up, and never recite a note.",
         "",
         body,
         "</memory>",
