@@ -75,7 +75,18 @@ export interface RhoConfig {
   providers: Record<string, ProviderConfig>;
   approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; allow: string[]; ask: string[]; deny: string[] };
   cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
-  memory: { enabled: boolean; memoryBytes: number; userBytes: number; nudgeEveryTurns: number; nudgeEveryMinutes: number; idleRefreshMinutes: number };
+  memory: {
+    enabled: boolean;
+    memoryBytes: number;
+    userBytes: number;
+    nudgeEveryTurns: number;
+    nudgeEveryMinutes: number;
+    idleRefreshMinutes: number;
+    noteBytes: number;
+    injectMaxNotes: number;
+    injectMaxBytes: number;
+    genericShare: number;
+  };
   reflect: { maxChars: number; withheldResults: string[]; timeoutSeconds: number };
   log: LogConfig;
   experimental: ExperimentalConfig;
@@ -372,6 +383,14 @@ function parseGoalSection(raw: unknown): RhoConfig["goal"] {
 
 function parseMemorySection(raw: unknown): RhoConfig["memory"] {
   const m = table(raw, "memory");
+  const rawShare = m.generic_share;
+  let genericShare = 0.1;
+  if (rawShare !== undefined) {
+    if (typeof rawShare !== "number" || !Number.isFinite(rawShare) || !(rawShare > 0 && rawShare <= 1)) {
+      throw new ConfigError("memory.generic_share must be a number in (0, 1]");
+    }
+    genericShare = rawShare;
+  }
   return {
     enabled: bool(m.enabled, "memory.enabled", true),
     memoryBytes: count(m.memory_bytes, "memory.memory_bytes", 8192),
@@ -379,6 +398,10 @@ function parseMemorySection(raw: unknown): RhoConfig["memory"] {
     nudgeEveryTurns: count(m.nudge_every_turns, "memory.nudge_every_turns", 20),
     nudgeEveryMinutes: count(m.nudge_every_minutes, "memory.nudge_every_minutes", 0),
     idleRefreshMinutes: count(m.idle_refresh_minutes, "memory.idle_refresh_minutes", 5),
+    noteBytes: count(m.note_bytes, "memory.note_bytes", 2048),
+    injectMaxNotes: count(m.inject_max_notes, "memory.inject_max_notes", 5),
+    injectMaxBytes: count(m.inject_max_bytes, "memory.inject_max_bytes", 4000),
+    genericShare,
   };
 }
 

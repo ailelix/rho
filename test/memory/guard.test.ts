@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryPaths, type MemoryLimits } from "../../src/memory/files.ts";
-import { memoryCapDenial } from "../../src/memory/guard.ts";
+import { memoryCapDenial, noteDenial, validateNote } from "../../src/memory/guard.ts";
 
 let dir: string;
 let paths: ReturnType<typeof memoryPaths>;
@@ -102,5 +102,45 @@ describe("memoryCapDenial", () => {
     // the single-edit form pi also accepts, and an edit through a relative spelling
     expect(memoryCapDenial({ tool: "edit", input: { path: paths.memory, oldText: "a", newText: "b".repeat(20) } }, env())).toBeDefined();
     expect(memoryCapDenial(edit("aaaaa", "b".repeat(16), "../MEMORY.md"), { ...env(), workspace: join(dir, "ws") })).toBeDefined();
+  });
+});
+
+describe("validateNote and noteDenial", () => {
+  const validNote = "---\nkeywords: [nas, 2080Ti]\n---\n# NAS\n(2026-11-02) 22G VRAM\n";
+
+  test("validateNote checks slug, byte cap, frontmatter, and keywords in order", () => {
+    expect(validateNote("nas", validNote, 2048)).toBeUndefined();
+    expect(validateNote("../x", validNote, 2048)).toBeDefined();
+
+    const oversized = `---\nkeywords: [nas]\n---\n${"x".repeat(3000)}`;
+    const whySize = validateNote("nas", oversized, 2048)!;
+    expect(whySize).toContain("30");
+    expect(whySize).toContain("2048");
+
+    expect(validateNote("nas", "---\nkeywords: [nas]\n# unclosed", 2048)).toContain("frontmatter is not closed");
+    expect(validateNote("nas", "# Just a heading\nno keywords", 2048)).toBe("a note needs keywords in its frontmatter");
+    expect(validateNote("nas", "---\nkeywords: []\n---\nbody", 2048)).toBe("a note needs keywords in its frontmatter");
+  });
+
+  test("noteDenial allows valid write, denies subdir, denies keyword removal edit, ignores outside paths", () => {
+    const notesDir = join(dir, "memory");
+    mkdirSync(notesDir, { recursive: true });
+    const nenv = () => ({ ...env(), notesDir, noteBytes: 2048 });
+
+    expect(noteDenial(write(join(notesDir, "nas.md"), validNote), nenv())).toBeUndefined();
+
+    const sub = noteDenial(write(join(notesDir, "sub", "x.md"), validNote), nenv())!;
+    expect(sub.allow).toBe(false);
+    expect(sub.allow === false && sub.why).toContain(`notes live directly in ${notesDir}`);
+
+    writeFileSync(join(notesDir, "nas.md"), validNote);
+    const badEdit = noteDenial(
+      { tool: "edit", input: { path: join(notesDir, "nas.md"), oldText: "keywords: [nas, 2080Ti]\n", newText: "" } },
+      nenv(),
+    )!;
+    expect(badEdit.allow).toBe(false);
+    expect(badEdit.allow === false && badEdit.why).toBe("a note needs keywords in its frontmatter");
+
+    expect(noteDenial(write(join(dir, "ws", "other.md"), "# no keywords"), nenv())).toBeUndefined();
   });
 });

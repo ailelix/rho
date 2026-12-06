@@ -97,12 +97,16 @@ job_timeout_seconds = 300
 tick_seconds        = 30
 
 [memory]
-enabled              = true  # MEMORY.md and USER.md
+enabled              = true  # MEMORY.md, USER.md, and linked notes
 memory_bytes         = 8192
 user_bytes           = 4096
 nudge_every_turns    = 20    # remind rho to save memories; 0 = off
 nudge_every_minutes  = 0
 idle_refresh_minutes = 5
+note_bytes           = 2048  # max size of a single note under memory/
+inject_max_notes     = 5     # max notes attached to one owner message
+inject_max_bytes     = 4000  # byte budget across notes attached to one message
+generic_share        = 0.1   # keywords in > this share of notes (min 3) do not recall alone
 
 [reflect]
 max_chars         = 12000  # how much of a run the reviewer reads

@@ -16,6 +16,18 @@ describe("config", () => {
     expect(c.runs).toEqual({ maxTurns: 200, maxMinutes: 20, progressEvery: 10, progress: "default", cleanupProgress: false, busyInput: "steer", autoResume: true });
     expect(c.goal).toEqual({ maxRounds: 20, maxHours: 4 });
     expect(c.sessions).toEqual({ idleDisposeMinutes: 30, compactAt: 0.7 });
+    expect(c.memory).toEqual({
+      enabled: true,
+      memoryBytes: 8192,
+      userBytes: 4096,
+      nudgeEveryTurns: 20,
+      nudgeEveryMinutes: 0,
+      idleRefreshMinutes: 5,
+      noteBytes: 2048,
+      injectMaxNotes: 5,
+      injectMaxBytes: 4000,
+      genericShare: 0.1,
+    });
     expect(c.platforms).toEqual({});
     expect(c.web).toEqual({
       enabled: true,
@@ -375,5 +387,14 @@ describe("config", () => {
     expect(() => parse(`${base}[goal]\nmax_rounds = 1.5\n`)).toThrow(/goal\.max_rounds/);
     expect(() => parse(`${base}[goal]\nmax_hours = -0.5\n`)).toThrow(/goal\.max_hours/);
     expect(() => parse(`${base}[goal]\nmax_hours = "4"\n`)).toThrow(/goal\.max_hours/);
+  });
+
+  test("reads [memory] note settings and validates generic_share", () => {
+    const c = parse(`${base}[memory]\nnote_bytes = 4096\ninject_max_notes = 3\ninject_max_bytes = 2000\ngeneric_share = 0.25\n`);
+    expect(c.memory).toMatchObject({ noteBytes: 4096, injectMaxNotes: 3, injectMaxBytes: 2000, genericShare: 0.25 });
+    expect(parse(`${base}[memory]\ngeneric_share = 1\n`).memory.genericShare).toBe(1);
+    for (const bad of ["0", "-0.1", "1.5", '"0.1"']) {
+      expect(() => parse(`${base}[memory]\ngeneric_share = ${bad}\n`)).toThrow(/memory\.generic_share/);
+    }
   });
 });

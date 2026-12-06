@@ -5,7 +5,7 @@ import { AcpAgent } from "../acp/client.ts";
 import { A2aPlatform } from "../platforms/a2a/platform.ts";
 import { a2aToolsFor } from "../a2a/tool.ts";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { realish, resolveToolPath } from "../approval/call.ts";
 import { RoleDecider } from "../approval/decider.ts";
 import { DecisionDecider } from "../approval/decision-decider.ts";
@@ -44,7 +44,8 @@ import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
 import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
 import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
-import { memoryCapDenial } from "../memory/guard.ts";
+import { memoryCapDenial, noteDenial } from "../memory/guard.ts";
+import { notesDir } from "../memory/notes.ts";
 import { createSnapshots } from "../memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "../memory/tools.ts";
 import { pruneActivity, runManualUpkeep, runUpkeepTask, type UpkeepTaskOptions } from "../memory/upkeep-run.ts";
@@ -225,6 +226,13 @@ export function buildRouter(d: RouterDeps): Router {
     dataDir, workspace, home, outgoingFor, media, peerPlatforms, peerIdleOffloadDays, undo, runStore,
   } = d;
   const openCommon = commonAt;
+  const agentDirPath = openCommon().agentDir ?? (typeof memPaths?.memory === "string" ? dirname(memPaths.memory) : undefined);
+  const memNotesDir = agentDirPath ? notesDir(agentDirPath) : undefined;
+  const memoryGuardDenial = (call: { tool: string; input: Record<string, unknown> }) =>
+    memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) ??
+    (memNotesDir
+      ? noteDenial(call, { paths: memPaths, limits: memLimits, workspace, home, notesDir: memNotesDir, noteBytes: cfg.memory.noteBytes ?? 2048 })
+      : undefined);
   // Tests build a partial cfg; no [acp] table means no ACP agents.
   const acpAgents = cfg.acp?.agents ?? {};
   const searchTools = searchToolsFor(cfg.search);
@@ -294,7 +302,7 @@ export function buildRouter(d: RouterDeps): Router {
           approval: {
             check: async (call, o) => {
               if (call.tool === "write" || call.tool === "edit") {
-                const capDenied = memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home });
+                const capDenied = memoryGuardDenial(call);
                 if (capDenied) return capDenied;
                 const raw = typeof call.input.path === "string" ? call.input.path : "";
                 const resolved = raw ? resolveToolPath(raw, { workspace, home }) : "";
@@ -371,7 +379,7 @@ export function buildRouter(d: RouterDeps): Router {
             approval: {
               check: async (call, o) => {
                 // The memory cap is checked before approval: a write that cannot fit is refused, not debated.
-                const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+                const denied = cfg.memory.enabled ? memoryGuardDenial(call) : undefined;
                 return denied ?? approvals.check(r.approvalKey, call, o);
               },
             },
@@ -446,7 +454,7 @@ export function buildRouter(d: RouterDeps): Router {
         plan: slot.get,
         approval: {
           check: async (call, o) => {
-            const denied = cfg.memory.enabled ? memoryCapDenial(call, { paths: memPaths, limits: memLimits, workspace, home }) : undefined;
+            const denied = cfg.memory.enabled ? memoryGuardDenial(call) : undefined;
             return denied ?? approvals.check(r.approvalKey, call, o);
           },
         },
@@ -638,6 +646,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     cronEntry: (id) => findEntry(cronStore, id),
     installPaths: { agentDir, dataDir },
     agentExempt: Object.values(memPaths),
+    agentExemptDirs: [notesDir(agentDir)],
   });
   log.info(
     `approval mode ${cfg.approval.mode}${cfg.experimental.approvalDecision ? " (experimental decision model)" : ""}`,
@@ -662,7 +671,10 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const releaseSnapshot = (sessionId: string) => {
     memSnaps.delete(sessionId);
   };
-  if (cfg.memory.enabled) ensureFiles(memPaths);
+  if (cfg.memory.enabled) {
+    ensureFiles(memPaths);
+    mkdirSync(notesDir(agentDir), { recursive: true });
+  }
 
   const cronScheduler: { current?: Scheduler } = {};
   const cronCtx = {

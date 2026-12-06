@@ -1,11 +1,14 @@
 /**
- * The memory cap, enforced where the write happens: a `write` or `edit` to a memory file is checked before it
- * runs, and refused with the cap named when it would not fit. This is the only place the cap can hold — the
- * agent writes with the ordinary tools, so the check has to sit in front of them.
+ * The memory cap, enforced where the write happens: a `write` or `edit` to a memory file or note is checked before it
+ * runs, and refused with the reason named when it would not fit or is malformed. This is the only place the rules
+ * can hold — the agent writes with the ordinary tools, so the check has to sit in front of them.
  */
+import { readFileSync } from "node:fs";
+import { basename, dirname, sep } from "node:path";
 import type { CheckResult } from "../approval/service.ts";
 import { realish, resolveToolPath } from "../approval/call.ts";
 import { bytesOf, fitsBytes, nameOf, type MemoryLimits, type MemoryName, type MemoryPaths } from "./files.ts";
+import { parseNote, SLUG_RE } from "./notes.ts";
 
 interface GuardEnv { paths: MemoryPaths; limits: MemoryLimits; workspace: string; home: string }
 
@@ -87,4 +90,74 @@ export function memoryCapDenial(call: { tool: string; input: Record<string, unkn
   const verdict = fitsBytes(file.name, bytes, o.limits);
   if (verdict.ok) return undefined;
   return { allow: false, why: `the memory file is full: ${verdict.why}`, endRun: false };
+}
+
+export function validateNote(slug: string, content: string, noteBytes: number): string | undefined {
+  if (!SLUG_RE.test(slug)) {
+    return `invalid note slug "${slug}"`;
+  }
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes > noteBytes) {
+    return `note "${slug}.md" would be ${bytes} bytes, over its cap of ${noteBytes}`;
+  }
+  const parsed = parseNote(content, slug);
+  if (!parsed.ok) return parsed.why;
+  if (parsed.keywords.length === 0) {
+    return "a note needs keywords in its frontmatter";
+  }
+  return undefined;
+}
+
+export function noteDenial(
+  call: { tool: string; input: Record<string, unknown> },
+  o: GuardEnv & { notesDir: string; noteBytes: number },
+): CheckResult | undefined {
+  if (call.tool !== "write" && call.tool !== "edit") return undefined;
+  const raw = typeof call.input.path === "string" ? call.input.path : "";
+  if (!raw) return undefined;
+  let resolved: string;
+  try {
+    resolved = resolveToolPath(raw, o);
+  } catch {
+    return undefined;
+  }
+  const real = realish(resolved);
+  const notesRoot = realish(o.notesDir);
+  if (real !== notesRoot && !real.startsWith(`${notesRoot}${sep}`)) return undefined;
+  if (!real.endsWith(".md")) return undefined;
+
+  if (dirname(real) !== notesRoot) {
+    return { allow: false, why: `notes live directly in ${o.notesDir}`, endRun: false };
+  }
+
+  const slug = basename(real, ".md");
+  let nextText: string;
+  if (call.tool === "write") {
+    if (typeof call.input.content !== "string") {
+      return { allow: false, why: "the note write cannot be measured (content is not a string)", endRun: false };
+    }
+    nextText = call.input.content;
+  } else {
+    const edits = editsOf(call.input);
+    if (!edits) {
+      return { allow: false, why: "the note edit cannot be measured (unrecognized edit shape)", endRun: false };
+    }
+    let current: string;
+    try {
+      current = readFileSync(real, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      return { allow: false, why: `the note edit cannot be read: ${(e as Error).message}`, endRun: false };
+    }
+    nextText = current;
+    for (const edit of edits) {
+      const idx = nextText.indexOf(edit.oldText);
+      if (idx < 0) return undefined;
+      nextText = nextText.slice(0, idx) + edit.newText + nextText.slice(idx + edit.oldText.length);
+    }
+  }
+
+  const reason = validateNote(slug, nextText, o.noteBytes);
+  if (reason) return { allow: false, why: reason, endRun: false };
+  return undefined;
 }

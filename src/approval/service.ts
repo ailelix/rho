@@ -86,6 +86,8 @@ export interface ApprovalsOptions {
   installPaths: { agentDir: string; dataDir?: string };
   /** Paths under agentDir exempt from the always-ask rule (e.g. MEMORY.md and USER.md). */
   agentExempt?: string[];
+  /** Directories under agentDir whose direct unlinked `.md` files are exempt from the always-ask rule (memory notes). */
+  agentExemptDirs?: string[];
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
   ownerVars?: Readonly<Record<string, string>>;
   /** Overrides the computed scratch directories (tests); defaults to `/tmp` plus `$TMPDIR` when set. */
@@ -278,6 +280,7 @@ export class Approvals implements ApprovalControl {
         ...(this.o.installPaths.dataDir ? { dataDir: this.o.installPaths.dataDir } : {}),
         agentDir: this.o.installPaths.agentDir,
         agentExempt: this.o.agentExempt ?? [],
+        agentExemptDirs: this.o.agentExemptDirs ?? [],
         scratchDirs: this.scratchDirs,
         ...(this.tmpDir ? { tmpDir: this.tmpDir } : {}),
         canUndo: (p: string) => this.o.undo?.canSnapshot(p) ?? false,

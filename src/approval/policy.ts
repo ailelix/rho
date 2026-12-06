@@ -28,6 +28,8 @@ export interface PolicyContext {
   canUndo?: (path: string) => boolean;
   /** Files under the agent dir that keep their ordinary treatment (the memory files). */
   agentExempt?: readonly string[];
+  /** Directories under the agent dir whose direct unlinked `.md` files keep their ordinary treatment (memory notes). */
+  agentExemptDirs?: readonly string[];
   /** pi's credential stores (piCredentialFiles): any read asks once-only. Never protectedFiles, whose directory is a config directory. */
   credentialFiles?: readonly string[];
   /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG`, when set in rho's process. */
@@ -67,12 +69,22 @@ const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control", "cron_edit"]);
 
 const atFile = (p: string) => join(realish(dirname(p)), basename(p));
 
-/** Whether `path` (whose realish is `real`) directly names an unlinked file in `exempt` (memory files). */
-export function isUnlinkedMemoryFile(path: string, real: string, exempt: readonly string[]): boolean {
+/** Whether `path` (whose realish is `real`) directly names an unlinked file in `exempt` (memory files) or a direct unlinked `.md` child in `exemptDirs` (memory notes). */
+export function isUnlinkedMemoryFile(
+  path: string,
+  real: string,
+  exempt: readonly string[],
+  exemptDirs?: readonly string[],
+): boolean {
   const here = atFile(path);
-  return exempt.some((f) => {
+  if (exempt.some((f) => {
     const target = atFile(f);
     return here === target && real === target && !linked(target);
+  })) return true;
+  if (!exemptDirs?.length || !here.endsWith(".md")) return false;
+  return exemptDirs.some((d) => {
+    const dir = realish(d);
+    return dirname(here) === dir && here === real && !linked(d) && !linked(dir) && !linked(here);
   });
 }
 
@@ -179,7 +191,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   }
   // Credentials always ask to be read; writes under the agent dir outside skills/, mcp.json, and unlinked memory
   // files ask once-only (skills/ and mcp.json writes are ordinary outside-workspace writes).
-  const unlinkedMemory = isWrite && path !== undefined && isUnlinkedMemoryFile(path, realish(path), ctx.agentExempt ?? []);
+  const unlinkedMemory = isWrite && path !== undefined && isUnlinkedMemoryFile(path, realish(path), ctx.agentExempt ?? [], ctx.agentExemptDirs);
   if (!isBash && path !== undefined) {
     const real = realish(path);
     // pi's credentials: every tool that can show the file's content (a plain write only replaces it, and asks anyway).

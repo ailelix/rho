@@ -628,6 +628,35 @@ describe("v4 Plan 1: memory files need no approval and cron_edit", () => {
       expect(evaluate(bash(`echo x >> ${agent}/other.md`), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["writes rho's agent directory"] });
       expect(evaluate(bash(`ln -sf target.md ${mem}`), p)).toMatchObject({ kind: "approve", onceOnly: true, reasons: ["writes rho's agent directory"] });
       expect(evaluate(bash(`rm -rf /tmp/x && echo y >> ${mem}`), p).kind).toBe("approve");
+
+      // Notes dir exemption: direct .md files in agentExemptDirs need no always-ask; symlinks and subdirs still ask.
+      const notesDir = join(agent, "memory");
+      mkdirSync(join(notesDir, "sub"), { recursive: true });
+      const nas = join(notesDir, "nas.md");
+      writeFileSync(nas, "");
+      const pn: PolicyContext = { ...p, agentExemptDirs: [notesDir] };
+      for (const tool of ["write", "edit"]) {
+        expect(evaluate(call(tool, { path: nas }), pn)).toEqual({ kind: "run" });
+        expect(evaluate(call(tool, { path: join(notesDir, "sub/x.md") }), pn)).toMatchObject({
+          kind: "approve",
+          onceOnly: true,
+          reasons: ["writes rho's agent directory"],
+        });
+      }
+      const sym = join(work, "nas-link.md");
+      symlinkSync(nas, sym);
+      expect(evaluate(call("write", { path: sym }), pn)).toMatchObject({
+        kind: "approve",
+        onceOnly: true,
+        reasons: ["writes rho's agent directory"],
+      });
+      const symInside = join(notesDir, "escape.md");
+      symlinkSync(join(work, "target.md"), symInside);
+      expect(evaluate(call("write", { path: symInside }), pn)).toMatchObject({
+        kind: "approve",
+        onceOnly: true,
+        reasons: ["writes rho's agent directory"],
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
