@@ -19,7 +19,7 @@ You should take care of that or trust LLM
 ## What it does
 
 - Runs one owner's agent across Discord, Telegram, Slack, Matrix, A2A, the TUI and a WebUI, each chat a session you can move between them
-- Keeps long-term memory in `MEMORY.md` and `USER.md`, with a nightly upkeep task that also deletes expired facts
+- Keeps long-term memory in `MEMORY.md`, `USER.md`, and linked notes under `memory/`, recalling matching notes by keyword with a nightly upkeep task that maintains them and deletes expired facts
 - Schedules prompts, scripts and **watches**: a watch polls a gate (an MCP call or a script) and reports only important new items, through a tool-less triage model call
 - Asks before risky work, with an approval model in auto mode, and records writes for `/undo`
 - Shows what rho did in the WebUI's **Activity** page: runs, approvals, skipped steps and undo records, with stop, answer, undo and open-session actions

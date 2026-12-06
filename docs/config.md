@@ -150,6 +150,30 @@ rho serves a built-in WebUI (default `listen = "127.0.0.1:7300"`):
 - `hosts`: allowed extra `Host` header values, such as a reverse proxy domain, or `localhost:<port>` when Docker maps the WebUI to a port other than the one in `listen`
 - Restarting from the WebUI (`POST /api/system/restart`) normally spawns a detached replacement and exits; when `RHO_RESTART=exit` is set (as in the Docker image), it exits cleanly so the supervisor (`--restart unless-stopped`) restarts it
 
+## Memory (`[memory]`)
+
+```toml
+[memory]
+enabled              = true
+memory_bytes         = 8192
+user_bytes           = 4096
+nudge_every_turns    = 20
+nudge_every_minutes  = 0
+idle_refresh_minutes = 5
+note_bytes           = 2048
+inject_max_notes     = 5
+inject_max_bytes     = 4000
+generic_share        = 0.1
+```
+
+- `enabled`: enables `MEMORY.md`, `USER.md`, linked notes under `memory/`, recall, `memory_search`, and nightly upkeep
+- `memory_bytes` / `user_bytes`: UTF-8 byte caps for `MEMORY.md` and `USER.md`
+- `nudge_every_turns` / `nudge_every_minutes`: reminder cadence to write durable facts (`0` disables that trigger)
+- `idle_refresh_minutes`: refreshes a session's snapshot of the two files after being idle this long
+- `note_bytes`: max UTF-8 byte size of a single note under `<data_dir>/agent/memory/<slug>.md`
+- `inject_max_notes` / `inject_max_bytes`: per-message cap on how many matching notes and total bytes are attached on recall
+- `generic_share`: float in `(0, 1]`; keywords appearing in at least 3 notes and more than this share of all notes are generic and will not trigger recall alone
+
 ## Approval
 
 rho asks before the agent does something risky, such as changing rho's own config, reading credentials, or running a destructive shell command. A `write` or `edit` is undoable, so an ordinary write outside the workspace does not ask; MCP tool calls never ask

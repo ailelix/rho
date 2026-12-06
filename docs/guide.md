@@ -14,14 +14,28 @@ A session is one conversation. Each chat (a DM, channel, thread, the TUI or the 
 
 ## Memory
 
-rho keeps long-term memory in two markdown files under `<data_dir>/agent/`:
+rho keeps long-term memory in two places under `<data_dir>/agent/`:
 
-- `MEMORY.md`: rho's own notes
-- `USER.md`: what rho knows about you
+- **The two memory files**, loaded whole into every session's system prompt, for things that apply to almost any conversation:
+  - `MEMORY.md` (8 KB): rho's own habits and cross-cutting lessons
+  - `USER.md` (4 KB): who you are, how you like answers, standing preferences
+- **Linked notes** (`memory/<slug>.md`, 2 KB each by default), for facts about one particular thing (a machine, a project, a person, a trip, or distilled points from material you sent):
 
-rho writes them as it goes, tidies them up every night, and can search past sessions when it needs to  
-A fact that stops being true on a known date (a deadline, an event, a temporary situation) carries `until YYYY-MM-DD`, e.g. `(2026-12-03, until 2026-12-15)`; the nightly upkeep deletes it once that day has passed  
-You can read and edit both files yourself
+```markdown
+---
+keywords: [NAS, 服务器, 显卡, GPU, 2080Ti, 显存, VRAM, 22G, 内存, RAM, 本地模型, 自部署, LLM]
+---
+# NAS
+
+(2026-11-02) Arch Linux, RTX 2080Ti modded to 22G, 32G RAM, Ryzen 5800X.
+(2026-11-02) Related: [[homelab]]
+```
+
+- **Keyword recall**: on each of your messages (and on scheduled task prompts), rho matches your words against every note's `keywords` — case-insensitively, as substrings for CJK keywords and at token starts for ASCII keywords — and attaches up to `inject_max_notes` (5) notes within `inject_max_bytes` (4000 bytes) as silent background context. A keyword that appears in at least 3 notes and more than `generic_share` (10%) of all notes is marked **generic** and cannot trigger recall on its own.
+- **Links and search**: notes link to each other with `[[slug]]`, and rho computes backlinks automatically. When automatic recall misses something, the `memory_search` tool searches notes (with their links and backlinks) first and past session transcripts second.
+- **Expiry and nightly upkeep**: a fact that stops being true on a known date carries `until YYYY-MM-DD`, e.g. `(2026-12-03, until 2026-12-15)`. Every night, upkeep deletes expired lines and empty notes in code, moves topic-specific details out of `MEMORY.md` and `USER.md` into notes, merges duplicates, splits oversized notes, fixes dangling links, and refines keywords.
+
+You can read, search, edit, and delete both the files and the notes in the WebUI under **Settings → Memory**.
 
 ```toml
 [memory]
