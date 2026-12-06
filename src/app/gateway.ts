@@ -45,7 +45,7 @@ import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
 import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { memoryCapDenial, noteDenial } from "../memory/guard.ts";
-import { notesDir } from "../memory/notes.ts";
+import { createNoteIndex, notesDir, recaller } from "../memory/notes.ts";
 import { createSnapshots } from "../memory/snapshot.ts";
 import { memoryStatusTool, recallTool } from "../memory/tools.ts";
 import { pruneActivity, runManualUpkeep, runUpkeepTask, type UpkeepTaskOptions } from "../memory/upkeep-run.ts";
@@ -209,6 +209,8 @@ export interface RouterDeps {
   media?: MediaCache;
   /** Takes a place's pending watch context for the next owner message. */
   watchPending?(place: string): string[];
+  /** Builds a recall block of matching memory notes for an owner message. */
+  recall?(text: string, seen: (slug: string, rev: string) => boolean): string | undefined;
 }
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
@@ -272,6 +274,7 @@ export function buildRouter(d: RouterDeps): Router {
     ...(goalJudge ? { goalJudge } : {}),
     ...(media ? { media } : {}),
     ...(d.watchPending ? { watchPending: d.watchPending } : {}),
+    ...(d.recall ? { recall: d.recall } : {}),
     runs: cfg.runs,
     sessions: cfg.sessions,
     commands,
@@ -671,6 +674,14 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const releaseSnapshot = (sessionId: string) => {
     memSnaps.delete(sessionId);
   };
+  const noteIndex = cfg.memory.enabled ? createNoteIndex(notesDir(agentDir), log) : undefined;
+  const recallFn = noteIndex
+    ? recaller(noteIndex, {
+        maxNotes: cfg.memory.injectMaxNotes,
+        maxBytes: cfg.memory.injectMaxBytes,
+        genericShare: cfg.memory.genericShare,
+      })
+    : undefined;
   if (cfg.memory.enabled) {
     ensureFiles(memPaths);
     mkdirSync(notesDir(agentDir), { recursive: true });
@@ -772,6 +783,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
       const entry = cronStore.get(row.entryId);
       return `${entry ? entryName(entry) : row.entryId} (${row.at.toISOString()}):\n${row.text}`;
     }),
+    ...(recallFn ? { recall: recallFn } : {}),
   });
 
   const install = installWiring({
@@ -909,6 +921,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         }),
         runTask: cronTaskRunner({
           cronStore, roles, cronRole, runUpkeep,
+          ...(recallFn ? { recall: (text) => recallFn(text) } : {}),
           runUnattended: (place, prompt, preGrants, role, meta) => router.unattended(place, prompt, preGrants, role, meta),
         }),
         dataDir, workspace, timeZone: cfg.timezone,

@@ -21,6 +21,8 @@ import { readSessionHistory } from "./history.ts";
 import { goalContinuePrompt, goalStartPrompt } from "./internal-prompts.ts";
 import { newSessionId, shortIds } from "./ids.ts";
 import { type GoalRecord } from "../store/db.ts";
+import { noteMarkers } from "../memory/notes.ts";
+import { textOf } from "../memory/recall.ts";
 import type { RunKind, RunStatus } from "../store/runs.ts";
 import { placeId, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
 import { detailLine, progressLine } from "./progress.ts";
@@ -256,6 +258,7 @@ export class Router implements Gateway, RouterApi {
     s.lastActive = this.core.now();
     // A reply to a cron output carries that output into this run as quoted context. The approval run is told only
     // the owner's own words, plus a fixed line: cron output is a page or a script's stdout, never the owner's voice.
+    const rawOwnerText = text;
     let ownerText = peer ? "" : text;
     if (quoted && !peer) {
       ownerText = `${text}\n\n${CRON_REPLY_NOTE}`;
@@ -267,6 +270,24 @@ export class Router implements Gateway, RouterApi {
     if (pending.length > 0) {
       text = `[Watch notices since your last message]\n${pending.join("\n\n")}\n\n${text}`;
       ownerText = ownerText ? `${ownerText}\n\n${WATCH_CONTEXT_NOTE}` : WATCH_CONTEXT_NOTE;
+    }
+    if (!peer && this.core.o.recall) {
+      const seenSet = new Set<string>();
+      const messages = s.agent?.contextSnapshot().messages;
+      if (messages) {
+        for (const msg of messages) {
+          if (!msg || typeof msg !== "object") continue;
+          const rec = msg as { role?: unknown; content?: unknown };
+          if (rec.role !== "user") continue;
+          for (const marker of noteMarkers(textOf(rec.content))) {
+            seenSet.add(`${marker.slug}\0${marker.rev}`);
+          }
+        }
+      }
+      const block = this.core.o.recall(rawOwnerText, (slug, rev) => seenSet.has(`${slug}\0${rev}`));
+      if (block) {
+        text = `${block}\n\n${text}`;
+      }
     }
     if (!s.agent?.isStreaming) {
       // While a run is between its last turn and its reply (reflect holds that window open), the message waits:

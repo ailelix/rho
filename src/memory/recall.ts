@@ -5,6 +5,7 @@
  */
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { withoutRecall } from "./notes.ts";
 
 export interface Hit { sessionFile: string; at: Date; role: "owner" | "rho"; snippet: string; score: number }
 
@@ -150,7 +151,8 @@ export function recall(query: string, o: RecallOptions): Hit[] {
       if (rec.type !== "message" || !rec.message) continue;
       const role = roleOf(rec.message.role ?? "");
       if (!role) continue;
-      const text = textOf(rec.message.content);
+      const rawText = textOf(rec.message.content);
+      const text = role === "owner" ? withoutRecall(rawText) : rawText;
       if (!text) continue;
       const lower = text.toLowerCase();
       if (!terms.every((t) => lower.includes(t))) continue;

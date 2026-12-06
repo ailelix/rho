@@ -141,6 +141,8 @@ export interface RouterOptions {
    * owner message as quoted data; returns [] when there is none. Peer places never call it.
    */
   watchPending?(place: string): string[];
+  /** Builds a recall block of matching memory notes for an owner message, skipping notes already seen in context. */
+  recall?(text: string, seen: (slug: string, rev: string) => boolean): string | undefined;
   log?: Logger;
 }
 

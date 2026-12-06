@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSessionHistory } from "../../src/gateway/history.ts";
 import { goalContinuePrompt, goalStartPrompt, RESUME_PROMPT, revisePrompt, subagentReport } from "../../src/gateway/internal-prompts.ts";
+import { RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -186,5 +187,17 @@ test("readSessionHistory shows the prompts rho sent itself as events, not as the
     { kind: "rho", text: "Working on it." },
     { kind: "event", event: "goal_continue", round: 2 },
     { kind: "rho", text: "Tests added." },
+  ]);
+});
+
+test("readSessionHistory strips recall blocks from user messages", async () => {
+  const block = `${RECALL_HEAD}\n<note id="nas" rev="12345678">\n2080Ti\n</note>\n${RECALL_END}`;
+  const file = writeJsonl([
+    msg("m1", null, "user", { content: `${block}\n\nhi` }),
+    msg("m2", "m1", "assistant", { content: [{ type: "text", text: "hello" }], stopReason: "stop" }),
+  ]);
+  expect(await readSessionHistory(file, false)).toEqual([
+    { kind: "you", text: "hi" },
+    { kind: "rho", text: "hello" },
   ]);
 });

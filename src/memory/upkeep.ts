@@ -3,6 +3,7 @@
  * and builds the recent-conversation material since the last successful upkeep run.
  */
 import { basename } from "node:path";
+import { withoutRecall } from "./notes.ts";
 import { mtimeOf, readBounded, roleOf, sessionFiles, textOf } from "./recall.ts";
 
 export const UPKEEP_SEEDED_KEY = "upkeep_seeded";
@@ -91,7 +92,9 @@ export function collectUpkeepMaterial(o: {
       if (Number.isNaN(at.getTime()) || at.getTime() <= sinceMs) continue;
       const role = roleOf(rec.message.role ?? "");
       if (!role) continue;
-      const text = textOf(rec.message.content).replace(/\s+/g, " ").trim();
+      const rawText = textOf(rec.message.content);
+      const cleaned = role === "owner" ? withoutRecall(rawText) : rawText;
+      const text = cleaned.replace(/\s+/g, " ").trim();
       if (!text) continue;
       items.push({ at, line: `${at.toISOString()} ${role} (${label}): ${text}` });
     }

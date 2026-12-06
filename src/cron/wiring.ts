@@ -36,6 +36,7 @@ export function cronTaskRunner(o: {
   cronStore: CronStore;
   roles: ReadonlyMap<string, ResolvedRole | null>;
   cronRole: ResolvedRole;
+  recall?: (text: string) => string | undefined;
   runUpkeep: (a: {
     since: Date;
     body?: string;
@@ -77,7 +78,11 @@ export function cronTaskRunner(o: {
     const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
     // A task trigger runs on the entry's role (defaulting to `cron`), with its fallback chain.
     const role = (entry.role ? o.roles.get(entry.role) : undefined) ?? o.cronRole;
-    const prompt = opts?.resume ? RESUME_PROMPT : entry.body;
+    let prompt = opts?.resume ? RESUME_PROMPT : entry.body;
+    if (!opts?.resume && o.recall) {
+      const block = o.recall(entry.body);
+      if (block) prompt = `${block}\n\n${prompt}`;
+    }
     return o.runUnattended(p, prompt, entry.preGrants, role, {
       cronEntryId: entry.id,
       roleName: entry.role ?? "cron",

@@ -11,6 +11,7 @@ import { nextAfter } from "../../src/cron/schedule.ts";
 import { openAgent, type Agent } from "../../src/engine/agent.ts";
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
+import { RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
 import { createSnapshots } from "../../src/memory/snapshot.ts";
 import { ensureUpkeepEntry } from "../../src/cron/upkeep-entry.ts";
 import { collectUpkeepMaterial, UPKEEP_PROMPT, UPKEEP_PROMPT_V1, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
@@ -157,6 +158,18 @@ describe("collectUpkeepMaterial", () => {
     expect(mat.text).toContain("450");
     expect(mat.text).toContain("BBB");
     expect(mat.text).not.toContain("AAA");
+  });
+
+  test("strips recall blocks from user messages in upkeep material", () => {
+    const since = new Date("2026-11-26T03:00:00Z");
+    const block = `${RECALL_HEAD}\n<note id="nas" rev="12345678">\n2080Ti hidden-note-body\n</note>\n${RECALL_END}`;
+    writeSession("tui/recalled.jsonl", [
+      { type: "message", timestamp: "2026-11-26T05:00:00Z", message: { role: "user", content: `${block}\n\nhi` } },
+    ], new Date("2026-11-26T05:00:00Z"));
+    const mat = collectUpkeepMaterial({ root: dir, since });
+    expect(mat.text).toContain("hi");
+    expect(mat.text).not.toContain("hidden-note-body");
+    expect(mat.text).not.toContain(RECALL_HEAD);
   });
 });
 

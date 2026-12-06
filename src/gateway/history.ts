@@ -5,6 +5,7 @@
  */
 import { open, type FileHandle } from "node:fs/promises";
 import { detailLine } from "./progress.ts";
+import { withoutRecall } from "../memory/notes.ts";
 import { visible } from "../utils/visible.ts";
 import type { MediaStore } from "../store/media.ts";
 import { internalPrompt, type InternalPrompt } from "./internal-prompts.ts";
@@ -176,7 +177,7 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
     const role = msg.role;
 
     if (role === "user") {
-      const text = messageText(msg.content, true);
+      const text = withoutRecall(messageText(msg.content, true));
       if (!text.trim()) continue;
       const internal = internalPrompt(text);
       if (internal) {

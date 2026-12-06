@@ -14,7 +14,7 @@ const trigger: CronTrigger = { id: "t1", entryId: "e1", at: new Date(0), status:
 function runner() {
   const calls: { prompt: string; meta: { ownerText?: string; sessionFile?: string } }[] = [];
   const run = cronTaskRunner({
-    cronStore: {} as CronStore,
+    cronStore: { lastSuccess: () => undefined } as unknown as CronStore,
     roles: new Map(),
     cronRole: role,
     runUpkeep: async () => "",
@@ -42,4 +42,32 @@ test("a resumed cron trigger is prompted with RESUME_PROMPT but still judged aga
 test("a task entry with silent place throws a clear error", async () => {
   const { run } = runner();
   await expect(run({ ...entry, place: "" }, trigger)).rejects.toThrow(/tasks require a target place/);
+});
+
+test("recall prepends to task prompts while preserving ownerText, and skips resume and upkeep", async () => {
+  const calls: { prompt: string; meta: { ownerText?: string } }[] = [];
+  let upkeepCalled = false;
+  const run = cronTaskRunner({
+    cronStore: { lastSuccess: () => undefined } as unknown as CronStore,
+    roles: new Map(),
+    cronRole: role,
+    recall: (text) => `[M:${text}]`,
+    runUpkeep: async (a) => {
+      upkeepCalled = true;
+      expect(a.body).toBe("upkeep body");
+      return "ok";
+    },
+    runUnattended: async (_p: Place, prompt, _g, _r, meta) => { calls.push({ prompt, meta }); return "ok"; },
+  });
+
+  await run(entry, trigger);
+  expect(calls[0]!.prompt).toBe("[M:summarise the inbox]\n\nsummarise the inbox");
+  expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
+
+  await run(entry, trigger, { resume: true });
+  expect(calls[1]!.prompt).toBe(RESUME_PROMPT);
+  expect(calls[1]!.meta.ownerText).toBe("summarise the inbox");
+
+  await run({ ...entry, upkeep: true, place: "", body: "upkeep body" }, trigger);
+  expect(upkeepCalled).toBe(true);
 });

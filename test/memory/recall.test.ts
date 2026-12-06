@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recall, readBounded } from "../../src/memory/recall.ts";
+import { RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
 
 let root: string;
 let sessions: string;
@@ -118,5 +119,16 @@ describe("recall", () => {
     expect(tail).toContain("late-needle-must-survive");
     // Starts cleanly on a JSON line (not a truncated mid-line fragment)
     expect(tail.trimStart().startsWith("{")).toBe(true);
+  });
+
+  test("strips recall blocks from user messages before matching", () => {
+    const block = `${RECALL_HEAD}\n<note id="nas" rev="12345678">\n2080Ti secret-needle\n</note>\n${RECALL_END}`;
+    sessionFile("2026-11-22T09-00-00.jsonl", [
+      { role: "user", text: `${block}\n\nhi`, at: "2026-11-22T09:00:01Z" },
+    ]);
+    expect(recall("secret-needle", { root })).toEqual([]);
+    const hits = recall("hi", { root });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.snippet).toBe("hi");
   });
 });

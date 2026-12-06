@@ -1841,6 +1841,67 @@ describe("pending watch context", () => {
   });
 });
 
+describe("memory note recall", () => {
+  test("recall block is prepended to the owner's message while approvals see only the owner's words", async () => {
+    const f = fakeApprovals();
+    const h = setup({ opts: { approvals: f.ctl, recall: () => "[M]" } });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "hello there");
+    await h.router.whenIdle(place);
+    expect(h.opened[0]!.prompts[0]).toBe("[M]\n\nhello there");
+    expect(f.infos[0]!.ownerText).toBe("hello there");
+  });
+
+  test("peer messages get no recall", async () => {
+    const peer: Place = { platform: "a2a", key: "ctx-1", title: "A2A ctx-1" };
+    let calls = 0;
+    const h = setup({ opts: { peerPlatforms: new Set(["a2a"]), recall: () => { calls++; return "[M]"; } } });
+    h.next().replyWith("ok");
+    await h.router.message(peer, recorder(), "do this");
+    await h.router.whenIdle(peer);
+    expect(calls).toBe(0);
+    expect(h.opened[0]!.prompts[0]).toBe("do this");
+  });
+
+  test("recall sees notes already in context", async () => {
+    let r1 = false;
+    let r2 = true;
+    const h = setup({
+      opts: {
+        recall: (_text, seen) => {
+          r1 = seen("nas", "r1");
+          r2 = seen("nas", "r2");
+          return undefined;
+        },
+      },
+    });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "first");
+    await h.router.whenIdle(place);
+    h.opened[0]!.messages.push({ role: "user", content: '<note id="nas" rev="r1">\nbody\n</note>\n\nprior' });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "second");
+    await h.router.whenIdle(place);
+    expect(r1).toBe(true);
+    expect(r2).toBe(false);
+  });
+
+  test("recall gets the raw words, not watch notices", async () => {
+    const received: string[] = [];
+    const h = setup({
+      opts: {
+        watchPending: () => ["Mail notice: bank update"],
+        recall: (text) => { received.push(text); return "[M]"; },
+      },
+    });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "check my NAS");
+    await h.router.whenIdle(place);
+    expect(received).toEqual(["check my NAS"]);
+    expect(h.opened[0]!.prompts[0]).toStartWith("[M]\n\n[Watch notices since your last message]\n");
+  });
+});
+
 describe("reflect", () => {
   const verdict = (v: { kind: string; note?: string }) => v as never;
   function reflectOptions(o: {
