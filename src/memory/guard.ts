@@ -96,6 +96,9 @@ export function validateNote(slug: string, content: string, noteBytes: number): 
   if (!SLUG_RE.test(slug)) {
     return `invalid note slug "${slug}"`;
   }
+  // An emptied note is how a note is retired (merged away, or wrong): upkeep deletes it in code. Writing it
+  // empty must pass, or upkeep, which can only write, could never remove a duplicate.
+  if (content.trim() === "") return undefined;
   const bytes = Buffer.byteLength(content, "utf8");
   if (bytes > noteBytes) {
     return `note "${slug}.md" would be ${bytes} bytes, over its cap of ${noteBytes}`;

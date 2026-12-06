@@ -84,6 +84,7 @@ export function createSnapshots(o: {
         "Notes:",
         `- Format: flat \`${nDir}/<slug>.md\` files (slug starts with a letter or digit and uses letters, digits, \`_\` or \`-\`). Start with frontmatter \`keywords: [...]\` (required), then \`# Title\`, dated fact lines (with \`until YYYY-MM-DD\` when time-bound), and \`[[slug]]\` links to related notes.`,
         "- Before creating a note, search with memory_search and update an existing note rather than adding a near duplicate.",
+        "- To delete a note, write it empty; rho removes empty notes at the nightly upkeep.",
         "- Keywords: choose words that anticipate future questions — synonyms, both Chinese and English, the broader category, and uses — never words so broad they fit anything.",
         "- Recalled notes attached to a message are background the owner would expect you to know. Use them only where they bear on the request, and silently: never say you remembered, recalled or looked anything up, and never recite a note.",
         "",

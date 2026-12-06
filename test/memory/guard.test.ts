@@ -143,4 +143,15 @@ describe("validateNote and noteDenial", () => {
 
     expect(noteDenial(write(join(dir, "ws", "other.md"), "# no keywords"), nenv())).toBeUndefined();
   });
+
+  test("emptying a note is allowed: it is how a merged or retired note is deleted", () => {
+    const notesDir = join(dir, "memory");
+    mkdirSync(notesDir, { recursive: true });
+    const nenv = () => ({ ...env(), notesDir, noteBytes: 2048 });
+    expect(validateNote("nas", "", 2048)).toBeUndefined();
+    expect(validateNote("nas", "  \n\n", 2048)).toBeUndefined();
+    expect(noteDenial(write(join(notesDir, "nas.md"), ""), nenv())).toBeUndefined();
+    writeFileSync(join(notesDir, "nas.md"), validNote);
+    expect(noteDenial({ tool: "edit", input: { path: join(notesDir, "nas.md"), oldText: validNote, newText: "" } }, nenv())).toBeUndefined();
+  });
 });
