@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryPaths, type MemoryPaths } from "../../src/memory/files.ts";
-import { pruneExpiredMemory, runUpkeepTask } from "../../src/memory/upkeep-run.ts";
+import { createNoteIndex, notesDir } from "../../src/memory/notes.ts";
+import { pruneExpiredMemory, pruneExpiredNotes, runUpkeepTask } from "../../src/memory/upkeep-run.ts";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} };
 const today = new Date("2026-12-05T12:00:00Z");
@@ -99,5 +100,47 @@ describe("runUpkeepTask deletes in code", () => {
     const memory = readFileSync(paths.memory, "utf8");
     expect(memory).not.toContain("gone");
     expect(memory).toContain("here");
+  });
+});
+
+describe("pruneExpiredNotes", () => {
+  test("removes expired lines, deletes empty notes, and leaves unparsable notes untouched", () => {
+    const nDir = notesDir(dir);
+    mkdirSync(nDir, { recursive: true });
+
+    const partial = join(nDir, "partial.md");
+    writeFileSync(
+      partial,
+      "---\nkeywords: [nas]\n---\n# NAS\n(2026-11-01, until 2026-11-30) x\n(2026-11-01) keep\n",
+    );
+    const allExpired = join(nDir, "gone.md");
+    writeFileSync(allExpired, "---\nkeywords: [trip]\n---\n# Trip\n(2026-11-01, until 2026-11-30) only fact\n");
+    const emptyNote = join(nDir, "empty.md");
+    writeFileSync(emptyNote, "");
+    const malformed = join(nDir, "bad.md");
+    const badBytes = "---\nkeywords: [bad]\n(2026-11-01, until 2026-11-30) unclosed frontmatter\n";
+    writeFileSync(malformed, badBytes);
+
+    const res = pruneExpiredNotes({ dir: nDir, timeZone: "UTC", now: new Date("2026-12-06T12:00:00Z"), log: quiet });
+    expect(res).toEqual({ lines: 2, deleted: 2 });
+    expect(readFileSync(partial, "utf8")).toBe("---\nkeywords: [nas]\n---\n# NAS\n(2026-11-01) keep\n");
+    expect(existsSync(allExpired)).toBe(false);
+    expect(existsSync(emptyNote)).toBe(false);
+    expect(readFileSync(malformed, "utf8")).toBe(badBytes);
+  });
+
+  test("runUpkeepTask prunes notes even when there are no messages", async () => {
+    const nDir = notesDir(dir);
+    mkdirSync(nDir, { recursive: true });
+    writeFileSync(join(nDir, "expired.md"), "---\nkeywords: [x]\n---\n# X\n(until 2026-12-04) old\n");
+    const index = createNoteIndex(nDir, quiet);
+
+    const out = await runUpkeepTask(
+      dir,
+      async () => { throw new Error("the model must not be called"); },
+      { since, paths, timeZone: "UTC", now: today, log: quiet, notes: { index, dir: nDir, genericShare: 0.1 } },
+    );
+    expect(out).toEqual({ skipped: "no new messages since last upkeep" });
+    expect(existsSync(join(nDir, "expired.md"))).toBe(false);
   });
 });

@@ -1,10 +1,10 @@
 import { log as defaultLog, type Logger } from "../log.ts";
-import { UPKEEP_NAME, UPKEEP_PROMPT, UPKEEP_PROMPT_V1, UPKEEP_SCHEDULE, UPKEEP_SEEDED_KEY } from "../memory/upkeep.ts";
+import { UPKEEP_NAME, UPKEEP_PROMPT, UPKEEP_PROMPT_V1, UPKEEP_PROMPT_V2, UPKEEP_SCHEDULE, UPKEEP_SEEDED_KEY } from "../memory/upkeep.ts";
 import type { MetaStore } from "../store/db.ts";
 import { SILENT_PLACE, type CronEntry, type CronStore } from "./store.ts";
 
 /** Built-in upkeep prompts from earlier versions; a seeded entry still holding one is upgraded at startup. */
-const OLD_UPKEEP_PROMPTS: readonly string[] = [UPKEEP_PROMPT_V1];
+const OLD_UPKEEP_PROMPTS: readonly string[] = [UPKEEP_PROMPT_V1, UPKEEP_PROMPT_V2];
 
 /**
  * Seeds the built-in nightly upkeep cron task once in `rho.db`. If the owner later deletes it,

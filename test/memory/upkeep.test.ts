@@ -11,10 +11,10 @@ import { nextAfter } from "../../src/cron/schedule.ts";
 import { openAgent, type Agent } from "../../src/engine/agent.ts";
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import { ensureFiles, memoryPaths } from "../../src/memory/files.ts";
-import { RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
+import { createNoteIndex, notesDir, RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
 import { createSnapshots } from "../../src/memory/snapshot.ts";
 import { ensureUpkeepEntry } from "../../src/cron/upkeep-entry.ts";
-import { collectUpkeepMaterial, UPKEEP_PROMPT, UPKEEP_PROMPT_V1, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
+import { collectUpkeepMaterial, notesIndexText, UPKEEP_PROMPT, UPKEEP_PROMPT_V1, UPKEEP_PROMPT_V2, UPKEEP_SCHEDULE } from "../../src/memory/upkeep.ts";
 import { ACTIVITY_RETENTION_MS, pruneActivity, RUN_RETENTION_MS } from "../../src/memory/upkeep-run.ts";
 import { buildRouter } from "../../src/app/gateway.ts";
 import { GrantStore, MetaStore, openDb } from "../../src/store/db.ts";
@@ -91,11 +91,37 @@ describe("ensureUpkeepEntry", () => {
     expect(cronStore.get(first.id)!.body).toBe(UPKEEP_PROMPT);
     expect(lines).toHaveLength(1);
 
+    // An install from v9 storing UPKEEP_PROMPT_V2 is upgraded to current.
+    cronStore.update(first.id, { body: UPKEEP_PROMPT_V2 });
+    ensureUpkeepEntry(cronStore, metaStore, { now, timeZone: "UTC", timeoutSeconds: 300, log: logger });
+    expect(cronStore.get(first.id)!.body).toBe(UPKEEP_PROMPT);
+    expect(lines).toHaveLength(2);
+
     // An owner-edited body is left alone.
     cronStore.update(first.id, { body: "my own upkeep instructions" });
     ensureUpkeepEntry(cronStore, metaStore, { now, timeZone: "UTC", timeoutSeconds: 300, log: logger });
     expect(cronStore.get(first.id)!.body).toBe("my own upkeep instructions");
-    expect(lines).toHaveLength(1);
+    expect(lines).toHaveLength(2);
+  });
+
+  test("UPKEEP_PROMPT mentions the notes directory", () => {
+    expect(UPKEEP_PROMPT).toContain("notes directory");
+  });
+});
+
+describe("notesIndexText", () => {
+  test("lists slug, keywords, first fact and generic keywords", () => {
+    const nDir = notesDir(dir);
+    mkdirSync(nDir, { recursive: true });
+    writeFileSync(join(nDir, "nas.md"), "---\nkeywords: [模型, 2080Ti]\n---\n# NAS\n(2026-11-02) 22G VRAM\n(2026-11-03) second fact\n");
+    writeFileSync(join(nDir, "a.md"), "---\nkeywords: [模型, alpha]\n---\n# A\nfirst A\n");
+    writeFileSync(join(nDir, "b.md"), "---\nkeywords: [模型, beta]\n---\n# B\nfirst B\n");
+    const index = createNoteIndex(nDir, quiet);
+    const txt = notesIndexText(index, 0.1);
+    expect(txt.startsWith("<notes>")).toBe(true);
+    expect(txt.endsWith("</notes>")).toBe(true);
+    expect(txt).toContain("nas | 模型, 2080Ti | (2026-11-02) 22G VRAM");
+    expect(txt).toContain("Generic keywords (recall nothing alone): 模型");
   });
 });
 
@@ -192,9 +218,13 @@ describe("upkeep execution wiring", () => {
       rhoPid: 4242,
       installPaths: { agentDir },
       agentExempt: Object.values(memPaths),
+      agentExemptDirs: [notesDir(agentDir)],
       after: () => () => {},
       log: quiet,
     });
+
+    const nDir = notesDir(agentDir);
+    mkdirSync(nDir, { recursive: true });
 
     const memModel = { provider: "p", model: "memory-m" };
     const defaultModel = { provider: "p", model: "default-m" };
@@ -238,12 +268,14 @@ describe("upkeep execution wiring", () => {
       outgoingFor: () => undefined,
       openAgent: async (o) => {
         expect(o.upkeep).toBe(true);
-        expect(o.customTools?.map((t) => t.name)).toEqual(["memory_status"]);
+        expect(o.customTools?.map((t) => t.name)).toEqual(["memory_search", "memory_status"]);
         const agent = new FakeAgent();
         agent.modelRef = `${o.model.provider}/${o.model.model}`;
         agent.script(async (a, text) => {
           promptsSeen.push({ model: a.modelRef, text });
           checkResults.mem = (await o.approval.check({ tool: "edit", input: { path: memPaths.memory, oldText: "", newText: "- note (2026-11-27)\n" } }, {})).allow;
+          checkResults.noteOk = (await o.approval.check({ tool: "write", input: { path: join(nDir, "nas.md"), content: "---\nkeywords: [nas]\n---\n# NAS\n22G\n" } }, {})).allow;
+          checkResults.noteBad = (await o.approval.check({ tool: "write", input: { path: join(nDir, "bad.md"), content: "# no keywords" } }, {})).allow;
           checkResults.ws = (await o.approval.check({ tool: "write", input: { path: join(ws, "other.txt"), content: "x" } }, {})).allow;
           checkResults.bash = (await o.approval.check({ tool: "bash", input: { command: "ls" } }, {})).allow;
           a.emit({ role: "assistant", content: [{ type: "text", text: "updated memory" }], stopReason: "stop" });
@@ -306,7 +338,7 @@ describe("upkeep execution wiring", () => {
     expect(promptsSeen).toHaveLength(1);
     expect(promptsSeen[0]!.model).toBe("p/memory-m");
     expect(promptsSeen[0]!.text).toContain("prefer bun over npm");
-    expect(checkResults).toEqual({ mem: true, ws: false, bash: false });
+    expect(checkResults).toEqual({ mem: true, noteOk: true, noteBad: false, ws: false, bash: false });
     expect(reflectCalls).toBe(0);
     expect(posts).toEqual([]);
     expect(cronStore.history({ entryId: entry.id })[0]).toMatchObject({ status: "done", output: "updated memory" });

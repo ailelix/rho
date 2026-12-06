@@ -312,7 +312,16 @@ export function buildRouter(d: RouterDeps): Router {
           model: r.model,
           ephemeral: true,
           upkeep: true,
-          customTools: snap ? [memoryStatusTool(snap, { paths: memPaths, limits: memLimits })] : [],
+          customTools: snap
+            ? [
+                ...(noteIndex ? [memorySearchTool({ index: noteIndex })] : []),
+                memoryStatusTool(snap, {
+                  paths: memPaths,
+                  limits: memLimits,
+                  ...(memNotesDir && noteIndex ? { notes: { index: noteIndex, dir: memNotesDir, noteBytes: cfg.memory.noteBytes ?? 2048 } } : {}),
+                }),
+              ]
+            : [],
           approval: {
             check: async (call, o) => {
               if (call.tool === "write" || call.tool === "edit") {
@@ -320,12 +329,12 @@ export function buildRouter(d: RouterDeps): Router {
                 if (capDenied) return capDenied;
                 const raw = typeof call.input.path === "string" ? call.input.path : "";
                 const resolved = raw ? resolveToolPath(raw, { workspace, home }) : "";
-                if (!resolved || !isUnlinkedMemoryFile(resolved, realish(resolved), memList)) {
-                  return { allow: false, why: "upkeep may only write MEMORY.md or USER.md", endRun: false };
+                if (!resolved || !isUnlinkedMemoryFile(resolved, realish(resolved), memList, memNotesDir ? [memNotesDir] : undefined)) {
+                  return { allow: false, why: "upkeep may only write MEMORY.md, USER.md or notes", endRun: false };
                 }
                 return approvals.check(r.approvalKey, call, o);
               }
-              if (call.tool === "read" || call.tool === "memory_status") {
+              if (call.tool === "read" || call.tool === "memory_status" || call.tool === "memory_search") {
                 return approvals.check(r.approvalKey, call, o);
               }
               return { allow: false, why: `${call.tool} is not an upkeep tool`, endRun: false };
@@ -817,7 +826,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         ...(u.cronEntryId ? { cronEntryId: u.cronEntryId } : {}),
         roleName: u.roleName,
       });
-    }, { ...o, paths: memPaths, timeZone: cfg.timezone });
+    }, {
+      ...o,
+      paths: memPaths,
+      timeZone: cfg.timezone,
+      ...(noteIndex ? { notes: { index: noteIndex, dir: memNotesDir, genericShare: cfg.memory.genericShare } } : {}),
+    });
   };
 
   let stopAll: (() => Promise<void>) | undefined;

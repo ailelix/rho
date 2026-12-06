@@ -1,10 +1,11 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { MetaStore } from "../store/db.ts";
 import { isExpired, todayIn } from "./expiry.ts";
 import { MEMORY_NAMES, type MemoryPaths } from "./files.ts";
-import { collectUpkeepMaterial, UPKEEP_PROMPT } from "./upkeep.ts";
+import { parseNote, SLUG_RE, type NoteIndex } from "./notes.ts";
+import { collectUpkeepMaterial, notesIndexText, UPKEEP_PROMPT } from "./upkeep.ts";
 
 export const UPKEEP_MANUAL_LAST_KEY = "upkeep_manual_last";
 export const UPKEEP_MANUAL_SUCCESS_KEY = "upkeep_manual_last_success";
@@ -41,6 +42,7 @@ export interface UpkeepTaskOptions {
   timeZone: string;
   now?: Date;
   log?: Logger;
+  notes?: { index: NoteIndex; dir: string; genericShare: number };
 }
 
 export type MemoryExpiryCounts = { memory: number; user: number };
@@ -77,6 +79,86 @@ export function pruneExpiredMemory(o: { paths: MemoryPaths; timeZone: string; no
   return removed;
 }
 
+export function pruneExpiredNotes(o: { dir: string; timeZone: string; now?: Date; log?: Logger }): { lines: number; deleted: number } {
+  const today = todayIn(o.timeZone, o.now ?? new Date());
+  const log = o.log ?? defaultLog;
+  let names: string[];
+  try {
+    names = readdirSync(o.dir);
+  } catch {
+    return { lines: 0, deleted: 0 };
+  }
+
+  let totalLines = 0;
+  let deleted = 0;
+  for (const name of names) {
+    if (!name.endsWith(".md")) continue;
+    const slug = name.slice(0, -3);
+    if (!SLUG_RE.test(slug)) continue;
+    const fullPath = join(o.dir, name);
+    try {
+      if (!statSync(fullPath).isFile()) continue;
+    } catch {
+      continue;
+    }
+
+    let raw: string;
+    try {
+      raw = readFileSync(fullPath, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") log.warn(`note expiry: cannot read ${fullPath}: ${(e as Error).message}`, "memory");
+      continue;
+    }
+
+    const parsed = parseNote(raw, slug);
+    if (!parsed.ok) continue;
+
+    const hasBom = raw.startsWith("\uFEFF");
+    const withoutBom = hasBom ? raw.slice(1) : raw;
+    const eol = withoutBom.includes("\r\n") ? "\r\n" : "\n";
+    const lines = withoutBom.replace(/\r\n?/g, "\n").split("\n");
+
+    let fmEnd = 0;
+    if (/^---[ \t]*$/.test(lines[0] ?? "")) {
+      for (let i = 1; i < lines.length; i++) {
+        if (/^---[ \t]*$/.test(lines[i]!)) {
+          fmEnd = i + 1;
+          break;
+        }
+      }
+    }
+
+    const fmLines = lines.slice(0, fmEnd);
+    const bodyLines = lines.slice(fmEnd);
+    const keptBody = bodyLines.filter((line) => !isExpired(line, today));
+    const removed = bodyLines.length - keptBody.length;
+    const nextText = (hasBom ? "\uFEFF" : "") + [...fmLines, ...keptBody].join(eol);
+    const parsedAfter = parseNote(nextText, slug);
+
+    if (parsedAfter.ok && parsedAfter.facts.length === 0) {
+      try {
+        unlinkSync(fullPath);
+        deleted++;
+        totalLines += removed;
+        log.info(`memory expiry: deleted empty note ${name}`, "memory");
+      } catch (e) {
+        log.warn(`note expiry: cannot delete ${fullPath}: ${(e as Error).message}`, "memory");
+      }
+      continue;
+    }
+
+    if (removed === 0) continue;
+    try {
+      writeFileSync(fullPath, nextText);
+      totalLines += removed;
+      log.info(`memory expiry: removed ${removed} expired line${removed === 1 ? "" : "s"} from ${name}`, "memory");
+    } catch (e) {
+      log.warn(`note expiry: cannot write ${fullPath}: ${(e as Error).message}`, "memory");
+    }
+  }
+  return { lines: totalLines, deleted };
+}
+
 export type RunUpkeepUnattended = (
   prompt: string,
   o: { preGrants: string[]; roleName: string; cronEntryId?: string },
@@ -98,10 +180,19 @@ export async function runUpkeepTask(
     ...(o.now ? { now: o.now } : {}),
     ...(o.log ? { log: o.log } : {}),
   });
+  if (o.notes) {
+    pruneExpiredNotes({
+      dir: o.notes.dir,
+      timeZone: o.timeZone,
+      ...(o.now ? { now: o.now } : {}),
+      ...(o.log ? { log: o.log } : {}),
+    });
+  }
   const mat = collectUpkeepMaterial({ root: dataDir, since: o.since });
   if (mat.messageCount === 0) return { skipped: "no new messages since last upkeep" };
   const roleName = o.roleName ?? "memory";
-  return runUnattended(`${o.body ?? UPKEEP_PROMPT}\n\n${mat.text}`, {
+  const idx = o.notes ? `\n\n${notesIndexText(o.notes.index, o.notes.genericShare)}` : "";
+  return runUnattended(`${o.body ?? UPKEEP_PROMPT}\n\n${mat.text}${idx}`, {
     preGrants: o.preGrants ?? [],
     roleName,
     ...(o.cronEntryId ? { cronEntryId: o.cronEntryId } : {}),

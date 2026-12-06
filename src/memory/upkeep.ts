@@ -3,7 +3,7 @@
  * and builds the recent-conversation material since the last successful upkeep run.
  */
 import { basename } from "node:path";
-import { withoutRecall } from "./notes.ts";
+import { withoutRecall, type NoteIndex } from "./notes.ts";
 import { mtimeOf, readBounded, roleOf, sessionFiles, textOf } from "./recall.ts";
 
 export const UPKEEP_SEEDED_KEY = "upkeep_seeded";
@@ -30,7 +30,7 @@ export const UPKEEP_PROMPT_V1 = [
   "- Reply briefly summarizing what changed (or that no changes were needed).",
 ].join("\n");
 
-export const UPKEEP_PROMPT = [
+export const UPKEEP_PROMPT_V2 = [
   "Maintain rho's memory files (MEMORY.md and USER.md) using the recent conversation material below and the current contents shown in <memory>.",
   "",
   "What to do:",
@@ -44,6 +44,37 @@ export const UPKEEP_PROMPT = [
   "- Do not verify claims by running commands; work only from the material and the current memory files.",
   "- Reply briefly summarizing what changed (or that no changes were needed).",
 ].join("\n");
+
+export const UPKEEP_PROMPT = [
+  "Maintain rho's memory files (MEMORY.md and USER.md) and linked notes directory using the recent conversation material below, the current files in <memory>, and the notes index in <notes>.",
+  "",
+  "What to do:",
+  "- Add durable facts worth keeping: put what applies to almost any conversation (user preferences, habits, standing rules, broad lessons) in MEMORY.md or USER.md, and facts about one particular thing (a machine, project, person, trip, or distilled points from material the owner sent) in notes under the notes directory.",
+  "- Move lines about one particular thing out of MEMORY.md or USER.md into notes without keeping both copies. Only move a fact from a note into a file when it has proved to matter in most conversations.",
+  "- Do not keep rho's own configuration or state (installed or working MCP servers, skills, approval rules, or .env contents), secrets, one-off task progress, or details easily found via memory_search.",
+  "- Merge duplicate notes (write the survivor and empty the other so code deletes it), keeping `[[slug]]` links pointing at the survivor.",
+  "- Split notes that exceed the note byte cap, and fix dangling `[[links]]`.",
+  "- Widen keywords of notes that the recent conversations should have recalled, and replace generic keywords (listed in <notes>) with specific ones.",
+  "- Merge duplicates, condense verbose lines, and delete facts that are stale or contradicted by the material.",
+  "- Delete one-off facts whose date has passed, and add `until YYYY-MM-DD` to time-bound facts that lack it.",
+  "- Write one fact per line, dated e.g. `(2026-11-27)`. Record facts, not guesses.",
+  "- Stay strictly under each file's byte cap and each note's byte cap.",
+  "- Use read, write, or edit on the two memory files and the notes directory only (plus memory_search and memory_status), and touch nothing else.",
+  "- Do not verify claims by running commands; work only from the material, memory_search, the current memory files, and notes.",
+  "- Reply briefly summarizing what changed (or that no changes were needed).",
+].join("\n");
+
+export function notesIndexText(index: NoteIndex, genericShare: number): string {
+  const notes = index.all();
+  const generic = [...index.generic(genericShare)].sort();
+  const lines = ["<notes>"];
+  for (const n of notes) {
+    lines.push(`${n.slug} | ${n.keywords.join(", ")} | ${n.facts[0] ?? ""}`);
+  }
+  lines.push(`Generic keywords (recall nothing alone): ${generic.length > 0 ? generic.join(", ") : "(none)"}`);
+  lines.push("</notes>");
+  return lines.join("\n");
+}
 
 export interface UpkeepMaterial {
   text: string;
