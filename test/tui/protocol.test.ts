@@ -195,6 +195,7 @@ test("status goal and goal history events round-trip and reject invalid payloads
     entries: [
       { kind: "event" as const, event: "goal_start" as const },
       { kind: "event" as const, event: "goal_continue" as const, round: 2 },
+      { kind: "event" as const, event: "learn" as const },
     ],
   };
   expect(parseServerFrame(encode(hist).trim())).toEqual(hist);

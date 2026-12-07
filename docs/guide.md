@@ -47,6 +47,17 @@ enabled = true
 `<data_dir>/agent/SOUL.md` sets who rho is and how it talks  
 Write it yourself and rho follows it as your own instructions
 
+## Skills
+
+Skills live under `<data_dir>/agent/skills/<name>/SKILL.md` and hold repeatable ways of doing things, separate from memory.
+
+```text
+/learn [focus]      turn what worked in this session into a skill (or update an existing one)
+```
+
+- `/learn` runs after any active run in the session to capture the steps, tools, and pitfalls into a skill (or update an existing one), then reloads skills so it is ready at once
+- Skill writes go through ordinary write/edit approval; nightly upkeep maintains memory only and leaves skills alone
+
 ## Cron
 
 rho can do things later or on a schedule: run a prompt, run a script, or just remind you  

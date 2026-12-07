@@ -70,6 +70,7 @@
       "revised": "Reply revised after review",
       "goalStarted": "Goal started",
       "goalContinuing": "Continuing goal (round {round})",
+      "learnStarted": "Learning a skill",
       "subagentFinished": "Subagent {short} finished",
       "subagentFailed": "Subagent {short} failed",
       "approval": {

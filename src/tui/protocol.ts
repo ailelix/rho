@@ -111,7 +111,7 @@ function parseHistoryEntry(v: unknown): HistoryEntry | undefined {
   switch (v.kind) {
     case "compacted": return { kind: "compacted" };
     case "event":
-      if (v.event === "resumed" || v.event === "revised" || v.event === "goal_start") return { kind: "event", event: v.event };
+      if (v.event === "resumed" || v.event === "revised" || v.event === "goal_start" || v.event === "learn") return { kind: "event", event: v.event };
       if (v.event === "goal_continue" && typeof v.round === "number" && Number.isInteger(v.round) && v.round >= 1) {
         return { kind: "event", event: "goal_continue", round: v.round };
       }

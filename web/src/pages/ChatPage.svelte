@@ -113,6 +113,7 @@
     if (e.event === "revised") return i18n.t("app.chat.revised");
     if (e.event === "goal_start") return i18n.t("app.chat.goalStarted");
     if (e.event === "goal_continue") return i18n.t("app.chat.goalContinuing", { round: e.round });
+    if (e.event === "learn") return i18n.t("app.chat.learnStarted");
     return i18n.t(e.ok ? "app.chat.subagentFinished" : "app.chat.subagentFailed", { short: e.subagent });
   }
 

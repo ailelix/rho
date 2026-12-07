@@ -1012,10 +1012,11 @@ test("Plan 5: PgUp/PgDn, mouse wheel, OSC 52 drag copy, Ctrl+Shift+Up/Down owner
   expect(s.lines().join("\n")).not.toContain("Search");
 
   // Live history replacement (e.g. /session load) and append chunks work cleanly.
-  s.feed({ t: "history", entries: [{ kind: "you", text: "NEW_SESSION_ONLY" }] });
+  s.feed({ t: "history", entries: [{ kind: "you", text: "NEW_SESSION_ONLY" }, { kind: "event", event: "learn" }] });
   s.feed({ t: "history", entries: [{ kind: "rho", text: "CHUNKED_TAIL" }], append: true });
   const replaced = s.lines().join("\n");
   expect(replaced).toContain("NEW_SESSION_ONLY");
+  expect(replaced).toContain("learned a skill");
   expect(replaced).toContain("CHUNKED_TAIL");
   expect(replaced).not.toContain("OMEGA_OWNER_MSG");
 });

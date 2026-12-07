@@ -70,6 +70,7 @@
       "revised": "回复经审查后已修改",
       "goalStarted": "目标已启动",
       "goalContinuing": "继续执行目标（第 {round} 轮）",
+      "learnStarted": "正在学习技能",
       "subagentFinished": "子代理 {short} 已完成",
       "subagentFailed": "子代理 {short} 失败",
       "approval": {

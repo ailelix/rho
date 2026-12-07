@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSessionHistory } from "../../src/gateway/history.ts";
-import { goalContinuePrompt, goalStartPrompt, RESUME_PROMPT, revisePrompt, subagentReport } from "../../src/gateway/internal-prompts.ts";
+import { goalContinuePrompt, goalStartPrompt, learnPrompt, RESUME_PROMPT, revisePrompt, subagentReport } from "../../src/gateway/internal-prompts.ts";
 import { RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
 
 const dirs: string[] = [];
@@ -171,6 +171,8 @@ test("readSessionHistory shows the prompts rho sent itself as events, not as the
     msg("m14", "m13", "assistant", { content: [{ type: "text", text: "Working on it." }], stopReason: "stop" }),
     msg("m15", "m14", "user", { content: goalContinuePrompt(2, "add tests", "ship /goal") }),
     msg("m16", "m15", "assistant", { content: [{ type: "text", text: "Tests added." }], stopReason: "stop" }),
+    msg("m17", "m16", "user", { content: learnPrompt("x") }),
+    msg("m18", "m17", "assistant", { content: [{ type: "text", text: "Saved skill." }], stopReason: "stop" }),
   ]);
   expect(await readSessionHistory(file, false)).toEqual([
     { kind: "you", text: "Build it" },
@@ -187,6 +189,8 @@ test("readSessionHistory shows the prompts rho sent itself as events, not as the
     { kind: "rho", text: "Working on it." },
     { kind: "event", event: "goal_continue", round: 2 },
     { kind: "rho", text: "Tests added." },
+    { kind: "event", event: "learn" },
+    { kind: "rho", text: "Saved skill." },
   ]);
 });
 
