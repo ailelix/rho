@@ -73,6 +73,10 @@ export function createSnapshots(o: {
         `- MEMORY.md: ${o.paths.memory}`,
         `- USER.md: ${o.paths.user}`,
         `- Notes directory: ${nDir}`,
+        // Action lines first: a model that reads only reference rules treats memory as optional and never writes.
+        "When to act (do both on your own, without being asked):",
+        "- Save as you go: when the owner mentions a lasting fact about themselves, their machines, projects, people, plans or preferences, or sends material whose points matter to them, write it down in that same run, before you reply — even when it was said in passing while asking something else. One particular thing goes in a note; what applies to almost every conversation goes in MEMORY.md or USER.md.",
+        "- Look before you answer: when a request may depend on the owner's own setup, history, people or plans and the facts are not in this context, call memory_search first. Notes the owner's words matched already appear at the top of the message between `[Memory: …]` and `[End of memory]`; search for what they do not cover.",
         "Rules for memory:",
         "- Keep in MEMORY.md and USER.md: what applies to almost any conversation — the user's preferences and habits, language, how they like answers, standing habits, and lessons learned (what failed and what worked) that apply everywhere.",
         "- Keep in notes (<notes>/<slug>.md): facts about one particular thing that matter only when it comes up — a machine's specs, a project's details, a person, a trip, or distilled points from material the owner sent (never keep the original material).",

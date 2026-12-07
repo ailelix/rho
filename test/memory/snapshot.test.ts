@@ -71,6 +71,18 @@ describe("the section", () => {
     expect(sec).toContain("disagrees with what you see now");
   });
 
+  test("tells rho to save and to search on its own, before the reference rules", () => {
+    // A weaker model (dpsk 4.1 flash, 2026-12-07) wrote no note and searched nothing until told: the rules
+    // described memory but never said when to act. The action lines come first, where they are read.
+    const sec = snap().section();
+    const act = sec.indexOf("When to act");
+    expect(act).toBeGreaterThan(0);
+    expect(act).toBeLessThan(sec.indexOf("Rules for memory"));
+    expect(sec).toContain("in that same run, before you reply");
+    expect(sec).toContain("without being asked");
+    expect(sec).toContain("call memory_search first");
+  });
+
   test("an empty file shows (empty)", () => {
     // The files were created with a header, so "empty" means a file with only whitespace.
     writeFileSync(p.memory, "\n");

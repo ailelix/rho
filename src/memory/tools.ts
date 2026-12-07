@@ -23,7 +23,8 @@ export function memorySearchTool(o: { index: NoteIndex; sessions?: RecallOptions
   return {
     name: "memory_search",
     label: "Memory search",
-    description: "Search linked memory notes (by slug, title, keywords, or body) and past sessions.",
+    description:
+      "Search what you know about the owner: memory notes (their machines, projects, people, plans, preferences, and material they sent) and past conversations. Call it before answering whenever the request may depend on something the owner told you earlier that is not in this context, and before creating a note, so you update an existing one instead.",
     parameters: searchParams,
     async execute(_id, args) {
       const terms = args.query.toLowerCase().split(/\s+/).filter(Boolean);

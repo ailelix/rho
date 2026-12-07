@@ -33,6 +33,12 @@ describe("tiers", () => {
 });
 
 describe("memory_search", () => {
+  test("its description says when to call it, not only what it does", () => {
+    const d = (memorySearchTool({ index: createNoteIndex(nDir) }) as { description: string }).description;
+    expect(d).toContain("before answering");
+    expect(d).toContain("before creating a note");
+  });
+
   test("memory_search lists notes before conversations", async () => {
     writeFileSync(join(nDir, "nas.md"), "---\nkeywords: [NAS, 部署]\n---\n# NAS\n(2026-11-02) 22G VRAM\n");
     writeFileSync(join(nDir, "homelab.md"), "---\nkeywords: [homelab]\n---\n# Homelab\nSee [[nas]]\n");
