@@ -5,7 +5,7 @@
  */
 import { ConfigError } from "../config/load.ts";
 
-export type Schedule = { kind: "once"; at: Date } | { kind: "cron"; expr: string };
+export type Schedule = { kind: "once"; at: Date } | { kind: "cron"; expr: string } | { kind: "webhook" };
 
 /** The parts of the parsed expression: each is the set of values it matches. */
 export interface CronFields { minute: Set<number>; hour: Set<number>; dom: Set<number>; month: Set<number>; dow: Set<number>; domStar: boolean; dowStar: boolean }
@@ -126,6 +126,7 @@ const MAX_STEPS = 5 * 366 * 24 * 60;   // five years of minutes: past that, the 
 
 /** The first time strictly after `after` that the schedule matches, in `timeZone`. */
 export function nextOccurrence(s: Schedule, timeZone: string, after: Date): Date | undefined {
+  if (s.kind === "webhook") return undefined;
   // A one-off keeps its own time whether or not it has passed, so a missed one still fires at startup.
   if (s.kind === "once") return s.at;
   const f = fieldsOf(s.expr);
@@ -152,6 +153,7 @@ export function isDue(next: Date, now: Date): boolean {
 
 /** The entry's next time after `now`; a one-off keeps its own time so a missed one still fires. */
 export function nextAfter(s: Schedule, timeZone: string, now: Date): Date | undefined {
+  if (s.kind === "webhook") return undefined;
   if (s.kind === "once") return s.at;
   return nextOccurrence(s, timeZone, now);
 }

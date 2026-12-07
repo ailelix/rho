@@ -191,3 +191,70 @@ describe("watch entries", () => {
     expect(entryName({ body: "", criteria: "\n  bank mail\nmore" })).toBe("bank mail");
   });
 });
+
+describe("webhook entries and triggers", () => {
+  test("a webhook schedule round-trips through add and get with nextAt undefined", () => {
+    const e = entry({ schedule: { kind: "webhook" }, webhookTokenHash: "abc123", dedup: false });
+    expect(e.nextAt).toBeUndefined();
+    const got = store.get(e.id)!;
+    expect(got.schedule).toEqual({ kind: "webhook" });
+    expect(got.nextAt).toBeUndefined();
+    expect(got.webhookTokenHash).toBe("abc123");
+    expect(got.dedup).toBe(false);
+    expect(store.due(NOW)).toEqual([]);
+  });
+
+  test("setWebhookToken updates and clears the token hash", () => {
+    const e = entry({ schedule: { kind: "webhook" } });
+    store.setWebhookToken(e.id, "hash-1");
+    expect(store.get(e.id)?.webhookTokenHash).toBe("hash-1");
+    store.setWebhookToken(e.id, null);
+    expect(store.get(e.id)?.webhookTokenHash).toBeUndefined();
+  });
+
+  test("claimWebhook stores payload, enforces maxWaiting in one transaction, and waiting orders by at then insertion", () => {
+    const e = entry({ schedule: { kind: "webhook" } });
+    const t1 = store.claimWebhook(e, new Date("2026-11-20T08:00:02Z"), "second-at", 20);
+    const t2 = store.claimWebhook(e, new Date("2026-11-20T08:00:01Z"), "first-at", 20);
+    const t3 = store.claimWebhook(e, new Date("2026-11-20T08:00:02Z"), "", 20);
+    expect(t1).not.toBe("full");
+    expect(t2).not.toBe("full");
+    expect(t3).not.toBe("full");
+
+    for (let i = 3; i < 20; i++) {
+      expect(store.claimWebhook(e, new Date(`2026-11-20T08:01:${String(i).padStart(2, "0")}Z`), `p-${i}`, 20)).not.toBe("full");
+    }
+    expect(store.claimWebhook(e, new Date("2026-11-20T08:02:00Z"), "overflow", 20)).toBe("full");
+
+    const waiting = store.waiting(e.id);
+    expect(waiting).toHaveLength(20);
+    expect(waiting[0]!.payload).toBe("first-at");
+    expect(waiting[1]!.payload).toBe("second-at");
+    expect(waiting[2]!.payload).toBe("");
+  });
+
+  test("two concurrent claims racing for the 20th slot accept exactly one", async () => {
+    const e = entry({ schedule: { kind: "webhook" } });
+    for (let i = 0; i < 19; i++) {
+      expect(store.claimWebhook(e, new Date(NOW.getTime() + i), `p-${i}`, 20)).not.toBe("full");
+    }
+    const [a, b] = await Promise.all([
+      Promise.resolve().then(() => store.claimWebhook(e, new Date(NOW.getTime() + 100), "race-a", 20)),
+      Promise.resolve().then(() => store.claimWebhook(e, new Date(NOW.getTime() + 100), "race-b", 20)),
+    ]);
+    const accepted = [a, b].filter((x) => x !== "full");
+    const full = [a, b].filter((x) => x === "full");
+    expect(accepted).toHaveLength(1);
+    expect(full).toHaveLength(1);
+    expect(store.waiting(e.id)).toHaveLength(20);
+  });
+
+  test("claimWebhook stores null payload for manual runs", () => {
+    const e = entry({ schedule: { kind: "webhook" } });
+    const t = store.claimWebhook(e, NOW, null, 20);
+    expect(t).not.toBe("full");
+    if (t === "full") throw new Error("unexpected full");
+    expect(t.payload).toBeNull();
+    expect(store.waiting(e.id)[0]!.payload).toBeNull();
+  });
+});

@@ -94,7 +94,9 @@ function serializeCronEntry(e: CronEntry, watch?: WatchToolDeps) {
     schedule:
       e.schedule.kind === "cron"
         ? { kind: "cron", expr: e.schedule.expr }
-        : { kind: "once", at: e.schedule.at.getTime() },
+        : e.schedule.kind === "webhook"
+          ? { kind: "webhook" }
+          : { kind: "once", at: e.schedule.at.getTime() },
     place: e.place,
     preGrants: e.preGrants,
     paused: e.paused,

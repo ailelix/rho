@@ -127,6 +127,10 @@ const MIGRATIONS: string[] = [
      reason TEXT)`,
   `CREATE INDEX approval_records_run ON approval_records(run_id)`,
   `CREATE INDEX approval_records_at ON approval_records(at DESC)`,
+  // v11 plan 3: webhook triggers, per-entry token hash, watch dedup switch, and stored payload.
+  `ALTER TABLE cron_entries ADD COLUMN webhook_token_hash TEXT`,
+  `ALTER TABLE cron_entries ADD COLUMN dedup INTEGER`,
+  `ALTER TABLE cron_triggers ADD COLUMN payload TEXT`,
 ];
 
 export function openDb(path: string): Database {

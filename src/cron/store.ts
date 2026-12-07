@@ -38,6 +38,10 @@ export interface CronEntry {
   gate?: CronGate;
   /** A watch's criteria text: what counts as important. */
   criteria?: string;
+  /** SHA-256 hex digest of the webhook token, present only for webhook entries. */
+  webhookTokenHash?: string;
+  /** Whether a webhook watch deduplicates identical payloads within 10 minutes (defaults to true). */
+  dedup?: boolean;
 }
 
 export type TriggerStatus = "claimed" | "running" | "done" | "failed" | "interrupted" | "skipped";
@@ -51,17 +55,19 @@ export interface CronTrigger {
   messageIds: string[];
   sessionFile?: string;
   resumeCount?: number;
+  payload?: string | null;
 }
 
 interface EntryRow {
   id: string; kind: string; body: string; schedule_kind: string; schedule_value: string; place: string;
   pre_grants: string; paused: number; next_at: number | null; timeout_seconds: number; created_at: number;
   role: string | null; upkeep: number; name: string | null; gate: string | null; criteria: string | null;
+  webhook_token_hash: string | null; dedup: number | null;
 }
 
 interface TriggerRow {
   id: string; entry_id: string; at: number; status: string; output: string; message_ids: string;
-  session_file: string | null; resume_count: number;
+  session_file: string | null; resume_count: number; payload: string | null;
 }
 
 const entryOf = (r: EntryRow): CronEntry => ({
@@ -71,7 +77,9 @@ const entryOf = (r: EntryRow): CronEntry => ({
   body: r.body,
   schedule: r.schedule_kind === "once"
     ? { kind: "once", at: new Date(r.schedule_value) }
-    : { kind: "cron", expr: r.schedule_value },
+    : r.schedule_kind === "webhook"
+      ? { kind: "webhook" }
+      : { kind: "cron", expr: r.schedule_value },
   place: r.place,
   preGrants: JSON.parse(r.pre_grants) as string[],
   paused: r.paused === 1,
@@ -82,6 +90,8 @@ const entryOf = (r: EntryRow): CronEntry => ({
   ...(r.upkeep ? { upkeep: true } : {}),
   ...(r.gate ? { gate: JSON.parse(r.gate) as CronGate } : {}),
   ...(r.criteria ? { criteria: r.criteria } : {}),
+  ...(r.webhook_token_hash ? { webhookTokenHash: r.webhook_token_hash } : {}),
+  ...(r.dedup !== null ? { dedup: r.dedup === 1 } : {}),
 });
 
 const triggerOf = (r: TriggerRow): CronTrigger => ({
@@ -93,6 +103,7 @@ const triggerOf = (r: TriggerRow): CronTrigger => ({
   messageIds: JSON.parse(r.message_ids) as string[],
   ...(r.session_file ? { sessionFile: r.session_file } : {}),
   ...(r.resume_count > 0 ? { resumeCount: r.resume_count } : {}),
+  payload: r.payload,
 });
 
 const NAME_FALLBACK_CHARS = 40;
@@ -108,7 +119,7 @@ export function entryName(e: Pick<CronEntry, "name" | "body"> & { criteria?: str
   return line.length <= NAME_FALLBACK_CHARS ? line : `${line.slice(0, NAME_FALLBACK_CHARS - 1)}…`;
 }
 
-const scheduleValue = (s: Schedule): string => (s.kind === "once" ? s.at.toISOString() : s.expr);
+const scheduleValue = (s: Schedule): string => (s.kind === "once" ? s.at.toISOString() : s.kind === "webhook" ? "" : s.expr);
 
 export class CronStore {
   constructor(private readonly db: Database) {}
@@ -126,13 +137,14 @@ export class CronStore {
     const id = e.id ?? crypto.randomUUID();
     const nextAt = nextAfter(e.schedule, e.timeZone, e.now);
     this.db.query(
-      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at, role, upkeep, name, gate, criteria)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cron_entries(id, kind, body, schedule_kind, schedule_value, place, pre_grants, paused, next_at, timeout_seconds, created_at, role, upkeep, name, gate, criteria, webhook_token_hash, dedup)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id, e.kind, e.body, e.schedule.kind, scheduleValue(e.schedule), e.place, JSON.stringify(e.preGrants),
       e.paused ? 1 : 0, nextAt ? nextAt.getTime() : null, e.timeoutSeconds, e.now.getTime(),
       e.role ?? null, e.upkeep ? 1 : 0, e.name?.trim() || null,
       e.gate ? JSON.stringify(e.gate) : null, e.criteria ?? null,
+      e.webhookTokenHash ?? null, e.dedup === undefined ? null : e.dedup ? 1 : 0,
     );
     return this.get(id)!;
   }
@@ -143,12 +155,14 @@ export class CronStore {
     const next = { ...cur, ...patch };
     this.db.query(
       `UPDATE cron_entries SET kind = ?, body = ?, schedule_kind = ?, schedule_value = ?, place = ?, pre_grants = ?,
-       paused = ?, next_at = ?, timeout_seconds = ?, role = ?, upkeep = ?, name = ?, gate = ?, criteria = ? WHERE id = ?`,
+       paused = ?, next_at = ?, timeout_seconds = ?, role = ?, upkeep = ?, name = ?, gate = ?, criteria = ?,
+       webhook_token_hash = ?, dedup = ? WHERE id = ?`,
     ).run(
       next.kind, next.body, next.schedule.kind, scheduleValue(next.schedule), next.place, JSON.stringify(next.preGrants),
       next.paused ? 1 : 0, next.nextAt ? next.nextAt.getTime() : null, next.timeoutSeconds,
       next.role ?? null, next.upkeep ? 1 : 0, next.name?.trim() || null,
-      next.gate ? JSON.stringify(next.gate) : null, next.criteria ?? null, id,
+      next.gate ? JSON.stringify(next.gate) : null, next.criteria ?? null,
+      next.webhookTokenHash ?? null, next.dedup === undefined ? null : next.dedup ? 1 : 0, id,
     );
   }
 
@@ -193,6 +207,35 @@ export class CronStore {
     this.db.query("INSERT INTO cron_triggers(id, entry_id, at, status) VALUES(?, ?, ?, 'claimed')")
       .run(id, entry.id, at.getTime());
     return { id, entryId: entry.id, at, status: "claimed", output: "", messageIds: [] };
+  }
+
+  /** Atomically checks the waiting queue cap and inserts a claimed webhook trigger with its payload. */
+  claimWebhook(entry: CronEntry, at: Date, payload: string | null, maxWaiting: number): CronTrigger | "full" {
+    const id = crypto.randomUUID();
+    return this.db.transaction((): CronTrigger | "full" => {
+      const { n } = this.db
+        .query("SELECT COUNT(*) AS n FROM cron_triggers WHERE entry_id = ? AND status = 'claimed'")
+        .get(entry.id) as { n: number };
+      if (n >= maxWaiting) return "full";
+      this.db
+        .query("INSERT INTO cron_triggers(id, entry_id, at, status, payload) VALUES(?, ?, ?, 'claimed', ?)")
+        .run(id, entry.id, at.getTime(), payload);
+      return { id, entryId: entry.id, at, status: "claimed", output: "", messageIds: [], payload };
+    })();
+  }
+
+  /** Waiting triggers (`claimed`) for an entry, oldest first (`at`, then insertion order). */
+  waiting(entryId: string): CronTrigger[] {
+    return (
+      this.db
+        .query("SELECT * FROM cron_triggers WHERE entry_id = ? AND status = 'claimed' ORDER BY at ASC, rowid ASC")
+        .all(entryId) as TriggerRow[]
+    ).map(triggerOf);
+  }
+
+  /** Updates or clears the stored SHA-256 hex digest of an entry's webhook token. */
+  setWebhookToken(entryId: string, hash: string | null): void {
+    this.db.query("UPDATE cron_entries SET webhook_token_hash = ? WHERE id = ?").run(hash, entryId);
   }
 
   finish(triggerId: string, o: { status: TriggerStatus; output?: string; messageIds?: string[] }): void {

@@ -121,6 +121,12 @@ describe("isDue and nextAfter", () => {
     expect(isDue(next, now)).toBe(false);
   });
 
+  test("a webhook schedule has no nextOccurrence and no nextAfter", () => {
+    const s: Schedule = { kind: "webhook" };
+    expect(nextOccurrence(s, "UTC", at("2026-11-20T09:00:00Z"))).toBeUndefined();
+    expect(nextAfter(s, "UTC", at("2026-11-20T09:00:00Z"))).toBeUndefined();
+  });
+
   test("DST regressions and hour-by-hour full DST day checks across multiple zones", () => {
     // Regression 1: America/New_York `0 3 * * *` must not skip fall-back day 2026-11-01
     const nyFall = nextOccurrence({ kind: "cron", expr: "0 3 * * *" }, "America/New_York", at("2026-10-31T08:00:00Z"))!;

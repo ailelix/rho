@@ -27,7 +27,9 @@ const result = (text: string, isError = false): ToolResult => ({ content: [{ typ
 const when = (e: CronEntry): string =>
   e.schedule.kind === "once"
     ? `once at ${e.schedule.at.toISOString()}`
-    : `every ${e.schedule.expr}`;
+    : e.schedule.kind === "webhook"
+      ? `on webhook · /hook/${e.id}`
+      : `every ${e.schedule.expr}`;
 
 const shorten = (s: string, max = 80): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
 
