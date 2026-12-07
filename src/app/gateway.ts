@@ -58,6 +58,7 @@ import { RoleGoalJudge, type GoalJudge } from "../reflect/goal.ts";
 import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
 import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
+import { transcribe } from "../speech/client.ts";
 import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
 import { RunStore, type RunRecord } from "../store/runs.ts";
 import { ApprovalRecordStore } from "../store/approvals.ts";
@@ -724,11 +725,17 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   commands.register(helpCommand(commands));
 
   const isNewPlace = (k: string) => !store.attached(k)?.file;
+  const transcribeAudio = cfg.speech.stt
+    ? (audio: { bytes: Uint8Array; name: string; mimeType?: string }) => transcribe(cfg.speech.stt!, audio)
+    : undefined;
   const messaging: Platform[] = io.createPlatforms
     ? io.createPlatforms({ platforms: cfg.platforms, runs: cfg.runs, commands, inbox, isNewPlace })
     : io.noPlatforms
       ? []
-      : [...buildPlatforms(cfg, { commands, inbox, isNewPlace, cronStore, secretTimeoutMs: cfg.approval.timeoutSeconds * 1000, dataDir }).values()];
+      : [...buildPlatforms(cfg, {
+          commands, inbox, isNewPlace, cronStore, secretTimeoutMs: cfg.approval.timeoutSeconds * 1000, dataDir,
+          ...(transcribeAudio ? { transcribe: transcribeAudio } : {}),
+        }).values()];
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
     secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,

@@ -7,7 +7,7 @@ import type { CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { approvalText, FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval-text.ts";
-import { ingestAttachments, type IncomingAttachment } from "../shared/attachments.ts";
+import { ingestAttachments, type IncomingAttachment, type TranscribeAudio } from "../shared/attachments.ts";
 import { escapeHtml } from "../shared/markdown.ts";
 import { keepProvider, modelAt, pageCount, PICKER_TTL_MS } from "../shared/model-list.ts";
 import { ProgressMessage } from "../shared/progress.ts";
@@ -56,6 +56,7 @@ export interface TelegramPlatformOptions {
   backoffMaxMs?: number;
   typingRefreshMs?: number;
   stopDrainTimeoutMs?: number;
+  transcribe?: TranscribeAudio;
 }
 
 export class TelegramPlatform implements Platform {
@@ -77,6 +78,7 @@ export class TelegramPlatform implements Platform {
   private readonly typingRefreshMs: number;
   private readonly stopDrainTimeoutMs: number;
   private readonly dataDir: string | undefined;
+  private readonly transcribe: TranscribeAudio | undefined;
 
   constructor(
     private readonly cfg: Omit<TelegramConfig, "enabled" | "token"> & { token: string },
@@ -97,6 +99,7 @@ export class TelegramPlatform implements Platform {
     this.backoffMaxMs = options.backoffMaxMs ?? 30_000;
     this.typingRefreshMs = options.typingRefreshMs ?? TYPING_REFRESH_MS;
     this.stopDrainTimeoutMs = options.stopDrainTimeoutMs ?? STOP_DRAIN_TIMEOUT_MS;
+    this.transcribe = options.transcribe;
   }
 
   async start(gateway: Gateway): Promise<void> {
@@ -569,6 +572,7 @@ export class TelegramPlatform implements Platform {
       items.push({
         name: `voice-${m.message_id}.ogg`,
         mimeType: m.voice.mime_type ?? "audio/ogg",
+        voice: true,
         ...(m.voice.file_size !== undefined ? { size: m.voice.file_size } : {}),
         ...(skip ? { skipReason: skip } : {}),
         fetch: fetchFile(m.voice.file_id),
@@ -602,6 +606,7 @@ export class TelegramPlatform implements Platform {
       inbox: this.inbox,
       imageLimit: TG_IMAGE_LIMIT,
       logScope: "telegram",
+      ...(this.transcribe ? { transcribe: this.transcribe } : {}),
     });
     for (const line of lines) text = text ? `${text}\n${line}` : line;
 

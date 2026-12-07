@@ -179,7 +179,7 @@ afterEach(async () => {
 type Received = { place: Place; text: string; images?: unknown[]; quoted?: string; out: Outgoing };
 
 /** A started MatrixPlatform against the fake homeserver, with a recording gateway. */
-async function harness() {
+async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: string; mimeType?: string }) => Promise<string> } = {}) {
   const fake = startFakeHomeserver();
   server = fake.server;
   const commands = new CommandRegistry();
@@ -209,7 +209,7 @@ async function harness() {
     inbox,
     dataDir,
     { byMessageId: (id) => cronByMsg.get(id) },
-    { syncTimeoutMs: 50, backoffBaseMs: 20, backoffMaxMs: 40 },
+    { syncTimeoutMs: 50, backoffBaseMs: 20, backoffMaxMs: 40, ...extraOpts },
   );
   await plat.start(gateway);
   running = plat;
@@ -590,5 +590,45 @@ describe("MatrixPlatform", () => {
     expect(fakeAccountDataRes.ok).toBe(true);
     const dm = await plat.homePlace();
     expect(dm).toBe("matrix:dm-!created_dm:ex");
+  });
+
+  test("m.audio with org.matrix.msc3245.voice is transcribed while ordinary m.audio is not", async () => {
+    const transcribed: string[] = [];
+    const { received, timeline } = await harness({
+      transcribe: async (a) => {
+        transcribed.push(a.name);
+        return "matrix voice";
+      },
+    });
+    await timeline("!ops:ex", [
+      {
+        type: "m.room.message",
+        event_id: "$voice1",
+        sender: "@owner:ex",
+        content: {
+          msgtype: "m.audio",
+          body: "voice.ogg",
+          url: "mxc://ex/authimg",
+          info: { mimetype: "audio/ogg" },
+          "org.matrix.msc3245.voice": {},
+        },
+      },
+      {
+        type: "m.room.message",
+        event_id: "$audio1",
+        sender: "@owner:ex",
+        content: {
+          msgtype: "m.audio",
+          body: "music.mp3",
+          url: "mxc://ex/authimg",
+          info: { mimetype: "audio/mpeg" },
+        },
+      },
+    ]);
+    expect(transcribed).toEqual(["voice.ogg"]);
+    expect(received[0]!.text).toContain("[Attachment saved:");
+    expect(received[0]!.text).toContain("[Voice message] matrix voice");
+    expect(received[1]!.text).toContain("[Attachment saved:");
+    expect(received[1]!.text).not.toContain("[Voice message]");
   });
 });

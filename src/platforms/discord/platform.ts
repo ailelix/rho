@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
-  ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, Partials,
+  ApplicationCommandOptionType, AttachmentBuilder, Client, GatewayIntentBits, InteractionContextType, MessageFlags, Partials,
   type AutocompleteInteraction, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type MessageCreateOptions, type ModalSubmitInteraction, type SendableChannels,
   type StringSelectMenuInteraction,
 } from "discord.js";
@@ -11,7 +11,7 @@ import { type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { approvalText } from "../shared/approval-text.ts";
-import { ingestAttachments } from "../shared/attachments.ts";
+import { ingestAttachments, type TranscribeAudio } from "../shared/attachments.ts";
 import { bareRef, keepProvider, modelAt, pageCount, PICKER_TTL_MS, type PickerState } from "../shared/model-list.ts";
 import { ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
@@ -68,6 +68,7 @@ export class DiscordPlatform implements Platform {
     private readonly cron?: { byMessageId(id: string): { output: string } | undefined },
     /** `[approval] timeout_seconds` in ms: an unanswered secret ask resolves undefined after it. */
     private readonly secretTimeoutMs?: number,
+    private readonly transcribe?: TranscribeAudio,
   ) {}
 
   async start(gateway: Gateway): Promise<void> {
@@ -284,18 +285,25 @@ export class DiscordPlatform implements Platform {
 
     let text = stripBotMention(m.content, botId);
     const typed = text;
+    const isVoiceMessage = Boolean(m.flags?.has(MessageFlags.IsVoiceMessage));
     const { images, saved, lines } = await ingestAttachments(
       [...m.attachments.values()].map((a) => ({
         name: a.name,
         ...(a.contentType ? { mimeType: a.contentType } : {}),
         size: a.size,
+        ...(isVoiceMessage && (!a.contentType || a.contentType.startsWith("audio/")) ? { voice: true } : {}),
         fetch: async () => {
           const res = await fetch(a.url);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return Buffer.from(await res.arrayBuffer());
         },
       })),
-      { inbox: this.inbox, imageLimit: IMAGE_LIMIT, logScope: "discord" },
+      {
+        inbox: this.inbox,
+        imageLimit: IMAGE_LIMIT,
+        logScope: "discord",
+        ...(this.transcribe ? { transcribe: this.transcribe } : {}),
+      },
     );
     for (const line of lines) text += `\n${line}`;
 

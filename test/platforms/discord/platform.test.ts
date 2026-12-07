@@ -1,5 +1,9 @@
 import { sessionCommands } from "../../../src/gateway/session-commands.ts";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MessageFlags } from "discord.js";
 import { type Command, CommandRegistry, helpCommand, coreCommands } from "../../../src/gateway/commands.ts";
 import type { Gateway, Outgoing, Place } from "../../../src/gateway/platform.ts";
 import { log } from "../../../src/log.ts";
@@ -559,5 +563,58 @@ describe("the model picker", () => {
     const stranger = component(`mp:${id}:next`, [], "2");
     await picker.onButton(stranger.i);
     expect(stranger.calls[0]!.content).toBe("Not for you.");
+  });
+
+  test("voice-flag attachment is transcribed while ordinary audio is not", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-disc-"));
+    const srv = Bun.serve({ port: 0, fetch: () => new Response(new Uint8Array([1, 2, 3])) });
+    try {
+      const transcribed: string[] = [];
+      const commands = new CommandRegistry();
+      for (const c of coreCommands()) commands.register(c);
+      const p = new DiscordPlatform(
+        { tokenEnv: "T", token: "t", ownerId: OWNER, channels: ["10"] },
+        runs,
+        commands,
+        join(dir, "inbox"),
+        () => true,
+        undefined,
+        undefined,
+        async (a) => {
+          transcribed.push(a.name);
+          return "discord voice";
+        },
+      );
+      const received: Received[] = [];
+      const internals = p as unknown as { client: unknown; gateway: Gateway; onMessage(m: unknown): Promise<void> };
+      internals.client = { user: { id: BOT }, channels: { fetch: async () => null } };
+      internals.gateway = {
+        message: async (place, out, text, images) => { received.push({ place, out, text, images }); },
+        answerApproval: async () => false, complete: () => [], commandList: () => [],
+        status: () => ({ model: "p/a", contextTokens: null, contextWindow: null }),
+      };
+      const { channel } = fakeChannel({ dm: true });
+      const url = `http://127.0.0.1:${srv.port}/audio.ogg`;
+
+      await internals.onMessage({
+        ...message(channel, ""),
+        flags: { has: (f: number) => f === MessageFlags.IsVoiceMessage },
+        attachments: new Map([["1", { name: "voice-message.ogg", contentType: "audio/ogg", size: 3, url }]]),
+      });
+      await internals.onMessage({
+        ...message(channel, ""),
+        flags: { has: () => false },
+        attachments: new Map([["2", { name: "song.mp3", contentType: "audio/mpeg", size: 3, url }]]),
+      });
+
+      expect(transcribed).toEqual(["voice-message.ogg"]);
+      expect(received[0]!.text).toContain("[Attachment saved:");
+      expect(received[0]!.text).toContain("[Voice message] discord voice");
+      expect(received[1]!.text).toContain("[Attachment saved:");
+      expect(received[1]!.text).not.toContain("[Voice message]");
+    } finally {
+      srv.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

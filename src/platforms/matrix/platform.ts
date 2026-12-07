@@ -7,7 +7,7 @@ import type { CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval-text.ts";
-import { ingestAttachments, type IncomingAttachment } from "../shared/attachments.ts";
+import { ingestAttachments, type IncomingAttachment, type TranscribeAudio } from "../shared/attachments.ts";
 import { formatModelList } from "../shared/model-list.ts";
 import { ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
@@ -73,6 +73,7 @@ export interface MatrixPlatformOptions {
   backoffMaxMs?: number;
   typingRefreshMs?: number;
   stopDrainTimeoutMs?: number;
+  transcribe?: TranscribeAudio;
 }
 
 interface PendingReactionApproval {
@@ -111,6 +112,7 @@ export class MatrixPlatform implements Platform {
   private readonly backoffMaxMs: number;
   private readonly typingRefreshMs: number;
   private readonly stopDrainTimeoutMs: number;
+  private readonly transcribe: TranscribeAudio | undefined;
 
   constructor(
     private readonly cfg: Omit<MatrixConfig, "enabled" | "accessToken"> & { accessToken: string },
@@ -131,6 +133,7 @@ export class MatrixPlatform implements Platform {
     this.backoffMaxMs = options.backoffMaxMs ?? 30_000;
     this.typingRefreshMs = options.typingRefreshMs ?? TYPING_REFRESH_MS;
     this.stopDrainTimeoutMs = options.stopDrainTimeoutMs ?? STOP_DRAIN_TIMEOUT_MS;
+    this.transcribe = options.transcribe;
   }
 
   private nextTxnId(): string {
@@ -778,9 +781,12 @@ export class MatrixPlatform implements Platform {
     const mimeType =
       info.mimetype ??
       (msgtype === "m.image" ? "image/png" : msgtype === "m.audio" ? "audio/ogg" : msgtype === "m.video" ? "video/mp4" : "application/octet-stream");
+    const voiceFlag = ev.content["org.matrix.msc3245.voice"];
+    const isVoice = msgtype === "m.audio" && Object.hasOwn(ev.content, "org.matrix.msc3245.voice") && voiceFlag !== undefined && voiceFlag !== null && voiceFlag !== false;
     return [{
       name,
       mimeType,
+      ...(isVoice ? { voice: true } : {}),
       ...(typeof info.size === "number" ? { size: info.size } : {}),
       fetch: () => this.client.downloadMxc(url),
     }];
@@ -811,6 +817,7 @@ export class MatrixPlatform implements Platform {
       inbox: this.inbox,
       imageLimit: MATRIX_IMAGE_LIMIT,
       logScope: "matrix",
+      ...(this.transcribe ? { transcribe: this.transcribe } : {}),
     });
     for (const line of lines) text = text ? `${text}\n${line}` : line;
 

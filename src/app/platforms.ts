@@ -6,6 +6,7 @@ import type { CommandRegistry } from "../gateway/commands.ts";
 import type { Platform } from "../gateway/platform.ts";
 import { DiscordPlatform } from "../platforms/discord/platform.ts";
 import { MatrixPlatform } from "../platforms/matrix/platform.ts";
+import type { TranscribeAudio } from "../platforms/shared/attachments.ts";
 import { SlackPlatform } from "../platforms/slack/platform.ts";
 import { TelegramPlatform } from "../platforms/telegram/platform.ts";
 
@@ -16,6 +17,7 @@ export interface PlatformDeps {
   cronStore: CronStore;
   secretTimeoutMs: number;
   dataDir: string;
+  transcribe?: TranscribeAudio;
 }
 
 /** Verifies every enabled messaging platform has its required token(s) set. */
@@ -54,6 +56,7 @@ export function buildPlatforms(cfg: RhoConfig, deps: PlatformDeps): Map<string, 
         deps.isNewPlace,
         deps.cronStore,
         deps.secretTimeoutMs,
+        deps.transcribe,
       ),
     );
   }
@@ -66,7 +69,7 @@ export function buildPlatforms(cfg: RhoConfig, deps: PlatformDeps): Map<string, 
         deps.commands,
         deps.inbox,
         deps.cronStore,
-        { dataDir: deps.dataDir },
+        { dataDir: deps.dataDir, ...(deps.transcribe ? { transcribe: deps.transcribe } : {}) },
       ),
     );
   }
@@ -92,6 +95,7 @@ export function buildPlatforms(cfg: RhoConfig, deps: PlatformDeps): Map<string, 
         deps.inbox,
         deps.dataDir,
         deps.cronStore,
+        deps.transcribe ? { transcribe: deps.transcribe } : {},
       ),
     );
   }

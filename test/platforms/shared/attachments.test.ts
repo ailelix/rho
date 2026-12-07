@@ -31,4 +31,86 @@ describe("ingestAttachments", () => {
       "[Attachment could not be downloaded: broken.pdf]",
     ]);
   });
+
+  test("voice item is transcribed after the saved line", async () => {
+    const inbox = join(dir, "inbox");
+    const calls: { name: string; mimeType?: string; bytes: Uint8Array }[] = [];
+    const res = await ingestAttachments(
+      [{ name: "voice.ogg", mimeType: "audio/ogg", voice: true, fetch: async () => Buffer.from("OGG!") }],
+      {
+        inbox,
+        now: () => new Date(2026, 10, 19, 8, 5, 9),
+        transcribe: async (audio) => {
+          calls.push(audio);
+          return "你好";
+        },
+      },
+    );
+    const savedPath = join(inbox, "20261119-080509-voice.ogg");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.name).toBe("voice.ogg");
+    expect(calls[0]!.mimeType).toBe("audio/ogg");
+    expect(res.lines).toEqual([`[Attachment saved: ${savedPath}]`, "[Voice message] 你好"]);
+  });
+
+  test("ordinary audio is not transcribed", async () => {
+    const inbox = join(dir, "inbox");
+    let called = false;
+    const res = await ingestAttachments(
+      [{ name: "song.mp3", mimeType: "audio/mpeg", fetch: async () => Buffer.from("MP3!") }],
+      {
+        inbox,
+        now: () => new Date(2026, 10, 19, 8, 5, 9),
+        transcribe: async () => {
+          called = true;
+          return "should not happen";
+        },
+      },
+    );
+    expect(called).toBe(false);
+    expect(res.lines).toEqual([`[Attachment saved: ${join(inbox, "20261119-080509-song.mp3")}]`]);
+  });
+
+  test("transcription failure keeps the message", async () => {
+    const inbox = join(dir, "inbox");
+    const res = await ingestAttachments(
+      [{ name: "voice.ogg", mimeType: "audio/ogg", voice: true, fetch: async () => Buffer.from("OGG!") }],
+      {
+        inbox,
+        now: () => new Date(2026, 10, 19, 8, 5, 9),
+        transcribe: async () => { throw new Error("boom"); },
+      },
+    );
+    expect(res.saved).toBe(1);
+    expect(res.lines).toEqual([
+      `[Attachment saved: ${join(inbox, "20261119-080509-voice.ogg")}]`,
+      "[Voice message could not be transcribed: boom]",
+    ]);
+  });
+
+  test("skipped voice is not transcribed", async () => {
+    const inbox = join(dir, "inbox");
+    let called = false;
+    const res = await ingestAttachments(
+      [{ name: "big.ogg", mimeType: "audio/ogg", voice: true, skipReason: "too big", fetch: async () => Buffer.alloc(0) }],
+      {
+        inbox,
+        transcribe: async () => {
+          called = true;
+          return "nope";
+        },
+      },
+    );
+    expect(called).toBe(false);
+    expect(res.lines).toEqual(["[Attachment could not be downloaded: big.ogg (too big)]"]);
+  });
+
+  test("no transcriber, no transcript", async () => {
+    const inbox = join(dir, "inbox");
+    const res = await ingestAttachments(
+      [{ name: "voice.ogg", mimeType: "audio/ogg", voice: true, fetch: async () => Buffer.from("OGG!") }],
+      { inbox, now: () => new Date(2026, 10, 19, 8, 5, 9) },
+    );
+    expect(res.lines).toEqual([`[Attachment saved: ${join(inbox, "20261119-080509-voice.ogg")}]`]);
+  });
 });

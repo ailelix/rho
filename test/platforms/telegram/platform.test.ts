@@ -131,7 +131,7 @@ afterEach(async () => {
 type Received = { place: Place; text: string; images?: unknown[]; quoted?: string; out: Outgoing };
 
 /** A started TelegramPlatform against the fake Bot API, with a recording gateway. */
-async function harness() {
+async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: string; mimeType?: string }) => Promise<string> } = {}) {
   const fake = startFakeTelegramApi();
   server = fake.server;
   const commands = new CommandRegistry();
@@ -160,7 +160,7 @@ async function harness() {
     commands,
     inbox,
     { byMessageId: (id) => cronByMsg.get(id) },
-    { apiRoot: fake.apiRoot, pollTimeoutSec: 1, typingRefreshMs: 5000 },
+    { apiRoot: fake.apiRoot, pollTimeoutSec: 1, typingRefreshMs: 5000, ...extraOpts },
   );
   await plat.start(gateway);
   running = plat;
@@ -518,5 +518,49 @@ describe("TelegramPlatform", () => {
     await p2.stop();
     const firstPoll = fake.calls.find((c) => c.method === "getUpdates");
     expect(firstPoll?.body.offset).toBe(42);
+  });
+
+  test("voice message is transcribed while audio attachment is only saved", async () => {
+    const transcribed: string[] = [];
+    const { plat, received } = await harness({
+      transcribe: async (a) => {
+        transcribed.push(a.name);
+        return "voice words";
+      },
+    });
+    await plat.handleUpdate({
+      update_id: 50,
+      message: {
+        message_id: 50,
+        from: { id: 100, is_bot: false },
+        chat: { id: 100, type: "private" },
+        voice: { file_id: "v1", mime_type: "audio/ogg", file_size: 7 },
+      },
+    });
+    await plat.handleUpdate({
+      update_id: 51,
+      message: {
+        message_id: 51,
+        from: { id: 100, is_bot: false },
+        chat: { id: 100, type: "private" },
+        audio: { file_id: "a1", file_name: "song.mp3", mime_type: "audio/mpeg", file_size: 7 },
+      },
+    });
+    await plat.handleUpdate({
+      update_id: 52,
+      message: {
+        message_id: 52,
+        from: { id: 100, is_bot: false },
+        chat: { id: 100, type: "private" },
+        voice: { file_id: "v2", mime_type: "audio/ogg", file_size: 25 * 1024 * 1024 },
+      },
+    });
+    expect(transcribed).toEqual(["voice-50.ogg"]);
+    expect(received[0]!.text).toContain("[Attachment saved:");
+    expect(received[0]!.text).toContain("[Voice message] voice words");
+    expect(received[1]!.text).toContain("[Attachment saved:");
+    expect(received[1]!.text).not.toContain("[Voice message]");
+    expect(received[2]!.text).toContain("over Telegram's bot download limit");
+    expect(received[2]!.text).not.toContain("[Voice message]");
   });
 });

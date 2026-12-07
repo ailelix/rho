@@ -4,10 +4,14 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { log } from "../../log.ts";
 import { inboxName } from "./inbox.ts";
 
+export type TranscribeAudio = (audio: { bytes: Uint8Array; name: string; mimeType?: string }) => Promise<string>;
+
 export interface IncomingAttachment {
   name: string;
   mimeType?: string;
   size?: number;
+  /** True for voice messages (transcribed when STT is configured), false/absent for ordinary audio files. */
+  voice?: boolean;
   /** If set, the attachment is skipped without fetching and reported with this reason. */
   skipReason?: string;
   fetch(): Promise<Buffer | Uint8Array>;
@@ -18,6 +22,7 @@ export interface IngestAttachmentsOptions {
   imageLimit?: number;
   logScope?: string;
   now?: () => Date;
+  transcribe?: TranscribeAudio;
 }
 
 export interface IngestedAttachments {
@@ -61,6 +66,16 @@ export async function ingestAttachments(
         await writeFile(path, bytes);
         saved++;
         lines.push(`[Attachment saved: ${path}]`);
+        if (a.voice && o.transcribe) {
+          try {
+            const transcript = await o.transcribe({ bytes, name: a.name, ...(a.mimeType ? { mimeType: a.mimeType } : {}) });
+            lines.push(`[Voice message] ${transcript}`);
+          } catch (e) {
+            const reason = errMsg(e);
+            log.warn(`voice transcription ${a.name} failed: ${reason}`, o.logScope ?? "platform");
+            lines.push(`[Voice message could not be transcribed: ${reason}]`);
+          }
+        }
       }
     } catch (e) {
       log.warn(`attachment ${a.name} failed: ${errMsg(e)}`, o.logScope ?? "platform");
