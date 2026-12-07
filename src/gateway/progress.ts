@@ -29,3 +29,8 @@ export function detailLine(tool: string, args: unknown, subagentShort?: string):
   const prefix = subagentShort ? `${stripControls(subagentShort)} ` : "";
   return `${prefix}${toolEmoji(tool)} ${stripControls(tool)}: ${argPreview(args)}`;
 }
+
+/** The detailed-progress line naming the memory notes recalled into the owner's message. */
+export function recallDetailLine(slugs: readonly string[]): string {
+  return `🧠 recall: ${slugs.map(stripControls).join(", ")}`;
+}

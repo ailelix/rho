@@ -1,3 +1,4 @@
+import { RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -1884,6 +1885,23 @@ describe("memory note recall", () => {
     await h.router.whenIdle(place);
     expect(r1).toBe(true);
     expect(r2).toBe(false);
+  });
+
+  test("detailed progress says which notes were recalled; default progress does not", async () => {
+    const block = `${RECALL_HEAD}\n<note id="nas" rev="11111111">\nx\n</note>\n<note id="homelab" rev="22222222">\ny\n</note>\n${RECALL_END}`;
+    const h = setup({ runs: { progress: "detailed" }, opts: { recall: () => block } });
+    h.next().replyWith("ok");
+    const out = recorder();
+    await h.router.message(place, out, "check my NAS");
+    await h.router.whenIdle(place);
+    expect(out.detailLines).toEqual(["🧠 recall: nas, homelab"]);
+
+    const d = setup({ runs: { progress: "default" }, opts: { recall: () => block } });
+    d.next().replyWith("ok");
+    const dout = recorder();
+    await d.router.message(place, dout, "check my NAS");
+    await d.router.whenIdle(place);
+    expect(dout.detailLines).toEqual([]);
   });
 
   test("recall gets the raw words, not watch notices", async () => {

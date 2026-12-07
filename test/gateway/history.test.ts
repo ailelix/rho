@@ -201,3 +201,16 @@ test("readSessionHistory strips recall blocks from user messages", async () => {
     { kind: "rho", text: "hello" },
   ]);
 });
+
+test("readSessionHistory in detailed mode shows which notes were recalled", async () => {
+  const block = `${RECALL_HEAD}\n<note id="nas" rev="12345678">\n2080Ti\n</note>\n${RECALL_END}`;
+  const file = writeJsonl([
+    msg("m1", null, "user", { content: `${block}\n\nhi` }),
+    msg("m2", "m1", "assistant", { content: [{ type: "text", text: "hello" }], stopReason: "stop" }),
+  ]);
+  expect(await readSessionHistory(file, true)).toEqual([
+    { kind: "you", text: "hi" },
+    { kind: "tool", line: "🧠 recall: nas" },
+    { kind: "rho", text: "hello" },
+  ]);
+});

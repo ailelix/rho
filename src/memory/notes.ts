@@ -44,6 +44,14 @@ export interface RecallSettings {
   genericShare: number;
 }
 
+/**
+ * The form keywords and text are compared in: NFKC (full-width Latin and digits from a Chinese IME become
+ * half-width) and lower case. Every comparison of keywords goes through it, so the two sides always agree.
+ */
+export function fold(s: string): string {
+  return s.normalize("NFKC").toLowerCase();
+}
+
 export function notesDir(agentDir: string): string {
   return join(agentDir, "memory");
 }
@@ -65,7 +73,7 @@ function dedupeKeywords(raw: string[]): string[] {
   for (const item of raw) {
     const k = unquote(item);
     if (!k) continue;
-    const low = k.toLowerCase();
+    const low = fold(k);
     if (seen.has(low)) continue;
     seen.add(low);
     out.push(k);
@@ -308,7 +316,7 @@ export function createNoteIndex(dir: string, log?: Logger): NoteIndex {
       const counts = new Map<string, number>();
       for (const note of notes) {
         for (const kw of note.keywords) {
-          const low = kw.toLowerCase();
+          const low = fold(kw);
           counts.set(low, (counts.get(low) ?? 0) + 1);
         }
       }
@@ -328,9 +336,9 @@ const isLowerAsciiLetter = (c: string): boolean => c >= "a" && c <= "z";
 const isAsciiAlnum = (c: string): boolean => isDigit(c) || isLowerAsciiLetter(c);
 
 export function keywordHits(keyword: string, text: string): boolean {
-  const k = keyword.trim().toLowerCase();
+  const k = fold(keyword).trim();
   if (!k) return false;
-  const t = text.toLowerCase();
+  const t = fold(text);
 
   // Any non-ASCII character matches as a substring so CJK words match inside phrases.
   if (/[^\x00-\x7f]/.test(k)) {
@@ -372,7 +380,7 @@ export function matchNotes(
     for (const kw of note.keywords) {
       if (!keywordHits(kw, text)) continue;
       hits++;
-      if (!gen.has(kw.toLowerCase())) nonGenericHits++;
+      if (!gen.has(fold(kw))) nonGenericHits++;
     }
     if (nonGenericHits > 0) {
       scored.push({ note, hits });
@@ -438,11 +446,11 @@ export function recaller(
 
 export function searchNotes(index: NoteIndex, query: string, limit?: number): Note[] {
   const notes = index.all();
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = fold(query).split(/\s+/).filter(Boolean);
   const hits = terms.length === 0
     ? notes
     : notes.filter((n) => {
-        const hay = `${n.slug}\n${n.title}\n${n.keywords.join(" ")}\n${n.body}`.toLowerCase();
+        const hay = fold(`${n.slug}\n${n.title}\n${n.keywords.join(" ")}\n${n.body}`);
         return terms.every((t) => hay.includes(t));
       });
   return limit !== undefined && limit >= 0 ? hits.slice(0, limit) : hits;
@@ -454,6 +462,14 @@ export function noteMarkers(text: string): { slug: string; rev: string }[] {
     out.push({ slug: m[1]!, rev: m[2]! });
   }
   return out;
+}
+
+/** The slugs of the notes a message's leading recall block attached; [] when it starts with none. */
+export function recalledSlugs(text: string): string[] {
+  if (!text.startsWith(`${RECALL_HEAD}\n`)) return [];
+  const end = text.indexOf(`\n${RECALL_END}`);
+  if (end < 0) return [];
+  return noteMarkers(text.slice(0, end)).map((m) => m.slug);
 }
 
 export function withoutRecall(text: string): string {

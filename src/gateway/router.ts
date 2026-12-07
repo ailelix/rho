@@ -21,11 +21,11 @@ import { readSessionHistory } from "./history.ts";
 import { goalContinuePrompt, goalStartPrompt } from "./internal-prompts.ts";
 import { newSessionId, shortIds } from "./ids.ts";
 import { type GoalRecord } from "../store/db.ts";
-import { noteMarkers } from "../memory/notes.ts";
+import { noteMarkers, recalledSlugs } from "../memory/notes.ts";
 import { textOf } from "../memory/recall.ts";
 import type { RunKind, RunStatus } from "../store/runs.ts";
 import { placeId, type CommandInfo, type Gateway, type Outgoing, type Place, type StatusView } from "./platform.ts";
-import { detailLine, progressLine } from "./progress.ts";
+import { detailLine, progressLine, recallDetailLine } from "./progress.ts";
 import { renderReply, replyFromMessages, type Reply } from "./reply.ts";
 import {
   btwApprovalKey,
@@ -306,6 +306,7 @@ export class Router implements Gateway, RouterApi {
         // The run may have ended or been stopped while the vision model was describing; steering then would lose the message.
         if (this.steerable(s, agent) && (await this.trySteer(s, agent, p.text, p.images))) {
           this.core.log.info("steered into the running run", placeId(place));
+          this.showRecall(s.sink, text);
           if (!peer) this.noteOwnerMessage(s, ownerText);
           await out.ack("steered");
           return;
@@ -359,6 +360,14 @@ export class Router implements Gateway, RouterApi {
       note = `[Images could not be described: ${errMsg(e)}]`;
     }
     return { text: text ? `${text}\n\n${note}` : note };
+  }
+
+  /** In detailed progress, names the memory notes recall attached to a message, like a tool line. */
+  private showRecall(sink: Outgoing, text: string): void {
+    if (this.core.o.runs.progress !== "detailed") return;
+    const slugs = recalledSlugs(text);
+    if (!slugs.length) return;
+    void sink.detail?.(recallDetailLine(slugs)).catch((e) => this.core.log.warn(`detail progress failed: ${errMsg(e)}`));
   }
 
   private enqueue(s: SessionState, place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
@@ -449,6 +458,7 @@ export class Router implements Gateway, RouterApi {
     };
     typing();
     const typingTimer = setInterval(typing, TYPING_MS);
+    this.showRecall(sink, text);
     try {
       const r = await this.runLoop(s, {
         text, role: this.core.o.defaultRole, attended: true, trigger,

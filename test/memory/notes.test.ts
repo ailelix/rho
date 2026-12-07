@@ -11,6 +11,7 @@ import {
   notesDir,
   parseNote,
   recallBlock,
+  recalledSlugs,
   recaller,
   RECALL_END,
   RECALL_HEAD,
@@ -114,6 +115,23 @@ describe("keywordHits", () => {
   test("keywordHits CJK substring", () => {
     expect(keywordHits("显存", "大显存的卡")).toBe(true);
     expect(keywordHits("自部署", "适合自部署的模型")).toBe(true);
+  });
+
+  test("keywordHits folds full-width forms (NFKC) and case on both sides", () => {
+    // A Chinese IME can type full-width Latin and digits; they must match half-width keywords and back.
+    expect(keywordHits("22G", "挑一下２２ＧVRAM")).toBe(true);
+    expect(keywordHits("RAM", "３２Ｇ ＲＡＭ")).toBe(true);
+    expect(keywordHits("ＮＡＳ", "my nas box")).toBe(true);
+    expect(keywordHits("RAM", "ａ ｐｒｏｇｒａｍ")).toBe(false);
+  });
+});
+
+describe("recalledSlugs", () => {
+  test("reads the slugs of a leading recall block only", () => {
+    const block = `${RECALL_HEAD}\n<note id="nas" rev="11111111">\nx\n</note>\n<note id="homelab" rev="22222222">\ny\n</note>\n${RECALL_END}`;
+    expect(recalledSlugs(`${block}\n\nhello`)).toEqual(["nas", "homelab"]);
+    expect(recalledSlugs("hello")).toEqual([]);
+    expect(recalledSlugs(`I pasted <note id="fake" rev="33333333"> myself`)).toEqual([]);
   });
 });
 
@@ -232,5 +250,16 @@ describe("NoteIndex and matching", () => {
     const fn = recaller(index, DEFAULTS);
     expect(fn("nothing here")).toBeUndefined();
     expect(fn("nas")).toContain('<note id="nas"');
+  });
+});
+
+describe("generic keywords fold forms", () => {
+  test("full-width and half-width spellings count as one keyword", () => {
+    const dir = makeDir();
+    for (let i = 0; i < 6; i++) writeFileSync(join(dir, `n${i}.md`), `---\nkeywords: [x${i}]\n---\nfact ${i}\n`);
+    writeFileSync(join(dir, "a.md"), "---\nkeywords: [GPU]\n---\nfact a\n");
+    writeFileSync(join(dir, "b.md"), "---\nkeywords: [ｇｐｕ]\n---\nfact b\n");
+    writeFileSync(join(dir, "c.md"), "---\nkeywords: [gpu]\n---\nfact c\n");
+    expect(createNoteIndex(dir).generic(0.1).has("gpu")).toBe(true);
   });
 });
