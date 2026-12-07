@@ -397,4 +397,80 @@ describe("config", () => {
       expect(() => parse(`${base}[memory]\ngeneric_share = ${bad}\n`)).toThrow(/memory\.generic_share/);
     }
   });
+
+  test("speech is off without sections", () => {
+    expect(parse(base).speech).toEqual({});
+  });
+
+  test("speech.stt enabled=false needs no fields", () => {
+    const c = parse(`${base}[speech.stt]\nenabled = false\n[speech.tts]\nenabled = false\n`);
+    expect(c.speech).toEqual({});
+    expect(c.speech.stt).toBeUndefined();
+    expect(c.speech.tts).toBeUndefined();
+  });
+
+  test("openai stt requires base_url and model", () => {
+    expect(() => parse(`${base}[speech.stt]\nprovider = "openai"\nmodel = "whisper-large-v3"\n`)).toThrow(/speech\.stt\.base_url/);
+    expect(() => parse(`${base}[speech.stt]\nprovider = "openai"\nbase_url = "http://nas:8000/v1"\n`)).toThrow(/speech\.stt\.model/);
+    expect(() => parse(`${base}[speech.stt]\nprovider = "openai"\nbase_url = "ftp://nas:8000/v1"\nmodel = "m"\n`)).toThrow(/speech\.stt\.base_url/);
+    const c = parse(`${base}[speech.stt]\nprovider = "openai"\nbase_url = "http://nas:8000/v1"\nmodel = "whisper-large-v3"\nlanguage = "zh"\napi_key_env = "STT_KEY"\n`, { STT_KEY: "sk" });
+    expect(c.speech.stt).toEqual({
+      provider: "openai",
+      baseUrl: "http://nas:8000/v1",
+      model: "whisper-large-v3",
+      language: "zh",
+      apiKey: "sk",
+      timeoutMs: 60_000,
+    });
+  });
+
+  test("elevenlabs defaults", () => {
+    const c = parse(`${base}[speech.stt]\nprovider = "elevenlabs"\n[speech.tts]\nprovider = "elevenlabs"\nvoice = "v123"\n`, {
+      ELEVENLABS_API_KEY: "el-key",
+    });
+    expect(c.speech.stt).toEqual({
+      provider: "elevenlabs",
+      baseUrl: "https://api.elevenlabs.io",
+      model: "scribe_v2",
+      apiKey: "el-key",
+      timeoutMs: 60_000,
+    });
+    expect(c.speech.tts).toEqual({
+      provider: "elevenlabs",
+      baseUrl: "https://api.elevenlabs.io",
+      model: "eleven_multilingual_v2",
+      voice: "v123",
+      extra: {},
+      apiKey: "el-key",
+      timeoutMs: 120_000,
+      maxChars: 2000,
+    });
+  });
+
+  test("elevenlabs tts requires voice", () => {
+    expect(() => parse(`${base}[speech.tts]\nprovider = "elevenlabs"\n`)).toThrow(/speech\.tts\.voice/);
+  });
+
+  test("tts extra and limits", () => {
+    const c = parse(
+      `${base}[speech.stt]\nprovider = "openai"\nbase_url = "http://nas:8000/v1"\nmodel = "w"\n`
+      + `[speech.tts]\nprovider = "openai"\nbase_url = "http://nas:8791/v1"\nmodel = "indextts-2"\nextra = { emo_text = "平静" }\n`,
+    );
+    expect(c.speech.stt?.timeoutMs).toBe(60_000);
+    expect(c.speech.tts).toEqual({
+      provider: "openai",
+      baseUrl: "http://nas:8791/v1",
+      model: "indextts-2",
+      voice: "alloy",
+      extra: { emo_text: "平静" },
+      timeoutMs: 120_000,
+      maxChars: 2000,
+    });
+    const custom = parse(
+      `${base}[speech.tts]\nprovider = "openai"\nbase_url = "http://nas:8791/v1"\nmodel = "indextts-2"\nvoice = "felix"\ntimeout_seconds = 30\nmax_chars = 500\n`,
+    );
+    expect(custom.speech.tts?.voice).toBe("felix");
+    expect(custom.speech.tts?.timeoutMs).toBe(30_000);
+    expect(custom.speech.tts?.maxChars).toBe(500);
+  });
 });

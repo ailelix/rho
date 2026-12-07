@@ -55,6 +55,7 @@ const MODULE_LAYER: Record<string, Layer> = {
   acp: "domain",
   a2a: "domain",
   search: "domain",
+  speech: "domain",
   reflect: "domain",
   engine: "domain",
   undo: "domain",

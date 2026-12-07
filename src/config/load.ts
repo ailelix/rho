@@ -17,6 +17,27 @@ export const SEARCH_KEY_ENV: Partial<Record<SearchProvider, string>> = {
   exa: "EXA_API_KEY",
 };
 export interface SearchConfig { provider: SearchProvider; apiKeyEnv?: string; apiKey?: string; baseUrl?: string }
+export const SPEECH_PROVIDERS = ["openai", "elevenlabs"] as const;
+export type SpeechProvider = (typeof SPEECH_PROVIDERS)[number];
+export interface SttConfig {
+  provider: SpeechProvider;
+  baseUrl: string;
+  model: string;
+  language?: string;
+  apiKey?: string;
+  timeoutMs: number;
+}
+export interface TtsConfig {
+  provider: SpeechProvider;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  extra: Record<string, unknown>;
+  apiKey?: string;
+  timeoutMs: number;
+  maxChars: number;
+}
+export interface SpeechConfig { stt?: SttConfig; tts?: TtsConfig }
 /** An external Agent Client Protocol agent rho can drive as a subagent. */
 export interface AcpAgentConfig {
   command: string;
@@ -61,6 +82,7 @@ export interface RhoConfig {
   platforms: PlatformsConfig;
   web: WebConfig;
   search: SearchConfig;
+  speech: SpeechConfig;
   acp: { agents: Record<string, AcpAgentConfig> };
   a2a: A2aConfig;
   runs: { maxTurns: number; maxMinutes: number; progressEvery: number; progress: "default" | "detailed"; cleanupProgress: boolean; busyInput: "steer" | "queue"; autoResume: boolean };
@@ -213,6 +235,102 @@ function parseSearch(raw: unknown, env: Env): SearchConfig {
     ...(apiKey ? { apiKey } : {}),
     ...(baseUrl ? { baseUrl } : {}),
   };
+}
+
+const ELEVENLABS_BASE_URL = "https://api.elevenlabs.io";
+
+function parseSpeechEndpoint(
+  raw: unknown,
+  key: string,
+  env: Env,
+  defaults: { elevenlabsModel: string; timeoutSeconds: number },
+): { table: Table; provider: SpeechProvider; baseUrl: string; model: string; apiKey?: string; timeoutMs: number } | undefined {
+  const t = table(raw, key);
+  if (!bool(t.enabled, `${key}.enabled`, true)) return undefined;
+
+  const rawProvider = t.provider;
+  if (typeof rawProvider !== "string" || !(SPEECH_PROVIDERS as readonly string[]).includes(rawProvider)) {
+    throw new ConfigError(`${key}.provider must be one of ${SPEECH_PROVIDERS.join(", ")}`);
+  }
+  const provider = rawProvider as SpeechProvider;
+
+  const rawBaseUrl = str(t.base_url, `${key}.base_url`) ?? (provider === "elevenlabs" ? ELEVENLABS_BASE_URL : undefined);
+  if (!rawBaseUrl) throw new ConfigError(`${key}.base_url is required for provider "${provider}"`);
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBaseUrl);
+  } catch {
+    throw new ConfigError(`${key}.base_url must be a valid http:// or https:// URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ConfigError(`${key}.base_url must be a valid http:// or https:// URL`);
+  }
+
+  const model = str(t.model, `${key}.model`) ?? (provider === "elevenlabs" ? defaults.elevenlabsModel : undefined);
+  if (!model) throw new ConfigError(`${key}.model is required for provider "${provider}"`);
+
+  const rawKeyEnv = str(t.api_key_env, `${key}.api_key_env`);
+  if (rawKeyEnv !== undefined && !ENV_NAME_RE.test(rawKeyEnv)) {
+    throw new ConfigError(`${key}.api_key_env must be a valid environment variable name`);
+  }
+  const apiKeyEnv = rawKeyEnv ?? (provider === "elevenlabs" ? "ELEVENLABS_API_KEY" : undefined);
+  const apiKey = apiKeyEnv ? env[apiKeyEnv] : undefined;
+
+  const timeoutSeconds = count(t.timeout_seconds, `${key}.timeout_seconds`, defaults.timeoutSeconds);
+  if (timeoutSeconds <= 0) throw new ConfigError(`${key}.timeout_seconds must be a positive integer`);
+
+  return {
+    table: t,
+    provider,
+    baseUrl: rawBaseUrl,
+    model,
+    ...(apiKey ? { apiKey } : {}),
+    timeoutMs: timeoutSeconds * 1000,
+  };
+}
+
+export function parseSpeech(raw: unknown, env: Env): SpeechConfig {
+  if (raw === undefined) return {};
+  const s = table(raw, "speech");
+  const out: SpeechConfig = {};
+
+  if (s.stt !== undefined) {
+    const ep = parseSpeechEndpoint(s.stt, "speech.stt", env, { elevenlabsModel: "scribe_v2", timeoutSeconds: 60 });
+    if (ep) {
+      const language = str(ep.table.language, "speech.stt.language");
+      out.stt = {
+        provider: ep.provider,
+        baseUrl: ep.baseUrl,
+        model: ep.model,
+        ...(language ? { language } : {}),
+        ...(ep.apiKey ? { apiKey: ep.apiKey } : {}),
+        timeoutMs: ep.timeoutMs,
+      };
+    }
+  }
+
+  if (s.tts !== undefined) {
+    const ep = parseSpeechEndpoint(s.tts, "speech.tts", env, { elevenlabsModel: "eleven_multilingual_v2", timeoutSeconds: 120 });
+    if (ep) {
+      const voice = str(ep.table.voice, "speech.tts.voice") ?? (ep.provider === "openai" ? "alloy" : undefined);
+      if (!voice) throw new ConfigError(`speech.tts.voice is required for provider "${ep.provider}"`);
+      const extra = { ...table(ep.table.extra, "speech.tts.extra") };
+      const maxChars = count(ep.table.max_chars, "speech.tts.max_chars", 2000);
+      if (maxChars <= 0) throw new ConfigError("speech.tts.max_chars must be a positive integer");
+      out.tts = {
+        provider: ep.provider,
+        baseUrl: ep.baseUrl,
+        model: ep.model,
+        voice,
+        extra,
+        ...(ep.apiKey ? { apiKey: ep.apiKey } : {}),
+        timeoutMs: ep.timeoutMs,
+        maxChars,
+      };
+    }
+  }
+
+  return out;
 }
 
 /** `${VAR}` references are resolved from the environment (which already includes `.env`); an unset one is a config error. */
@@ -509,6 +627,7 @@ export function parseConfig(toml: string, env: Env, configFile: string): RhoConf
     platforms: parsePlatforms(doc.platforms, env),
     web: parseWebSection(doc.web, env),
     search: parseSearch(doc.search, env),
+    speech: parseSpeech(doc.speech, env),
     acp: parseAcp(doc.acp, env, configDir),
     a2a: parseA2a(doc.a2a, env),
     runs: {

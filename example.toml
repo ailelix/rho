@@ -45,6 +45,26 @@ hosts           = []           # extra hostnames, e.g. your proxy's domain
 # api_key_env = "BRAVE_API_KEY"          # brave, tavily, exa
 # base_url    = "http://localhost:8080"  # searxng
 
+# [speech.stt]
+# enabled         = true
+# provider        = "openai"             # openai | elevenlabs
+# base_url        = "http://nas:8000/v1" # openai: required; elevenlabs: https://api.elevenlabs.io
+# model           = "whisper-large-v3"   # elevenlabs default: "scribe_v2"
+# language        = "zh"                 # optional
+# api_key_env     = "STT_API_KEY"        # elevenlabs default: ELEVENLABS_API_KEY
+# timeout_seconds = 60
+
+# [speech.tts]
+# enabled         = true
+# provider        = "openai"             # openai | elevenlabs
+# base_url        = "http://nas:8791/v1" # openai: required; elevenlabs: https://api.elevenlabs.io
+# model           = "indextts-2"         # elevenlabs default: "eleven_multilingual_v2"
+# voice           = "alloy"              # elevenlabs: voice_id (required)
+# extra           = { emo_text = "平静" } # merged into request body
+# api_key_env     = "TTS_API_KEY"        # elevenlabs default: ELEVENLABS_API_KEY
+# timeout_seconds = 120
+# max_chars       = 2000
+
 # Agent Client Protocol agents become subagents with role "acp:<name>".
 # [acp.agents.claude]
 # command = "claude-code-acp"

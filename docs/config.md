@@ -26,6 +26,32 @@ The `[general]` section holds:
   - `searxng` takes `base_url = "http://..."` (with JSON search output enabled on the instance)
 - `web_fetch(url, max_chars?)` fetches any `http://` or `https://` page (including loopback and private addresses)
 
+## Speech
+
+`[speech.stt]` transcribes incoming voice messages (Telegram, Discord, Matrix); `[speech.tts]` registers the `speak` tool. A missing section or `enabled = false` turns that direction off.
+
+```toml
+[speech.stt]
+enabled         = true                 # default true when the section exists
+provider        = "openai"             # "openai" (OpenAI-compatible) or "elevenlabs"
+base_url        = "http://nas:8000/v1" # openai: required; elevenlabs: https://api.elevenlabs.io
+model           = "whisper-large-v3"   # openai: required; elevenlabs: "scribe_v2"
+language        = "zh"                 # optional
+api_key_env     = "STT_API_KEY"        # openai: optional; elevenlabs: ELEVENLABS_API_KEY
+timeout_seconds = 60
+
+[speech.tts]
+enabled         = true
+provider        = "openai"
+base_url        = "http://nas:8791/v1"
+model           = "indextts-2"         # elevenlabs: "eleven_multilingual_v2"
+voice           = "felix"              # openai default: "alloy"; elevenlabs: voice_id (required)
+extra           = { emo_text = "平静" } # merged into the JSON body (fixed fields still win)
+api_key_env     = "TTS_API_KEY"
+timeout_seconds = 120
+max_chars       = 2000
+```
+
 ## ACP agents
 
 rho can drive external [Agent Client Protocol](https://agentclientprotocol.com) agents as subagents. Each one is a child process rho launches lazily and speaks JSON-RPC to over stdio:
