@@ -36,6 +36,8 @@ export interface WebServerOptions {
   onMedia?(ctx: WebRequestContext): Promise<Response | undefined>;
   /** A2A's own routes and Bearer-token auth; checked after the Host gate and before the cookie login/Origin checks. */
   a2a?: { handle(req: Request, url: URL): Promise<Response | undefined> };
+  /** Webhook trigger handler (`/hook/<id>`) with per-entry token auth; checked right after A2A. */
+  webhook?: { handle(req: Request, url: URL): Promise<Response | undefined> };
   ws?: {
     open?(ws: ServerWebSocket<WebSocketData>): void;
     message?(ws: ServerWebSocket<WebSocketData>, message: string | Buffer): void;
@@ -112,6 +114,11 @@ export class WebServer {
         // A2A authenticates with its own Bearer token, so it bypasses the cookie login and the browser Origin rule.
         if (this.o.a2a) {
           const res = await this.o.a2a.handle(req, url);
+          if (res) return res;
+        }
+        // Webhooks authenticate per entry with their own token, so they bypass cookie login and browser Origin checks.
+        if (this.o.webhook && url.pathname.startsWith("/hook/")) {
+          const res = await this.o.webhook.handle(req, url);
           if (res) return res;
         }
 

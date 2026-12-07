@@ -174,4 +174,40 @@ describe("WebServer HTTP, auth, static assets, and cross-site guards", () => {
     await s2.closed;
     expect(s2.ws.readyState).toBe(WebSocket.CLOSED);
   });
+
+  test("/hook/ reaches the webhook handler without a login cookie, and bad Host still gets 403", async () => {
+    const db = openDb(":memory:");
+    const sessions = new WebSessionStore(db);
+    const seen: string[] = [];
+    const srv = new WebServer({
+      web: webCfg({ credentials: { user: "alice", password: "pw" } }),
+      sessions,
+      log: quiet,
+      webhook: {
+        handle: async (_req, url) => {
+          if (!url.pathname.startsWith("/hook/")) return undefined;
+          seen.push(url.pathname);
+          return new Response(JSON.stringify({ ok: true }), { status: 202, headers: { "Content-Type": "application/json" } });
+        },
+      },
+    });
+    srv.start();
+    servers.push(srv);
+
+    const res = await fetch(`${srv.url}/hook/entry-1`, {
+      method: "POST",
+      headers: { Origin: "http://external.example" },
+      body: "event",
+    });
+    expect(res.status).toBe(202);
+    expect(seen).toEqual(["/hook/entry-1"]);
+
+    const badHost = await fetch(`${srv.url}/hook/entry-1`, {
+      method: "POST",
+      headers: { Host: "evil.example:7300" },
+      body: "event",
+    });
+    expect(badHost.status).toBe(403);
+    expect(seen).toEqual(["/hook/entry-1"]);
+  });
 });

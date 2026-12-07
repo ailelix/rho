@@ -16,6 +16,7 @@ import { UndoStore } from "../undo/store.ts";
 import { ConfigError, findConfigFile, loadConfig, loadDotenv, type RhoConfig } from "../config/load.ts";
 import { hasEnabledPlatform, type PlatformsConfig } from "../config/platforms.ts";
 import { Scheduler } from "../cron/scheduler.ts";
+import { webhookHandler } from "../cron/webhook.ts";
 import { CronStore, entryName, type CronEntry } from "../cron/store.ts";
 import { WatchStore } from "../cron/watch/store.ts";
 import { gateProblem, runGate } from "../cron/watch/gate.ts";
@@ -905,6 +906,17 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         web: cfg.web, sessions: webSessions, ws: webPlatform.wsHandlers,
         onMedia: (ctx) => media.serve(ctx.url.pathname.slice("/media/".length)),
         ...(a2aPlatform ? { a2a: a2aPlatform } : {}),
+        ...(cronOn
+          ? {
+              webhook: webhookHandler({
+                store: cronStore,
+                scheduler: {
+                  enqueueWebhook: (id, payload) =>
+                    cronScheduler.current?.enqueueWebhook(id, payload) ?? { ok: false, status: 404, error: "Cron scheduler is not ready" },
+                },
+              }),
+            }
+          : {}),
         onApi: async (ctx) =>
           (await webPlatform.handleApi(ctx)) ??
           (await handleActivityApi(ctx, {
