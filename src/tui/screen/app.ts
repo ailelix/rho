@@ -78,7 +78,8 @@ function eventLine(e: Extract<HistoryEntry, { kind: "event" }>): string {
   if (e.event === "revised") return "reply revised after review";
   if (e.event === "goal_start") return "started goal";
   if (e.event === "goal_continue") return `continuing goal (round ${e.round})`;
-  return `subagent ${e.subagent} ${e.ok ? "finished" : "failed"}`;
+  if (e.event === "subagent") return `subagent ${e.subagent} ${e.ok ? "finished" : "failed"}`;
+  return e.event;
 }
 
 const LABEL = {

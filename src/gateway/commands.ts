@@ -38,6 +38,8 @@ export interface RouterApi {
   btw(place: Place, out: Outgoing, question: string, signal?: AbortSignal): Promise<string>;
   /** Sets, inspects, clears, or resumes this place's pinned `/goal`. */
   goal(place: Place, out: Outgoing, args: string): Promise<string>;
+  /** Queues an internal prompt to turn the place's conversation into a skill, then reloads skills. */
+  learn(place: Place, out: Outgoing, focus: string): Promise<string>;
   /** For autocomplete: "<short>  <title>" per recent session, newest first. */
   sessionChoices(prefix: string): { value: string; label: string }[];
   /** Reverts one undo record: `/undo`, `/undo list`, `/undo <id>`, `/undo <id> force`. */

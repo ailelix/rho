@@ -63,6 +63,10 @@ export function sessionCommands(): Command[] {
       run: (c) => c.router.goal(c.place, c.out, c.args),
     },
     {
+      name: "learn", aliases: [], usage: "[focus]", description: "Turn what worked here into a skill",
+      run: (c) => c.router.learn(c.place, c.out, c.args),
+    },
+    {
       name: "resume", aliases: [], usage: "[id]", description: "Resume a session, or list sessions",
       async run(c) {
         const arg = c.args.trim();

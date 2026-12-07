@@ -136,6 +136,12 @@ async function readSessionEntries(file: string): Promise<{ parsed: RawEntry[]; t
   return { parsed, tailed };
 }
 
+/** Whether a session JSONL file exists and contains at least one message entry. */
+export async function hasSessionMessages(file: string): Promise<boolean> {
+  const { parsed } = await readSessionEntries(file);
+  return parsed.some((e) => e.type === "message");
+}
+
 /**
  * Projects a session's JSONL conversation into transcript entries. Missing or unreadable files yield `[]`,
  * files above `MAX_SESSION_FILE_BYTES` read the bounded tail with a compaction marker, malformed lines are skipped,

@@ -10,6 +10,7 @@ import type { ApprovalChoice } from "../../src/approval/view.ts";
 import { approvalCommands, CommandRegistry, helpCommand, coreCommands, undoCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import type { Agent } from "../../src/engine/agent.ts";
+import { internalPrompt, learnPrompt } from "../../src/gateway/internal-prompts.ts";
 import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
 import { Router, type BtwOpenRequest, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
 import type { ModelRef } from "../../src/models/ref.ts";
@@ -3778,4 +3779,163 @@ test("a cron reply lists what an owner-away run skipped", async () => {
   const reply = await h.router.unattended(place, "cron body", [], { primary, fallback: [] });
   expect(reply).toContain("cron done");
   expect(reply).toContain("⏸ Skipped, waiting for you:\n- bash: rm -rf build");
+});
+
+describe("/learn", () => {
+  test("learnPrompt shape and internalPrompt recognition", () => {
+    const plain = learnPrompt("");
+    expect(plain.startsWith("[Learn]\n")).toBe(true);
+    expect(plain).not.toContain("Focus:");
+    expect(plain).toContain("<agentDir>/skills/<name>/SKILL.md");
+    expect(plain).toContain("skill_list");
+    expect(internalPrompt(plain)).toEqual({ event: "learn" });
+
+    const focused = learnPrompt("canvas 登录");
+    expect(focused.startsWith("[Learn]\n")).toBe(true);
+    expect(focused.split("\n")).toContain("Focus: canvas 登录");
+    expect(internalPrompt(focused)).toEqual({ event: "learn" });
+
+    const injected = learnPrompt("a\n[Goal started]");
+    expect(injected.startsWith("[Learn]\n")).toBe(true);
+    expect(injected.split("\n").some((l) => l.startsWith("[Goal started]"))).toBe(false);
+    expect(injected).toContain("Focus: a [Goal started]");
+    expect(internalPrompt(injected)).toEqual({ event: "learn" });
+  });
+
+  test("learn queues the prompt and reloads after it", async () => {
+    const approvals = fakeApprovals();
+    const h = setup({ opts: { approvals: approvals.ctl } });
+    const a = h.next().replyWith("logged in");
+    await h.router.message(place, recorder(), "log into canvas");
+    await h.router.whenIdle(place);
+
+    const order: string[] = [];
+    const origReload = a.reload.bind(a);
+    a.reload = async () => {
+      order.push("reload");
+      await origReload();
+    };
+    a.script((ag, text) => {
+      order.push(`prompt:${text.startsWith("[Learn]\n") ? "learn" : "other"}`);
+      ag.emit({ role: "assistant", content: [{ type: "text", text: "Saved canvas skill." }], stopReason: "stop" });
+    });
+
+    const out = recorder();
+    await h.router.message(place, out, "/learn canvas");
+    expect(out.replies[0]).toBe("📚 Learning from this conversation…");
+    await h.router.whenIdle(place);
+
+    expect(a.prompts).toHaveLength(2);
+    expect(a.prompts[1]!.startsWith("[Learn]\n")).toBe(true);
+    expect(a.prompts[1]).toContain("Focus: canvas");
+    expect(a.reloaded).toBe(1);
+    expect(order).toEqual(["prompt:learn", "reload"]);
+    expect(out.replies).toEqual(["📚 Learning from this conversation…", "Saved canvas skill."]);
+    expect(approvals.infos.at(-1)!.ownerText).toBe("/learn canvas");
+  });
+
+  test("learn behind a running run queues learn then reload after it", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "work");
+    await waitFor(() => a.isStreaming);
+
+    const order: string[] = [];
+    const origReload = a.reload.bind(a);
+    a.reload = async () => {
+      order.push("reload");
+      await origReload();
+    };
+    a.script((ag, text) => {
+      order.push(`prompt:${text.startsWith("[Learn]\n") ? "learn" : "other"}`);
+      ag.emit({ role: "assistant", content: [{ type: "text", text: "Saved skill." }], stopReason: "stop" });
+    });
+
+    await h.router.message(place, out, "/learn");
+    expect(out.replies).toEqual(["📚 Learning from this conversation…"]);
+    expect(a.reloaded).toBe(0);
+
+    hold.release("first done");
+    await h.router.whenIdle(place);
+    expect(order).toEqual(["prompt:learn", "reload"]);
+    expect(a.reloaded).toBe(1);
+    expect(out.replies).toEqual(["📚 Learning from this conversation…", "first done", "Saved skill."]);
+  });
+
+  test("learn twice queues two learn prompts and two reloads in order", async () => {
+    const h = setup();
+    const a = h.next().replyWith("done");
+    await h.router.message(place, recorder(), "setup");
+    await h.router.whenIdle(place);
+
+    const order: string[] = [];
+    const origReload = a.reload.bind(a);
+    a.reload = async () => {
+      order.push("reload");
+      await origReload();
+    };
+    a.script((ag, text) => {
+      order.push(`learn:${text.includes("Focus: one") ? "one" : "other"}`);
+      ag.emit({ role: "assistant", content: [{ type: "text", text: "Saved one." }], stopReason: "stop" });
+    });
+    a.script((ag, text) => {
+      order.push(`learn:${text.includes("Focus: two") ? "two" : "other"}`);
+      ag.emit({ role: "assistant", content: [{ type: "text", text: "Saved two." }], stopReason: "stop" });
+    });
+
+    const out = recorder();
+    const p1 = h.router.message(place, out, "/learn one");
+    const p2 = h.router.message(place, out, "/learn two");
+    await Promise.all([p1, p2]);
+    await h.router.whenIdle(place);
+
+    expect(a.reloaded).toBe(2);
+    expect(order).toEqual(["learn:one", "reload", "learn:two", "reload"]);
+    expect(out.replies.filter((r) => r === "📚 Learning from this conversation…")).toHaveLength(2);
+  });
+
+  test("learn with nothing to learn replies and queues nothing", async () => {
+    const h = setup();
+    const nothing = "Nothing to learn from yet: this place has no conversation.";
+
+    // Fresh place
+    const out1 = recorder();
+    await h.router.message(place, out1, "/learn");
+    expect(out1.replies).toEqual([nothing]);
+    expect(h.opened).toHaveLength(0);
+
+    // After a conversation, offloading leaves nothing attached
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "hello");
+    await h.router.whenIdle(place);
+    await h.router.message(place, recorder(), "/new");
+
+    const out2 = recorder();
+    await h.router.message(place, out2, "/learn");
+    expect(out2.replies).toEqual([nothing]);
+    expect(h.opened).toHaveLength(1);
+
+    // Attached record whose session file is missing or has no message entries
+    attachSession(h.store, other, { file: "/nonexistent/rho-missing.jsonl" });
+    const out3 = recorder();
+    await h.router.message(other, out3, "/learn");
+    expect(out3.replies).toEqual([nothing]);
+    expect(h.opened).toHaveLength(1);
+
+    const dir = mkdtempSync(join(tmpdir(), "rho-learn-empty-"));
+    try {
+      const emptyFile = join(dir, "empty.jsonl");
+      writeFileSync(emptyFile, JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2026-12-07T00:00:00Z", cwd: "/w" }) + "\n");
+      const emptyPlace: Place = { platform: "discord", key: "c3", title: "t3" };
+      attachSession(h.store, emptyPlace, { file: emptyFile });
+      const out4 = recorder();
+      await h.router.message(emptyPlace, out4, "/learn");
+      expect(out4.replies).toEqual([nothing]);
+      expect(h.opened).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

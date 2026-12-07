@@ -17,8 +17,8 @@ import { type RouterApi, withIcon } from "./commands.ts";
 import { peerCommandAllowed, peerCommandVisible } from "./peer-commands.ts";
 import { PEER_COMMAND_DENIED } from "./peer-commands.ts";
 import type { HistoryEntry } from "./history.ts";
-import { readSessionHistory } from "./history.ts";
-import { goalContinuePrompt, goalStartPrompt } from "./internal-prompts.ts";
+import { hasSessionMessages, readSessionHistory } from "./history.ts";
+import { goalContinuePrompt, goalStartPrompt, learnPrompt } from "./internal-prompts.ts";
 import { newSessionId, shortIds } from "./ids.ts";
 import { type GoalRecord } from "../store/db.ts";
 import { noteMarkers, recalledSlugs } from "../memory/notes.ts";
@@ -60,6 +60,7 @@ const WATCH_CONTEXT_NOTE = "(Watch notices were included as context; their text 
 
 /** /refresh with nothing loaded: the next message opens the agent, which loads skills and MCP servers then. */
 const NOTHING_LOADED = "No session is open here yet; your next message loads the current skills and MCP servers.";
+const NOTHING_TO_LEARN = "Nothing to learn from yet: this place has no conversation.";
 
 export class Router implements Gateway, RouterApi {
   private readonly core: RouterCore;
@@ -1490,6 +1491,36 @@ export class Router implements Gateway, RouterApi {
     return busy
       ? `🎯 Goal set (starts after current run; budget ${maxR} rounds, ${maxH}): ${rest}`
       : `🎯 Goal started (round 1/${maxR}, budget ${maxH}): ${rest}`;
+  }
+
+  /** `/learn [focus]`: turns what worked in this place's session into a skill, then reloads skills. */
+  async learn(place: Place, out: Outgoing, focus: string): Promise<string> {
+    const key = placeId(place);
+    const rec = this.core.o.store.attached(key);
+    if (!rec) return NOTHING_TO_LEARN;
+    const live = this.core.sessions.get(rec.id);
+    const hasLiveMessages = (live?.agent?.contextSnapshot().messages.length ?? 0) > 0;
+    if (!hasLiveMessages) {
+      const file = live?.agent?.sessionFile ?? rec.file;
+      if (!file || !(await hasSessionMessages(file))) return NOTHING_TO_LEARN;
+    }
+
+    const s = this.core.sessionFor(place);
+    const cleanFocus = focus.replace(/[\r\n]+/g, " ").trim();
+    const ownerText = cleanFocus ? `/learn ${cleanFocus}` : "/learn";
+    this.enqueue(s, place, out, learnPrompt(focus), undefined, "queue", ownerText);
+    // Set reloadWanted inside the chained step so it runs after the learn run, not before it.
+    s.pending++;
+    s.chain = s.chain
+      .then(() => {
+        s.reloadWanted = true;
+        return this.reloadIfWanted(s);
+      })
+      .finally(() => {
+        s.pending--;
+        this.core.pushSessionStatus(s);
+      });
+    return "📚 Learning from this conversation…";
   }
 
   /**
