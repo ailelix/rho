@@ -634,3 +634,213 @@ describe("a watch", () => {
     expect(store.history({ entryId: e.id })[0]).toMatchObject({ status: "interrupted" });
   });
 });
+
+describe("webhook triggers", () => {
+  const webhookEntry = (over: Partial<Omit<CronEntry, "id" | "createdAt" | "nextAt">> = {}) =>
+    entry({ schedule: { kind: "webhook" }, ...over });
+
+  const waitUntil = async (pred: () => boolean, ms = 1000) => {
+    const deadline = Date.now() + ms;
+    while (!pred()) {
+      if (Date.now() > deadline) throw new Error("timed out waiting");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+
+  test("webhook triggers run one at a time in order", async () => {
+    const e = webhookEntry();
+    const events: string[] = [];
+    const s = scheduler({
+      runTask: async (_e, t) => {
+        const label = t.payload ?? "null";
+        events.push(`s:${label}`);
+        await new Promise((r) => setTimeout(r, 15));
+        events.push(`e:${label}`);
+        return `ok:${label}`;
+      },
+    });
+    const r1 = s.enqueueWebhook(e.id, "1");
+    const r2 = s.enqueueWebhook(e.id, "2");
+    const r3 = s.enqueueWebhook(e.id, "3");
+    expect(r1).toMatchObject({ ok: true, queued: 0 });
+    expect(r2).toMatchObject({ ok: true, queued: 0 });
+    expect(r3).toMatchObject({ ok: true, queued: 1 });
+
+    await waitUntil(() => events.length === 6);
+    expect(events).toEqual(["s:1", "e:1", "s:2", "e:2", "s:3", "e:3"]);
+    await s.stop();
+  });
+
+  test("queue cap: the 21st waiting gives 429", async () => {
+    const e = webhookEntry();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let started = 0;
+    const s = scheduler({
+      runTask: async () => {
+        started++;
+        if (started === 1) await gate;
+        return "done";
+      },
+    });
+    // First trigger starts running immediately; next 20 wait in the queue.
+    const first = s.enqueueWebhook(e.id, "active");
+    expect(first).toMatchObject({ ok: true, queued: 0 });
+    for (let i = 0; i < 20; i++) {
+      const r = s.enqueueWebhook(e.id, `w-${i}`);
+      expect(r).toMatchObject({ ok: true, queued: i });
+    }
+    const overflow = s.enqueueWebhook(e.id, "too-many");
+    expect(overflow).toEqual({ ok: false, status: 429, error: "webhook queue is full" });
+
+    release();
+    await waitUntil(() => store.history({ entryId: e.id, limit: 30 }).filter((t) => t.status === "done").length === 21);
+    await s.stop();
+  });
+
+  test("recovery runs waiting webhook triggers in order and does not count resumes", async () => {
+    const e = webhookEntry();
+    const t1 = store.claimWebhook(e, new Date("2026-11-20T09:00:01Z"), "1", 20);
+    const t2 = store.claimWebhook(e, new Date("2026-11-20T09:00:02Z"), "2", 20);
+    const t3 = store.claimWebhook(e, new Date("2026-11-20T09:00:03Z"), "3", 20);
+    expect(t1 !== "full" && t2 !== "full" && t3 !== "full").toBe(true);
+
+    const events: string[] = [];
+    const seenResumes: (number | undefined)[] = [];
+    const s = scheduler({
+      runTask: async (_e, t) => {
+        seenResumes.push(t.resumeCount);
+        events.push(`s:${t.payload}`);
+        await new Promise((r) => setTimeout(r, 10));
+        events.push(`e:${t.payload}`);
+        return "ok";
+      },
+    });
+    s.start();
+    await waitUntil(() => events.length === 6);
+    await s.stop();
+
+    expect(events).toEqual(["s:1", "e:1", "s:2", "e:2", "s:3", "e:3"]);
+    expect(seenResumes).toEqual([undefined, undefined, undefined]);
+    for (const h of store.history({ entryId: e.id })) {
+      expect(h.status).toBe("done");
+      expect(h.resumeCount).toBeUndefined();
+    }
+  });
+
+  test("recovery interrupts a running webhook job and does not re-run it", async () => {
+    const p = join(dir, "cron", "scripts", "once.sh");
+    mkdirSync(join(dir, "cron", "scripts"), { recursive: true });
+    writeFileSync(p, "#!/usr/bin/env bash\necho ran\n", { mode: 0o755 });
+    const e = webhookEntry({ kind: "job", body: "once.sh" });
+    const t = store.claimWebhook(e, NOW, "payload", 20);
+    if (t === "full") throw new Error("unexpected full");
+    store.finish(t.id, { status: "running" });
+
+    const s = scheduler();
+    s.start();
+    await s.stop();
+
+    expect(posts).toEqual([]);
+    expect(store.history({ entryId: e.id })[0]).toMatchObject({ id: t.id, status: "interrupted" });
+  });
+
+  test("paused entry: waiting triggers still run, new posts get 409", async () => {
+    const e = webhookEntry();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const ran: (string | null | undefined)[] = [];
+    const s = scheduler({
+      runTask: async (_e, t) => {
+        if (t.payload === "first") await gate;
+        ran.push(t.payload);
+        return "ok";
+      },
+    });
+    expect(s.enqueueWebhook(e.id, "first").ok).toBe(true);
+    expect(s.enqueueWebhook(e.id, "second").ok).toBe(true);
+
+    store.update(e.id, { paused: true });
+    expect(s.enqueueWebhook(e.id, "rejected")).toEqual({ ok: false, status: 409, error: "paused" });
+
+    release();
+    await waitUntil(() => ran.length === 2);
+    expect(ran).toEqual(["first", "second"]);
+    await s.stop();
+  });
+
+  test("deleted entry: waiting triggers finish interrupted and pump does not throw", async () => {
+    const e = webhookEntry();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const s = scheduler({
+      runTask: async (_e, t) => {
+        if (t.payload === "first") await gate;
+        return "ok";
+      },
+    });
+    const t1 = s.enqueueWebhook(e.id, "first");
+    const t2 = s.enqueueWebhook(e.id, "second");
+    const t3 = s.enqueueWebhook(e.id, "third");
+    expect(t1.ok && t2.ok && t3.ok).toBe(true);
+
+    store.remove(e.id);
+    release();
+    await waitUntil(() => store.waiting(e.id).length === 0);
+    await s.stop();
+
+    const hist = store.history({ entryId: e.id });
+    const byPayload = new Map(hist.map((h) => [h.payload, h]));
+    expect(byPayload.get("first")?.status).toBe("done");
+    expect(byPayload.get("second")).toMatchObject({ status: "interrupted", output: "entry deleted" });
+    expect(byPayload.get("third")).toMatchObject({ status: "interrupted", output: "entry deleted" });
+  });
+
+  test("runNow on a webhook entry enqueues a manual trigger with payload null even while running", async () => {
+    const e = webhookEntry();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const payloads: (string | null | undefined)[] = [];
+    const s = scheduler({
+      runTask: async (_e, t) => {
+        if (t.payload === "hook") await gate;
+        payloads.push(t.payload);
+        return "ok";
+      },
+    });
+    expect(s.enqueueWebhook(e.id, "hook").ok).toBe(true);
+    const manual = s.runNow(e.id);
+    expect(manual.ok).toBe(true);
+
+    release();
+    await waitUntil(() => payloads.length === 2);
+    expect(payloads).toEqual(["hook", null]);
+    await s.stop();
+  });
+
+  test("switch timed->webhook mid-run: running finishes, then queued posts run behind it", async () => {
+    const e = entry({ nextAt: NOW });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const payloads: (string | null | undefined)[] = [];
+    const s = scheduler({
+      runTask: async (_e, t) => {
+        if ((t.payload ?? null) === null) await gate;
+        payloads.push(t.payload ?? null);
+        return "ok";
+      },
+    });
+    await s.tick();
+    await waitUntil(() => store.history({ entryId: e.id }).some((t) => t.status === "running"));
+
+    store.update(e.id, { schedule: { kind: "webhook" }, nextAt: undefined });
+    const queued = s.enqueueWebhook(e.id, "after-switch");
+    expect(queued).toMatchObject({ ok: true, queued: 0 });
+    expect(payloads).toEqual([]);
+
+    release();
+    await waitUntil(() => payloads.length === 2);
+    expect(payloads).toEqual([null, "after-switch"]);
+    await s.stop();
+  });
+});

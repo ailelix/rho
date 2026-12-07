@@ -60,6 +60,7 @@ export interface SchedulerOptions {
 }
 
 const DEFAULT_TICK_MS = 30_000;
+const MAX_WEBHOOK_WAITING = 20;
 
 export class Scheduler {
   private readonly log: Logger;
@@ -67,6 +68,7 @@ export class Scheduler {
   private readonly everyMs: number;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = true;
+  private stopping = false;
   private inflight = new Set<Promise<void>>();
   /** Entry ids being run right now, so one tick cannot start the same entry twice. */
   private readonly running = new Set<string>();
@@ -81,11 +83,13 @@ export class Scheduler {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
+    this.stopping = false;
     this.recoverPending();
     this.schedule();
   }
 
   private recoverPending(): void {
+    const webhookEntriesToPump = new Set<string>();
     for (const t of this.o.store.pendingRecovery()) {
       const entry = this.o.store.get(t.entryId);
       if (!entry) {
@@ -93,9 +97,16 @@ export class Scheduler {
         this.cleanupSessionFile(t);
         continue;
       }
+      if (entry.schedule.kind === "webhook" && t.status === "claimed") {
+        webhookEntriesToPump.add(entry.id);
+        continue;
+      }
       // A watch check is cheap and its next scheduled check covers the work: it is never resumed.
       if (entry.kind === "watch") {
-        this.o.store.finish(t.id, { status: "interrupted", output: "interrupted by a restart; the next check covers it" });
+        this.o.store.finish(t.id, {
+          status: "interrupted",
+          output: entry.schedule.kind === "webhook" ? "interrupted by a restart" : "interrupted by a restart; the next check covers it",
+        });
         this.cleanupSessionFile(t);
         continue;
       }
@@ -143,15 +154,38 @@ export class Scheduler {
       this.o.store.finish(t.id, { status: "interrupted" });
       this.cleanupSessionFile(t);
     }
+    for (const entryId of webhookEntriesToPump) {
+      this.pump(entryId);
+    }
   }
 
   private launch(entry: CronEntry, trigger: CronTrigger, resume: boolean): void {
     this.running.add(entry.id);
     const p = this.execute(entry, trigger, resume)
       .catch((e) => this.log.error(`cron entry ${entry.id} failed to run: ${(e as Error).message}`, "cron"))
-      .finally(() => this.running.delete(entry.id));
+      .finally(() => {
+        this.running.delete(entry.id);
+        if (this.o.store.get(entry.id)?.schedule.kind === "webhook" || this.o.store.waiting(entry.id).length > 0) {
+          this.pump(entry.id);
+        }
+      });
     this.inflight.add(p);
     void p.finally(() => this.inflight.delete(p));
+  }
+
+  private pump(entryId: string): void {
+    if (this.stopping || this.running.has(entryId)) return;
+    const waiting = this.o.store.waiting(entryId);
+    if (waiting.length === 0) return;
+    const entry = this.o.store.get(entryId);
+    if (!entry) {
+      for (const t of waiting) {
+        this.o.store.finish(t.id, { status: "interrupted", output: "entry deleted" });
+        this.cleanupSessionFile(t);
+      }
+      return;
+    }
+    this.launch(entry, waiting[0]!, false);
   }
 
   private cleanupSessionFile(trigger: CronTrigger): void {
@@ -163,6 +197,7 @@ export class Scheduler {
   /** Stops future ticks immediately without awaiting in-flight runs (used before shutdown aborts active runs). */
   stopTicking(): void {
     this.stopped = true;
+    this.stopping = true;
     clearTimeout(this.timer);
     this.timer = undefined;
   }
@@ -188,6 +223,7 @@ export class Scheduler {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.stopping = true;
     clearTimeout(this.timer);
     this.timer = undefined;
     await Promise.allSettled([...this.inflight]);
@@ -234,10 +270,39 @@ export class Scheduler {
     }
   }
 
+  /** Queues a webhook trigger with its payload for serial execution, or refuses if missing, paused, or full. */
+  enqueueWebhook(
+    entryId: string,
+    payload: string,
+  ): { ok: true; triggerId: string; queued: number } | { ok: false; status: 404 | 409 | 429; error: string } {
+    const entry = this.o.store.get(entryId);
+    if (!entry || entry.schedule.kind !== "webhook") {
+      return { ok: false, status: 404, error: `Webhook cron entry "${entryId}" not found` };
+    }
+    if (entry.paused) {
+      return { ok: false, status: 409, error: "paused" };
+    }
+    const queued = this.o.store.waiting(entry.id).length;
+    const trigger = this.o.store.claimWebhook(entry, this.now(), payload, MAX_WEBHOOK_WAITING);
+    if (trigger === "full") {
+      return { ok: false, status: 429, error: "webhook queue is full" };
+    }
+    this.pump(entry.id);
+    return { ok: true, triggerId: trigger.id, queued };
+  }
+
   /** Immediately launches a single manual execution of `entryId` without shifting its scheduled `nextAt`. */
   runNow(entryId: string): { ok: true; triggerId: string } | { ok: false; status: number; error: string } {
     const entry = this.o.store.get(entryId);
     if (!entry) return { ok: false, status: 404, error: `Cron entry "${entryId}" not found` };
+    if (entry.schedule.kind === "webhook") {
+      const trigger = this.o.store.claimWebhook(entry, this.now(), null, MAX_WEBHOOK_WAITING);
+      if (trigger === "full") {
+        return { ok: false, status: 429, error: "webhook queue is full" };
+      }
+      this.pump(entry.id);
+      return { ok: true, triggerId: trigger.id };
+    }
     if (this.running.has(entry.id)) {
       return { ok: false, status: 409, error: `Cron entry "${entryId}" is already running` };
     }
