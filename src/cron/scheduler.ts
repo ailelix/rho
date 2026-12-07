@@ -13,7 +13,7 @@ import type { RunStore } from "../store/runs.ts";
 import { checkScript, resolveScript, runJob } from "./job.ts";
 import { isDue, nextAfter } from "./schedule.ts";
 import { entryName, SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
-import { runWatchCheck, type WatchGate, type WatchTriage } from "./watch/check.ts";
+import { runWatchCheck, runWebhookWatchCheck, type WatchGate, type WatchTriage } from "./watch/check.ts";
 import type { WatchStore } from "./watch/store.ts";
 
 /** Where a trigger's output goes. The scheduler never posts itself. */
@@ -319,7 +319,7 @@ export class Scheduler {
       this.o.runs?.start({
         id: activityId,
         kind: entry.kind === "watch" ? "watch" : "job",
-        trigger: "cron",
+        trigger: typeof trigger.payload === "string" ? "webhook" : "cron",
         startedAt: this.now().getTime(),
         place: entry.place,
         cronEntryId: entry.id,
@@ -407,23 +407,36 @@ export class Scheduler {
       this.o.store.finish(trigger.id, { status: "failed", output: "watch support is not configured" });
       return;
     }
-    const outcome = await runWatchCheck({
-      store: w.store,
-      entry,
-      now: this.now(),
-      gate: w.gate,
-      triage: w.triage,
-      ...(activityId ? { runId: activityId } : {}),
-      log: this.log,
-    });
+    const outcome = entry.schedule.kind === "webhook"
+      ? await runWebhookWatchCheck({
+          store: w.store,
+          entry,
+          now: this.now(),
+          triage: w.triage,
+          payload: trigger.payload ?? "",
+          triggerId: trigger.id,
+          ...(activityId ? { runId: activityId } : {}),
+          log: this.log,
+        })
+      : await runWatchCheck({
+          store: w.store,
+          entry,
+          now: this.now(),
+          gate: w.gate,
+          triage: w.triage,
+          ...(activityId ? { runId: activityId } : {}),
+          log: this.log,
+        });
     const ids: string[] = [];
     for (const notice of outcome.notices) {
       ids.push(...await this.post(entry.place, notice, trigger.id).catch(() => []));
     }
-    this.o.store.finish(trigger.id, { status: outcome.status, output: outcome.output, messageIds: ids });
+    const skipped = "skipped" in outcome ? outcome.skipped : undefined;
+    const status = skipped ? "skipped" : outcome.status;
+    this.o.store.finish(trigger.id, { status, output: outcome.output, messageIds: ids });
     // A check with nothing new is already recorded by its trigger row; storing it would flood Activity.
     if (activityId) {
-      if (outcome.output === "") this.o.runs?.remove(activityId);
+      if (outcome.output === "" || skipped) this.o.runs?.remove(activityId);
       else {
         this.o.runs?.finish(activityId, {
           status: outcome.status === "failed" ? "failed" : "done",
@@ -432,20 +445,25 @@ export class Scheduler {
         });
       }
     }
-    this.log.info(`cron entry ${entry.id} (watch) ${outcome.status}${outcome.notices.length ? `, ${outcome.notices.length} notice(s)` : ""}`, "cron");
+    this.log.info(`cron entry ${entry.id} (watch) ${status}${outcome.notices.length ? `, ${outcome.notices.length} notice(s)` : ""}`, "cron");
   }
 
   /** A job: silent posts nothing, output posts the text, a failure posts the notice, a timeout says so. */
-  private async runJobEntry(entry: CronEntry, _trigger: CronTrigger): Promise<TaskOutcome | undefined> {
+  private async runJobEntry(entry: CronEntry, trigger: CronTrigger): Promise<TaskOutcome | undefined> {
     const script = resolveScript(entry.body, this.o.dataDir);
     const problem = checkScript(script);
     if (problem) throw new Error(problem);
+    const baseEnv = this.o.env ?? process.env;
+    const env = entry.schedule.kind === "webhook"
+      ? { ...baseEnv, RHO_TRIGGER: typeof trigger.payload === "string" ? "webhook" : "manual" }
+      : baseEnv;
     const r = await runJob({
       script,
       workspace: this.o.workspace,
       timeoutSeconds: entry.timeoutSeconds,
-      env: this.o.env ?? process.env,
+      env,
       hiddenEnv: this.o.hiddenEnv,
+      ...(entry.schedule.kind === "webhook" ? { stdin: trigger.payload ?? "" } : {}),
     });
     switch (r.kind) {
       case "silent": return undefined;

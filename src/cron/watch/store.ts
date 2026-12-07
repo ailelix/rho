@@ -65,6 +65,22 @@ export class WatchStore {
     return found;
   }
 
+  /** Which of `hashes` this entry has seen at or after `since`. Chunked to stay under SQLite's bound-variable limit. */
+  seenSince(entryId: string, hashes: readonly string[], since: Date): Set<string> {
+    const found = new Set<string>();
+    const sinceMs = since.getTime();
+    for (let i = 0; i < hashes.length; i += 500) {
+      const chunk = hashes.slice(i, i + 500);
+      if (chunk.length === 0) continue;
+      const marks = chunk.map(() => "?").join(", ");
+      const rows = this.db
+        .query(`SELECT hash FROM watch_seen WHERE entry_id = ? AND at >= ? AND hash IN (${marks})`)
+        .all(entryId, sinceMs, ...chunk) as { hash: string }[];
+      for (const r of rows) found.add(r.hash);
+    }
+    return found;
+  }
+
   /** Records items as seen and keeps only the latest 2000 for the entry. */
   markSeen(entryId: string, hashes: readonly string[], at: Date): void {
     if (hashes.length === 0) return;

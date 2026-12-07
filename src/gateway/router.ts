@@ -182,6 +182,8 @@ export class Router implements Gateway, RouterApi {
       onSessionFile?: (file: string) => void;
       /** The cron entry's prompt the approval run is shown; `text` when absent (a resumed trigger passes its entry's body). */
       ownerText?: string;
+      /** Activity trigger for fresh unattended runs; defaults to `"cron"`. */
+      trigger?: "cron" | "webhook";
     },
   ): Promise<string> {
     const id = newSessionId();
@@ -206,7 +208,7 @@ export class Router implements Gateway, RouterApi {
         role,
         attended: false,
         preGrants,
-        trigger: existingFile ? "resume" : "cron",
+        trigger: existingFile ? "resume" : (o?.trigger ?? "cron"),
         ...(o?.ownerText !== undefined ? { ownerText: o.ownerText } : {}),
         ...(o?.upkeep ? { skipReflect: true } : {}),
       });
@@ -547,7 +549,7 @@ export class Router implements Gateway, RouterApi {
             ? "goal"
             : o.peerRequest
               ? "peer"
-              : !s.persist || o.trigger === "cron"
+              : !s.persist || o.trigger === "cron" || o.trigger === "webhook"
                 ? "cron"
                 : "chat";
     const activityPlace = s.isSubagent || o.trigger === "subagent"

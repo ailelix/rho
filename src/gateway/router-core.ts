@@ -215,8 +215,8 @@ export interface SessionState {
   usedFallback?: boolean;
 }
 
-/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, a parent's tool call, a `/goal` round, or a post-restart resume. */
-export type Trigger = "message" | "steer" | "queue" | "cron" | "subagent" | "resume" | "goal";
+/** What started a run, for the log: a message on an idle session, /steer on an idle session, input that waited its turn, a cron task, a webhook trigger, a parent's tool call, a `/goal` round, or a post-restart resume. */
+export type Trigger = "message" | "steer" | "queue" | "cron" | "webhook" | "subagent" | "resume" | "goal";
 
 export { RESUME_PROMPT } from "./internal-prompts.ts";
 

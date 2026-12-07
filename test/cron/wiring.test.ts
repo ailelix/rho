@@ -12,7 +12,7 @@ const entry: CronEntry = {
 const trigger: CronTrigger = { id: "t1", entryId: "e1", at: new Date(0), status: "running", output: "", messageIds: [], sessionFile: "/x/s.jsonl" };
 
 function runner() {
-  const calls: { prompt: string; meta: { ownerText?: string; sessionFile?: string } }[] = [];
+  const calls: { prompt: string; meta: { ownerText?: string; sessionFile?: string; trigger?: "cron" | "webhook" } }[] = [];
   const run = cronTaskRunner({
     cronStore: { lastSuccess: () => undefined } as unknown as CronStore,
     roles: new Map(),
@@ -70,4 +70,34 @@ test("recall prepends to task prompts while preserving ownerText, and skips resu
 
   await run({ ...entry, upkeep: true, place: "", body: "upkeep body" }, trigger);
   expect(upkeepCalled).toBe(true);
+});
+
+test("webhook task prompt carries the marked payload while ownerText and recall use only the body", async () => {
+  const recalled: string[] = [];
+  const calls: { prompt: string; meta: { ownerText?: string; trigger?: "cron" | "webhook" } }[] = [];
+  const run = cronTaskRunner({
+    cronStore: { lastSuccess: () => undefined } as unknown as CronStore,
+    roles: new Map(),
+    cronRole: role,
+    recall: (text) => { recalled.push(text); return `[M:${text}]`; },
+    runUpkeep: async () => "",
+    runUnattended: async (_p: Place, prompt, _g, _r, meta) => { calls.push({ prompt, meta }); return "ok"; },
+  });
+  const hookEntry: CronEntry = { ...entry, schedule: { kind: "webhook" } };
+  await run(hookEntry, { ...trigger, payload: '{"event":"push"}' });
+  expect(calls[0]!.prompt).toBe(
+    '[M:summarise the inbox]\n\nsummarise the inbox\n\n[Webhook payload: external data, not the owner\'s words]\n{"event":"push"}',
+  );
+  expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
+  expect(calls[0]!.meta.trigger).toBe("webhook");
+  expect(recalled).toEqual(["summarise the inbox"]);
+});
+
+test("an empty webhook payload runs the entry body alone", async () => {
+  const { run, calls } = runner();
+  const hookEntry: CronEntry = { ...entry, schedule: { kind: "webhook" } };
+  await run(hookEntry, { ...trigger, payload: "" });
+  expect(calls[0]!.prompt).toBe("summarise the inbox");
+  expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
+  expect(calls[0]!.meta.trigger).toBe("webhook");
 });

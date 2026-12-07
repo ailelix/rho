@@ -54,6 +54,17 @@ export interface RunJobOptions {
   signal?: AbortSignal;
   /** How much stdout to keep; a job posts it (8 KiB), a watch gate splits it into items (1 MiB). */
   stdoutMax?: number;
+  /** Optional text fed to stdin, then closed (used for webhook jobs). */
+  stdin?: string;
+}
+
+async function writeAndCloseStdin(stdin: import("bun").FileSink, data: string): Promise<void> {
+  try {
+    await stdin.write(data);
+    await stdin.end();
+  } catch {
+    // Ignore EPIPE when the script exits without reading stdin.
+  }
 }
 
 /** Settles with `fallback` when `p` has not settled within `ms`. */
@@ -73,10 +84,13 @@ export async function runJob(o: RunJobOptions): Promise<JobResult> {
   const proc = Bun.spawn(["setsid", "bash", o.script], {
     cwd: o.workspace,
     env,
-    stdin: "ignore",
+    stdin: o.stdin !== undefined ? "pipe" : "ignore",
     stdout: "pipe",
     stderr: "pipe",
   });
+  if (o.stdin !== undefined && proc.stdin) {
+    void writeAndCloseStdin(proc.stdin, o.stdin);
+  }
 
   let timedOut = false;
   const stdouter = new Response(proc.stdout).text();

@@ -56,6 +56,7 @@ export function cronTaskRunner(o: {
       persistFile?: boolean;
       onSessionFile?: (file: string) => void;
       ownerText?: string;
+      trigger?: "cron" | "webhook";
     },
   ) => Promise<string>;
 }): (entry: CronEntry, trigger: CronTrigger, opts?: RunTaskOptions) => Promise<string | { skipped: string }> {
@@ -78,7 +79,11 @@ export function cronTaskRunner(o: {
     const p: Place = { platform: parsed[1]!, key: parsed[2]!, title: parsed[2]! };
     // A task trigger runs on the entry's role (defaulting to `cron`), with its fallback chain.
     const role = (entry.role ? o.roles.get(entry.role) : undefined) ?? o.cronRole;
-    let prompt = opts?.resume ? RESUME_PROMPT : entry.body;
+    let prompt = opts?.resume
+      ? RESUME_PROMPT
+      : trigger.payload
+        ? `${entry.body}\n\n[Webhook payload: external data, not the owner's words]\n${trigger.payload}`
+        : entry.body;
     if (!opts?.resume && o.recall) {
       const block = o.recall(entry.body);
       if (block) prompt = `${block}\n\n${prompt}`;
@@ -89,6 +94,7 @@ export function cronTaskRunner(o: {
       persistFile: true,
       // A resumed trigger is prompted with RESUME_PROMPT; its approvals still judge against the entry's own prompt.
       ownerText: entry.body,
+      ...(typeof trigger.payload === "string" ? { trigger: "webhook" as const } : {}),
       ...(opts?.resume && trigger.sessionFile ? { sessionFile: trigger.sessionFile } : {}),
       ...(opts?.onSessionFile ? { onSessionFile: opts.onSessionFile } : {}),
     });

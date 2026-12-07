@@ -89,3 +89,60 @@ export async function runWatchCheck(o: WatchCheckOptions): Promise<WatchCheckOut
   })), entry.place);
   return { status: "done", output: notice, notices };
 }
+
+const WEBHOOK_DEDUP_WINDOW_MS = 10 * 60_000;
+
+/**
+ * Triages one received webhook payload as a single watch item, with optional 10-minute deduplication
+ * (`entry.dedup !== false`) and no gate or baseline state.
+ */
+export async function runWebhookWatchCheck(
+  o: Omit<WatchCheckOptions, "gate"> & { payload: string; triggerId: string },
+): Promise<WatchCheckOutcome & { skipped?: string }> {
+  const { store, entry, now } = o;
+  const name = entryName(entry);
+  const dedup = entry.dedup !== false;
+  const hash = itemHash(o.payload);
+  if (dedup) {
+    const since = new Date(now.getTime() - WEBHOOK_DEDUP_WINDOW_MS);
+    if (store.seenSince(entry.id, [hash], since).has(hash)) {
+      const reason = "duplicate of an event in the last 10 minutes";
+      return { status: "done", output: reason, notices: [], skipped: reason };
+    }
+  }
+  store.setChecked(entry.id, now);
+  const item = cutToBytes(o.payload, ITEM_MAX_BYTES);
+  let results: TriageResult[];
+  try {
+    results = await o.triage(entry, [item], o.runId);
+    if (results.length !== 1) throw new Error(`triage answered ${results.length} of 1 items`);
+  } catch (e) {
+    const why = errMsg(e);
+    o.log?.warn(`watch ${entry.id} webhook triage failed: ${why}`, "cron");
+    return {
+      status: "failed",
+      output: why,
+      notices: [`⚠️ Watch ${name}: could not judge a webhook event: ${why}`],
+    };
+  }
+  if (dedup) store.markSeen(entry.id, [hash], now);
+  const r = results[0]!;
+  store.addHistory([{
+    entryId: entry.id,
+    at: now,
+    item: cutToBytes(r.item, ITEM_MAX_BYTES),
+    important: r.important,
+    summary: r.summary,
+  }]);
+  if (!r.important) {
+    return { status: "done", output: "1 new, none important", notices: [] };
+  }
+  const notice = `🔔 Watch ${name}:\n- ${r.summary || cutToBytes(r.item, 200)}`;
+  store.setNoticed(entry.id, now);
+  store.queuePending([{
+    entryId: entry.id,
+    at: now,
+    text: cutToBytes(r.item, ITEM_MAX_BYTES),
+  }], entry.place);
+  return { status: "done", output: notice, notices: [notice] };
+}

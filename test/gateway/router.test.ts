@@ -15,6 +15,7 @@ import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
 import { Router, type BtwOpenRequest, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
 import type { ModelRef } from "../../src/models/ref.ts";
 import { GrantStore, openDb, type SessionStore } from "../../src/store/db.ts";
+import { RunStore } from "../../src/store/runs.ts";
 import { FakeAgent, memGoals, memPlans, memSessions, recorder, type Recorder } from "../fakes.ts";
 import type { GoalVerdict } from "../../src/reflect/goal.ts";
 
@@ -2316,6 +2317,22 @@ describe("Router approval keys and quoted cron output", () => {
     expect(key).toBe(opened[0]!.sessionId);
     expect(key).not.toBe(storeKey(place));
     expect(f.calls).toEqual([`begin:${key}:check the feed:false`, `end:${key}`]);
+  });
+
+  test("an unattended run with trigger: webhook records the run with trigger === webhook", async () => {
+    const db = openDb(":memory:");
+    const runStore = new RunStore(db);
+    const h = setup({ opts: { runStore } });
+    h.next().replyWith("webhook reply");
+    const reply = await h.router.unattended(place, "handle event", [], cron, {
+      cronEntryId: "hook-1",
+      roleName: "cron",
+      trigger: "webhook",
+    });
+    expect(reply).toBe("webhook reply");
+    const [run] = runStore.list({ kinds: ["cron"] });
+    expect(run).toMatchObject({ kind: "cron", cronEntryId: "hook-1", trigger: "webhook", status: "done" });
+    db.close();
   });
 });
 

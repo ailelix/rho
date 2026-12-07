@@ -119,3 +119,29 @@ describe("hiddenEnv", () => {
     expect(r).toEqual({ kind: "output", text: "d=[] k=[] t=[] h=[/home/x] p=[set]" });
   });
 });
+
+describe("stdin for webhook jobs", () => {
+  test("job reads payload on stdin and sees RHO_TRIGGER", async () => {
+    const p = script("echo-stdin.sh", 'cat\necho "$RHO_TRIGGER"');
+    const r = await runJob({
+      script: p,
+      workspace: ws,
+      timeoutSeconds: 10,
+      env: { ...process.env, RHO_TRIGGER: "webhook" },
+      stdin: "hello payload\n",
+    });
+    expect(r).toEqual({ kind: "output", text: "hello payload\nwebhook" });
+  });
+
+  test("job that ignores stdin still finishes with a 64 KB payload", async () => {
+    const p = script("ignore-stdin.sh", "true");
+    const r = await runJob({
+      script: p,
+      workspace: ws,
+      timeoutSeconds: 10,
+      env: { ...process.env },
+      stdin: "x".repeat(65536),
+    });
+    expect(r).toEqual({ kind: "silent" });
+  });
+});

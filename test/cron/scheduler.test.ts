@@ -843,4 +843,55 @@ describe("webhook triggers", () => {
     expect(payloads).toEqual([null, "after-switch"]);
     await s.stop();
   });
+
+  test("webhook job receives payload on stdin, RHO_TRIGGER=webhook, and Activity trigger=webhook; manual runNow gets RHO_TRIGGER=manual", async () => {
+    const p = join(dir, "cron", "scripts", "hook-job.sh");
+    mkdirSync(join(dir, "cron", "scripts"), { recursive: true });
+    writeFileSync(p, '#!/usr/bin/env bash\nin=$(cat)\necho "in=[$in] trig=[$RHO_TRIGGER]"\n', { mode: 0o755 });
+    const e = webhookEntry({ kind: "job", body: "hook-job.sh" });
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    const s = scheduler({ runs });
+
+    const r1 = s.enqueueWebhook(e.id, "push-data");
+    expect(r1.ok).toBe(true);
+    await waitUntil(() => store.history({ entryId: e.id }).some((t) => t.status === "done"));
+
+    const r2 = s.runNow(e.id);
+    expect(r2.ok).toBe(true);
+    await waitUntil(() => store.history({ entryId: e.id }).filter((t) => t.status === "done").length === 2);
+    await s.stop();
+
+    expect(posts.map((x) => x.text)).toEqual([
+      "in=[push-data] trig=[webhook]",
+      "in=[] trig=[manual]",
+    ]);
+    const runTriggers = runs.list().map((r) => r.trigger);
+    expect(runTriggers).toContain("webhook");
+    expect(runTriggers).toContain("cron");
+  });
+
+  test("webhook watch runs through Scheduler with dedup and Activity trigger=webhook", async () => {
+    const watch = new WatchStore(db);
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    const e = webhookEntry({ kind: "watch", body: "", criteria: "important", name: "HookWatch" });
+    const s = scheduler({
+      runs,
+      watch: {
+        store: watch,
+        gate: async () => { throw new Error("gate should not run for webhook watch"); },
+        triage: async (_e, items) => items.map((item) => ({ item, important: true, summary: `got: ${item}` })),
+      },
+    });
+    expect(s.enqueueWebhook(e.id, "alert-1").ok).toBe(true);
+    expect(s.enqueueWebhook(e.id, "alert-1").ok).toBe(true);
+    await waitUntil(() => store.history({ entryId: e.id }).length === 2 && store.waiting(e.id).length === 0 && store.history({ entryId: e.id }).every((t) => t.status === "done" || t.status === "skipped"));
+    await s.stop();
+
+    const hist = store.history({ entryId: e.id });
+    expect(hist.map((t) => t.status).sort()).toEqual(["done", "skipped"]);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.text).toBe("🔔 Watch HookWatch:\n- got: alert-1");
+    expect(runs.list()).toHaveLength(1);
+    expect(runs.list()[0]).toMatchObject({ kind: "watch", cronEntryId: e.id, trigger: "webhook", status: "done" });
+  });
 });
