@@ -12,6 +12,7 @@ import type { Place } from "../gateway/platform.ts";
 import { placeId } from "../gateway/platform.ts";
 import { parseCron, parseOnce, nextAfter, type Schedule } from "./schedule.ts";
 import { SILENT_PLACE, entryName, type CronEntry, type CronGate, type CronStore } from "./store.ts";
+import { newWebhookToken } from "./webhook-token.ts";
 import { gateProblem, parseGate, type GateResult } from "./watch/gate.ts";
 import { itemHash, splitItems } from "./watch/items.ts";
 import type { WatchStore } from "./watch/store.ts";
@@ -35,12 +36,12 @@ const shorten = (s: string, max = 80): string => (s.length <= max ? s : `${s.sli
 
 /** One entry as a line, for the tools and `/cron`. */
 export function describeEntry(e: CronEntry): string {
-  const state = e.paused ? "paused" : e.nextAt ? `next ${e.nextAt.toISOString()}` : "finished";
+  const state = e.paused ? "paused" : e.schedule.kind === "webhook" ? "ready" : e.nextAt ? `next ${e.nextAt.toISOString()}` : "finished";
   const role = e.role && (e.role !== "cron" || e.kind === "watch") ? ` (${e.role})` : "";
   const target = e.place === SILENT_PLACE ? "(silent)" : e.place;
   const name = e.name ? ` "${e.name}"` : "";
   const what = e.kind === "watch"
-    ? `${gateLabel(e.gate)} · ${shorten(e.criteria ?? "")}`
+    ? `${e.schedule.kind === "webhook" ? "webhook" : gateLabel(e.gate)} · ${shorten(e.criteria ?? "")}`
     : shorten(e.body);
   return `${e.id.slice(0, 8)}${name} ${e.kind}${role} ${when(e)} → ${target} (${state}): ${what}`;
 }
@@ -102,23 +103,25 @@ const addParams = Type.Object({
   name: Type.String({ description: 'A short name for the entry, a few words saying what it does ("Morning news digest")' }),
   kind: Type.Union([Type.Literal("task"), Type.Literal("job"), Type.Literal("watch")], { description: "A task is a prompt; a job is a script; a watch checks a gate and reports important new items." }),
   body: Type.Optional(Type.String({ description: "The task's prompt, or the job's script name under cron/scripts (or an absolute path); ignored for a watch" })),
-  schedule: Type.String({ description: 'A five-field cron expression ("0 9 * * 1-5"), or a one-off time ("2026-11-20 09:00")' }),
+  schedule: Type.String({ description: 'A five-field cron expression ("0 9 * * 1-5"), a one-off time ("2026-11-20 09:00"), or "webhook"' }),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Allow rules this entry's runs may use, e.g. Bash(rm -r*). They never override a hard limit." })),
   gate: gateParams,
   criteria: Type.Optional(Type.String({ description: "For a watch: what counts as important. Required." })),
   place: Type.Optional(Type.String({ description: 'For a watch: the Router place to post into ("discord:dm-123"); defaults to the home channel of the platform you are in' })),
   role: Type.Optional(Type.String({ description: "For a watch: the role that triages (default smol)" })),
+  dedup: Type.Optional(Type.Boolean({ description: "For a webhook watch: skip identical payloads received within 10 minutes (default true)" })),
 });
 
 const editParams = Type.Object({
   id: Type.String({ description: "The entry's id, or its first 8 characters" }),
   name: Type.Optional(Type.String({ description: "New short name" })),
-  schedule: Type.Optional(Type.String({ description: 'New five-field cron expression ("0 9 * * 1-5"), or one-off time ("2026-11-20 09:00")' })),
+  schedule: Type.Optional(Type.String({ description: 'New five-field cron expression ("0 9 * * 1-5"), one-off time ("2026-11-20 09:00"), or "webhook"' })),
   body: Type.Optional(Type.String({ description: "New task prompt, or job script path" })),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Replacement allow rules this entry's runs may use" })),
   gate: gateParams,
   criteria: Type.Optional(Type.String({ description: "For a watch: new criteria" })),
   role: Type.Optional(Type.String({ description: "For a watch: the role that triages" })),
+  dedup: Type.Optional(Type.Boolean({ description: "For a webhook watch: skip identical payloads received within 10 minutes" })),
 });
 
 export interface WatchToolDeps {
@@ -164,6 +167,9 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
         const name = args.name.trim();
         if (!name) return result("Not created: give the entry a short name.", true);
         const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
+        if (args.dedup !== undefined && (args.kind !== "watch" || schedule.kind !== "webhook")) {
+          return result("Not created: dedup only applies to a webhook watch.", true);
+        }
         const now = c.now();
         if (args.kind === "watch") return await addWatch({ name, schedule, now, args });
 
@@ -173,6 +179,7 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
         if (args.kind === "task" && (!place || place === SILENT_PLACE || !/^([a-z]+):(.+)$/.test(place))) {
           return result("Not created: task entries require a target place (only upkeep entries may be silent).", true);
         }
+        const createdToken = schedule.kind === "webhook" ? newWebhookToken() : undefined;
         const entry = c.store.add({
           name,
           kind: args.kind,
@@ -182,12 +189,17 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
           preGrants: args.pre_grants ?? [],
           paused: false,
           timeoutSeconds: c.timeoutSeconds,
+          ...(createdToken ? { webhookTokenHash: createdToken.hash } : {}),
           now,
           timeZone: c.timeZone,
         });
         c.scheduler.nudge();
         c.onCreated?.(entry);
-        return result(`Created ${entry.id}: ${describeEntry(entry)}`);
+        return result(
+          createdToken
+            ? `Created ${entry.id}: ${describeEntry(entry)}\nPOST /hook/${entry.id}\nToken (shown once): ${createdToken.token}`
+            : `Created ${entry.id}: ${describeEntry(entry)}`,
+        );
       } catch (e) {
         if (e instanceof ConfigError) return result(e.message, true);
         throw e;
@@ -199,17 +211,26 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
    * A watch: validate the gate, place and criteria, run the gate once, and mark every current item seen.
    * Nothing is triaged or posted, so the first scheduled check reports only what changed after creation.
    * A failed gate leaves no entry: an entry that cannot check is not worth keeping.
+   * Webhook watches have no gate and no baseline: they triage each received payload directly.
    */
   async function addWatch(o: { name: string; schedule: Schedule; now: Date; args: Static<typeof addParams> }): Promise<ToolResult> {
     const w = c.watch;
     if (!w) return result("Not created: watches are not available in this process.", true);
     const criteria = o.args.criteria?.trim() ?? "";
     if (!criteria) return result("Not created: a watch needs criteria saying what counts as important.", true);
-    if (o.args.gate === undefined) return result("Not created: a watch needs a gate ({type: \"mcp\", ...} or {type: \"script\", ...}).", true);
-    const gate = parseGate(o.args.gate);
-    if (typeof gate === "string") return result(`Not created: ${gate}.`, true);
-    const problem = w.validateGate(gate);
-    if (problem) return result(`Not created: ${problem}.`, true);
+
+    const isWebhook = o.schedule.kind === "webhook";
+    let gate: CronGate | undefined;
+    if (isWebhook) {
+      if (o.args.gate !== undefined) return result("Not created: a webhook watch has no gate.", true);
+    } else {
+      if (o.args.gate === undefined) return result("Not created: a watch needs a gate ({type: \"mcp\", ...} or {type: \"script\", ...}).", true);
+      const parsed = parseGate(o.args.gate);
+      if (typeof parsed === "string") return result(`Not created: ${parsed}.`, true);
+      const problem = w.validateGate(parsed);
+      if (problem) return result(`Not created: ${problem}.`, true);
+      gate = parsed;
+    }
 
     const own = c.ownPlace();
     const explicit = o.args.place?.trim();
@@ -218,27 +239,34 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
       return result("Not created: a watch needs a place to post into. Name one with place, or create it from a platform that has a home channel.", true);
     }
     const role = o.args.role?.trim() || "smol";
+    const createdToken = isWebhook ? newWebhookToken() : undefined;
     const entry = c.store.add({
       name: o.name,
       kind: "watch",
       body: "",
       criteria,
-      gate,
+      ...(gate ? { gate } : {}),
       schedule: o.schedule,
       place,
       preGrants: o.args.pre_grants ?? [],
       paused: false,
       timeoutSeconds: c.timeoutSeconds,
       role,
+      ...(isWebhook ? { dedup: o.args.dedup ?? true, webhookTokenHash: createdToken!.hash } : {}),
       now: o.now,
       timeZone: c.timeZone,
     });
+    if (isWebhook) {
+      c.scheduler.nudge();
+      c.onCreated?.(entry);
+      return result(`Created ${entry.id}: ${describeEntry(entry)}\nPOST /hook/${entry.id}\nToken (shown once): ${createdToken!.token}`);
+    }
     const gateResult = await w.runGate(entry);
     if (!gateResult.ok) {
       c.store.remove(entry.id);
       return result(`Not created: the gate failed: ${gateResult.error}`, true);
     }
-    const current = splitItems(gateResult.output, gate.type);
+    const current = splitItems(gateResult.output, gate!.type);
     w.store.markSeen(entry.id, current.map(itemHash), o.now);
     w.store.reset(entry.id, o.now);
     c.scheduler.nudge();
@@ -281,9 +309,9 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
     async execute(_id, args) {
       const entry = findEntry(c.store, args.id);
       if (!entry) return result(`No cron entry ${args.id}.`, true);
-      const touched = [args.name, args.schedule, args.body, args.pre_grants, args.gate, args.criteria, args.role];
+      const touched = [args.name, args.schedule, args.body, args.pre_grants, args.gate, args.criteria, args.role, args.dedup];
       if (touched.every((v) => v === undefined)) {
-        return result("Provide at least one of name, schedule, body, pre_grants, gate, criteria, or role to change.", true);
+        return result("Provide at least one of name, schedule, body, pre_grants, gate, criteria, role, or dedup to change.", true);
       }
       try {
         const patch: Partial<Omit<CronEntry, "id" | "createdAt">> = {};
@@ -294,10 +322,29 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
           }
           patch.preGrants = args.pre_grants;
         }
+        const nextSchedule = args.schedule !== undefined ? scheduleOf(args.schedule, c.timeZone, c.now()) : entry.schedule;
+        const wasWebhook = entry.schedule.kind === "webhook";
+        const isWebhook = nextSchedule.kind === "webhook";
+        let shownToken: string | undefined;
         if (args.schedule !== undefined) {
-          const schedule = scheduleOf(args.schedule, c.timeZone, c.now());
-          patch.schedule = schedule;
-          patch.nextAt = nextAfter(schedule, c.timeZone, c.now());
+          patch.schedule = nextSchedule;
+          patch.nextAt = nextAfter(nextSchedule, c.timeZone, c.now());
+          if (!wasWebhook && isWebhook) {
+            const created = newWebhookToken();
+            patch.webhookTokenHash = created.hash;
+            shownToken = created.token;
+          } else if (wasWebhook && !isWebhook) {
+            patch.webhookTokenHash = undefined;
+            patch.dedup = undefined;
+          }
+        }
+        if (args.dedup !== undefined) {
+          if (entry.kind !== "watch" || !isWebhook) {
+            return result("Not updated: dedup only applies to a webhook watch.", true);
+          }
+          patch.dedup = args.dedup;
+        } else if (!wasWebhook && isWebhook && entry.kind === "watch" && entry.dedup === undefined) {
+          patch.dedup = true;
         }
         if (args.name !== undefined) {
           if (!args.name.trim()) return result("Name cannot be empty.", true);
@@ -312,6 +359,12 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
           }
           if (args.role !== undefined) {
             patch.role = args.role.trim() || "smol";
+          }
+          if (isWebhook) {
+            if (args.gate !== undefined) return result("Not updated: a webhook watch has no gate.", true);
+            if (!wasWebhook) patch.gate = undefined;
+          } else if (wasWebhook && args.gate === undefined && !entry.gate) {
+            return result("Not updated: a timed watch needs a gate.", true);
           }
           if (args.gate !== undefined) {
             const w = c.watch;
@@ -344,7 +397,11 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
         c.store.update(entry.id, patch);
         if (args.schedule !== undefined && !entry.paused) c.scheduler.nudge();
         const updated = c.store.get(entry.id)!;
-        return result(`Updated ${entry.id.slice(0, 8)}: ${describeEntry(updated)}`);
+        return result(
+          shownToken
+            ? `Updated ${entry.id.slice(0, 8)}: ${describeEntry(updated)}\nPOST /hook/${entry.id}\nToken (shown once): ${shownToken}`
+            : `Updated ${entry.id.slice(0, 8)}: ${describeEntry(updated)}`,
+        );
       } catch (e) {
         if (e instanceof ConfigError) return result(e.message, true);
         throw e;
@@ -356,9 +413,10 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
   return [add, listTool, control, edit] as unknown as ToolDefinition[];
 }
 
-/** A schedule from the tool's text: a time in the zone, or a cron expression. */
+/** A schedule from the tool's text: `"webhook"`, a time in the zone, or a cron expression. */
 export function scheduleOf(text: string, timeZone: string, now: Date): Schedule {
   const t = text.trim();
+  if (t === "webhook") return { kind: "webhook" };
   // A one-off is a wall time ("2026-11-20 09:00") or an ISO instant; anything with five words is a cron.
   if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(t) || /[zZ]|[+-]\d{2}:?\d{2}$/.test(t) && t.includes("-")) {
     return { kind: "once", at: parseOnce(t, timeZone, now) };
@@ -382,20 +440,21 @@ export interface CronCommandContext {
   scheduler: { nudge(): void };
 }
 
-/** `/cron` — list, add, pause, resume, delete. */
+/** `/cron` — list, add, pause, resume, delete, token. */
 export function cronCommand(c: CronCommandContext): Command {
   return {
     name: "cron",
     icon: "⏰",
     aliases: [],
-    usage: "[list | add <when> <text> | pause <id> | resume <id> | delete <id>]",
+    usage: "[list | add <when> <text> | pause <id> | resume <id> | delete <id> | token <id>]",
     description: "List or change cron entries",
     subcommands: [
       { name: "list", description: "List cron entries" },
-      { name: "add", description: "Add a task: a cron expression or \"YYYY-MM-DD HH:MM\", then what to do", arg: "<when> <text>" },
+      { name: "add", description: "Add a task: a cron expression, \"YYYY-MM-DD HH:MM\", or \"webhook\", then what to do", arg: "<when> <text>" },
       { name: "pause", description: "Pause an entry", arg: "<id>" },
       { name: "resume", description: "Resume an entry", arg: "<id>" },
       { name: "delete", description: "Delete an entry", arg: "<id>" },
+      { name: "token", description: "Reset a webhook entry's token", arg: "<id>" },
     ],
     async run(ctx: CommandContext): Promise<string> {
       const args = ctx.args.trim();
@@ -405,6 +464,16 @@ export function cronCommand(c: CronCommandContext): Command {
       }
       const [verb, ...rest] = args.split(/\s+/);
       if (verb === "add") return runAdd(c, ctx, rest.join(" "));
+      if (verb === "token") {
+        const id = rest[0];
+        if (!id) return "Usage: /cron token <id>";
+        const entry = findEntry(c.store, id);
+        if (!entry) return `No cron entry ${id}.`;
+        if (entry.schedule.kind !== "webhook") return `Entry ${entry.id.slice(0, 8)} is not a webhook entry.`;
+        const { token, hash } = newWebhookToken();
+        c.store.setWebhookToken(entry.id, hash);
+        return `Reset token for ${entry.id.slice(0, 8)} (POST /hook/${entry.id}).\nToken (shown once): ${token}`;
+      }
       if (verb === "pause" || verb === "resume" || verb === "delete") {
         const id = rest[0];
         if (!id) return `Usage: /cron ${verb} <id>`;
@@ -416,26 +485,31 @@ export function cronCommand(c: CronCommandContext): Command {
         if (verb === "resume") c.scheduler.nudge();
         return `${verb === "delete" ? "Deleted" : verb === "pause" ? "Paused" : "Resumed"} ${entry.id.slice(0, 8)}.`;
       }
-      return "Usage: /cron [list | add <when> <text> | pause <id> | resume <id> | delete <id>]";
+      return "Usage: /cron [list | add <when> <text> | pause <id> | resume <id> | delete <id> | token <id>]";
     },
   };
 }
 
 function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): string {
-  // `add <when> <text>`: the when is one or five words, and the rest is the body.
+  // `add <when> <text>`: the when is "webhook", two wall-time words, or five cron words, and the rest is the body.
   const words = text.trim().split(/\s+/);
   let schedule: Schedule | undefined;
   let at = 0;
-  // Five words is a cron expression; two is a wall time. With exactly five there is no body, which is refused below.
-  for (const n of [5, 2]) {
-    if (words.length < n) continue;
-    try {
-      schedule = scheduleOf(words.slice(0, n).join(" "), c.timeZone, c.now());
-      at = n;
-      break;
-    } catch { /* try the other shape */ }
+  if (words[0] === "webhook") {
+    schedule = { kind: "webhook" };
+    at = 1;
+  } else {
+    // Five words is a cron expression; two is a wall time. With exactly five there is no body, which is refused below.
+    for (const n of [5, 2]) {
+      if (words.length < n) continue;
+      try {
+        schedule = scheduleOf(words.slice(0, n).join(" "), c.timeZone, c.now());
+        at = n;
+        break;
+      } catch { /* try the other shape */ }
+    }
   }
-  if (!schedule) return "I could not read that time. Use a cron expression or \"YYYY-MM-DD HH:MM\".";
+  if (!schedule) return "I could not read that time. Use a cron expression, \"YYYY-MM-DD HH:MM\", or \"webhook\".";
   const body = words.slice(at).join(" ");
   if (!body) return "A cron entry needs something to do.";
   // `add` always makes a task: a bare sentence is something for rho to do, not a script path. A job is made by
@@ -444,6 +518,7 @@ function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): strin
   if (!place || place === SILENT_PLACE || !/^([a-z]+):(.+)$/.test(place)) {
     return "Task entries require a target place (only upkeep entries may be silent).";
   }
+  const createdToken = schedule.kind === "webhook" ? newWebhookToken() : undefined;
   const entry = c.store.add({
     kind: "task",
     body,
@@ -452,10 +527,13 @@ function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): strin
     preGrants: [],
     paused: false,
     timeoutSeconds: c.timeoutSeconds,
+    ...(createdToken ? { webhookTokenHash: createdToken.hash } : {}),
     now: c.now(),
     timeZone: c.timeZone,
   });
   c.scheduler.nudge();
-  return `Created ${entry.id.slice(0, 8)}: ${describeEntry(entry)}`;
+  return createdToken
+    ? `Created ${entry.id.slice(0, 8)}: ${describeEntry(entry)}\nPOST /hook/${entry.id}\nToken (shown once): ${createdToken.token}`
+    : `Created ${entry.id.slice(0, 8)}: ${describeEntry(entry)}`;
 }
 

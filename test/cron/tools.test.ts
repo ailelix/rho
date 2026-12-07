@@ -6,6 +6,7 @@ import { tierOf } from "../../src/approval/policy.ts";
 import { CommandRegistry, coreCommands } from "../../src/gateway/commands.ts";
 import type { Place } from "../../src/gateway/platform.ts";
 import { cronCommand, cronHistoryTool, cronTools, describeEntry, findEntry, scheduleOf } from "../../src/cron/tools.ts";
+import { webhookTokenMatches } from "../../src/cron/webhook-token.ts";
 import { CronStore, SILENT_PLACE, type CronEntry } from "../../src/cron/store.ts";
 import { WatchStore } from "../../src/cron/watch/store.ts";
 import { itemHash } from "../../src/cron/watch/items.ts";
@@ -423,5 +424,137 @@ describe("cron_edit watch", () => {
     const r = (await run(tool, { id: e.id, gate: { type: "mcp", server: "nope", tool: "x", args: {} } })) as { isError?: boolean };
     expect(r.isError).toBe(true);
     expect(store.get(e.id)!.gate).toEqual({ type: "script", script: "old.sh" });
+  });
+});
+
+describe("webhook entries in tools and /cron", () => {
+  test("cron_add webhook task returns token and path once, cron_list hides it", async () => {
+    const [add, listTool] = cronTools(ctx());
+    const r = (await run(add, { name: "Deploy hook", kind: "task", body: "check deploy", schedule: "webhook" })) as {
+      isError?: boolean;
+      content: { text: string }[];
+    };
+    expect(r.isError).toBeUndefined();
+    const text = r.content[0]!.text;
+    const [e] = store.list();
+    expect(e!.schedule).toEqual({ kind: "webhook" });
+    expect(e!.nextAt).toBeUndefined();
+    expect(e!.webhookTokenHash).toBeDefined();
+    expect(text).toContain(`POST /hook/${e!.id}`);
+    const m = /Token \(shown once\): (\S+)/.exec(text);
+    expect(m).not.toBeNull();
+    expect(webhookTokenMatches(m![1]!, e!.webhookTokenHash!)).toBe(true);
+
+    const listed = (await run(listTool, {})) as { content: { text: string }[] };
+    expect(listed.content[0]!.text).toContain(`on webhook · /hook/${e!.id}`);
+    expect(listed.content[0]!.text).not.toContain(m![1]!);
+  });
+
+  test("webhook watch refuses gate, defaults dedup true, and creates no baseline", async () => {
+    let gateRan = false;
+    const tools = cronTools({
+      ...ctx(),
+      watch: {
+        store: watch,
+        validateGate: () => undefined,
+        runGate: async () => { gateRan = true; return { ok: true, output: "x" }; },
+      },
+    });
+    const add = tools.find((t) => t.name === "cron_add")!;
+
+    const withGate = (await run(add, {
+      name: "Bad watch", kind: "watch", criteria: "alert", schedule: "webhook",
+      gate: { type: "script", script: "x.sh" },
+    })) as { isError?: boolean; content: { text: string }[] };
+    expect(withGate.isError).toBe(true);
+    expect(withGate.content[0]!.text).toContain("a webhook watch has no gate");
+
+    const ok = (await run(add, {
+      name: "Hook watch", kind: "watch", criteria: "alert", schedule: "webhook",
+    })) as { isError?: boolean; content: { text: string }[] };
+    expect(ok.isError).toBeUndefined();
+    expect(gateRan).toBe(false);
+    const [e] = store.list();
+    expect(e!.dedup).toBe(true);
+    expect(e!.gate).toBeUndefined();
+    expect(ok.content[0]!.text).toContain("Token (shown once):");
+  });
+
+  test("dedup is refused on a timed watch", async () => {
+    const [add, , , edit] = cronTools(ctx());
+    const badAdd = (await run(add, {
+      name: "Timed watch", kind: "watch", criteria: "alert", schedule: "0 * * * *",
+      gate: { type: "script", script: "x.sh" }, dedup: false,
+    })) as { isError?: boolean };
+    expect(badAdd.isError).toBe(true);
+
+    await run(add, {
+      name: "Timed watch", kind: "watch", criteria: "alert", schedule: "0 * * * *",
+      gate: { type: "script", script: "x.sh" },
+    });
+    const [e] = store.list();
+    const badEdit = (await run(edit, { id: e!.id, dedup: false })) as { isError?: boolean };
+    expect(badEdit.isError).toBe(true);
+  });
+
+  test("edit timed->webhook and back creates then clears token and toggles nextAt", async () => {
+    const [, , , edit] = cronTools(ctx());
+    const e = entry();
+    expect(e.nextAt).toBeDefined();
+    expect(e.webhookTokenHash).toBeUndefined();
+
+    const toHook = (await run(edit, { id: e.id, schedule: "webhook" })) as {
+      isError?: boolean;
+      content: { text: string }[];
+    };
+    expect(toHook.isError).toBeUndefined();
+    expect(toHook.content[0]!.text).toContain("Token (shown once):");
+    const mid = store.get(e.id)!;
+    expect(mid.schedule).toEqual({ kind: "webhook" });
+    expect(mid.nextAt).toBeUndefined();
+    expect(mid.webhookTokenHash).toBeDefined();
+
+    const toTimed = (await run(edit, { id: e.id, schedule: "0 10 * * *" })) as {
+      isError?: boolean;
+      content: { text: string }[];
+    };
+    expect(toTimed.isError).toBeUndefined();
+    expect(toTimed.content[0]!.text).not.toContain("Token (shown once):");
+    const after = store.get(e.id)!;
+    expect(after.schedule).toEqual({ kind: "cron", expr: "0 10 * * *" });
+    expect(after.nextAt).toBeDefined();
+    expect(after.webhookTokenHash).toBeUndefined();
+  });
+
+  test("resume on a webhook entry keeps nextAt undefined", async () => {
+    const [add, , control] = cronTools(ctx());
+    await run(add, { name: "Hook", kind: "task", body: "go", schedule: "webhook" });
+    const [e] = store.list();
+    await run(control, { id: e!.id, action: "pause" });
+    await run(control, { id: e!.id, action: "resume" });
+    expect(store.get(e!.id)?.paused).toBe(false);
+    expect(store.get(e!.id)?.nextAt).toBeUndefined();
+  });
+
+  test("/cron add webhook and /cron token <id> work and invalidate old token", async () => {
+    const cmd = cronCommand({ store, timeZone: TZ, now: () => NOW, timeoutSeconds: 300, scheduler: { nudge: () => { nudges++; } } });
+    const runCmd = (args: string) => cmd.run({ place, out: {} as never, args, router: {} as never });
+
+    const created = await runCmd("add webhook check github push");
+    expect(created).toContain("Created");
+    expect(created).toContain("Token (shown once):");
+    const [e] = store.list();
+    expect(e!.schedule).toEqual({ kind: "webhook" });
+    expect(e!.body).toBe("check github push");
+    const firstTok = /Token \(shown once\): (\S+)/.exec(String(created))![1]!;
+    expect(webhookTokenMatches(firstTok, e!.webhookTokenHash!)).toBe(true);
+
+    const reset = await runCmd(`token ${e!.id.slice(0, 8)}`);
+    expect(reset).toContain("Token (shown once):");
+    const secondTok = /Token \(shown once\): (\S+)/.exec(String(reset))![1]!;
+    expect(secondTok).not.toBe(firstTok);
+    const updated = store.get(e!.id)!;
+    expect(webhookTokenMatches(firstTok, updated.webhookTokenHash!)).toBe(false);
+    expect(webhookTokenMatches(secondTok, updated.webhookTokenHash!)).toBe(true);
   });
 });

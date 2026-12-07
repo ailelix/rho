@@ -7,7 +7,8 @@ import type { WebInstallCallbacks } from "../install/wiring.ts";
 import { applyMcp, removeMcp, removeSkill } from "../install/apply.ts";
 import { installedSkills } from "../install/inventory.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
-import { CronStore, SILENT_PLACE, entryName, type CronEntry } from "../cron/store.ts";
+import { CronStore, SILENT_PLACE, entryName, type CronEntry, type CronGate } from "../cron/store.ts";
+import { newWebhookToken } from "../cron/webhook-token.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
 import { nextAfter, parseCron, parseOnce, type Schedule } from "../cron/schedule.ts";
 import { itemHash, splitItems } from "../cron/watch/items.ts";
@@ -107,6 +108,7 @@ function serializeCronEntry(e: CronEntry, watch?: WatchToolDeps) {
     ...(e.upkeep ? { upkeep: e.upkeep } : {}),
     ...(e.gate ? { gate: e.gate } : {}),
     ...(e.criteria ? { criteria: e.criteria } : {}),
+    ...(e.kind === "watch" && e.schedule.kind === "webhook" ? { dedup: e.dedup !== false } : {}),
     ...(state ? {
       watch: {
         lastCheckAt: state.lastCheckAt?.getTime() ?? null,
@@ -324,6 +326,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
   }
 
   function parseScheduleInput(scheduleKind: unknown, scheduleValue: unknown, now: Date): Schedule | string {
+    if (scheduleKind === "webhook") return { kind: "webhook" };
     const val = typeof scheduleValue === "string" ? scheduleValue.trim() : "";
     if (!val) return "Schedule value is required";
     if (scheduleKind === "cron") {
@@ -517,6 +520,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         timeoutSeconds?: unknown;
         gate?: unknown;
         criteria?: unknown;
+        dedup?: unknown;
       } | null;
       if (!body) return json({ error: "Invalid JSON" }, 400);
       const kind = body.kind === "job" || body.kind === "task" || body.kind === "watch" ? body.kind : null;
@@ -529,6 +533,12 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       const now = new Date();
       const schedule = parseScheduleInput(body.scheduleKind, body.scheduleValue, now);
       if (typeof schedule === "string") return json({ error: schedule }, 400);
+      if (body.dedup !== undefined && (kind !== "watch" || schedule.kind !== "webhook")) {
+        return json({ error: "dedup only applies to a webhook watch" }, 400);
+      }
+      if (body.dedup !== undefined && typeof body.dedup !== "boolean") {
+        return json({ error: "dedup must be a boolean" }, 400);
+      }
 
       const preGrants = Array.isArray(body.preGrants)
         ? body.preGrants.map((x) => String(x).trim()).filter(Boolean)
@@ -553,12 +563,25 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         typeof body.timeoutSeconds === "number" && body.timeoutSeconds > 0
           ? Math.floor(body.timeoutSeconds)
           : deps.cronTimeoutSeconds;
+      const createdToken = schedule.kind === "webhook" ? newWebhookToken() : undefined;
 
       if (kind === "watch") {
         const w = deps.watch;
         if (!w) return json({ error: "watches are not available in this process" }, 400);
         const criteria = typeof body.criteria === "string" ? body.criteria.trim() : "";
         if (!criteria) return json({ error: "criteria is required for a watch" }, 400);
+        if (schedule.kind === "webhook") {
+          if (body.gate !== undefined) return json({ error: "a webhook watch has no gate" }, 400);
+          const entry = deps.cronStore.add({
+            kind: "watch", name, body: "", criteria, schedule, place, preGrants,
+            paused: body.paused === true, timeoutSeconds, role: role ?? "smol",
+            dedup: typeof body.dedup === "boolean" ? body.dedup : true,
+            webhookTokenHash: createdToken!.hash,
+            now, timeZone: deps.timeZone,
+          });
+          deps.scheduler?.nudge();
+          return json({ entry: serializeCronEntry(entry, w), token: createdToken!.token });
+        }
         const gate = parseGate(body.gate);
         if (typeof gate === "string") return json({ error: gate }, 400);
         const problem = w.validateGate(gate);
@@ -588,15 +611,31 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         paused: body.paused === true,
         timeoutSeconds,
         ...(role ? { role } : {}),
+        ...(createdToken ? { webhookTokenHash: createdToken.hash } : {}),
         now,
         timeZone: deps.timeZone,
       });
       deps.scheduler?.nudge();
-      return json({ entry: serializeCronEntry(entry, deps.watch) });
+      return json({
+        entry: serializeCronEntry(entry, deps.watch),
+        ...(createdToken ? { token: createdToken.token } : {}),
+      });
     }
 
     if (url.pathname.startsWith("/api/cron/")) {
       const rest = url.pathname.slice("/api/cron/".length);
+      if (rest.endsWith("/token") && req.method === "POST") {
+        const id = decodeParam(rest.slice(0, -"/token".length));
+        if (id === undefined) return json({ error: "Invalid cron entry id encoding" }, 400);
+        const existing = deps.cronStore.get(id);
+        if (!existing) return json({ error: `Cron entry "${id}" not found` }, 404);
+        if (existing.schedule.kind !== "webhook") {
+          return json({ error: `Cron entry "${id}" is not a webhook entry` }, 400);
+        }
+        const { token, hash } = newWebhookToken();
+        deps.cronStore.setWebhookToken(id, hash);
+        return json({ ok: true, token });
+      }
       if (rest.endsWith("/run") && req.method === "POST") {
         const id = decodeParam(rest.slice(0, -"/run".length));
         if (id === undefined) return json({ error: "Invalid cron entry id encoding" }, 400);
@@ -635,6 +674,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           paused?: unknown;
           gate?: unknown;
           criteria?: unknown;
+          dedup?: unknown;
         } | null;
         if (!body) return json({ error: "Invalid JSON" }, 400);
         const now = new Date();
@@ -659,7 +699,41 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           if (!c) return json({ error: "criteria cannot be empty" }, 400);
           patch.criteria = c;
         }
+        const nextSchedule = body.scheduleKind !== undefined
+          ? parseScheduleInput(body.scheduleKind, body.scheduleValue, now)
+          : existing.schedule;
+        if (typeof nextSchedule === "string") return json({ error: nextSchedule }, 400);
+        const wasWebhook = existing.schedule.kind === "webhook";
+        const isWebhook = nextSchedule.kind === "webhook";
+        let shownToken: string | undefined;
+        if (body.scheduleKind !== undefined) {
+          patch.schedule = nextSchedule;
+          patch.nextAt = nextAfter(nextSchedule, deps.timeZone, now);
+          if (!wasWebhook && isWebhook) {
+            const created = newWebhookToken();
+            patch.webhookTokenHash = created.hash;
+            shownToken = created.token;
+          } else if (wasWebhook && !isWebhook) {
+            patch.webhookTokenHash = undefined;
+            patch.dedup = undefined;
+          }
+        }
+        if (body.dedup !== undefined) {
+          if (existing.kind !== "watch" || !isWebhook) {
+            return json({ error: "dedup only applies to a webhook watch" }, 400);
+          }
+          if (typeof body.dedup !== "boolean") return json({ error: "dedup must be a boolean" }, 400);
+          patch.dedup = body.dedup;
+        } else if (!wasWebhook && isWebhook && existing.kind === "watch" && existing.dedup === undefined) {
+          patch.dedup = true;
+        }
         let reseed: { gate: NonNullable<CronEntry["gate"]>; items: string[] } | undefined;
+        if (existing.kind === "watch" && isWebhook) {
+          if (body.gate !== undefined) return json({ error: "a webhook watch has no gate" }, 400);
+          if (!wasWebhook) patch.gate = undefined;
+        } else if (existing.kind === "watch" && wasWebhook && !isWebhook && body.gate === undefined && !existing.gate) {
+          return json({ error: "a timed watch needs a gate" }, 400);
+        }
         if (body.gate !== undefined) {
           if (existing.kind !== "watch") return json({ error: "only a watch has a gate" }, 400);
           const w = deps.watch;
@@ -682,12 +756,6 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
             if (p) return json({ error: `preGrant "${g}": ${p}` }, 400);
           }
           patch.preGrants = pre;
-        }
-        if (body.scheduleKind !== undefined) {
-          const schedule = parseScheduleInput(body.scheduleKind, body.scheduleValue, now);
-          if (typeof schedule === "string") return json({ error: schedule }, 400);
-          patch.schedule = schedule;
-          patch.nextAt = nextAfter(schedule, deps.timeZone, now);
         }
         if (typeof body.paused === "boolean") {
           patch.paused = body.paused;
@@ -713,7 +781,10 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           w.store.reset(id, now);
         }
         deps.scheduler?.nudge();
-        return json({ entry: serializeCronEntry(deps.cronStore.get(id)!, deps.watch) });
+        return json({
+          entry: serializeCronEntry(deps.cronStore.get(id)!, deps.watch),
+          ...(shownToken ? { token: shownToken } : {}),
+        });
       }
 
       if (req.method === "DELETE") {

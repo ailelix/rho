@@ -175,6 +175,7 @@ rho serves a built-in WebUI (default `listen = "127.0.0.1:7300"`):
 - `trusted_proxies`: reverse proxy IPs whose `X-Forwarded-*` / `Forwarded` headers are trusted
 - `hosts`: allowed extra `Host` header values, such as a reverse proxy domain, or `localhost:<port>` when Docker maps the WebUI to a port other than the one in `listen`
 - Restarting from the WebUI (`POST /api/system/restart`) normally spawns a detached replacement and exits; when `RHO_RESTART=exit` is set (as in the Docker image), it exits cleanly so the supervisor (`--restart unless-stopped`) restarts it
+- **Webhook triggers (`POST /hook/<entry id>`):** served on the WebUI HTTP server when `[web]` and `[cron]` are enabled (so `[web]` off means no webhooks). The `Host` check applies, while cookie login and browser `Origin` checks are skipped in favour of the entry's own 32-byte token (`Authorization: Bearer <token>`, HTTP Basic password, or `?token=<token>`). Payloads must be valid UTF-8 up to 64 KB; up to 20 waiting triggers queue per entry (`429` beyond that, `409` when paused, `401` on any auth failure). TLS, public exposure, and rate limiting stay outside rho.
 
 ## Memory (`[memory]`)
 

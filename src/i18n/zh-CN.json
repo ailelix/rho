@@ -149,6 +149,7 @@
         "steer": "引导",
         "queue": "排队",
         "cron": "定时",
+        "webhook": "Webhook 触发",
         "subagent": "子代理",
         "resume": "恢复",
         "goal": "目标"
@@ -441,7 +442,14 @@
         "lastNotice": "上次通知",
         "gateFailed": "Gate 异常",
         "gateOk": "Gate 正常",
-        "gateArgsInvalid": "参数必须是 JSON 对象。"
+        "gateArgsInvalid": "参数必须是 JSON 对象。",
+        "webhook": "Webhook",
+        "onWebhook": "Webhook 触发",
+        "dedup": "10 分钟内重复负载去重",
+        "resetToken": "重置密钥",
+        "tokenOnceTitle": "Webhook 密钥（仅显示一次）",
+        "tokenOnceHint": "请立即复制保存。rho 仅保存哈希值，之后无法再次查看。",
+        "tokenCopied": "已复制"
       },
       "memory": {
         "title": "记忆与 Soul",

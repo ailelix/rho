@@ -149,6 +149,7 @@
         "steer": "steer",
         "queue": "queue",
         "cron": "cron",
+        "webhook": "Webhook",
         "subagent": "subagent",
         "resume": "resume",
         "goal": "goal"
@@ -441,7 +442,14 @@
         "lastNotice": "last notice",
         "gateFailed": "gate failing",
         "gateOk": "gate OK",
-        "gateArgsInvalid": "Arguments must be a JSON object."
+        "gateArgsInvalid": "Arguments must be a JSON object.",
+        "webhook": "Webhook",
+        "onWebhook": "on webhook",
+        "dedup": "Deduplicate identical payloads (10 min)",
+        "resetToken": "Reset token",
+        "tokenOnceTitle": "Webhook token (shown once)",
+        "tokenOnceHint": "Copy it now. rho stores only its hash and cannot show it again.",
+        "tokenCopied": "Copied"
       },
       "memory": {
         "title": "Memory & Soul",

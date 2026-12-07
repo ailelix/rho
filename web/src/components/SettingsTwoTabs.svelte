@@ -48,7 +48,7 @@
     /** The name, or the body's first line when it has none. */
     label: string;
     body: string;
-    schedule: { kind: "cron"; expr: string } | { kind: "once"; at: number };
+    schedule: { kind: "cron"; expr: string } | { kind: "once"; at: number } | { kind: "webhook" };
     place: string;
     preGrants: string[];
     paused: boolean;
@@ -57,6 +57,7 @@
     upkeep?: boolean;
     gate?: CronGateView;
     criteria?: string;
+    dedup?: boolean;
     watch?: {
       lastCheckAt: number | null;
       lastNoticeAt: number | null;
@@ -144,11 +145,13 @@
   let cronHistories = $state<Record<string, CronTriggerView[]>>({});
   /** The add/edit form is a dialog; it is open while this is true. */
   let cronDialogOpen = $state(false);
+  let revealedToken = $state<{ entryId: string; token: string } | null>(null);
+  let tokenCopied = $state(false);
   let cronForm = $state({
     editId: "",
     name: "",
     kind: "task" as "task" | "job" | "watch",
-    scheduleKind: "cron" as "cron" | "once",
+    scheduleKind: "cron" as "cron" | "once" | "webhook",
     scheduleValue: "0 9 * * *",
     place: "web:web",
     role: "",
@@ -160,6 +163,7 @@
     gateArgs: "{}",
     gateScript: "",
     criteria: "",
+    dedup: true,
   });
 
   // Memory state
@@ -490,8 +494,9 @@
     onError("");
     try {
       const preGrants = cronForm.preGrantsText.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const isWebhookWatch = cronForm.kind === "watch" && cronForm.scheduleKind === "webhook";
       let gate: CronGateView | undefined;
-      if (cronForm.kind === "watch") {
+      if (cronForm.kind === "watch" && !isWebhookWatch) {
         if (cronForm.gateType === "mcp") {
           let args: Record<string, unknown>;
           try {
@@ -509,18 +514,21 @@
         name: cronForm.name.trim(),
         kind: cronForm.kind,
         scheduleKind: cronForm.scheduleKind,
-        scheduleValue: cronForm.scheduleValue.trim(),
+        scheduleValue: cronForm.scheduleKind === "webhook" ? "" : cronForm.scheduleValue.trim(),
         place: cronForm.place.trim(),
         role: cronForm.role.trim(),
         body: cronForm.kind === "watch" ? "" : cronForm.body.trim(),
         preGrants: cronForm.kind === "watch" ? [] : preGrants,
         ...(gate ? { gate } : {}),
         ...(cronForm.kind === "watch" ? { criteria: cronForm.criteria.trim() } : {}),
+        ...(isWebhookWatch ? { dedup: cronForm.dedup } : {}),
       };
-      if (cronForm.editId) {
-        await apiPut(`/api/cron/${encodeURIComponent(cronForm.editId)}`, payload);
-      } else {
-        await apiPost("/api/cron", payload);
+      const res = cronForm.editId
+        ? await apiPut<{ entry: CronEntryView; token?: string }>(`/api/cron/${encodeURIComponent(cronForm.editId)}`, payload)
+        : await apiPost<{ entry: CronEntryView; token?: string }>("/api/cron", payload);
+      if (res.token) {
+        revealedToken = { entryId: res.entry.id, token: res.token };
+        tokenCopied = false;
       }
       cronDialogOpen = false;
       await loadCron();
@@ -530,6 +538,24 @@
     } finally {
       busy = false;
     }
+  }
+
+  async function resetCronToken(id: string): Promise<void> {
+    try {
+      const res = await apiPost<{ ok: boolean; token: string }>(`/api/cron/${encodeURIComponent(id)}/token`);
+      revealedToken = { entryId: id, token: res.token };
+      tokenCopied = false;
+      onSaved();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
+    }
+  }
+
+  async function copyWebhookToken(token: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(token);
+      tokenCopied = true;
+    } catch { /* clipboard unavailable */ }
   }
 
   async function toggleCronPause(entry: CronEntryView): Promise<void> {
@@ -582,6 +608,7 @@
       gateArgs: "{}",
       gateScript: "",
       criteria: "",
+      dedup: true,
     };
     cronDialogOpen = true;
   }
@@ -596,7 +623,12 @@
       name: e.name ?? "",
       kind: e.kind,
       scheduleKind: e.schedule.kind,
-      scheduleValue: e.schedule.kind === "cron" ? e.schedule.expr : new Date(e.schedule.at).toISOString(),
+      scheduleValue:
+        e.schedule.kind === "cron"
+          ? e.schedule.expr
+          : e.schedule.kind === "once"
+            ? new Date(e.schedule.at).toISOString()
+            : "",
       place: e.place,
       role: e.role ?? "",
       body: e.body,
@@ -607,11 +639,13 @@
       gateArgs: e.gate?.type === "mcp" ? JSON.stringify(e.gate.args, null, 2) : "{}",
       gateScript: e.gate?.type === "script" ? e.gate.script : "",
       criteria: e.criteria ?? "",
+      dedup: e.dedup ?? true,
     };
     cronDialogOpen = true;
   }
 
   function gateLabel(e: CronEntryView): string {
+    if (e.schedule.kind === "webhook") return i18n.t("app.settings.cron.webhook");
     if (!e.gate) return i18n.t("app.settings.cron.noGate");
     return e.gate.type === "mcp" ? `mcp ${e.gate.server}.${e.gate.tool}` : `${i18n.t("app.settings.cron.script")} ${e.gate.script}`;
   }
@@ -620,6 +654,7 @@
     if (busy || !cronForm.name.trim()) return true;
     if (cronForm.kind !== "watch") return !cronForm.body.trim();
     if (!cronForm.criteria.trim()) return true;
+    if (cronForm.scheduleKind === "webhook") return false;
     return cronForm.gateType === "mcp" ? !cronForm.gateServer || !cronForm.gateTool.trim() : !cronForm.gateScript.trim();
   }
 
@@ -886,6 +921,25 @@
         <span>{i18n.t("app.settings.cron.newEntry")}</span>
       </button>
     </div>
+    {#if revealedToken}
+      <div class="install-box">
+        <div class="row-between">
+          <strong>{i18n.t("app.settings.cron.tokenOnceTitle")}</strong>
+          <button type="button" class="btn btn-sm" aria-label={i18n.t("app.common.close")} onclick={() => { revealedToken = null; }}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+        <div class="muted sub">{i18n.t("app.settings.cron.tokenOnceHint")}</div>
+        <div class="mono sub">POST /hook/{revealedToken.entryId}</div>
+        <div class="btn-row">
+          <code class="mono">{revealedToken.token}</code>
+          <button type="button" class="btn btn-sm" onclick={() => copyWebhookToken(revealedToken!.token)}>
+            <Icon name={tokenCopied ? "check" : "copy"} size={14} />
+            <span>{tokenCopied ? i18n.t("app.settings.cron.tokenCopied") : i18n.t("app.common.copy")}</span>
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if cronEntries.length === 0}
       <p class="muted">{i18n.t("app.common.none")}</p>
     {:else}
@@ -901,7 +955,11 @@
                     <span class="pill warn">{i18n.t("app.settings.cron.pause")}</span>
                   {/if}
                   <span class="mono muted">
-                    {entry.schedule.kind === "cron" ? entry.schedule.expr : new Date(entry.schedule.at).toLocaleString()}
+                    {entry.schedule.kind === "cron"
+                      ? entry.schedule.expr
+                      : entry.schedule.kind === "webhook"
+                        ? `${i18n.t("app.settings.cron.onWebhook")} · /hook/${entry.id}`
+                        : new Date(entry.schedule.at).toLocaleString()}
                   </span>
                 </div>
                 {#if entry.kind === "watch"}
@@ -933,6 +991,12 @@
                 <button type="button" class="btn btn-sm" onclick={() => runCronNow(entry.id)}>
                   {i18n.t("app.settings.cron.runNow")}
                 </button>
+                {#if entry.schedule.kind === "webhook"}
+                  <button type="button" class="btn btn-sm" onclick={() => resetCronToken(entry.id)}>
+                    <Icon name="key" size={14} />
+                    <span>{i18n.t("app.settings.cron.resetToken")}</span>
+                  </button>
+                {/if}
                 <button type="button" class="btn btn-sm" onclick={() => toggleCronHistory(entry.id)}>
                   {i18n.t("app.settings.cron.history")}
                 </button>
@@ -992,12 +1056,15 @@
             <select id="c-sk" class="input" bind:value={cronForm.scheduleKind}>
               <option value="cron">cron</option>
               <option value="once">once</option>
+              <option value="webhook">{i18n.t("app.settings.cron.webhook")}</option>
             </select>
           </div>
-          <div class="field">
-            <label for="c-sv">{cronForm.scheduleKind === "cron" ? i18n.t("app.settings.cron.cronExpr") : i18n.t("app.settings.cron.onceAt")}</label>
-            <input id="c-sv" class="input mono" bind:value={cronForm.scheduleValue} />
-          </div>
+          {#if cronForm.scheduleKind !== "webhook"}
+            <div class="field">
+              <label for="c-sv">{cronForm.scheduleKind === "cron" ? i18n.t("app.settings.cron.cronExpr") : i18n.t("app.settings.cron.onceAt")}</label>
+              <input id="c-sv" class="input mono" bind:value={cronForm.scheduleValue} />
+            </div>
+          {/if}
           <div class="field">
             <label for="c-place">{i18n.t("app.settings.cron.place")}</label>
             <input id="c-place" class="input mono" bind:value={cronForm.place} />
@@ -1007,36 +1074,45 @@
             <input id="c-role" class="input mono" bind:value={cronForm.role} placeholder={cronForm.kind === "watch" ? "smol" : "cron"} />
           </div>
           {#if cronForm.kind === "watch"}
-            <div class="field">
-              <label for="c-gate-type">{i18n.t("app.settings.cron.gateType")}</label>
-              <select id="c-gate-type" class="input" bind:value={cronForm.gateType}>
-                <option value="mcp">MCP</option>
-                <option value="script">{i18n.t("app.settings.cron.script")}</option>
-              </select>
-            </div>
-            {#if cronForm.gateType === "mcp"}
-              <div class="field">
-                <label for="c-gate-server">{i18n.t("app.settings.cron.gateServer")}</label>
-                <select id="c-gate-server" class="input" bind:value={cronForm.gateServer}>
-                  <option value="">—</option>
-                  {#each mcpServers as s (s.name)}
-                    <option value={s.name}>{s.name}</option>
-                  {/each}
-                </select>
-              </div>
-              <div class="field">
-                <label for="c-gate-tool">{i18n.t("app.settings.cron.gateTool")}</label>
-                <input id="c-gate-tool" class="input mono" bind:value={cronForm.gateTool} placeholder="search" />
-              </div>
+            {#if cronForm.scheduleKind === "webhook"}
               <div class="field span-2">
-                <label for="c-gate-args">{i18n.t("app.settings.cron.gateArgs")}</label>
-                <textarea id="c-gate-args" rows={3} class="input mono" bind:value={cronForm.gateArgs}></textarea>
+                <label class="btn-row" for="c-dedup">
+                  <input id="c-dedup" type="checkbox" bind:checked={cronForm.dedup} />
+                  <span>{i18n.t("app.settings.cron.dedup")}</span>
+                </label>
               </div>
             {:else}
-              <div class="field span-2">
-                <label for="c-gate-script">{i18n.t("app.settings.cron.gateScript")}</label>
-                <input id="c-gate-script" class="input mono" bind:value={cronForm.gateScript} placeholder="check-mail.sh" />
+              <div class="field">
+                <label for="c-gate-type">{i18n.t("app.settings.cron.gateType")}</label>
+                <select id="c-gate-type" class="input" bind:value={cronForm.gateType}>
+                  <option value="mcp">MCP</option>
+                  <option value="script">{i18n.t("app.settings.cron.script")}</option>
+                </select>
               </div>
+              {#if cronForm.gateType === "mcp"}
+                <div class="field">
+                  <label for="c-gate-server">{i18n.t("app.settings.cron.gateServer")}</label>
+                  <select id="c-gate-server" class="input" bind:value={cronForm.gateServer}>
+                    <option value="">—</option>
+                    {#each mcpServers as s (s.name)}
+                      <option value={s.name}>{s.name}</option>
+                    {/each}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="c-gate-tool">{i18n.t("app.settings.cron.gateTool")}</label>
+                  <input id="c-gate-tool" class="input mono" bind:value={cronForm.gateTool} placeholder="search" />
+                </div>
+                <div class="field span-2">
+                  <label for="c-gate-args">{i18n.t("app.settings.cron.gateArgs")}</label>
+                  <textarea id="c-gate-args" rows={3} class="input mono" bind:value={cronForm.gateArgs}></textarea>
+                </div>
+              {:else}
+                <div class="field span-2">
+                  <label for="c-gate-script">{i18n.t("app.settings.cron.gateScript")}</label>
+                  <input id="c-gate-script" class="input mono" bind:value={cronForm.gateScript} placeholder="check-mail.sh" />
+                </div>
+              {/if}
             {/if}
             <div class="field span-2">
               <label for="c-criteria">{i18n.t("app.settings.cron.criteria")}</label>

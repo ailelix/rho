@@ -7,6 +7,7 @@ import { RuleFile } from "../../src/approval/rules.ts";
 import type { WebConfig } from "../../src/config/load.ts";
 import { Scheduler } from "../../src/cron/scheduler.ts";
 import { CronStore } from "../../src/cron/store.ts";
+import { webhookTokenMatches } from "../../src/cron/webhook-token.ts";
 import { WatchStore } from "../../src/cron/watch/store.ts";
 import type { GateResult } from "../../src/cron/watch/gate.ts";
 import { itemHash } from "../../src/cron/watch/items.ts";
@@ -619,5 +620,77 @@ describe("web settings II APIs", () => {
     });
     expect(putUser.status).toBe(200);
     expect(readFileSync(h.memPaths.user, "utf8")).toBe("Prefers concise answers.");
+  });
+
+  test("webhook cron create returns a token once, reset returns a new token, and GET /api/cron hides tokens", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const createTask = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Hook Task",
+        kind: "task",
+        scheduleKind: "webhook",
+        scheduleValue: "",
+        place: "web:web",
+        body: "handle webhook",
+      }),
+    });
+    expect(createTask.status).toBe(200);
+    const created = (await createTask.json()) as {
+      entry: { id: string; schedule: { kind: string }; nextAt: number | null; webhookTokenHash?: string; token?: string };
+      token?: string;
+    };
+    expect(created.token).toBeString();
+    expect(created.entry.schedule).toEqual({ kind: "webhook" });
+    expect(created.entry.nextAt).toBeNull();
+    expect(created.entry.webhookTokenHash).toBeUndefined();
+    const stored1 = h.cronStore.get(created.entry.id)!;
+    expect(webhookTokenMatches(created.token!, stored1.webhookTokenHash!)).toBe(true);
+
+    // GET /api/cron must never expose any token or hash
+    const listText = await (await fetch(`${h.server.url}/api/cron`)).text();
+    expect(listText).not.toContain(created.token!);
+    expect(listText).not.toContain("webhookTokenHash");
+    expect(listText).not.toContain('"token"');
+
+    // Reset token endpoint
+    const resetRes = await fetch(`${h.server.url}/api/cron/${created.entry.id}/token`, {
+      method: "POST",
+      headers,
+    });
+    expect(resetRes.status).toBe(200);
+    const resetBody = (await resetRes.json()) as { ok: boolean; token: string };
+    expect(resetBody.ok).toBe(true);
+    expect(resetBody.token).not.toBe(created.token);
+    const stored2 = h.cronStore.get(created.entry.id)!;
+    expect(webhookTokenMatches(created.token!, stored2.webhookTokenHash!)).toBe(false);
+    expect(webhookTokenMatches(resetBody.token, stored2.webhookTokenHash!)).toBe(true);
+
+    // Webhook watch: refuses gate, defaults dedup true, accepts dedup false
+    const badWatch = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Bad", kind: "watch", scheduleKind: "webhook", place: "discord:dm-1",
+        criteria: "x", gate: { type: "script", script: "x.sh" },
+      }),
+    });
+    expect(badWatch.status).toBe(400);
+
+    const hookWatch = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Hook Watch", kind: "watch", scheduleKind: "webhook", place: "discord:dm-1",
+        criteria: "urgent", dedup: false,
+      }),
+    });
+    expect(hookWatch.status).toBe(200);
+    const hwBody = (await hookWatch.json()) as { entry: { id: string; dedup?: boolean }; token?: string };
+    expect(hwBody.token).toBeString();
+    expect(hwBody.entry.dedup).toBe(false);
   });
 });
