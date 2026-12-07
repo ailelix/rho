@@ -388,7 +388,7 @@
                   <span class="muted mono sub">{kindLabel(run.kind)} · {formatTime(run.startedAt)}</span>
                 </button>
                 {#each run.skipped as step}
-                  <div class="mono sub">- {step.tool}: {step.detail}</div>
+                  <div class="mono sub skipped-step">- {step.tool}: {step.detail}</div>
                 {/each}
                 <div class="btn-row">
                   <button type="button" class="btn btn-sm" onclick={() => dismissSkipped(run.id)}>
@@ -596,6 +596,8 @@
     gap: var(--space-4);
   }
   .pinned-card {
+    /* A grid item never shrinks below its content by default; a long skipped step would push the card wider. */
+    min-width: 0;
     padding: var(--space-3);
     display: flex;
     flex-direction: column;
@@ -632,8 +634,12 @@
   }
   .prompt-detail {
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: anywhere;
     font-size: 13px;
+  }
+  .skipped-step {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .row-main {
     border: none;
@@ -673,6 +679,22 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
+  }
+  /* Svelte scopes styles per component: the Settings and Stats pages' .seg-btn never reached this page. */
+  .seg-btn {
+    border: 1px solid var(--border);
+    background: transparent;
+    border-radius: var(--radius-pill);
+    padding: 4px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .seg-btn.active {
+    background: var(--primary-container);
+    border-color: transparent;
+    color: var(--on-primary-container);
   }
   .place-filter {
     max-width: 240px;
