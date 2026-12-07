@@ -59,6 +59,7 @@ import { RoleReflector, type Reflector } from "../reflect/reflect.ts";
 import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
 import { transcribe } from "../speech/client.ts";
+import { speakTool } from "../speech/speak.ts";
 import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
 import { RunStore, type RunRecord } from "../store/runs.ts";
 import { ApprovalRecordStore } from "../store/approvals.ts";
@@ -221,6 +222,19 @@ export function searchToolsFor(search?: RhoConfig["search"], fetchOpts?: FetchDe
   return !search || search.provider === "off"
     ? [webFetchTool(fetchOpts)]
     : [webSearchTool(search), webFetchTool(fetchOpts)];
+}
+
+/** Speech tool for non-peer runs when `[speech.tts]` is enabled. */
+export function speechToolsFor(
+  place: Place,
+  out: Outgoing,
+  tts: RhoConfig["speech"]["tts"],
+  workspace: string,
+  peerPlatforms: ReadonlySet<string>,
+): ToolDefinition[] {
+  return tts && !peerPlatforms.has(place.platform)
+    ? [speakTool({ tts, outbox: join(workspace, "outbox"), out })]
+    : [];
 }
 
 /** The Router with serve's wiring. */
@@ -760,8 +774,11 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   /** The platform a place lives on, by its name; undefined for one not running here (or a non-platform place such as `cron:upkeep`). */
   const platformNamed = (name: string): Platform | undefined => platforms.get(name);
   const platformFor = (place: Place): Platform | undefined => platformNamed(place.platform);
-  const toolsFor = (place: Place, out: Outgoing): ToolDefinition[] =>
-    platformFor(place)?.messageTools(place, out) ?? [];
+  const peerPlatforms = new Set<string>();
+  const toolsFor = (place: Place, out: Outgoing): ToolDefinition[] => [
+    ...(platformFor(place)?.messageTools(place, out) ?? []),
+    ...speechToolsFor(place, out, cfg.speech.tts, workspace, peerPlatforms),
+  ];
 
   const a2aCfg = cfg.platforms.a2a;
   let a2aPlatform: A2aPlatform | undefined;
@@ -783,6 +800,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
       a2aPlatform = new A2aPlatform(a2aCfg, { workspace, homeOutgoing, log });
       messaging.push(a2aPlatform);
       platforms.set(a2aPlatform.name, a2aPlatform);
+      peerPlatforms.add(a2aPlatform.name);
     }
   }
 
@@ -799,7 +817,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     installToolsFor: (r) => install.toolsFor(r),
     outgoingFor: (id) => platformNamed(id.slice(0, Math.max(0, id.indexOf(":"))))?.outgoing(id),
     configuredMcpNames: () => installedMcp(agentDir).map((m) => m.name),
-    peerPlatforms: new Set(a2aPlatform ? ["a2a"] : []),
+    peerPlatforms,
     peerIdleOffloadDays: a2aCfg?.idleOffloadDays ?? 30,
     recordUsage,
     catalog,

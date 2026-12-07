@@ -88,6 +88,7 @@ function startFakeTelegramApi() {
         case "sendMessage":
         case "sendPhoto":
         case "sendDocument":
+        case "sendVoice":
           return Response.json({
             ok: true,
             result: { message_id: ++nextMsgId, chat: { id: Number(body.chat_id), type: "private" } },
@@ -297,6 +298,16 @@ describe("TelegramPlatform", () => {
     expect(fake.calls.some((c) => c.method === "sendPhoto")).toBe(true);
     expect(fake.calls.some((c) => c.method === "sendDocument" && (c.body.document as { filename: string }).filename === "report.txt")).toBe(true);
     expect(readFileSync(txtFile, "utf8")).toBe("TXT");
+  });
+
+  test("attach of .ogg uses sendVoice", async () => {
+    const { fake, dm } = await harness();
+    const { out } = await dm("hi");
+    const oggFile = join(dir, "speech.ogg");
+    writeFileSync(oggFile, "OGG!");
+    await out.attach(oggFile);
+    expect(fake.calls.some((c) => c.method === "sendVoice" && (c.body.voice as { filename: string }).filename === "speech.ogg")).toBe(true);
+    expect(fake.calls.some((c) => c.method === "sendDocument")).toBe(false);
   });
 
   test("a reply longer than four messages is sent as reply.md", async () => {

@@ -451,7 +451,9 @@ export class TelegramPlatform implements Platform {
       attach: async (filePath, caption) => {
         const bytes = await readFile(filePath);
         const filename = basename(filePath);
-        const isPhoto = PHOTO_EXTS.has(extname(filename).toLowerCase());
+        const ext = extname(filename).toLowerCase();
+        const isPhoto = PHOTO_EXTS.has(ext);
+        const isVoice = ext === ".ogg";
         const sendMedia = async (cap?: string, parseMode?: "HTML") => {
           const base = {
             chat_id: target.chatId,
@@ -461,7 +463,7 @@ export class TelegramPlatform implements Platform {
             ...(parseMode ? { parse_mode: parseMode } : {}),
             ...(target.threadId !== undefined ? { message_thread_id: target.threadId } : {}),
           };
-          return isPhoto ? this.client.sendPhoto(base) : this.client.sendDocument(base);
+          return isPhoto ? this.client.sendPhoto(base) : isVoice ? this.client.sendVoice(base) : this.client.sendDocument(base);
         };
         if (!caption) {
           await sendMedia();

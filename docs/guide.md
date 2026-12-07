@@ -113,3 +113,9 @@ If you step away and a prompt times out, rho skips that step instead of retrying
 /undo                                   revert this session's latest file write
 /undo list | <id> | <id> force          other records, one record, or override a changed file
 ```
+
+## Voice
+
+When `[speech.stt]` is set, voice messages on Telegram, Discord, and Matrix are saved to `inbox/` and transcribed into `[Voice message] <transcript>`, so rho treats your spoken words like typed text. Ordinary audio files (such as forwarded MP3s) are saved without transcription.
+
+When `[speech.tts]` is set, rho gets the `speak(text)` tool to send a short spoken reply in addition to its written answer (played as a voice note on Telegram, and as an `.ogg` audio file elsewhere). Both directions support any OpenAI-compatible server or ElevenLabs.

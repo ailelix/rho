@@ -30,7 +30,7 @@ export function argPreview(args: unknown, max = MAX_PREVIEW): string {
 const TOOL_EMOJI: Record<string, string> = {
   read: "📖", ls: "📂", find: "🔍", grep: "🔍", bash: "💻", write: "✏️", edit: "✏️",
   web_search: "🔎", web_fetch: "🌐", stage: "📦", install: "📦", subagent: "🤖", update_plan: "📋",
-  tool_search: "🧰", send_file: "📎", skill_list: "🧩", mcp_list: "🔌", mcp: "🔌",
+  tool_search: "🧰", send_file: "📎", speak: "🔊", skill_list: "🧩", mcp_list: "🔌", mcp: "🔌",
 };
 
 export function toolEmoji(tool: string): string {

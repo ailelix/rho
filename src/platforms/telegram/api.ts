@@ -295,6 +295,29 @@ export class TelegramClient {
     });
   }
 
+  private sendMedia(
+    method: "sendPhoto" | "sendDocument" | "sendVoice",
+    field: "photo" | "document" | "voice",
+    defaultMime: string,
+    params: {
+      chat_id: string | number;
+      bytes: Buffer | Uint8Array;
+      filename: string;
+      mimeType?: string;
+      caption?: string;
+      parse_mode?: "HTML";
+      message_thread_id?: number;
+    },
+  ): Promise<TgMessage> {
+    const form = new FormData();
+    form.set("chat_id", String(params.chat_id));
+    form.set(field, new Blob([new Uint8Array(params.bytes)], { type: params.mimeType ?? defaultMime }), params.filename);
+    if (params.caption !== undefined) form.set("caption", params.caption);
+    if (params.parse_mode) form.set("parse_mode", params.parse_mode);
+    if (params.message_thread_id !== undefined) form.set("message_thread_id", String(params.message_thread_id));
+    return this.call(method, form);
+  }
+
   sendPhoto(params: {
     chat_id: string | number;
     bytes: Buffer | Uint8Array;
@@ -304,13 +327,7 @@ export class TelegramClient {
     parse_mode?: "HTML";
     message_thread_id?: number;
   }): Promise<TgMessage> {
-    const form = new FormData();
-    form.set("chat_id", String(params.chat_id));
-    form.set("photo", new Blob([new Uint8Array(params.bytes)], { type: params.mimeType ?? "application/octet-stream" }), params.filename);
-    if (params.caption !== undefined) form.set("caption", params.caption);
-    if (params.parse_mode) form.set("parse_mode", params.parse_mode);
-    if (params.message_thread_id !== undefined) form.set("message_thread_id", String(params.message_thread_id));
-    return this.call("sendPhoto", form);
+    return this.sendMedia("sendPhoto", "photo", "application/octet-stream", params);
   }
 
   sendDocument(params: {
@@ -322,13 +339,19 @@ export class TelegramClient {
     parse_mode?: "HTML";
     message_thread_id?: number;
   }): Promise<TgMessage> {
-    const form = new FormData();
-    form.set("chat_id", String(params.chat_id));
-    form.set("document", new Blob([new Uint8Array(params.bytes)], { type: params.mimeType ?? "application/octet-stream" }), params.filename);
-    if (params.caption !== undefined) form.set("caption", params.caption);
-    if (params.parse_mode) form.set("parse_mode", params.parse_mode);
-    if (params.message_thread_id !== undefined) form.set("message_thread_id", String(params.message_thread_id));
-    return this.call("sendDocument", form);
+    return this.sendMedia("sendDocument", "document", "application/octet-stream", params);
+  }
+
+  sendVoice(params: {
+    chat_id: string | number;
+    bytes: Buffer | Uint8Array;
+    filename: string;
+    mimeType?: string;
+    caption?: string;
+    parse_mode?: "HTML";
+    message_thread_id?: number;
+  }): Promise<TgMessage> {
+    return this.sendMedia("sendVoice", "voice", "audio/ogg", params);
   }
 
   getFile(fileId: string): Promise<TgFile> {

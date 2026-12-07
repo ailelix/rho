@@ -11,7 +11,7 @@ import { RuleFile } from "../../src/approval/rules.ts";
 import { Approvals } from "../../src/approval/service.ts";
 import type { loadConfig } from "../../src/config/load.ts";
 import type { Agent } from "../../src/engine/agent.ts";
-import { buildRouter, startGateway, searchToolsFor, visionDescriber, type ServeIo } from "../../src/app/gateway.ts";
+import { buildRouter, startGateway, searchToolsFor, speechToolsFor, visionDescriber, type ServeIo } from "../../src/app/gateway.ts";
 import { serve } from "../../src/app/serve.ts";
 import { CommandRegistry } from "../../src/gateway/commands.ts";
 import type { Gateway } from "../../src/gateway/platform.ts";
@@ -429,6 +429,22 @@ test("serve starts with the subagent and plan wiring (the tools reach the Router
 test("searchToolsFor always provides web_fetch and includes web_search only when search is enabled", () => {
   expect(searchToolsFor({ provider: "off" }).map((t) => t.name)).toEqual(["web_fetch"]);
   expect(searchToolsFor({ provider: "duckduckgo" }).map((t) => t.name)).toEqual(["web_search", "web_fetch"]);
+});
+
+test("speechToolsFor registers speak only when tts is set and the place is not a peer place", () => {
+  const out = {
+    reply: async () => {}, typing: async () => {}, progress: async () => {},
+    finishProgress: async () => {}, ack: async () => {}, attach: async () => {},
+    approval: async () => ({ settle: async () => {} }),
+  };
+  const tts = { provider: "openai" as const, baseUrl: "http://nas:8791/v1", model: "indextts-2", voice: "felix", extra: {}, timeoutMs: 5000, maxChars: 2000 };
+  const peers = new Set(["a2a"]);
+  const tg = { platform: "telegram", key: "dm-1", title: "DM" };
+  const a2a = { platform: "a2a", key: "ctx-1", title: "peer" };
+
+  expect(speechToolsFor(tg, out, undefined, "/tmp/ws", peers)).toEqual([]);
+  expect(speechToolsFor(a2a, out, tts, "/tmp/ws", peers)).toEqual([]);
+  expect(speechToolsFor(tg, out, tts, "/tmp/ws", peers).map((t) => t.name)).toEqual(["speak"]);
 });
 
 test("buildRouter wires web_search and web_fetch into main sessions, cron tasks, and subagents, never install-confined subagents without searchTools", async () => {
