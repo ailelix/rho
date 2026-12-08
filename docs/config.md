@@ -28,7 +28,7 @@ The `[general]` section holds:
 
 ## Speech
 
-`[speech.stt]` transcribes incoming voice messages (Telegram, Discord, Matrix); `[speech.tts]` registers the `speak` tool. A missing section or `enabled = false` turns that direction off.
+`[speech.stt]` transcribes incoming voice messages (Telegram, Discord, Matrix) and registers the `transcribe` tool for other audio and video files; `[speech.tts]` registers the `speak` tool. Neither tool is given to subagents, upkeep, or A2A peers. A missing section or `enabled = false` turns that direction off.
 
 ```toml
 [speech.stt]

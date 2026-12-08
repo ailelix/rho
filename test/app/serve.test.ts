@@ -432,7 +432,7 @@ test("searchToolsFor always provides web_fetch and includes web_search only when
   expect(searchToolsFor({ provider: "duckduckgo" }).map((t) => t.name)).toEqual(["web_search", "web_fetch"]);
 });
 
-test("speechToolsFor registers speak only when tts is set and the place is not a peer place", () => {
+test("speechToolsFor registers speak for tts and transcribe for stt, never at a peer place", () => {
   const out = {
     reply: async () => {}, typing: async () => {}, progress: async () => {},
     finishProgress: async () => {}, ack: async () => {}, attach: async () => {},
@@ -443,9 +443,12 @@ test("speechToolsFor registers speak only when tts is set and the place is not a
   const tg = { platform: "telegram", key: "dm-1", title: "DM" };
   const a2a = { platform: "a2a", key: "ctx-1", title: "peer" };
 
-  expect(speechToolsFor(tg, out, undefined, "/tmp/ws", peers)).toEqual([]);
-  expect(speechToolsFor(a2a, out, tts, "/tmp/ws", peers)).toEqual([]);
-  expect(speechToolsFor(tg, out, tts, "/tmp/ws", peers).map((t) => t.name)).toEqual(["speak"]);
+  const stt = { provider: "elevenlabs" as const, baseUrl: "https://api.elevenlabs.io", model: "scribe_v2", timeoutMs: 5000 };
+  expect(speechToolsFor(tg, out, {}, "/tmp/ws", peers)).toEqual([]);
+  expect(speechToolsFor(a2a, out, { tts, stt }, "/tmp/ws", peers)).toEqual([]);
+  expect(speechToolsFor(tg, out, { tts }, "/tmp/ws", peers).map((t) => t.name)).toEqual(["speak"]);
+  expect(speechToolsFor(tg, out, { stt }, "/tmp/ws", peers).map((t) => t.name)).toEqual(["transcribe"]);
+  expect(speechToolsFor(tg, out, { tts, stt }, "/tmp/ws", peers).map((t) => t.name)).toEqual(["speak", "transcribe"]);
 });
 
 test("buildRouter wires web_search and web_fetch into main sessions, cron tasks, and subagents, never install-confined subagents without searchTools", async () => {

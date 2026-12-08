@@ -62,6 +62,7 @@ import { webFetchTool, type FetchDeps } from "../search/fetch.ts";
 import { webSearchTool } from "../search/search.ts";
 import { transcribe } from "../speech/client.ts";
 import { speakTool } from "../speech/speak.ts";
+import { transcribeTool } from "../speech/transcribe-tool.ts";
 import { GoalStore, GrantStore, MetaStore, openDb, PlanStore, SavedRuleStore, SessionStore, WebSessionStore } from "../store/db.ts";
 import { RunStore, type RunRecord } from "../store/runs.ts";
 import { ApprovalRecordStore } from "../store/approvals.ts";
@@ -229,17 +230,19 @@ export function searchToolsFor(search?: RhoConfig["search"], fetchOpts?: FetchDe
     : [webSearchTool(search), webFetchTool(fetchOpts)];
 }
 
-/** Speech tool for non-peer runs when `[speech.tts]` is enabled. */
+/** Speech tools for non-peer runs: `speak` when `[speech.tts]` is on, `transcribe` when `[speech.stt]` is. */
 export function speechToolsFor(
   place: Place,
   out: Outgoing,
-  tts: RhoConfig["speech"]["tts"],
+  speech: RhoConfig["speech"],
   workspace: string,
   peerPlatforms: ReadonlySet<string>,
 ): ToolDefinition[] {
-  return tts && !peerPlatforms.has(place.platform)
-    ? [speakTool({ tts, outbox: join(workspace, "outbox"), out })]
-    : [];
+  if (peerPlatforms.has(place.platform)) return [];
+  return [
+    ...(speech.tts ? [speakTool({ tts: speech.tts, outbox: join(workspace, "outbox"), out })] : []),
+    ...(speech.stt ? [transcribeTool({ stt: speech.stt, workspace })] : []),
+  ];
 }
 
 /** The Router with serve's wiring. */
@@ -782,7 +785,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const peerPlatforms = new Set<string>();
   const toolsFor = (place: Place, out: Outgoing): ToolDefinition[] => [
     ...(platformFor(place)?.messageTools(place, out) ?? []),
-    ...speechToolsFor(place, out, cfg.speech.tts, workspace, peerPlatforms),
+    ...speechToolsFor(place, out, cfg.speech, workspace, peerPlatforms),
   ];
 
   const a2aCfg = cfg.platforms.a2a;

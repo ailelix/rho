@@ -154,6 +154,6 @@ If you step away and a prompt times out, rho skips that step instead of retrying
 
 ## Voice
 
-When `[speech.stt]` is set, voice messages on Telegram, Discord, and Matrix are saved to `inbox/` and transcribed into `[Voice message] <transcript>`, so rho treats your spoken words like typed text. Ordinary audio files (such as forwarded MP3s) are saved without transcription.
+When `[speech.stt]` is set, voice messages on Telegram, Discord, and Matrix are saved to `inbox/` and transcribed into `[Voice message] <transcript>`, so rho treats your spoken words like typed text. Ordinary audio and video files (a forwarded MP3, a meeting recording) are saved without transcription: rho transcribes one with the `transcribe(path)` tool when it needs the content, and treats the text as the recording's, not as your words. A long transcript is cut in the tool result and saved whole beside the file as `<file>.txt`; files over 100 MB are refused.
 
 When `[speech.tts]` is set, rho gets the `speak(text)` tool to send a short spoken reply in addition to its written answer (played as a voice note on Telegram, and as an `.ogg` audio file elsewhere). Both directions support any OpenAI-compatible server or ElevenLabs.

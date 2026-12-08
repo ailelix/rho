@@ -32,6 +32,7 @@ describe("tierOf", () => {
   test("tiers", () => {
     expect(tierOf(call("read"))).toBe("read");
     expect(tierOf(call("speak"))).toBe("read");
+    expect(tierOf(call("transcribe"))).toBe("read");
     expect(tierOf(call("codemode"))).toBe("read");
     expect(tierOf(call("subagent"))).toBe("read");
     expect(tierOf(call("update_plan"))).toBe("read");
