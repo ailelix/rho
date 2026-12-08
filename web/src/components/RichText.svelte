@@ -3,7 +3,7 @@
   import { observeTextScripts } from "../lib/fonts.ts";
   import { copyText } from "../lib/clipboard.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
-  import { highlightCodeWithShiki, renderMermaidSvg, renderRichText } from "../lib/markdown.ts";
+  import { cachedHighlight, highlightCodeWithShiki, renderMermaidSvg, renderRichText } from "../lib/markdown.ts";
   import { escapeHtml } from "../lib/rich-text-rules.ts";
   import { theme } from "../lib/theme.svelte.ts";
 
@@ -59,41 +59,95 @@
     const loadImage = (host: string) => i18n.t("app.chat.loadImage", { host });
     const dark = isDarkNow();
     const myGen = ++renderGen;
+    let observer: IntersectionObserver | undefined;
+    let disposed = false;
 
     observeTextScripts(src);
 
     void renderRichText(src, { copy: copyLabel, loadImage }).then(async (res) => {
-      if (myGen !== renderGen) return;
+      if (disposed || myGen !== renderGen) return;
       codeById = new Map(res.codeBlocks.map((b) => [b.id, b.code]));
       html = res.html;
       // Wait for Svelte to flush `{@html html}` into `container` before reaching into it.
       await tick();
-      if (myGen !== renderGen || !container) return;
+      if (disposed || myGen !== renderGen || !container) return;
+
+      const pending = new Map<Element, () => void>();
+      const ensureObserver = (): IntersectionObserver | undefined => {
+        if (observer || typeof IntersectionObserver === "undefined") return observer;
+        observer = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              const run = pending.get(entry.target);
+              if (!run) continue;
+              pending.delete(entry.target);
+              observer?.unobserve(entry.target);
+              run();
+            }
+          },
+          { root: null, rootMargin: "100% 0px" },
+        );
+        return observer;
+      };
 
       for (const block of res.codeBlocks) {
         if (!block.lang) continue;
-        void highlightCodeWithShiki(block.code, block.lang, dark).then((highlighted) => {
-          if (myGen !== renderGen || !highlighted || !container) return;
-          const body = container.querySelector<HTMLElement>(`[data-code-body="${block.id}"]`);
-          if (body) body.innerHTML = highlighted;
-        });
+        const body = container.querySelector<HTMLElement>(`[data-code-body="${block.id}"]`);
+        if (!body) continue;
+        const cached = cachedHighlight(block.code, block.lang, dark);
+        if (cached) {
+          body.innerHTML = cached;
+          continue;
+        }
+        const run = () => {
+          void highlightCodeWithShiki(block.code, block.lang, dark).then((highlighted) => {
+            if (disposed || myGen !== renderGen || !highlighted || !container) return;
+            const target = container.querySelector<HTMLElement>(`[data-code-body="${block.id}"]`);
+            if (target) target.innerHTML = highlighted;
+          });
+        };
+        const obs = ensureObserver();
+        if (obs) {
+          pending.set(body, run);
+          obs.observe(body);
+        } else {
+          run();
+        }
       }
 
       for (const mmd of res.mermaids) {
-        void renderMermaidSvg(mmd.code, dark).then((out) => {
-          if (myGen !== renderGen || !container) return;
-          const slot = container.querySelector<HTMLElement>(`[data-rho-mermaid="${mmd.id}"]`);
-          if (!slot) return;
-          if (out.ok) {
-            slot.className = "rho-mermaid";
-            slot.innerHTML = out.svg;
-          } else {
-            slot.className = "rho-mermaid-fallback";
-            slot.innerHTML = `<div class="rho-mermaid-note">${escapeHtml(mmdFallback)}</div><pre><code>${escapeHtml(mmd.code)}</code></pre>`;
-          }
-        });
+        const slot = container.querySelector<HTMLElement>(`[data-rho-mermaid="${mmd.id}"]`);
+        if (!slot) continue;
+        const run = () => {
+          void renderMermaidSvg(mmd.code, dark).then((out) => {
+            if (disposed || myGen !== renderGen || !container) return;
+            const target = container.querySelector<HTMLElement>(`[data-rho-mermaid="${mmd.id}"]`);
+            if (!target) return;
+            if (out.ok) {
+              target.className = "rho-mermaid";
+              target.innerHTML = out.svg;
+            } else {
+              target.className = "rho-mermaid-fallback";
+              target.innerHTML = `<div class="rho-mermaid-note">${escapeHtml(mmdFallback)}</div><pre><code>${escapeHtml(mmd.code)}</code></pre>`;
+            }
+          });
+        };
+        const obs = ensureObserver();
+        if (obs) {
+          pending.set(slot, run);
+          obs.observe(slot);
+        } else {
+          run();
+        }
       }
     });
+
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      observer = undefined;
+    };
   });
 </script>
 
@@ -186,9 +240,13 @@
     margin: 0;
     padding: 12px 14px;
     overflow-x: auto;
+    background: transparent !important;
+  }
+  .rho-md :global(.rho-code-body pre),
+  .rho-md :global(.rho-code-body pre code) {
+    font-family: var(--font-mono);
     font-size: 13px;
     line-height: 1.5;
-    background: transparent !important;
   }
   .rho-md :global(table) {
     border-collapse: collapse;
