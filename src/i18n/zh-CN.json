@@ -436,7 +436,7 @@
         "gateTool": "MCP 工具",
         "gateArgs": "参数（JSON 对象）",
         "gateScript": "cron/scripts 下的脚本名（或绝对路径）",
-        "criteria": "通知条件",
+        "criteria": "通知要求",
         "noGate": "无检查",
         "lastCheck": "上次检查",
         "lastNotice": "上次通知",
@@ -455,7 +455,7 @@
         "placeSilent": "不发送（静默运行）",
         "placeHome": "主频道",
         "placeCustom": "其他（手动输入 place id）",
-        "criteriaPlaceholder": "例如：面试邀请、拒信、需要我回复的邮件"
+        "criteriaPlaceholder": "例如：只告诉我面试邀请和拒信；或：直接把内容转述给我"
       },
       "memory": {
         "title": "记忆与 Soul",

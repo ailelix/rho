@@ -436,7 +436,7 @@
         "gateTool": "MCP tool",
         "gateArgs": "Arguments (JSON object)",
         "gateScript": "Script name under cron/scripts (or an absolute path)",
-        "criteria": "Notify when",
+        "criteria": "Instructions",
         "noGate": "no check",
         "lastCheck": "last check",
         "lastNotice": "last notice",
@@ -455,7 +455,7 @@
         "placeSilent": "Don't send (run silently)",
         "placeHome": "home",
         "placeCustom": "Other (type a place id)",
-        "criteriaPlaceholder": "e.g. interview invites, rejections, mail that needs my reply"
+        "criteriaPlaceholder": "e.g. only interview invites and rejections; or: relay everything to me"
       },
       "memory": {
         "title": "Memory & Soul",

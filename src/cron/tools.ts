@@ -106,7 +106,7 @@ const addParams = Type.Object({
   schedule: Type.String({ description: 'A five-field cron expression ("0 9 * * 1-5"), a one-off time ("2026-11-20 09:00"), or "webhook"' }),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Allow rules this entry's runs may use, e.g. Bash(rm -r*). They never override a hard limit." })),
   gate: gateParams,
-  criteria: Type.Optional(Type.String({ description: "For a watch: what counts as important. Required." })),
+  criteria: Type.Optional(Type.String({ description: "For a watch: the owner's instructions, followed as written: which new items to tell them about and how (\"only interview invites and rejections\", \"relay everything\"). Required." })),
   place: Type.Optional(Type.String({ description: 'For a watch: the Router place to post into ("discord:dm-123"); defaults to the home channel of the platform you are in' })),
   role: Type.Optional(Type.String({ description: "For a watch: the role that triages (default smol)" })),
   dedup: Type.Optional(Type.Boolean({ description: "For a webhook watch: skip identical payloads received within 10 minutes (default true)" })),
@@ -119,7 +119,7 @@ const editParams = Type.Object({
   body: Type.Optional(Type.String({ description: "New task prompt, or job script path" })),
   pre_grants: Type.Optional(Type.Array(Type.String(), { description: "Replacement allow rules this entry's runs may use" })),
   gate: gateParams,
-  criteria: Type.Optional(Type.String({ description: "For a watch: new criteria" })),
+  criteria: Type.Optional(Type.String({ description: "For a watch: new instructions (which items to tell the owner about, and how)" })),
   role: Type.Optional(Type.String({ description: "For a watch: the role that triages" })),
   dedup: Type.Optional(Type.Boolean({ description: "For a webhook watch: skip identical payloads received within 10 minutes" })),
 });
@@ -217,7 +217,7 @@ export function cronTools(c: CronToolContext): ToolDefinition[] {
     const w = c.watch;
     if (!w) return result("Not created: watches are not available in this process.", true);
     const criteria = o.args.criteria?.trim() ?? "";
-    if (!criteria) return result("Not created: a watch needs criteria saying what counts as important.", true);
+    if (!criteria) return result("Not created: a watch needs criteria: the owner's instructions for which items to tell them about, and how.", true);
 
     const isWebhook = o.schedule.kind === "webhook";
     let gate: CronGate | undefined;

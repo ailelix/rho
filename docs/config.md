@@ -97,7 +97,7 @@ An A2A `contextId` is a place (`a2a:<contextId>`) whose session behaves like any
 
 ## Watches
 
-A watch is a third cron entry kind beside `task` and `job`; the agent's `cron_add` tool creates one with `kind = "watch"`, a gate, criteria and a place (the WebUI's Scheduled Entries tab has the same form). The gate is either a fixed MCP call from `mcp.json`:
+A watch is a third cron entry kind beside `task` and `job`; the agent's `cron_add` tool creates one with `kind = "watch"`, a gate, criteria and a place (the WebUI's Automations tab has the same form). The gate is either a fixed MCP call from `mcp.json`:
 
 ```json
 { "type": "mcp", "server": "mail", "tool": "search", "args": { "query": "from:bank", "limit": 20 } }
@@ -109,7 +109,7 @@ or a script under `<data_dir>/cron/scripts` (or an absolute path), run like a jo
 { "type": "script", "script": "check-mail.sh" }
 ```
 
-- `criteria` says what counts as important; `role` picks the triage model (default `smol`).
+- `criteria` is your instruction for the watch, followed as written: which new items to tell you about and how ("only interview invites and rejections", "relay everything to me"); `role` picks the triage model (default `smol`).
 - A watch is never silent. Omit `place` in `cron_add` to use the home channel of the platform you are in; the WebUI requires a place.
 - Creating one runs the gate once and marks every current item seen, so only later changes can notify.
 - A script gate is "runs a script on a schedule" for approval, so creating or changing it is once-only, exactly like a job.
