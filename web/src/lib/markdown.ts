@@ -1,3 +1,4 @@
+import { createHighlightQueue } from "./highlight-queue.ts";
 import {
   escapeHtml,
   isSafeHref,
@@ -59,32 +60,30 @@ async function renderMathHtml(tex: string, display: boolean): Promise<string> {
   }
 }
 
-export async function highlightCodeWithShiki(code: string, rawLang: string, dark: boolean): Promise<string | undefined> {
-  const lang = normalizeCodeLang(rawLang);
-  if (!lang) return undefined;
+async function highlightWithShikiCore(code: string, lang: string, dark: boolean): Promise<string | undefined> {
   if (!shikiCorePromise) {
     shikiCorePromise = (async () => {
-      const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledThemes }, { bundledLanguages }] =
+      const [{ createHighlighterCore }, { createJavaScriptRawEngine }, { bundledThemes }, { precompiledLangs }] =
         await Promise.all([
           import("shiki/core"),
           import("shiki/engine/javascript"),
           import("shiki/themes"),
-          import("shiki/langs"),
+          import("./shiki-langs.ts"),
         ]);
       const highlighter = await createHighlighterCore({
         themes: [bundledThemes["github-light"], bundledThemes["github-dark"]],
         langs: [],
-        engine: createJavaScriptRegexEngine(),
+        engine: createJavaScriptRawEngine(),
       });
       const loaded = new Set<string>();
       const loading = new Map<string, Promise<boolean>>();
       return {
         async highlight(src: string, l: string, isDark: boolean): Promise<string | undefined> {
-          if (!(l in bundledLanguages)) return undefined;
+          const loader = Object.hasOwn(precompiledLangs, l) ? precompiledLangs[l] : undefined;
+          if (!loader) return undefined;
           if (!loaded.has(l)) {
             let p = loading.get(l);
             if (!p) {
-              const loader = bundledLanguages[l as keyof typeof bundledLanguages];
               p = highlighter
                 .loadLanguage(loader)
                 .then(() => {
@@ -110,6 +109,20 @@ export async function highlightCodeWithShiki(code: string, rawLang: string, dark
   }
   const helper = await shikiCorePromise;
   return helper.highlight(code, lang, dark);
+}
+
+const highlightQueue = createHighlightQueue(highlightWithShikiCore);
+
+export function cachedHighlight(code: string, rawLang: string, dark: boolean): string | undefined {
+  const lang = normalizeCodeLang(rawLang);
+  if (!lang) return undefined;
+  return highlightQueue.cached(code, lang, dark);
+}
+
+export async function highlightCodeWithShiki(code: string, rawLang: string, dark: boolean): Promise<string | undefined> {
+  const lang = normalizeCodeLang(rawLang);
+  if (!lang) return undefined;
+  return highlightQueue.request(code, lang, dark);
 }
 
 export async function renderMermaidSvg(code: string, dark: boolean): Promise<{ ok: true; svg: string } | { ok: false }> {
