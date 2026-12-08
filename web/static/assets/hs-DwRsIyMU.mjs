@@ -1,0 +1,1 @@
+export{default}from"./haskell-CcbTx1g8.mjs";

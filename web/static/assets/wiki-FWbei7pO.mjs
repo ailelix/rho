@@ -1,0 +1,1 @@
+export{default}from"./wikitext-7JKe_Z_o.mjs";

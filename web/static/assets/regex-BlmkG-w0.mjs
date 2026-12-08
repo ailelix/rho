@@ -1,0 +1,1 @@
+export{t as default}from"./regexp-B4_1Xla9.mjs";

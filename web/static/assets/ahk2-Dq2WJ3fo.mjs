@@ -1,0 +1,1 @@
+var e=[];throw Error(`ahk2 is not supported due to the grammar limits`);export{e as default};

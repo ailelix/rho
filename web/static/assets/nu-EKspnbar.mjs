@@ -1,0 +1,1 @@
+export{default}from"./nushell-DOOgA-sX.mjs";

@@ -1,0 +1,1 @@
+export{default}from"./typst-DPxP6WTx.mjs";

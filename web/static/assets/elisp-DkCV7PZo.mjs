@@ -1,0 +1,1 @@
+export{default}from"./emacs-lisp-DYYvSID1.mjs";
