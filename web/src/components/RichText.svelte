@@ -7,6 +7,8 @@
   import { escapeHtml } from "../lib/rich-text-rules.ts";
   import { theme } from "../lib/theme.svelte.ts";
 
+  const NEAR_VIEW_DWELL_MS = 200;
+
   let { text }: { text: string } = $props();
 
   let container = $state<HTMLDivElement | null>(null);
@@ -60,6 +62,7 @@
     const dark = isDarkNow();
     const myGen = ++renderGen;
     let observer: IntersectionObserver | undefined;
+    const dwellTimers = new Map<Element, ReturnType<typeof setTimeout>>();
     let disposed = false;
 
     observeTextScripts(src);
@@ -78,12 +81,25 @@
         observer = new IntersectionObserver(
           (entries) => {
             for (const entry of entries) {
-              if (!entry.isIntersecting) continue;
               const run = pending.get(entry.target);
               if (!run) continue;
-              pending.delete(entry.target);
-              observer?.unobserve(entry.target);
-              run();
+              if (entry.isIntersecting) {
+                if (dwellTimers.has(entry.target)) continue;
+                const timer = setTimeout(() => {
+                  dwellTimers.delete(entry.target);
+                  if (disposed || myGen !== renderGen) return;
+                  pending.delete(entry.target);
+                  observer?.unobserve(entry.target);
+                  run();
+                }, NEAR_VIEW_DWELL_MS);
+                dwellTimers.set(entry.target, timer);
+              } else {
+                const timer = dwellTimers.get(entry.target);
+                if (timer !== undefined) {
+                  clearTimeout(timer);
+                  dwellTimers.delete(entry.target);
+                }
+              }
             }
           },
           { root: container?.closest<HTMLElement>(".transcript") ?? null, rootMargin: "100% 0px" },
@@ -145,6 +161,8 @@
 
     return () => {
       disposed = true;
+      for (const timer of dwellTimers.values()) clearTimeout(timer);
+      dwellTimers.clear();
       observer?.disconnect();
       observer = undefined;
     };
