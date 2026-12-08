@@ -13,3 +13,11 @@ test("system prompt starts as specified", () => {
   expect(RHO_SYSTEM_PROMPT).toContain("Delegate independent, context-heavy, or specialized work to subagents");
   expect(RHO_SYSTEM_PROMPT).toContain("Use update_plan for non-trivial work with multiple dependent steps.");
 });
+
+test("rho reaches for existing skills, tools and MCP servers before improvising", () => {
+  // 2026-12-08: some models ignored rho's tools and did things their own way (scripts, curl, shell).
+  expect(RHO_SYSTEM_PROMPT).toContain("Use what already exists before improvising");
+  expect(RHO_SYSTEM_PROMPT).toContain("a skill whose description matches");
+  expect(RHO_SYSTEM_PROMPT).toContain("tool_search");
+  expect(RHO_SYSTEM_PROMPT).toContain("say why");
+});
