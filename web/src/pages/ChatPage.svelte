@@ -114,6 +114,7 @@
   let resizeObserver: ResizeObserver | undefined;
   let sentinelObserver = $state<IntersectionObserver | undefined>(undefined);
   let pinned = true;
+  let lastPinnedTop = 0;
   let loadingEarlier = false;
 
   let switchState = $state<SwitchState>(IDLE);
@@ -200,9 +201,26 @@
     runStart = undefined;
   }
 
+  function applyPinnedScroll(): void {
+    if (!scrollEl) return;
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+    lastPinnedTop = scrollEl.scrollTop;
+  }
+
+  function onTranscriptScroll(): void {
+    if (!scrollEl) return;
+    const top = scrollEl.scrollTop;
+    if (isAtBottom(top, scrollEl.clientHeight, scrollEl.scrollHeight)) {
+      pinned = true;
+      lastPinnedTop = top;
+    } else if (pinned && top < lastPinnedTop) {
+      pinned = false;
+    }
+  }
+
   async function scrollToBottom(): Promise<void> {
     await tick();
-    if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+    applyPinnedScroll();
   }
 
   async function loadEarlier(): Promise<void> {
@@ -270,6 +288,7 @@
         pendingApprovals = frame.pendingApprovals;
         pendingSecrets = frame.pendingSecrets;
         pinned = true;
+        lastPinnedTop = 0;
         void scrollToBottom();
         return;
 
@@ -289,6 +308,7 @@
         windowStart = windowOnFrame(windowStart, "history", transcript.length);
         runStart = activeProgress !== undefined || activeDetails.length > 0 ? transcript.length : undefined;
         pinned = true;
+        lastPinnedTop = 0;
         void scrollToBottom();
         return;
 
@@ -653,7 +673,7 @@
   onMount(() => {
     if (typeof ResizeObserver !== "undefined" && contentEl) {
       resizeObserver = new ResizeObserver(() => {
-        if (pinned && scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+        if (pinned) applyPinnedScroll();
       });
       resizeObserver.observe(contentEl);
     }
@@ -815,9 +835,7 @@
       class="transcript"
       class:switching={switchState.target !== null}
       bind:this={scrollEl}
-      onscroll={() => {
-        if (scrollEl) pinned = isAtBottom(scrollEl.scrollTop, scrollEl.clientHeight, scrollEl.scrollHeight);
-      }}
+      onscroll={onTranscriptScroll}
     >
       <div class="transcript-content" bind:this={contentEl}>
       {#if windowStart > 0}
