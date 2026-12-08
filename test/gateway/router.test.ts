@@ -1,6 +1,6 @@
 import { RECALL_END, RECALL_HEAD } from "../../src/memory/notes.ts";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import type { Agent } from "../../src/engine/agent.ts";
 import { internalPrompt, learnPrompt } from "../../src/gateway/internal-prompts.ts";
 import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
 import { Router, type BtwOpenRequest, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
+import { RouterViews } from "../../src/gateway/views.ts";
 import type { ModelRef } from "../../src/models/ref.ts";
 import { GrantStore, openDb, type SessionStore } from "../../src/store/db.ts";
 import { RunStore } from "../../src/store/runs.ts";
@@ -2980,6 +2981,56 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     await queuedRefresh;
     await h.router.whenIdle(place);
     expect(loadOut.statuses.at(-1)?.running).toBeUndefined();
+  });
+
+  test("/session load skips the history read for a place that shows history itself", async () => {
+    const h = setup();
+    const dir = mkdtempSync(join(tmpdir(), "rho-skip-hist-"));
+    const spy = spyOn(RouterViews.prototype, "sessionHistory");
+    try {
+      const file = join(dir, "hist.jsonl");
+      writeFileSync(file, [
+        JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-11-27T00:00:00Z", cwd: "/w" }),
+        JSON.stringify({ type: "message", id: "1", parentId: null, timestamp: "2026-11-27T00:00:00Z", message: { role: "user", content: "Old Q" } }),
+        JSON.stringify({ type: "message", id: "2", parentId: "1", timestamp: "2026-11-27T00:00:00Z", message: { role: "assistant", content: [{ type: "text", text: "Old A" }], stopReason: "stop" } }),
+      ].join("\n") + "\n");
+
+      const recA = h.store.create({ id: "a1e2" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(other), reportTitle: "t2", now: 100 });
+      h.store.setFile(recA.id, file);
+      const outA = recorder();
+      outA.showsHistory = true;
+      h.outs.set(storeKey(place), outA);
+      await h.router.message(place, outA, "/resume a1e2");
+      expect(spy).toHaveBeenCalledTimes(0);
+      expect(outA.replies.at(-1)).toMatch(/^Loaded /);
+
+      spy.mockClear();
+      const recB = h.store.create({ id: "b1e2" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(other), reportTitle: "t2", now: 200 });
+      h.store.setFile(recB.id, file);
+      const pushed: unknown[] = [];
+      const outB = recorder();
+      outB.history = (entries) => { pushed.push(entries); };
+      h.outs.set(storeKey(place), outB);
+      await h.router.message(place, outB, "/resume b1e2");
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(pushed).toEqual([[
+        { kind: "you", text: "Old Q" },
+        { kind: "rho", text: "Old A" },
+      ]]);
+
+      spy.mockClear();
+      const recC = h.store.create({ id: "c1e2" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(other), reportTitle: "t2", now: 300 });
+      h.store.setFile(recC.id, file);
+      const outC = recorder();
+      h.outs.set(storeKey(place), outC);
+      await h.router.message(place, outC, "/resume c1e2");
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(outC.replies.at(-1)).toContain("Old Q");
+      expect(outC.replies.at(-1)).toContain("Old A");
+    } finally {
+      spy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("Discord /resume posts a clipped recap of the last 5 exchanges (owner and rho text only)", async () => {

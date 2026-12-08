@@ -159,7 +159,9 @@ export class RouterSessionOps {
       await oldOut?.reply(`↪ ${title} (${s.short}) moved to ${place.title}.`)
         .catch((e) => this.core.log.warn(`move notice failed: ${errMsg(e)}`, rec.attachedPlace!));
     }
-    const hist = (await this.views.sessionHistory(rec.id)) ?? [];
+    const hist = here.history !== undefined || !here.showsHistory
+      ? (await this.views.sessionHistory(rec.id)) ?? []
+      : [];
     if (s.agent && s.platform !== place.platform) {
       if (isRunning(s)) s.reopenAfterRun = true;
       else await this.core.closeAgent(s);
