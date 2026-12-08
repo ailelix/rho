@@ -7,6 +7,7 @@
   import { modelLists } from "../lib/models.svelte.ts";
   import ModelPicker from "../components/ModelPicker.svelte";
   import { i18n } from "../lib/i18n.svelte.ts";
+  import { earlierWindowStart, isAtBottom, windowOnFrame } from "../lib/transcript-window.ts";
   import type {
     WebApprovalRequest,
     WebAttachedFile,
@@ -57,6 +58,7 @@
   let sessions = $state<WebSessionItem[]>([]);
   let commands = $state<CommandInfo[]>([]);
   let transcript = $state<TranscriptItem[]>([]);
+  let windowStart = $state(0);
   let activeProgress = $state<string | undefined>(undefined);
   let activeDetails = $state<string[]>([]);
   /** Which finished tool groups the owner opened, by transcript item id. */
@@ -94,8 +96,15 @@
   let completeSeq = 0;
 
   let scrollEl = $state<HTMLDivElement | null>(null);
+  let contentEl = $state<HTMLDivElement | null>(null);
+  let sentinelEl = $state<HTMLDivElement | null>(null);
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
+
+  let resizeObserver: ResizeObserver | undefined;
+  let sentinelObserver = $state<IntersectionObserver | undefined>(undefined);
+  let pinned = true;
+  let loadingEarlier = false;
 
   let ws: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -157,27 +166,32 @@
     if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
   }
 
-  /**
-   * Keep the transcript at the bottom while a freshly loaded conversation lays out (lazy images, Shiki,
-   * Mermaid). It stops if the user scrolls away from the bottom.
-   */
-  function pinToBottom(ms = 2000): void {
-    const started = performance.now();
-    let lastTop = -1;
-    let lastHeight = -1;
-    const step = () => {
-      const el = scrollEl;
-      if (!el) return;
-      // A scroll with an unchanged content height is the user moving away; stop pinning.
-      const userMoved = lastTop >= 0 && el.scrollHeight === lastHeight && Math.abs(el.scrollTop - lastTop) > 2;
-      if (userMoved) return;
-      el.scrollTop = el.scrollHeight;
-      lastTop = el.scrollTop;
-      lastHeight = el.scrollHeight;
-      if (performance.now() - started < ms) requestAnimationFrame(step);
-    };
-    void tick().then(() => requestAnimationFrame(step));
+  async function loadEarlier(): Promise<void> {
+    const el = scrollEl;
+    if (!el || windowStart === 0 || loadingEarlier) return;
+    loadingEarlier = true;
+    try {
+      const oldHeight = el.scrollHeight;
+      const oldTop = el.scrollTop;
+      windowStart = earlierWindowStart(windowStart);
+      await tick();
+      el.scrollTop = oldTop + (el.scrollHeight - oldHeight);
+      if (windowStart > 0 && sentinelEl && sentinelObserver) {
+        sentinelObserver.unobserve(sentinelEl);
+        sentinelObserver.observe(sentinelEl);
+      }
+    } finally {
+      loadingEarlier = false;
+    }
   }
+
+  $effect(() => {
+    const el = sentinelEl;
+    const obs = sentinelObserver;
+    if (!el || !obs) return;
+    obs.observe(el);
+    return () => obs.unobserve(el);
+  });
 
   function resizeComposer(): void {
     const el = textareaEl;
@@ -207,13 +221,15 @@
         sessions = frame.sessions;
         commands = frame.commands;
         transcript = mapHistory(frame.history);
+        windowStart = windowOnFrame(windowStart, "welcome", transcript.length);
         activeProgress = frame.activeProgress;
         activeDetails = frame.activeDetails;
         runStart = frame.activeProgress !== undefined || frame.activeDetails.length > 0 ? transcript.length : undefined;
         typing = Boolean(frame.activeProgress);
         pendingApprovals = frame.pendingApprovals;
         pendingSecrets = frame.pendingSecrets;
-        pinToBottom();
+        pinned = true;
+        void scrollToBottom();
         return;
 
       case "status":
@@ -226,8 +242,10 @@
 
       case "history":
         transcript = mapHistory(frame.history);
+        windowStart = windowOnFrame(windowStart, "history", transcript.length);
         runStart = activeProgress !== undefined || activeDetails.length > 0 ? transcript.length : undefined;
-        pinToBottom();
+        pinned = true;
+        void scrollToBottom();
         return;
 
       case "user_message":
@@ -581,12 +599,30 @@
   }
 
   onMount(() => {
+    if (typeof ResizeObserver !== "undefined" && contentEl) {
+      resizeObserver = new ResizeObserver(() => {
+        if (pinned && scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+      });
+      resizeObserver.observe(contentEl);
+    }
+    if (typeof IntersectionObserver !== "undefined" && scrollEl) {
+      sentinelObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) void loadEarlier();
+        },
+        { root: scrollEl, rootMargin: "400px 0px 0px 0px" },
+      );
+    }
     connect();
     void tick().then(resizeComposer);
   });
 
   onDestroy(() => {
     disposed = true;
+    resizeObserver?.disconnect();
+    resizeObserver = undefined;
+    sentinelObserver?.disconnect();
+    sentinelObserver = undefined;
     if (reconnectTimer) clearTimeout(reconnectTimer);
     ws?.close();
   });
@@ -718,8 +754,18 @@
       <div class="drop-banner">{i18n.t("app.chat.dropHint")}</div>
     {/if}
 
-    <div class="transcript" bind:this={scrollEl}>
-      {#each transcript as item (item.id)}
+    <div
+      class="transcript"
+      bind:this={scrollEl}
+      onscroll={() => {
+        if (scrollEl) pinned = isAtBottom(scrollEl.scrollTop, scrollEl.clientHeight, scrollEl.scrollHeight);
+      }}
+    >
+      <div class="transcript-content" bind:this={contentEl}>
+      {#if windowStart > 0}
+        <div class="transcript-sentinel" bind:this={sentinelEl}></div>
+      {/if}
+      {#each transcript.slice(windowStart) as item (item.id)}
         {#if item.kind === "compacted"}
           <div class="compacted-divider">
             <span>{i18n.t("app.chat.compacted")}</span>
@@ -952,6 +998,7 @@
           </div>
         </form>
       {/each}
+      </div>
     </div>
 
     <div class="composer-wrap">
@@ -1277,9 +1324,14 @@
     flex: 1;
     overflow-y: auto;
     padding: var(--space-4);
+  }
+  .transcript-content {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+  .transcript-sentinel {
+    height: 1px;
   }
   .compacted-divider {
     display: flex;
@@ -1380,7 +1432,7 @@
     border: 1px solid var(--border);
   }
   /* A flex child with overflow other than visible may shrink to nothing; transcript items keep their height. */
-  .transcript > * {
+  .transcript-content > * {
     flex-shrink: 0;
   }
   /* A finished run's tool calls: one quiet line that opens into the list. */
