@@ -7,6 +7,16 @@
   import { modelLists } from "../lib/models.svelte.ts";
   import ModelPicker from "../components/ModelPicker.svelte";
   import { i18n } from "../lib/i18n.svelte.ts";
+  import {
+    IDLE,
+    activeSessionId,
+    isTimedOut,
+    onHistoryFrame,
+    resetSwitch,
+    showLoadingLine,
+    startSwitch,
+    type SwitchState,
+  } from "../lib/session-switch.ts";
   import { earlierWindowStart, isAtBottom, windowOnFrame } from "../lib/transcript-window.ts";
   import type {
     WebApprovalRequest,
@@ -105,6 +115,35 @@
   let sentinelObserver = $state<IntersectionObserver | undefined>(undefined);
   let pinned = true;
   let loadingEarlier = false;
+
+  let switchState = $state<SwitchState>(IDLE);
+  let now = $state(0);
+  let switchTimer: ReturnType<typeof setInterval> | undefined;
+
+  function stopSwitchTimer(): void {
+    if (switchTimer !== undefined) {
+      clearInterval(switchTimer);
+      switchTimer = undefined;
+    }
+  }
+
+  function beginSwitch(target: string): void {
+    const t = performance.now();
+    now = t;
+    switchState = startSwitch(switchState, target, t);
+    if (switchTimer === undefined) {
+      switchTimer = setInterval(() => {
+        const current = performance.now();
+        now = current;
+        if (isTimedOut(switchState, current)) {
+          switchState = resetSwitch();
+          stopSwitchTimer();
+          transcript = [...transcript, { id: nextId(), kind: "error", text: i18n.t("app.chat.switchTimeout") }];
+          void scrollToBottom();
+        }
+      }, 50);
+    }
+  }
 
   let ws: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -217,6 +256,8 @@
         connected = true;
         reconnecting = false;
         reconnectAttempt = 0;
+        switchState = resetSwitch();
+        stopSwitchTimer();
         status = frame.status;
         sessions = frame.sessions;
         commands = frame.commands;
@@ -241,6 +282,9 @@
         return;
 
       case "history":
+        switchState = onHistoryFrame(switchState);
+        if (switchState.target !== null) return;
+        stopSwitchTimer();
         transcript = mapHistory(frame.history);
         windowStart = windowOnFrame(windowStart, "history", transcript.length);
         runStart = activeProgress !== undefined || activeDetails.length > 0 ? transcript.length : undefined;
@@ -385,6 +429,8 @@
     socket.addEventListener("close", () => {
       if (ws === socket) ws = null;
       connected = false;
+      switchState = resetSwitch();
+      stopSwitchTimer();
       if (disposed) return;
       reconnecting = true;
       const delay = Math.min(1000 * 2 ** reconnectAttempt, 10000);
@@ -589,11 +635,17 @@
   }
 
   function loadSession(target: string): void {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      beginSwitch(target);
+    }
     sendWs({ type: "session_load", target });
     drawerOpen = false;
   }
 
   function startNewSession(): void {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      beginSwitch("new");
+    }
     sendWs({ type: "session_new" });
     drawerOpen = false;
   }
@@ -619,6 +671,7 @@
 
   onDestroy(() => {
     disposed = true;
+    stopSwitchTimer();
     resizeObserver?.disconnect();
     resizeObserver = undefined;
     sentinelObserver?.disconnect();
@@ -664,7 +717,7 @@
           <button
             type="button"
             class="session-item"
-            class:active={s.attachedHere}
+            class:active={s.id === activeSessionId(switchState, sessions)}
             onclick={() => loadSession(s.id)}
           >
             <div class="session-row">
@@ -754,8 +807,13 @@
       <div class="drop-banner">{i18n.t("app.chat.dropHint")}</div>
     {/if}
 
+    {#if showLoadingLine(switchState, now)}
+      <div class="switch-loading">{i18n.t("app.chat.switching")}</div>
+    {/if}
+
     <div
       class="transcript"
+      class:switching={switchState.target !== null}
       bind:this={scrollEl}
       onscroll={() => {
         if (scrollEl) pinned = isAtBottom(scrollEl.scrollTop, scrollEl.clientHeight, scrollEl.scrollHeight);
@@ -1320,10 +1378,23 @@
     font-weight: 600;
     pointer-events: none;
   }
+  .switch-loading {
+    padding: 4px var(--space-4);
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--surface-1);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
   .transcript {
     flex: 1;
     overflow-y: auto;
     padding: var(--space-4);
+  }
+  .transcript.switching {
+    opacity: 0.55;
+    pointer-events: none;
+    transition: opacity 0.1s;
   }
   .transcript-content {
     display: flex;

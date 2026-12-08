@@ -95,6 +95,8 @@
         "skip": "Skip"
       },
       "disconnected": "Disconnected — reconnecting…",
+      "switching": "Loading session…",
+      "switchTimeout": "Switching sessions took too long. Try again.",
       "changeModel": "Change model",
       "subagents": "subagents"
     },

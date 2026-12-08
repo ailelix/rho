@@ -95,6 +95,8 @@
         "skip": "跳过"
       },
       "disconnected": "连接已断开，正在重连…",
+      "switching": "正在加载会话…",
+      "switchTimeout": "切换会话超时，请重试。",
       "changeModel": "切换模型",
       "subagents": "子代理"
     },
