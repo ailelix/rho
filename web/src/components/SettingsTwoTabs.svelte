@@ -146,6 +146,25 @@
   /** The add/edit form is a dialog; it is open while this is true. */
   let cronDialogOpen = $state(false);
   let revealedToken = $state<{ entryId: string; token: string } | null>(null);
+  /** Where cron output can go, from /api/places: home channels first, then places sessions lived in. */
+  let places = $state<{ id: string; title: string; home: boolean }[]>([]);
+  /** The owner chose to type a place id the picker does not list. */
+  let customPlace = $state(false);
+  const CUSTOM_PLACE = "__custom";
+  const platformOf = (id: string) => id.slice(0, Math.max(0, id.indexOf(":")));
+  const placeGroups = $derived.by(() => {
+    const groups = new Map<string, { id: string; title: string; home: boolean }[]>();
+    for (const p of places) {
+      const g = groups.get(platformOf(p.id)) ?? [];
+      g.push(p);
+      groups.set(platformOf(p.id), g);
+    }
+    return [...groups.entries()];
+  });
+  function onPlaceChange(value: string): void {
+    customPlace = value === CUSTOM_PLACE;
+    if (!customPlace) cronForm.place = value;
+  }
   let tokenCopied = $state(false);
   let cronForm = $state({
     editId: "",
@@ -223,8 +242,12 @@
 
   async function loadCron(): Promise<void> {
     try {
-      const res = await apiGet<{ entries: CronEntryView[] }>("/api/cron");
+      const [res, placesRes] = await Promise.all([
+        apiGet<{ entries: CronEntryView[] }>("/api/cron"),
+        apiGet<{ places: { id: string; title: string; home: boolean }[] }>("/api/places"),
+      ]);
       cronEntries = res.entries;
+      places = placesRes.places;
     } catch (e) {
       onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
     }
@@ -592,6 +615,7 @@
   }
 
   function newCron(): void {
+    customPlace = false;
     cronForm = {
       editId: "",
       name: "",
@@ -641,6 +665,8 @@
       criteria: e.criteria ?? "",
       dedup: e.dedup ?? true,
     };
+    // An entry whose place the picker does not list (a channel no session has used) is shown as typed.
+    customPlace = e.place !== "" && !places.some((p) => p.id === e.place);
     cronDialogOpen = true;
   }
 
@@ -1054,8 +1080,8 @@
           <div class="field">
             <label for="c-sk">{i18n.t("app.settings.cron.scheduleKind")}</label>
             <select id="c-sk" class="input" bind:value={cronForm.scheduleKind}>
-              <option value="cron">cron</option>
-              <option value="once">once</option>
+              <option value="cron">{i18n.t("app.settings.cron.scheduleCron")}</option>
+              <option value="once">{i18n.t("app.settings.cron.scheduleOnce")}</option>
               <option value="webhook">{i18n.t("app.settings.cron.webhook")}</option>
             </select>
           </div>
@@ -1067,7 +1093,22 @@
           {/if}
           <div class="field">
             <label for="c-place">{i18n.t("app.settings.cron.place")}</label>
-            <input id="c-place" class="input mono" bind:value={cronForm.place} />
+            <select id="c-place" class="input" value={customPlace ? CUSTOM_PLACE : cronForm.place} onchange={(ev) => onPlaceChange(ev.currentTarget.value)}>
+              {#if cronForm.kind !== "watch"}
+                <option value="">{i18n.t("app.settings.cron.placeSilent")}</option>
+              {/if}
+              {#each placeGroups as [platform, group] (platform)}
+                <optgroup label={platform}>
+                  {#each group as p (p.id)}
+                    <option value={p.id}>{p.home ? `${p.title} · ${i18n.t("app.settings.cron.placeHome")}` : p.title}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+              <option value={CUSTOM_PLACE}>{i18n.t("app.settings.cron.placeCustom")}</option>
+            </select>
+            {#if customPlace}
+              <input class="input mono" bind:value={cronForm.place} placeholder="discord:dm-123" aria-label={i18n.t("app.settings.cron.placeCustom")} />
+            {/if}
           </div>
           <div class="field">
             <label for="c-role">{i18n.t("app.settings.cron.role")}</label>
@@ -1116,7 +1157,7 @@
             {/if}
             <div class="field span-2">
               <label for="c-criteria">{i18n.t("app.settings.cron.criteria")}</label>
-              <textarea id="c-criteria" rows={3} class="input mono" bind:value={cronForm.criteria}></textarea>
+              <textarea id="c-criteria" rows={3} class="input" bind:value={cronForm.criteria} placeholder={i18n.t("app.settings.cron.criteriaPlaceholder")}></textarea>
             </div>
           {:else}
             <div class="field span-2">

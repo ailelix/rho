@@ -43,6 +43,7 @@ import { installWiring } from "../install/wiring.ts";
 import { log, type Level } from "../log.ts";
 import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
 import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
+import { knownPlaces } from "./places.ts";
 import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { memoryCapDenial, noteDenial } from "../memory/guard.ts";
@@ -217,6 +218,9 @@ export interface RouterDeps {
   /** Shared index of linked memory notes when memory is enabled. */
   noteIndex?: NoteIndex;
 }
+
+/** How the place picker names a platform whose home channel has no session yet. */
+const PLATFORM_NAMES: Record<string, string> = { discord: "Discord", telegram: "Telegram", slack: "Slack", matrix: "Matrix", tui: "TUI", web: "WebUI" };
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
 export function searchToolsFor(search?: RhoConfig["search"], fetchOpts?: FetchDeps): ToolDefinition[] {
@@ -878,6 +882,19 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
           timeZone: cfg.timezone, cronTimeoutSeconds: cfg.cron.jobTimeoutSeconds,
           memPaths, memLimits, ruleFile, rulesPath: rulesFile,
           ...(noteIndex ? { notes: { index: noteIndex, dir: memNotesDir, noteBytes: cfg.memory.noteBytes } } : {}),
+          places: async () => {
+            const homes = await Promise.all([...platforms.values()].map(async (p) => {
+              // A home channel that cannot be resolved (the platform is down) is simply not offered.
+              const id = await p.homePlace?.().catch(() => undefined);
+              return id ? { id, platform: PLATFORM_NAMES[p.name] ?? p.name } : undefined;
+            }));
+            return knownPlaces({
+              homes: homes.filter((h): h is { id: string; platform: string } => h !== undefined),
+              sessions: store.places(),
+              peerPlatforms,
+              web: true,
+            });
+          },
           runInstall: (request, callbacks, signal) => install.runWeb(request, WEB_PLACE, callbacks, signal),
           runUpkeepNow: async () => {
             const upkeep = cronStore.list().find((e) => e.upkeep);

@@ -269,6 +269,18 @@ export class SessionStore {
     return r ? toSession(r) : undefined;
   }
 
+  /** Every place a session is attached to or reports to, with its last known title, most recently active first. */
+  places(): { id: string; title: string }[] {
+    const rows = this.db.query(
+      `SELECT place AS id, title, MAX(last_active) AS at FROM (
+         SELECT attached_place AS place, attached_title AS title, last_active FROM sessions WHERE attached_place IS NOT NULL
+         UNION ALL
+         SELECT report_place, report_title, last_active FROM sessions
+       ) GROUP BY place ORDER BY at DESC`,
+    ).all() as { id: string; title: string | null }[];
+    return rows.map((r) => ({ id: r.id, title: r.title ?? r.id }));
+  }
+
   attached(placeId: string): SessionRecord | undefined {
     const r = this.db.query("SELECT * FROM sessions WHERE attached_place = ?").get(placeId) as SessionRow | null;
     return r ? toSession(r) : undefined;

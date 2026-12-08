@@ -60,6 +60,8 @@ export interface Settings2Options {
   memPaths: MemoryPaths;
   memLimits: MemoryLimits;
   notes?: { index: NoteIndex; dir: string; noteBytes: number };
+  /** Places cron output can go, for the form's picker (home channels first). */
+  places?: () => Promise<{ id: string; title: string; home: boolean }[]>;
   ruleFile?: RuleFile;
   rulesPath?: string;
   runInstall: (
@@ -500,6 +502,10 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     }
 
     // --- Cron ---
+    if (url.pathname === "/api/places" && req.method === "GET") {
+      return json({ places: deps.places ? await deps.places() : [] });
+    }
+
     if (url.pathname === "/api/cron" && req.method === "GET") {
       return json({
         entries: deps.cronStore.list().map((e) => serializeCronEntry(e, deps.watch)),

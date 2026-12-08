@@ -128,6 +128,7 @@ describe("web settings II APIs", () => {
         memPaths,
         memLimits,
         notes: { index: noteIndex, dir: nDir, noteBytes: 2048 },
+        places: async () => [{ id: "discord:dm-1", title: "DM", home: true }, { id: "web:web", title: "WebUI", home: false }],
         ruleFile,
         rulesPath: rulesFile,
         runInstall: async (_req, o) => {
@@ -274,6 +275,15 @@ describe("web settings II APIs", () => {
     expect((await fetch(`${h.server.url}/api/mcp/github`, { method: "DELETE", headers })).status).toBe(200);
     expect((await fetch(`${h.server.url}/api/refresh`, { method: "POST", headers })).status).toBe(200);
     expect(h.getRefreshes()).toBe(1);
+  });
+
+  test("places lists where cron output can go", async () => {
+    const h = setupHarness();
+    const res = await fetch(`${h.server.url}/api/places`, { headers: { Origin: h.server.url } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      places: [{ id: "discord:dm-1", title: "DM", home: true }, { id: "web:web", title: "WebUI", home: false }],
+    });
   });
 
   test("Cron CRUD, pause, run-once without shifting nextAt, and trigger history", async () => {

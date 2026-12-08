@@ -296,3 +296,18 @@ describe("WebSessionStore", () => {
     expect(ws.verify(token2, t3 + 1)).toBe(false);
   });
 });
+
+describe("SessionStore.places", () => {
+  test("lists each place a session was attached to or reports to, newest first, once each", () => {
+    const s = new SessionStore(openDb(":memory:"));
+    s.create({ id: "a", platform: "discord", attachedPlace: "discord:dm-1", attachedTitle: "DM", reportPlace: "discord:dm-1", reportTitle: "DM", now: 100 });
+    s.create({ id: "b", platform: "telegram", attachedPlace: null, attachedTitle: null, reportPlace: "telegram:dm-9", reportTitle: "Telegram DM", now: 300 });
+    s.create({ id: "c", platform: "discord", attachedPlace: "discord:ch-5", attachedTitle: "#general", reportPlace: "discord:ch-5", reportTitle: "#general", now: 200 });
+    s.create({ id: "d", platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: "discord:dm-1", reportTitle: "DM", now: 50 });
+    expect(s.places()).toEqual([
+      { id: "telegram:dm-9", title: "Telegram DM" },
+      { id: "discord:ch-5", title: "#general" },
+      { id: "discord:dm-1", title: "DM" },
+    ]);
+  });
+});
