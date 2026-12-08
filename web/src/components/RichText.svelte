@@ -86,7 +86,7 @@
               run();
             }
           },
-          { root: null, rootMargin: "100% 0px" },
+          { root: container?.closest<HTMLElement>(".transcript") ?? null, rootMargin: "100% 0px" },
         );
         return observer;
       };
