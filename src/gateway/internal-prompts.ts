@@ -5,7 +5,7 @@
 
 /** Continuation message sent when a cut-off run resumes after a restart or crash. */
 export const RESUME_PROMPT =
-  "rho restarted while you were working on this run. Carry on from where you stopped. Before redoing any action that changes state, check the current state first so you do not repeat work that already took effect.";
+  "rho restarted while you were working on this run. Carry on from where you stopped. Before repeating anything that changes state, check the current state first, so you do not redo work that already took effect.";
 
 const REVISE_LEAD = "Your reply was reviewed and held back for this reason: ";
 

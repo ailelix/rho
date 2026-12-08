@@ -211,7 +211,7 @@ describe("/cron", () => {
   });
 
   test("a bad time or an empty body is refused", async () => {
-    expect(await run("add whenever")).toContain("could not read that time");
+    expect(await run("add whenever")).toContain("Could not read that time");
     expect(await run("add 0 9 * * *")).toContain("needs something to do");
   });
 

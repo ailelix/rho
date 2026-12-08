@@ -50,7 +50,7 @@ describe("model-list helpers", () => {
 
   test("formatModelList handles empty providers", () => {
     const out = formatModelList([], "a/b", "/rho model");
-    expect(out).toContain("No provider with credentials");
+    expect(out).toContain("No provider with credentials is set up yet");
     expect(out).toContain("/rho model <provider/model>");
   });
 });

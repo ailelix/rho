@@ -1,5 +1,5 @@
 # Guide
-Here are some explanations of ideas & terms in rho
+How rho's ideas and terms fit together
 
 ## Sessions
 

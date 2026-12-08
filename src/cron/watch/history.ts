@@ -42,7 +42,7 @@ export function parseSince(text: string | undefined, now: Date, timeZone: string
   if (t === "24h") return new Date(now.getTime() - 24 * 3600_000);
   if (t === "7d") return new Date(now.getTime() - 7 * 24 * 3600_000);
   const d = new Date(text.trim());
-  return Number.isNaN(d.getTime()) ? `I could not read the time ${JSON.stringify(text)}. Use ISO, "today", "24h", or "7d".` : d;
+  return Number.isNaN(d.getTime()) ? `Could not read the time ${JSON.stringify(text)}. Use ISO, "today", "24h", or "7d".` : d;
 }
 
 /** Resolves an id prefix, an exact name, or the label a list would show. */

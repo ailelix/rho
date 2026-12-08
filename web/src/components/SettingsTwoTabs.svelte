@@ -831,7 +831,7 @@
           <div class="item-row">
             <div>
               <strong class="mono">{s.name}</strong>
-              <span class="pill mono">{s.exposure ?? "deferred"}</span>
+              <span class="pill mono">{i18n.t(`app.settings.mcp.exposureBadge${(s.exposure ?? "deferred")[0]!.toUpperCase()}${(s.exposure ?? "deferred").slice(1)}`)}</span>
               <div class="muted mono sub">
                 {s.url ? s.url : `${s.command ?? ""} ${(s.args ?? []).join(" ")}`.trim()}
               </div>
@@ -871,11 +871,11 @@
         </div>
         <div class="field">
           <label for="m-exp">{i18n.t("app.settings.mcp.exposure")}</label>
-          <select id="m-exp" class="input mono" bind:value={mcpForm.exposure}>
-            <option value="deferred">deferred</option>
-            <option value="direct">direct</option>
-            <option value="codemode">codemode</option>
-            <option value="hidden">hidden</option>
+          <select id="m-exp" class="input" bind:value={mcpForm.exposure}>
+            <option value="deferred">{i18n.t("app.settings.mcp.exposureDeferred")}</option>
+            <option value="direct">{i18n.t("app.settings.mcp.exposureDirect")}</option>
+            <option value="codemode">{i18n.t("app.settings.mcp.exposureCodemode")}</option>
+            <option value="hidden">{i18n.t("app.settings.mcp.exposureHidden")}</option>
           </select>
         </div>
 
@@ -976,7 +976,7 @@
               <div>
                 <div class="btn-row">
                   <strong>{entry.label}</strong>
-                  <span class="mono muted">{entry.kind}</span>
+                  <span class="mono muted">{i18n.t(`app.settings.cron.kind${entry.kind === "task" ? "Task" : entry.kind === "job" ? "Job" : "Watch"}`)}</span>
                   {#if entry.paused}
                     <span class="pill warn">{i18n.t("app.settings.cron.pause")}</span>
                   {/if}
@@ -993,7 +993,7 @@
                     {gateLabel(entry)} · {entry.criteria ?? ""}
                   </div>
                   <div class="muted mono sub">
-                    {entry.place}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · next ${new Date(entry.nextAt).toLocaleString()}` : ""}
+                    {entry.place}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · ${i18n.t("app.settings.cron.nextRun")} ${new Date(entry.nextAt).toLocaleString()}` : ""}
                     {entry.watch?.lastCheckAt ? ` · ${i18n.t("app.settings.cron.lastCheck")} ${new Date(entry.watch.lastCheckAt).toLocaleString()}` : ""}
                     {entry.watch?.lastNoticeAt ? ` · ${i18n.t("app.settings.cron.lastNotice")} ${new Date(entry.watch.lastNoticeAt).toLocaleString()}` : ""}
                   </div>
@@ -1005,7 +1005,7 @@
                 {:else}
                   <div class="cron-body muted" title={entry.body}>{entry.body}</div>
                   <div class="muted mono sub">
-                    {entry.place || "(silent)"}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · next ${new Date(entry.nextAt).toLocaleString()}` : ""}
+                    {entry.place || i18n.t("app.settings.cron.placeSilent")}{entry.role ? ` · @${entry.role}` : ""}{entry.nextAt ? ` · ${i18n.t("app.settings.cron.nextRun")} ${new Date(entry.nextAt).toLocaleString()}` : ""}
                   </div>
                 {/if}
               </div>
@@ -1039,7 +1039,7 @@
                 {#each cronHistories[entry.id] ?? [] as trig (trig.id)}
                   <div class="hist-row mono">
                     <span>{new Date(trig.at).toLocaleString()}</span>
-                    <span class="pill">{trig.status}</span>
+                    <span class="pill">{i18n.t(`app.settings.cron.status.${trig.status}`)}</span>
                     <span class="muted hist-out">{trig.output}</span>
                   </div>
                 {:else}

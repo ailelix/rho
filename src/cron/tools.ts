@@ -509,7 +509,7 @@ function runAdd(c: CronCommandContext, ctx: CommandContext, text: string): strin
       } catch { /* try the other shape */ }
     }
   }
-  if (!schedule) return "I could not read that time. Use a cron expression, \"YYYY-MM-DD HH:MM\", or \"webhook\".";
+  if (!schedule) return 'Could not read that time. Use a cron expression, "YYYY-MM-DD HH:MM", or "webhook".';
   const body = words.slice(at).join(" ");
   if (!body) return "A cron entry needs something to do.";
   // `add` always makes a task: a bare sentence is something for rho to do, not a script path. A job is made by

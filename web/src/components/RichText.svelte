@@ -27,7 +27,7 @@
       if (code === undefined) return;
       const copyLabel = i18n.t("app.common.copy");
       void copyText(code).then((ok) => {
-        copyBtn.textContent = ok ? i18n.t("app.common.copied") : i18n.t("app.common.error");
+        copyBtn.textContent = ok ? i18n.t("app.common.copied") : i18n.t("app.common.copyFailed");
         setTimeout(() => {
           if (copyBtn.isConnected) copyBtn.textContent = copyLabel;
         }, 1400);

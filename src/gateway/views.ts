@@ -167,7 +167,7 @@ export class RouterViews {
       `  Pending approval: ${pendingLine}`,
       "",
       "rho:",
-      `  Detached running: ${detachedRunning}`,
+      `  Detached: ${detachedRunning} running`,
       ...mcpLines.map((l) => `  ${l}`),
     ].join("\n");
   }

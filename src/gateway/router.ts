@@ -1242,7 +1242,7 @@ export class Router implements Gateway, RouterApi {
       // The reload happens before the next queued message starts: whichever step of the chain comes first does it.
       s.reloadWanted = true;
       s.chain = s.chain.then(() => this.reloadIfWanted(s)).finally(() => { s.pending--; this.core.pushSessionStatus(s); });
-      return "Will refresh when this run ends.";
+      return "Refresh runs when this run ends.";
     }
     try {
       if (!s.agent) return NOTHING_LOADED;
@@ -1437,7 +1437,7 @@ export class Router implements Gateway, RouterApi {
       if (busy) {
         goals.set({ ...g, maxRounds, maxHours, status: "active" });
         this.core.pushSessionStatus(s);
-        return "🎯 Goal resumed; will judge when this run finishes.";
+        return "🎯 Goal resumed; it is judged when this run finishes.";
       }
       const nextRound = g.round > 0 ? g.round + 1 : 1;
       goals.set({ ...g, maxRounds, maxHours, round: nextRound, status: "active" });

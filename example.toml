@@ -7,14 +7,14 @@ timezone = "Asia/Shanghai"
 enabled   = true
 token_env = "DISCORD_BOT_TOKEN"
 owner_id  = "123456789012345678"
-channels  = []                 # channels answered without an @mention
+channels  = []                 # channels rho answers without an @mention
 # home_channel = "dm"          # where rho posts on its own: "dm" or a channel ID
 
 # [platforms.telegram]
 # enabled      = true
 # token_env    = "TELEGRAM_BOT_TOKEN"
 # owner_id     = "123456789"
-# chats        = []            # group chats answered without a mention
+# chats        = []            # group chats rho answers without a mention
 # home_channel = "dm"          # "dm" (send the bot /start first) or a chat ID
 
 # [platforms.slack]
@@ -30,7 +30,7 @@ channels  = []                 # channels answered without an @mention
 # homeserver       = "https://matrix.org"
 # access_token_env = "MATRIX_ACCESS_TOKEN"
 # owner_id         = "@you:matrix.org"
-# rooms            = []               # rooms answered without a mention (unencrypted only)
+# rooms            = []               # rooms rho answers without a mention (unencrypted only)
 # home_channel     = "dm"             # "dm", a room ID or an alias
 
 [web]
@@ -60,7 +60,7 @@ hosts           = []           # extra hostnames, e.g. your proxy's domain
 # base_url        = "http://nas:8791/v1" # openai: required; elevenlabs: https://api.elevenlabs.io
 # model           = "indextts-2"         # elevenlabs default: "eleven_multilingual_v2"
 # voice           = "alloy"              # elevenlabs: voice_id (required)
-# extra           = { emo_text = "平静" } # merged into request body
+# extra           = { emo_text = "平静" } # merged into the request body
 # api_key_env     = "TTS_API_KEY"        # elevenlabs default: ELEVENLABS_API_KEY
 # timeout_seconds = 120
 # max_chars       = 2000
@@ -89,10 +89,10 @@ hosts           = []           # extra hostnames, e.g. your proxy's domain
 [runs]
 max_turns        = 200         # 0 = unlimited
 max_minutes      = 20          # 0 = unlimited
-progress_every   = 10          # turns between progress updates
+progress_every   = 10          # turns between progress updates (0 = off)
 progress         = "default"   # default | detailed
-cleanup_progress = false       # delete the progress message after replying
-busy_input       = "steer"     # a message during a run: steer | queue
+cleanup_progress = false       # delete the progress message once the reply is posted
+busy_input       = "steer"     # a message that arrives during a run: steer | queue
 auto_resume      = true        # resume runs cut off by a restart
 
 [goal]
@@ -126,7 +126,7 @@ idle_refresh_minutes = 5
 note_bytes           = 2048  # max size of a single note under memory/
 inject_max_notes     = 5     # max notes attached to one owner message
 inject_max_bytes     = 4000  # byte budget across notes attached to one message
-generic_share        = 0.1   # keywords in > this share of notes (min 3) do not recall alone
+generic_share        = 0.1   # a keyword in more than this share of notes (and 3+ notes) recalls nothing on its own
 
 [reflect]
 max_chars         = 12000  # how much of a run the reviewer reads

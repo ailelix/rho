@@ -13,20 +13,19 @@ rho is mainly inspired by:
 - [OpenClaw](https://openclaw.ai/)
 - [Oh My Pi](https://omp.sh/)
 
-Another thing is that rho basically **does not** take any care of security (as intended)  
-You should take care of that or trust LLM
+rho also does **not** try to be secure (that is intended)  
+Either take care of that yourself, or trust the LLM
 
 ## What it does
 
-- Runs one owner's agent across Discord, Telegram, Slack, Matrix, A2A, the TUI and a WebUI, each chat a session you can move between them
+- Runs one owner's agent across Discord, Telegram, Slack, Matrix, A2A, the TUI and a WebUI; each chat is a session you can move between them
 - Keeps long-term memory in `MEMORY.md`, `USER.md`, and linked notes under `memory/`, recalling matching notes by keyword with a nightly upkeep task that maintains them and deletes expired facts
 - Schedules prompts, scripts and **watches**: a watch polls a gate (an MCP call or a script) and reports only important new items, through a tool-less triage model call
 - Asks before risky work, with an approval model in auto mode, and records writes for `/undo`
 - Shows what rho did in the WebUI's **Activity** page: runs, approvals, skipped steps and undo records, with stop, answer, undo and open-session actions
 
 ## Quick Start
-Download release and you are good to go
-Or build from source:
+Download a release and you are good to go, or build from source:
 
 ```bash
 bun install
@@ -50,8 +49,8 @@ Arch Linux: `makepkg -si` in `packaging/arch`
 
 ## Configuration
 
-> You can also config rho in the webui  
-> For more information, refer to example.toml
+> You can also configure rho in the WebUI.  
+> For everything else, see `example.toml`.
 
 rho reads `config.toml` from the file named by the `RHO_CONFIG` environment variable when it is set. Otherwise it uses the first of these that exists:
 

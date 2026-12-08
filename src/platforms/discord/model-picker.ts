@@ -29,7 +29,7 @@ export function pickerMessage(id: string, s: PickerState): { content: string; co
   const pages = pageCount(prov, PICKER_PAGE);
   const page = Math.min(Math.max(0, s.page), pages - 1);
   const lines = [`🤖 Model: **${s.current}**`];
-  if (!s.providers.length) lines.push("No provider with credentials has models to list. Type one, or set a provider up first.");
+  if (!s.providers.length) lines.push("No provider with credentials is set up yet. Type a model, or set a provider up first.");
   else lines.push("Pick a provider, then a model, or type one.");
   if (prov?.error) lines.push(`⚠️ ${prov.id}: ${cut(prov.error, 300)}`);
 

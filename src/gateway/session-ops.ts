@@ -118,7 +118,7 @@ export class RouterSessionOps {
     if ("error" in r) return r.error;
     const key = placeId(place);
     const rec = store.get(r.id)!;
-    if (rec.attachedPlace === key) return "Already here.";
+    if (rec.attachedPlace === key) return "That session is already loaded here.";
     const s = this.core.stateOf(rec.id, rec.platform);
     const title = rec.title ?? UNTITLED;
     const here = this.core.o.outgoingFor(key) ?? out;
@@ -188,7 +188,7 @@ export class RouterSessionOps {
     if (!isRunning(s)) return `${short} is not running; use /session load ${short} to bring it here.`;
     if (rec.attachedPlace) return `${rec.title ?? UNTITLED} (${short}) is attached to ${rec.attachedTitle ?? rec.reportTitle}; use /session load ${short}.`;
     const key = placeId(place);
-    if (!this.core.o.outgoingFor(key)) return "Cannot post here.";
+    if (!this.core.o.outgoingFor(key)) return "rho cannot post in this chat.";
     const prev = s!.sink.mode;
     store.setReport(rec.id, key, place.title);
     this.pointDetached(s!);

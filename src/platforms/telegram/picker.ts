@@ -29,7 +29,7 @@ export function pickerView(id: string, s: TelegramPickerState): { html: string; 
   const lines: string[] = [`🤖 Model: <b>${escapeHtml(s.current)}</b>`];
 
   if (!s.providers.length) {
-    lines.push("No provider with credentials has models to list.");
+    lines.push("No provider with credentials is set up yet.");
     rows.push([
       { text: "↻ Refresh", callback_data: pickerCallbackData(id, "refresh") },
       { text: "Reset", callback_data: pickerCallbackData(id, "reset") },

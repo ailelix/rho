@@ -9,13 +9,13 @@ The `[general]` section holds:
 - `data_dir`: where rho keeps `rho.db`, `agent/`, `sessions/` and `logs/` (default `$XDG_DATA_HOME/rho/data`, i.e. `~/.local/share/rho/data`).
 - `work_dir`: the agent's workspace, with received files in `inbox/` (default `$XDG_DATA_HOME/rho/workspace`).
 
-`~` expands to your home directory; relative paths resolve against the config file's directory
+`~` expands to your home directory, and relative paths resolve against the config file's directory.
 
 ## Providers and models
 
 - `[providers.<id>]` with an id pi knows (e.g. `openrouter`) changes that provider, such as its `base_url`
-- You can override model metadata within`[models."<provider>/<model>"]` (e.g. `context_window`, `vision`)
-- `[providers.<id>]` with a new id adds a custom provider; it needs `api` and `base_url`. You also have to list every model you want to use under `[models."<provider>/<model>"]`
+- You can override model metadata within `[models."<provider>/<model>"]` (e.g. `context_window`, `vision`)
+- `[providers.<id>]` with a new id adds a custom provider; it needs `api` and `base_url`. List every model you want to use under `[models."<provider>/<model>"]` as well
 - You can also define a fallback chain for each role
 
 ## Web search
@@ -97,7 +97,7 @@ An A2A `contextId` is a place (`a2a:<contextId>`) whose session behaves like any
 
 ## Watches
 
-A watch is a third cron entry kind beside `task` and `job`; the agent's `cron_add` tool creates one with `kind = "watch"`, a gate, criteria and a place (the WebUI's Automations tab has the same form). The gate is either a fixed MCP call from `mcp.json`:
+A watch is the third cron entry kind, beside `task` and `job`; the agent's `cron_add` tool creates one with `kind = "watch"`, a gate, criteria and a place (the WebUI's Automations tab has the same form). The gate is either a fixed MCP call from `mcp.json`:
 
 ```json
 { "type": "mcp", "server": "mail", "tool": "search", "args": { "query": "from:bank", "limit": 20 } }
@@ -122,9 +122,9 @@ Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`
 
 Common rules across all platforms:
 
-- **Owner only:** only messages from `owner_id` are acted on; everyone else is ignored.
+- **Owner only:** only messages from `owner_id` are acted on; messages from anyone else are ignored.
 - **Places:** a direct chat handles every message; a group chat handles only mentions unless listed in `channels` / `chats` / `rooms`. Threads and forum topics are places of their own.
-- **Home channel:** `home_channel` (`"dm"` or a channel / chat / room ID) is where rho actively send messages
+- **Home channel:** `home_channel` (`"dm"` or a channel, chat, or room ID) is where rho posts messages on its own
 
 ### Discord (`[platforms.discord]`)
 
@@ -134,7 +134,7 @@ In the [Discord developer portal](https://discord.com/developers/applications):
 2. Enable the **Message Content** privileged intent
 3. Invite it with the scopes `bot` and `applications.commands`, and the permissions View Channels, Send Messages, Read Message History, Add Reactions, Attach Files
 
-Only `platforms.discord.owner_id` (digits) is heard Guild channels require an `@mention` unless listed in `platforms.discord.channels` `platforms.discord.home_channel` is `"dm"` or a channel ID
+Only messages from `platforms.discord.owner_id` (digits) are heard. Guild channels require an `@mention` unless they are listed in `platforms.discord.channels`. `platforms.discord.home_channel` is `"dm"` or a channel ID.
 
 ### Telegram (`[platforms.telegram]`)
 

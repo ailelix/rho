@@ -56,7 +56,7 @@ describe("pickerMessage", () => {
   test("with no providers there are only the buttons, and the text says to type one", () => {
     const v = pickerMessage("x", state({ providers: [] }));
     expect(v.components).toHaveLength(1);
-    expect(v.content).toContain("Type one");
+    expect(v.content).toContain("Type a model");
   });
 });
 

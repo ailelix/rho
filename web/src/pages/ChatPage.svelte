@@ -873,7 +873,7 @@
               class="link-btn"
               onclick={() => (expandedApprovals[ap.id] = !expandedApprovals[ap.id])}
             >
-              {expandedApprovals[ap.id] ? i18n.t("app.common.close") : "Details"}
+              {expandedApprovals[ap.id] ? i18n.t("app.common.close") : i18n.t("app.chat.approval.details")}
             </button>
             {#if expandedApprovals[ap.id]}
               <pre class="approval-full mono">{ap.fullDetail}</pre>

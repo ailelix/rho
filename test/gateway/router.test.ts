@@ -1461,7 +1461,7 @@ describe("loading, redirecting, listing and deleting", () => {
   test("load says Already here.", async () => {
     const h = setup();
     const id = attachSession(h.store, place);
-    expect(await h.router.load(place, recorder(), id)).toBe("Already here.");
+    expect(await h.router.load(place, recorder(), id)).toBe("That session is already loaded here.");
   });
 
   test("load from another place moves it and tells that place", async () => {
@@ -2530,7 +2530,7 @@ describe("/refresh", () => {
     const out = recorder();
     await h.router.message(place, out, "go");
     await waitFor(() => a.isStreaming);
-    expect(await h.router.refresh(place)).toBe("Will refresh when this run ends.");
+    expect(await h.router.refresh(place)).toBe("Refresh runs when this run ends.");
     expect(a.aborted).toBe(0);
     hold.release("done");
     await h.router.whenIdle(place);
@@ -2547,7 +2547,7 @@ describe("/refresh", () => {
     await waitFor(() => a.isStreaming);
     a.script(() => { order.push(`second run (reloaded ${a.reloaded})`); });
     await h.router.message(place, recorder(), "/queue later");
-    expect(await h.router.refresh(place)).toBe("Will refresh when this run ends.");
+    expect(await h.router.refresh(place)).toBe("Refresh runs when this run ends.");
     hold.release("done");
     await h.router.whenIdle(place);
     expect(order).toEqual(["second run (reloaded 1)"]);
@@ -2596,7 +2596,7 @@ describe("/refresh", () => {
     await h.router.message(place, out, "busy");
     await waitFor(() => a.isStreaming);
     a.mcpStatus = { configErrors: [], servers: [{ name: "fs", state: "connected", tools: 6 }] };
-    expect(await h.router.refresh(place)).toBe("Will refresh when this run ends.");
+    expect(await h.router.refresh(place)).toBe("Refresh runs when this run ends.");
     hold.release("done");
     await h.router.whenIdle(place);
     expect(out.replies.at(-1)).toBe("Reloaded skills and MCP servers.\n\nMCP servers:\n  fs: connected (6 tools)");
@@ -2677,7 +2677,7 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     const idleText = out.replies.at(-1)!;
     expect(idleText).toContain("Session: none");
     expect(idleText).toContain("Run: idle");
-    expect(idleText).toContain("Detached running: 0");
+    expect(idleText).toContain("Detached: 0 running");
     expect(idleText).toContain("docs: not connected yet");
 
     // Start a background session so detached running = 1.
@@ -2711,7 +2711,7 @@ describe("Plan 4: detailed progress, /status, and /resume", () => {
     expect(activeText).toContain("Plan: 2/2 Edit code");
     expect(activeText).toContain("Model: fake/model (context: 12.3k / 200k)");
     expect(activeText).toContain("Pending approval: bash");
-    expect(activeText).toContain("Detached running: 1");
+    expect(activeText).toContain("Detached: 1 running");
     expect(activeText).toContain("docs: connected (4 tools)");
     expect(activeText).toContain("bad: failed (ENOENT)");
     expect(activeText.toLowerCase()).not.toContain("approval mode");

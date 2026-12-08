@@ -723,7 +723,7 @@
                 <div class="mono">
                   <strong>{m.ref}</strong>
                   {#if m.contextWindow}<span class="muted" title={m.contextWindow}> · {formatTokens(Number(m.contextWindow))}</span>{/if}
-                  {#if m.vision}<span class="muted"> · vision</span>{/if}
+                  {#if m.vision}<span class="muted"> · {i18n.t("app.models.vision")}</span>{/if}
                 </div>
                 <button
                   type="button"
@@ -822,15 +822,15 @@
           <div class="field">
             <label for="r-pmode">{i18n.t("app.settings.general.progressMode")}</label>
             <select id="r-pmode" class="input" bind:value={genRuns.progress}>
-              <option value="default">default</option>
-              <option value="detailed">detailed</option>
+              <option value="default">{i18n.t("app.settings.general.progressDefault")}</option>
+              <option value="detailed">{i18n.t("app.settings.general.progressDetailed")}</option>
             </select>
           </div>
           <div class="field">
             <label for="r-busy">{i18n.t("app.settings.general.busyInput")}</label>
             <select id="r-busy" class="input" bind:value={genRuns.busyInput}>
-              <option value="steer">steer</option>
-              <option value="queue">queue</option>
+              <option value="steer">{i18n.t("app.settings.general.busySteer")}</option>
+              <option value="queue">{i18n.t("app.settings.general.busyQueue")}</option>
             </select>
           </div>
           <label class="check-row">

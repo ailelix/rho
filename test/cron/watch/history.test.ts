@@ -74,7 +74,7 @@ describe("watch_history", () => {
     expect(await textOf({ since: "24h" })).not.toContain("old");
     expect(await textOf({ since: "7d" })).not.toContain("old");
     expect(await textOf({ since: "2026-12-04T00:00:00Z" })).toContain("new");
-    expect(await textOf({ since: "someday" })).toContain("could not read the time");
+    expect(await textOf({ since: "someday" })).toContain("Could not read the time");
     expect(parseSince("24h", NOW, TZ)).toEqual(new Date("2026-12-03T12:00:00Z"));
     expect(startOfDayIn(NOW, TZ)).toEqual(new Date("2026-12-04T00:00:00Z"));
   });

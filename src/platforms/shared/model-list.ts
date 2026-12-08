@@ -55,7 +55,7 @@ export function formatModelList(providers: readonly CatalogProvider[], current: 
   const bareCurrent = bareRef(current);
 
   if (!providers.length) {
-    lines.push("", "No provider with credentials has models to list.", `Use \`${commandPrefix} <provider/model>\` or \`${commandPrefix} reset\`.`);
+    lines.push("", "No provider with credentials is set up yet.", `Use \`${commandPrefix} <provider/model>\` or \`${commandPrefix} reset\`.`);
     return lines.join("\n");
   }
 
