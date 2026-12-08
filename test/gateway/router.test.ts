@@ -2530,7 +2530,7 @@ describe("/refresh", () => {
     const out = recorder();
     await h.router.message(place, out, "go");
     await waitFor(() => a.isStreaming);
-    expect(await h.router.refresh(place)).toBe("Refresh runs when this run ends.");
+    expect(await h.router.refresh(place)).toBe("Refreshes when this run ends.");
     expect(a.aborted).toBe(0);
     hold.release("done");
     await h.router.whenIdle(place);
@@ -2547,7 +2547,7 @@ describe("/refresh", () => {
     await waitFor(() => a.isStreaming);
     a.script(() => { order.push(`second run (reloaded ${a.reloaded})`); });
     await h.router.message(place, recorder(), "/queue later");
-    expect(await h.router.refresh(place)).toBe("Refresh runs when this run ends.");
+    expect(await h.router.refresh(place)).toBe("Refreshes when this run ends.");
     hold.release("done");
     await h.router.whenIdle(place);
     expect(order).toEqual(["second run (reloaded 1)"]);
@@ -2596,7 +2596,7 @@ describe("/refresh", () => {
     await h.router.message(place, out, "busy");
     await waitFor(() => a.isStreaming);
     a.mcpStatus = { configErrors: [], servers: [{ name: "fs", state: "connected", tools: 6 }] };
-    expect(await h.router.refresh(place)).toBe("Refresh runs when this run ends.");
+    expect(await h.router.refresh(place)).toBe("Refreshes when this run ends.");
     hold.release("done");
     await h.router.whenIdle(place);
     expect(out.replies.at(-1)).toBe("Reloaded skills and MCP servers.\n\nMCP servers:\n  fs: connected (6 tools)");

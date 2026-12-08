@@ -85,7 +85,7 @@
         "tool": "工具",
         "reasons": "原因",
         "rule": "将保存为规则",
-        "details": "参数与输出"
+        "details": "完整参数"
       },
       "secret": {
         "title": "需要输入密钥",

@@ -85,7 +85,7 @@
         "tool": "Tool",
         "reasons": "Reasons",
         "rule": "Saves this rule",
-        "details": "Arguments and output"
+        "details": "Full arguments"
       },
       "secret": {
         "title": "Secret requested",
@@ -449,7 +449,7 @@
         "gateTool": "MCP tool",
         "gateArgs": "Arguments (JSON object)",
         "gateScript": "Script name under cron/scripts (or an absolute path)",
-        "criteria": "What to tell you about",
+        "criteria": "Instructions",
         "noGate": "no check",
         "nextRun": "Next run",
         "status": {
