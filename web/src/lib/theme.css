@@ -303,3 +303,14 @@ button {
   gap: var(--space-2);
   justify-content: flex-end;
 }
+
+/*
+ * A page's scroll container, shared by every page. Svelte scopes a component's styles, so a class styled in one
+ * page never reaches another: Activity once used this class without its rules and could not scroll.
+ */
+.page-scroll {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+}

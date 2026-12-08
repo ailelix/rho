@@ -1304,12 +1304,6 @@
 {/if}
 
 <style>
-  .page-scroll {
-    flex: 1;
-    min-height: 0;
-    width: 100%;
-    overflow-y: auto;
-  }
   .settings-page {
     padding: var(--space-5);
     max-width: 1080px;
