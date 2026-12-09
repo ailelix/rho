@@ -348,6 +348,20 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     return `Unsupported schedule kind: ${String(scheduleKind)}`;
   }
 
+  function collectEnvRefs(...records: unknown[]): string[] {
+    const refs: string[] = [];
+    for (const rec of records) {
+      if (!rec || typeof rec !== "object") continue;
+      for (const v of Object.values(rec as Record<string, unknown>)) {
+        if (typeof v !== "string") continue;
+        for (const m of v.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+          if (m[1]) refs.push(m[1]);
+        }
+      }
+    }
+    return refs;
+  }
+
   return async function handleSettings2Api(ctx: WebRequestContext): Promise<Response | undefined> {
     const { req, url } = ctx;
 
@@ -382,27 +396,57 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       if (!["codemode", "deferred", "direct", "hidden"].includes(exposure)) {
         return json({ error: `Invalid exposure: ${exposure}` }, 400);
       }
-      const server: Record<string, unknown> = { exposure };
-
       if (transport === "http") {
         if (typeof body.url !== "string" || !body.url.trim()) {
           return json({ error: "Server URL is required for HTTP transport" }, 400);
-        }
-        server.url = body.url.trim();
-        if (body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)) {
-          server.headers = body.headers;
         }
       } else {
         if (typeof body.command !== "string" || !body.command.trim()) {
           return json({ error: "Command is required for stdio transport" }, 400);
         }
-        server.command = body.command.trim();
+      }
+
+      const existing = body.replace === true
+        ? loadRhoMcpConfig(deps.agentDir).servers.find((s) => s.name === name)
+        : undefined;
+      const server: Record<string, unknown> = existing
+        ? { ...(existing.config as unknown as Record<string, unknown>), exposure }
+        : { exposure };
+
+      if (existing) {
+        const existingTransport = typeof server.url === "string" ? "http" : "stdio";
+        if (existingTransport !== transport) {
+          delete server.type;
+        }
+      }
+
+      if (transport === "http") {
+        server.url = (body.url as string).trim();
+        if (body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)) {
+          server.headers = body.headers;
+        } else {
+          delete server.headers;
+        }
+        delete server.command;
+        delete server.args;
+        delete server.env;
+        delete server.cwd;
+      } else {
+        server.command = (body.command as string).trim();
         if (Array.isArray(body.args)) {
           server.args = body.args.map((a) => String(a)).filter(Boolean);
+        } else {
+          delete server.args;
         }
         if (body.env && typeof body.env === "object" && !Array.isArray(body.env)) {
           server.env = body.env;
+        } else {
+          delete server.env;
         }
+        delete server.url;
+        delete server.headers;
+        delete server.oauth;
+        delete server.auth;
       }
 
       const secretNames: string[] = [];
@@ -412,34 +456,27 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         secretNames.push(...Object.keys(body.secrets));
       }
       // Allow ${VAR} references already declared in env/headers or newly saved secrets.
-      for (const rec of [server.env, server.headers]) {
-        if (!rec || typeof rec !== "object") continue;
-        for (const v of Object.values(rec as Record<string, unknown>)) {
-          if (typeof v !== "string") continue;
-          for (const m of v.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
-            if (m[1]) secretNames.push(m[1]);
-          }
-        }
-      }
+      secretNames.push(...collectEnvRefs(server.env, server.headers));
 
-      if (body.replace === true) {
-        const existing = loadRhoMcpConfig(deps.agentDir).servers.find((s) => s.name === name);
-        if (existing) {
-          removeMcp({ agentDir: deps.agentDir, name });
-          const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
-          if ("error" in applied) {
-            applyMcp({ agentDir: deps.agentDir, name, server: existing.config as unknown as Record<string, unknown>, secretNames });
-            try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
-            return json({ error: applied.error }, 400);
-          }
+      if (existing) {
+        removeMcp({ agentDir: deps.agentDir, name });
+        const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
+        if ("error" in applied) {
+          const rollbackConfig = existing.config as unknown as Record<string, unknown>;
+          applyMcp({
+            agentDir: deps.agentDir,
+            name,
+            server: rollbackConfig,
+            secretNames: collectEnvRefs(rollbackConfig.env, rollbackConfig.headers),
+          });
           try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
-          const loaded = loadRhoMcpConfig(deps.agentDir);
-          return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
+          return json({ error: applied.error }, 400);
         }
+      } else {
+        const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
+        if ("error" in applied) return json({ error: applied.error }, 400);
       }
 
-      const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
-      if ("error" in applied) return json({ error: applied.error }, 400);
       try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
       const loaded = loadRhoMcpConfig(deps.agentDir);
       return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });

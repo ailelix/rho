@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import * as applyMod from "../../src/install/apply.ts";
 import { RuleFile } from "../../src/approval/rules.ts";
 import type { WebConfig } from "../../src/config/load.ts";
 import { Scheduler } from "../../src/cron/scheduler.ts";
@@ -702,5 +703,169 @@ describe("web settings II APIs", () => {
     const hwBody = (await hookWatch.json()) as { entry: { id: string; dedup?: boolean }; token?: string };
     expect(hwBody.token).toBeString();
     expect(hwBody.entry.dedup).toBe(false);
+  });
+
+  test("POST /api/mcp replace keeps non-form fields, clears omitted form fields, drops transport-specific keys on switch, and rolls back on error", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+    const mcpPath = join(h.agentDir, "mcp.json");
+
+    const initialSentry = {
+      type: "http",
+      url: "https://mcp.sentry.dev/mcp",
+      headers: { Authorization: "Bearer ${EXISTING_SECRET}", "X-Old": "1" },
+      oauth: { clientId: "cid-1", scope: "read" },
+      auth: { provider: "sentry" },
+      exposure: "deferred",
+      toolExposure: { search: "direct" },
+      enabled: false,
+      timeout: 30,
+      description: "Sentry MCP",
+    };
+    const initialLocal = {
+      type: "stdio",
+      command: "npx",
+      args: ["-y", "local-mcp"],
+      env: { FOO: "bar" },
+      cwd: "/tmp/work",
+      exposure: "codemode",
+      toolExposure: { run: "hidden" },
+      enabled: true,
+      timeout: 15,
+      description: "Local MCP",
+    };
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers: { sentry: initialSentry, local: initialLocal } }, null, 2));
+
+    // 1. Replace http server while omitting headers: keeps oauth/auth/toolExposure/etc., clears headers
+    const editHttp = await fetch(`${h.server.url}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "sentry",
+        transport: "http",
+        url: "https://mcp.sentry.dev/v2",
+        exposure: "codemode",
+        replace: true,
+      }),
+    });
+    expect(editHttp.status).toBe(200);
+    const docAfterHttp = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+    expect(docAfterHttp.mcpServers.sentry).toEqual({
+      type: "http",
+      url: "https://mcp.sentry.dev/v2",
+      oauth: { clientId: "cid-1", scope: "read" },
+      auth: { provider: "sentry" },
+      exposure: "codemode",
+      toolExposure: { search: "direct" },
+      enabled: false,
+      timeout: 30,
+      description: "Sentry MCP",
+    });
+    expect("headers" in docAfterHttp.mcpServers.sentry!).toBe(false);
+
+    // 2. Switch stdio -> http: drops command/args/env/cwd/type, keeps toolExposure/enabled/timeout/description
+    const switchToHttp = await fetch(`${h.server.url}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "local",
+        transport: "http",
+        url: "https://local.example/mcp",
+        headers: { "X-Api": "v1" },
+        exposure: "direct",
+        replace: true,
+      }),
+    });
+    expect(switchToHttp.status).toBe(200);
+    const docAfterStdioToHttp = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+    expect(docAfterStdioToHttp.mcpServers.local).toEqual({
+      url: "https://local.example/mcp",
+      headers: { "X-Api": "v1" },
+      exposure: "direct",
+      toolExposure: { run: "hidden" },
+      enabled: true,
+      timeout: 15,
+      description: "Local MCP",
+    });
+
+    // 3. Switch http -> stdio: drops url/headers/oauth/auth/type, keeps toolExposure/enabled/timeout/description
+    const switchToStdio = await fetch(`${h.server.url}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "sentry",
+        transport: "stdio",
+        command: "sentry-mcp",
+        args: ["--stdio"],
+        env: { SENTRY_ENV: "prod" },
+        exposure: "hidden",
+        replace: true,
+      }),
+    });
+    expect(switchToStdio.status).toBe(200);
+    const docAfterHttpToStdio = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+    expect(docAfterHttpToStdio.mcpServers.sentry).toEqual({
+      command: "sentry-mcp",
+      args: ["--stdio"],
+      env: { SENTRY_ENV: "prod" },
+      exposure: "hidden",
+      toolExposure: { search: "direct" },
+      enabled: false,
+      timeout: 30,
+      description: "Sentry MCP",
+    });
+
+    // 4. Clearing args and env on stdio replace removes them without resurrecting old values
+    const clearStdio = await fetch(`${h.server.url}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "sentry",
+        transport: "stdio",
+        command: "sentry-mcp",
+        exposure: "hidden",
+        replace: true,
+      }),
+    });
+    expect(clearStdio.status).toBe(200);
+    const docAfterClearStdio = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+    expect(docAfterClearStdio.mcpServers.sentry).toEqual({
+      command: "sentry-mcp",
+      exposure: "hidden",
+      toolExposure: { search: "direct" },
+      enabled: false,
+      timeout: 30,
+      description: "Sentry MCP",
+    });
+
+    // 5. Rollback on applyMcp error restores the original entry intact
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers: { sentry: initialSentry } }, null, 2));
+    const origApplyMcp = applyMod.applyMcp;
+    let firstCall = true;
+    const spy = spyOn(applyMod, "applyMcp").mockImplementation((opts) => {
+      if (firstCall) {
+        firstCall = false;
+        return { error: "simulated apply error" };
+      }
+      return origApplyMcp(opts);
+    });
+    try {
+      const failedReplace = await fetch(`${h.server.url}/api/mcp`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: "sentry",
+          transport: "stdio",
+          command: "broken",
+          exposure: "direct",
+          replace: true,
+        }),
+      });
+      expect(failedReplace.status).toBe(400);
+      const docAfterRollback = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+      expect(docAfterRollback.mcpServers.sentry).toEqual(initialSentry);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
