@@ -35,7 +35,7 @@ let
     dontFixup = true;
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-4pqF6KIvfsG17lwB9NdRhAoEni/FuMM2O0Va8ke+xd8=";
+    outputHash = "sha256-Xn/KZ2P7/b8IyrT7c7DkyQt8yPBHddAWpbssPRii59w=";
   };
 in
 stdenv.mkDerivation {
