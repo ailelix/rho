@@ -11,7 +11,7 @@ test("--version prints the package version", async () => {
   const out: string[] = [];
   const p = buildProgram().exitOverride().configureOutput({ writeOut: (s) => out.push(s) });
   await expect(p.parseAsync(["--version"], { from: "user" })).rejects.toThrow();
-  expect(out.join("")).toContain("0.4.0");
+  expect(out.join("")).toContain("0.4.1");
 });
 
 test("completion zsh prints a completion script for rho", async () => {
