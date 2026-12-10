@@ -1402,7 +1402,9 @@
   .model-dialog {
     max-width: 640px;
   }
-  .menu-toggle {
+  /* Doubled class: `.btn-icon`'s display comes later in this sheet and would otherwise show the button on wide
+     screens, where the sessions pane is already in view and the drawer does nothing. */
+  .btn-icon.menu-toggle {
     display: none;
   }
   .disconnect-pill {
@@ -2013,7 +2015,7 @@
   }
 
   @media (max-width: 860px) {
-    .menu-toggle {
+    .btn-icon.menu-toggle {
       display: inline-flex;
     }
     .sessions-pane {
