@@ -18,6 +18,7 @@
     type SwitchState,
   } from "../lib/session-switch.ts";
   import { earlierWindowStart, isAtBottom, windowOnFrame } from "../lib/transcript-window.ts";
+  import { SESSION_LIST_LIMIT, visibleSessions } from "../lib/session-list.ts";
   import type {
     WebApprovalRequest,
     WebAttachedFile,
@@ -61,6 +62,7 @@
   let connected = $state(false);
   let reconnecting = $state(false);
   let drawerOpen = $state(false);
+  let sessionsExpanded = $state(false);
   let dragging = $state(false);
   let uploading = $state(false);
 
@@ -118,6 +120,9 @@
   let loadingEarlier = false;
 
   let switchState = $state<SwitchState>(IDLE);
+  const sessionView = $derived(
+    visibleSessions(sessions, { expanded: sessionsExpanded, activeId: activeSessionId(switchState, sessions) }),
+  );
   let now = $state(0);
   let switchTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -733,7 +738,7 @@
       {#if sessions.length === 0}
         <p class="muted empty-sessions">{i18n.t("app.chat.noSessions")}</p>
       {:else}
-        {#each sessions as s (s.id)}
+        {#each sessionView.shown as s (s.id)}
           <button
             type="button"
             class="session-item"
@@ -754,6 +759,15 @@
             </div>
           </button>
         {/each}
+        {#if sessionView.hidden > 0}
+          <button type="button" class="sessions-more" onclick={() => (sessionsExpanded = true)}>
+            {i18n.t("app.chat.showMore", { n: sessionView.hidden })}
+          </button>
+        {:else if sessionsExpanded && sessions.length > SESSION_LIST_LIMIT}
+          <button type="button" class="sessions-more" onclick={() => (sessionsExpanded = false)}>
+            {i18n.t("app.chat.showLess")}
+          </button>
+        {/if}
       {/if}
     </div>
   </aside>
@@ -1241,6 +1255,21 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+  .sessions-more {
+    width: 100%;
+    padding: 8px 12px;
+    border: none;
+    border-radius: var(--radius-sm, 8px);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 13px;
+    text-align: center;
+    cursor: pointer;
+  }
+  .sessions-more:hover {
+    background: var(--surface-1);
+    color: var(--text);
   }
   .empty-sessions {
     padding: var(--space-4);

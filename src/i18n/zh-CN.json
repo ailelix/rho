@@ -45,6 +45,8 @@
       "sessions": "会话",
       "newSession": "新建会话",
       "noSessions": "暂无会话。",
+      "showMore": "显示更多（{n}）",
+      "showLess": "收起",
       "toolsUsed": "{count} 次工具调用",
       "toolsUsedOne": "1 次工具调用",
       "earlierTools": "… 另有 {count} 次更早的调用",

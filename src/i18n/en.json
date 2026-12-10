@@ -45,6 +45,8 @@
       "sessions": "Sessions",
       "newSession": "New session",
       "noSessions": "No sessions yet.",
+      "showMore": "Show more ({n})",
+      "showLess": "Show less",
       "toolsUsed": "{count} tool calls",
       "toolsUsedOne": "1 tool call",
       "earlierTools": "… {count} earlier calls",
