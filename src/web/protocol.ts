@@ -17,6 +17,8 @@ export interface WebSessionItem {
   short: string;
   title: string;
   where: string;
+  /** The place id the session is attached to, or null when detached; the WebUI names its platform. */
+  wherePlace: string | null;
   attachedHere: boolean;
   detached: boolean;
   running: boolean;

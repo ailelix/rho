@@ -122,6 +122,7 @@ describe("WebPlatform", () => {
         short: "s1",
         title: "First",
         where: "attached here",
+        wherePlace: "web:main",
         attachedHere: true,
         detached: false,
         running: false,

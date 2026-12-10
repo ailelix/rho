@@ -212,6 +212,7 @@ export class RouterSessionOps {
     short: string;
     title: string;
     where: string;
+    wherePlace: string | null;
     attachedHere: boolean;
     detached: boolean;
     running: boolean;
@@ -227,6 +228,7 @@ export class RouterSessionOps {
         short: shorts.get(r.id) ?? r.id,
         title: r.title ?? UNTITLED,
         where: this.views.whereText(r, placeKey),
+        wherePlace: r.attachedPlace,
         attachedHere: r.attachedPlace === placeKey,
         detached: r.attachedPlace === null,
         running: isRunning(s),

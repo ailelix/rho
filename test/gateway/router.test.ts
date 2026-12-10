@@ -1677,6 +1677,14 @@ describe("loading, redirecting, listing and deleting", () => {
     ].join("\n"));
   });
 
+  test("the structured list gives the attached place id, null when detached", async () => {
+    const h = setup();
+    h.store.create({ id: "a3f9" + "0".repeat(28), platform: "discord", attachedPlace: storeKey(other), attachedTitle: "t2", reportPlace: storeKey(other), reportTitle: "t2", now: h.clock.t - 60_000 });
+    h.store.create({ id: "7c21" + "0".repeat(28), platform: "discord", attachedPlace: null, attachedTitle: null, reportPlace: storeKey(place), reportTitle: "t", now: h.clock.t });
+    const rows = h.router.sessionList(storeKey(place));
+    expect(rows.map((r) => [r.short, r.wherePlace])).toEqual([["7c21", null], ["a3f9", storeKey(other)]]);
+  });
+
   test("list with no sessions", async () => {
     expect(await setup().router.listSessions(place)).toBe("No sessions yet.");
   });

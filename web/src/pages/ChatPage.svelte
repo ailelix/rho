@@ -19,6 +19,7 @@
   } from "../lib/session-switch.ts";
   import { earlierWindowStart, isAtBottom, windowOnFrame } from "../lib/transcript-window.ts";
   import { SESSION_LIST_LIMIT, visibleSessions } from "../lib/session-list.ts";
+  import { placeLabel } from "../lib/place-label.ts";
   import type {
     WebApprovalRequest,
     WebAttachedFile,
@@ -751,7 +752,7 @@
             </div>
             <div class="session-meta">
               <span class="pill" class:pill-primary={s.attachedHere}>
-                {s.attachedHere ? i18n.t("app.chat.attachedHere") : s.detached ? i18n.t("app.chat.detached") : s.where}
+                {s.attachedHere ? i18n.t("app.chat.attachedHere") : s.detached ? i18n.t("app.chat.detached") : placeLabel(s.wherePlace, s.where)}
               </span>
               {#if s.running}
                 <span class="pill pill-running">{i18n.t("app.chat.running")}</span>
