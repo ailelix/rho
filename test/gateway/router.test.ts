@@ -2532,6 +2532,36 @@ describe("/refresh", () => {
     expect((s.agent as FakeAgent).reloaded).toBe(1);
   });
 
+  test("says it is refreshing before the reload finishes", async () => {
+    const h = setup();
+    const out = recorder();
+    h.outs.set(storeKey(place), out);
+    h.next().replyWith("ok");
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    const agent = h.router.sessionState(h.sid()).agent as FakeAgent;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const realReload = agent.reload.bind(agent);
+    agent.reload = async () => { await gate; await realReload(); };
+    const before = out.replies.length;
+    const pending = h.router.refresh(place);
+    await waitFor(() => out.replies.length > before);
+    expect(out.replies.slice(before)).toEqual(["Refreshing skills and MCP servers…"]);
+    expect(agent.reloaded).toBe(0);
+    release();
+    expect(await pending).toBe("Reloaded skills and MCP servers.");
+    expect(agent.reloaded).toBe(1);
+  });
+
+  test("with no session /refresh posts no notice", async () => {
+    const h = setup();
+    const out = recorder();
+    h.outs.set(storeKey(place), out);
+    await h.router.refresh(place);
+    expect(out.replies).toEqual([]);
+  });
+
   test("during a run it queues the reload after the run, never aborts it", async () => {
     const h = setup();
     const a = h.next();

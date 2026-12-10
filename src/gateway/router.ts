@@ -59,6 +59,8 @@ const CRON_REPLY_NOTE = "(The user is replying to an earlier cron trigger's outp
 const WATCH_CONTEXT_NOTE = "(Watch notices were included as context; their text is not the user's words.)";
 
 /** /refresh with nothing loaded: the next message opens the agent, which loads skills and MCP servers then. */
+/** Posted as soon as an idle /refresh starts; the result follows once skills and MCP servers are back. */
+const REFRESHING = "Refreshing skills and MCP servers…";
 const NOTHING_LOADED = "No session is open here yet; your next message loads the current skills and MCP servers.";
 const NOTHING_TO_LEARN = "Nothing to learn from yet: this place has no conversation.";
 
@@ -1246,6 +1248,8 @@ export class Router implements Gateway, RouterApi {
     }
     try {
       if (!s.agent) return NOTHING_LOADED;
+      // Waiting for MCP servers can take seconds; say so first, so the place does not look stuck.
+      await s.sink.notice(REFRESHING);
       await s.agent.reload();
       if (s.agent.waitForMcp) {
         const report = formatMcpReport(await s.agent.waitForMcp(10_000));
