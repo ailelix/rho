@@ -1945,6 +1945,12 @@
     gap: 4px;
     flex-shrink: 0;
   }
+  /* Same height as the 34px icon buttons and the one-line textarea: a taller send button made the row taller and,
+     with the row aligned to the bottom, all the extra space landed above the text. */
+  .btn-send {
+    height: 34px;
+    padding-block: 0;
+  }
   .attach-btn {
     position: relative;
   }
