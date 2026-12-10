@@ -121,6 +121,8 @@
   // MCP state
   let mcpServers = $state<McpServerView[]>([]);
   let mcpErrors = $state<string[]>([]);
+  /** What the last MCP save wants the owner to check (rules naming a renamed server); stays until the next save. */
+  let mcpWarnings = $state<string[]>([]);
   let mcpDialogOpen = $state(false);
   let mcpDialogError = $state<string | null>(null);
   let mcpForm = $state({
@@ -134,6 +136,7 @@
     headers: "",
     secrets: "",
     replace: false,
+    previousName: "",
   });
 
   // Skills state
@@ -367,7 +370,7 @@
       const hdrObj = parseKvLines(mcpForm.headers, ":");
       const secObj = parseKvLines(mcpForm.secrets, "=");
       const args = mcpForm.args.trim() ? mcpForm.args.trim().split(/\s+/) : [];
-      const res = await apiPost<{ servers: McpServerView[]; errors: string[] }>("/api/mcp", {
+      const res = await apiPost<{ servers: McpServerView[]; errors: string[]; warnings?: string[] }>("/api/mcp", {
         name: mcpForm.name.trim(),
         transport: mcpForm.transport,
         exposure: mcpForm.exposure,
@@ -378,6 +381,7 @@
         ...(Object.keys(hdrObj).length ? { headers: hdrObj } : {}),
         ...(Object.keys(secObj).length ? { secrets: secObj } : {}),
         replace: mcpForm.replace,
+        ...(mcpForm.replace && mcpForm.previousName ? { previousName: mcpForm.previousName } : {}),
       });
       mcpServers = res.servers;
       mcpErrors = res.errors;
@@ -392,7 +396,9 @@
         headers: "",
         secrets: "",
         replace: false,
+        previousName: "",
       };
+      mcpWarnings = res.warnings ?? [];
       mcpDialogOpen = false;
       onSaved();
     } catch (e) {
@@ -414,6 +420,7 @@
       headers: "",
       secrets: "",
       replace: false,
+      previousName: "",
     };
     mcpDialogError = null;
     mcpDialogOpen = true;
@@ -431,6 +438,7 @@
       headers: Object.entries(s.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join("\n"),
       secrets: "",
       replace: true,
+      previousName: s.name,
     };
     mcpDialogError = null;
     mcpDialogOpen = true;
@@ -822,6 +830,9 @@
     <h2>{i18n.t("app.settings.mcp.title")}</h2>
     {#each mcpErrors as err}
       <div class="alert alert-error">{err}</div>
+    {/each}
+    {#each mcpWarnings as warning}
+      <div class="alert alert-warning">{warning}</div>
     {/each}
     {#if mcpServers.length === 0}
       <p class="muted">{i18n.t("app.common.none")}</p>

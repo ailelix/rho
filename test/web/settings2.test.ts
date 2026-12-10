@@ -184,6 +184,7 @@ describe("web settings II APIs", () => {
       setGate: (r: GateResult) => { gateResult = r; },
       scheduler,
       ruleFile,
+      rulesFile,
       server,
       ranEntries,
       getUpkeepRuns: () => upkeepRuns,
@@ -867,5 +868,82 @@ describe("web settings II APIs", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+  describe("POST /api/mcp rename", () => {
+    const post = (h: ReturnType<typeof setupHarness>, body: Record<string, unknown>) =>
+      fetch(`${h.server.url}/api/mcp`, {
+        method: "POST",
+        headers: { Origin: h.server.url, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const doc = (h: ReturnType<typeof setupHarness>) =>
+      JSON.parse(readFileSync(join(h.agentDir, "mcp.json"), "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+    const gh = { command: "gh-mcp", exposure: "direct", toolExposure: { search: "hidden" }, description: "GitHub" };
+
+    test("renaming an MCP server replaces it in place", async () => {
+      const h = setupHarness();
+      writeFileSync(join(h.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { gh } }, null, 2));
+      const res = await post(h, { name: "github", previousName: "gh", transport: "stdio", command: "gh-mcp", exposure: "direct", replace: true });
+      expect(res.status).toBe(200);
+      expect(doc(h).mcpServers).toEqual({ github: gh });
+    });
+
+    test("rename to an existing name is refused", async () => {
+      const h = setupHarness();
+      const a = { command: "a-mcp", exposure: "deferred" };
+      const b = { command: "b-mcp", exposure: "deferred" };
+      writeFileSync(join(h.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { a, b } }, null, 2));
+      const res = await post(h, { name: "b", previousName: "a", transport: "stdio", command: "a-mcp", replace: true });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toContain('"b" already exists');
+      expect(doc(h).mcpServers).toEqual({ a, b });
+    });
+
+    test("a failed rename restores the old entry", async () => {
+      const h = setupHarness();
+      writeFileSync(join(h.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { gh } }, null, 2));
+      const orig = applyMod.applyMcp;
+      let first = true;
+      const spy = spyOn(applyMod, "applyMcp").mockImplementation((opts) => {
+        if (first) { first = false; return { error: "simulated apply error" }; }
+        return orig(opts);
+      });
+      try {
+        const res = await post(h, { name: "github", previousName: "gh", transport: "stdio", command: "gh-mcp", exposure: "direct", replace: true });
+        expect(res.status).toBe(400);
+        expect(doc(h).mcpServers).toEqual({ gh });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test("rename warns about rules naming the old server", async () => {
+      const h = setupHarness();
+      writeFileSync(join(h.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { gh } }, null, 2));
+      h.ruleFile.append(["mcp__gh__search_issues", "mcp__ghx__other"]);
+      const before = readFileSync(h.rulesFile, "utf8");
+      const res = await post(h, { name: "github", previousName: "gh", transport: "stdio", command: "gh-mcp", exposure: "direct", replace: true });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { warnings?: string[] };
+      expect(body.warnings).toHaveLength(1);
+      expect(body.warnings![0]).toContain("mcp__gh__search_issues");
+      expect(readFileSync(h.rulesFile, "utf8")).toBe(before);
+    });
+
+    test("rename moves the OAuth state", async () => {
+      const h = setupHarness();
+      const sentry = { url: "https://mcp.sentry.dev/mcp", exposure: "deferred" };
+      writeFileSync(join(h.agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "my-sentry": sentry, other: { command: "x", exposure: "deferred" } } }, null, 2));
+      const authFile = join(h.agentDir, "mcp-auth.json");
+      const token = { serverUrl: "https://mcp.sentry.dev/mcp", tokens: { access_token: "t" } };
+      const otherState = { serverUrl: "https://other.example/mcp" };
+      writeFileSync(authFile, JSON.stringify({ "mcp__my_sentry|https://mcp.sentry.dev/mcp": token, "mcp__other|https://other.example/mcp": otherState }, null, 2));
+      const res = await post(h, { name: "sentry", previousName: "my-sentry", transport: "http", url: "https://mcp.sentry.dev/mcp", exposure: "deferred", replace: true });
+      expect(res.status).toBe(200);
+      expect(JSON.parse(readFileSync(authFile, "utf8"))).toEqual({
+        "mcp__sentry|https://mcp.sentry.dev/mcp": token,
+        "mcp__other|https://other.example/mcp": otherState,
+      });
+    });
   });
 });

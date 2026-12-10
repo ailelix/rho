@@ -4,8 +4,9 @@ import { dirname, join } from "node:path";
 import type { RuleFile } from "../approval/rules.ts";
 import { preGrantProblem } from "../config/rule-syntax.ts";
 import type { WebInstallCallbacks } from "../install/wiring.ts";
-import { applyMcp, removeMcp, removeSkill } from "../install/apply.ts";
+import { applyMcp, removeMcp, removeSkill, renameMcpAuthState } from "../install/apply.ts";
 import { installedSkills } from "../install/inventory.ts";
+import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
 import { CronStore, SILENT_PLACE, entryName, type CronEntry, type CronGate } from "../cron/store.ts";
 import { newWebhookToken } from "../cron/webhook-token.ts";
@@ -79,6 +80,18 @@ export interface Settings2HostDeps extends Settings2Options {
   envFile: string;
   env: Record<string, string | undefined>;
   updateApprovalConfig: (mode: "ask" | "auto", policy: string) => Promise<{ ok: true; data: unknown } | { ok: false; error: string }>;
+}
+
+/**
+ * Approval rules that still name a renamed MCP server: rules name a server by its namespace (`mcp__<name>`, alone,
+ * with `__<tool>` or with a `(…)` pattern). They are not rewritten; the owner is told which to update.
+ */
+function staleRuleWarnings(ruleFile: RuleFile | undefined, oldName: string, newName: string): string[] {
+  if (!ruleFile) return [];
+  const ns = mcpNamespace(oldName);
+  const raw = ruleFile.rawRules();
+  const stale = [...raw.allow, ...raw.ask, ...raw.deny].filter((r) => r === ns || r.startsWith(`${ns}__`) || r.startsWith(`${ns}(`));
+  return stale.map((r) => `rules.toml still names the old server "${oldName}": ${r} (rename it to ${mcpNamespace(newName)} to keep it)`);
 }
 
 function errMsg(e: unknown): string {
@@ -386,6 +399,8 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         headers?: unknown;
         secrets?: unknown;
         replace?: unknown;
+        /** The name the server had when the form opened; differs from `name` on a rename. */
+        previousName?: unknown;
       } | null;
       if (!body || typeof body.name !== "string" || !body.name.trim()) {
         return json({ error: "Server name is required" }, 400);
@@ -406,9 +421,18 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         }
       }
 
-      const existing = body.replace === true
-        ? loadRhoMcpConfig(deps.agentDir).servers.find((s) => s.name === name)
-        : undefined;
+      const previousName = typeof body.previousName === "string" && body.previousName.trim() ? body.previousName.trim() : undefined;
+      const renaming = body.replace === true && previousName !== undefined && previousName !== name;
+      const oldName = renaming ? previousName : name;
+      const configured = body.replace === true ? loadRhoMcpConfig(deps.agentDir).servers : [];
+      const existing = configured.find((s) => s.name === oldName);
+      if (renaming) {
+        if (!existing) return json({ error: `No MCP server named "${oldName}"` }, 400);
+        const ns = mcpNamespace(name);
+        if (configured.some((s) => s.name !== oldName && (s.name === name || mcpNamespace(s.name) === ns))) {
+          return json({ error: `MCP server "${name}" already exists` }, 400);
+        }
+      }
       const server: Record<string, unknown> = existing
         ? { ...(existing.config as unknown as Record<string, unknown>), exposure }
         : { exposure };
@@ -459,13 +483,13 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       secretNames.push(...collectEnvRefs(server.env, server.headers));
 
       if (existing) {
-        removeMcp({ agentDir: deps.agentDir, name });
+        removeMcp({ agentDir: deps.agentDir, name: oldName });
         const applied = applyMcp({ agentDir: deps.agentDir, name, server, secretNames });
         if ("error" in applied) {
           const rollbackConfig = existing.config as unknown as Record<string, unknown>;
           applyMcp({
             agentDir: deps.agentDir,
-            name,
+            name: oldName,
             server: rollbackConfig,
             secretNames: collectEnvRefs(rollbackConfig.env, rollbackConfig.headers),
           });
@@ -478,8 +502,21 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       }
 
       try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
+      const warnings: string[] = [];
+      if (renaming) {
+        try {
+          renameMcpAuthState(deps.agentDir, oldName, name);
+        } catch (e) {
+          warnings.push(`Could not move the OAuth sign-in of "${oldName}"; sign in again: ${errMsg(e)}`);
+        }
+        warnings.push(...staleRuleWarnings(deps.ruleFile, oldName, name));
+      }
       const loaded = loadRhoMcpConfig(deps.agentDir);
-      return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
+      return json({
+        servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })),
+        errors: loaded.errors,
+        ...(warnings.length ? { warnings } : {}),
+      });
     }
 
     if (url.pathname.startsWith("/api/mcp/") && req.method === "DELETE") {

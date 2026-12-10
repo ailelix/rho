@@ -1,6 +1,6 @@
 /** Writing/removing approved skills and MCP servers in the agent dir. */
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
 
 const stripBom = (text: string): string => (text.startsWith("\uFEFF") ? text.slice(1) : text);
@@ -142,7 +142,7 @@ export function checkMcpSlot(agentDir: string, name: string): string | undefined
   return undefined;
 }
 
-function writeJsonAtomic(file: string, doc: Record<string, unknown>): void {
+export function writeJsonAtomic(file: string, doc: Record<string, unknown>): void {
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
   try {
@@ -203,4 +203,34 @@ export function removeMcp(o: { agentDir: string; name: string }): { name: string
   doc.mcpServers = servers;
   writeJsonAtomic(file, doc);
   return { name: o.name };
+}
+
+/**
+ * Moves an MCP server's OAuth state to a new server name. pi keeps it in `<agentDir>/mcp-auth.json` keyed by
+ * `<mcpNamespace(name)>|<server URL>`, so without the move a renamed server would have to sign in again. A missing or
+ * unreadable file means there is nothing to move.
+ */
+export function renameMcpAuthState(agentDir: string, from: string, to: string): void {
+  const file = join(agentDir, "mcp-auth.json");
+  if (!existsSync(file)) return;
+  let states: Record<string, unknown>;
+  try {
+    states = JSON.parse(stripBom(readFileSync(file, "utf8"))) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const oldPrefix = `${mcpNamespace(from)}|`;
+  const newPrefix = `${mcpNamespace(to)}|`;
+  if (oldPrefix === newPrefix) return;
+  let moved = false;
+  const next: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(states)) {
+    if (k.startsWith(oldPrefix)) {
+      next[newPrefix + k.slice(oldPrefix.length)] = v;
+      moved = true;
+    } else next[k] = v;
+  }
+  if (!moved) return;
+  writeJsonAtomic(file, next);
+  chmodSync(file, 0o600);
 }
