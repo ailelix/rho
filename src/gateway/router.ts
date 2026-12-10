@@ -1249,7 +1249,7 @@ export class Router implements Gateway, RouterApi {
     try {
       if (!s.agent) return NOTHING_LOADED;
       // Waiting for MCP servers can take seconds; say so first, so the place does not look stuck.
-      await s.sink.notice(REFRESHING);
+      await s.sink.notice(REFRESHING).catch((e) => this.core.log.warn(`refresh notice failed: ${errMsg(e)}`, this.core.ctx(s)));
       await s.agent.reload();
       if (s.agent.waitForMcp) {
         const report = formatMcpReport(await s.agent.waitForMcp(10_000));

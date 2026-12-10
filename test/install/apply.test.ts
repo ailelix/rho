@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyMcp, applySkill, escapeEnvValue, removeMcp, removeSkill } from "../../src/install/apply.ts";
+import { applyMcp, applySkill, escapeEnvValue, removeMcp, removeSkill, writeJsonAtomic } from "../../src/install/apply.ts";
 
 function stagedOne(name: string): { stagingDir: string; stagedPath: string } {
   const stagingDir = mkdtempSync(join(tmpdir(), "rho-apply-"));
@@ -114,5 +114,24 @@ describe("applyMcp and removeMcp", () => {
       expect("error" in removeMcp({ agentDir, name: "x" })).toBe(true);
       expect(escapeEnvValue("a$b$c")).toBe("a$$b$$c");
     } finally { rmSync(agentDir, { recursive: true, force: true }); }
+  });
+});
+
+describe("writeJsonAtomic", () => {
+  test("creates the file with the given mode, not the default", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-json-atomic-"));
+    try {
+      const file = join(dir, "mcp-auth.json");
+      const old = process.umask(0o022);
+      try {
+        writeJsonAtomic(file, { a: 1 }, 0o600);
+      } finally {
+        process.umask(old);
+      }
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ a: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

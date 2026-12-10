@@ -1,6 +1,6 @@
 /** Writing/removing approved skills and MCP servers in the agent dir. */
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
 
 const stripBom = (text: string): string => (text.startsWith("\uFEFF") ? text.slice(1) : text);
@@ -142,9 +142,10 @@ export function checkMcpSlot(agentDir: string, name: string): string | undefined
   return undefined;
 }
 
-export function writeJsonAtomic(file: string, doc: Record<string, unknown>): void {
+/** Writes JSON through a temp file and a rename; `mode` is set when the temp file is created, so a secret file is never readable by others, even briefly. */
+export function writeJsonAtomic(file: string, doc: Record<string, unknown>, mode?: number): void {
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
+  writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, mode === undefined ? undefined : { mode });
   try {
     renameSync(tmp, file);
   } catch (e) {
@@ -231,6 +232,5 @@ export function renameMcpAuthState(agentDir: string, from: string, to: string): 
     } else next[k] = v;
   }
   if (!moved) return;
-  writeJsonAtomic(file, next);
-  chmodSync(file, 0o600);
+  writeJsonAtomic(file, next, 0o600);
 }

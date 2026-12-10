@@ -2554,6 +2554,23 @@ describe("/refresh", () => {
     expect(agent.reloaded).toBe(1);
   });
 
+  test("a notice that fails to send does not stop the refresh", async () => {
+    const h = setup();
+    const out = recorder();
+    h.outs.set(storeKey(place), out);
+    h.next().replyWith("ok");
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    const agent = h.router.sessionState(h.sid()).agent as FakeAgent;
+    const realReply = out.reply.bind(out);
+    out.reply = async (text: string) => {
+      if (text.startsWith("Refreshing")) throw new Error("rate limited");
+      return realReply(text);
+    };
+    expect(await h.router.refresh(place)).toBe("Reloaded skills and MCP servers.");
+    expect(agent.reloaded).toBe(1);
+  });
+
   test("with no session /refresh posts no notice", async () => {
     const h = setup();
     const out = recorder();

@@ -8,7 +8,7 @@ export const SESSION_LIST_LIMIT = 8;
  */
 export function visibleSessions<T extends { id: string; running: boolean }>(
   items: readonly T[],
-  opts: { expanded: boolean; activeId: string | null; limit?: number },
+  opts: { expanded: boolean; activeId?: string | null; limit?: number },
 ): { shown: T[]; hidden: number } {
   const limit = opts.limit ?? SESSION_LIST_LIMIT;
   if (opts.expanded || items.length <= limit) return { shown: [...items], hidden: 0 };

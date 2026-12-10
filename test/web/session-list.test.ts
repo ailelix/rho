@@ -35,6 +35,11 @@ describe("visibleSessions", () => {
     expect(r.hidden).toBe(11);
   });
 
+  test("takes activeSessionId's undefined (nothing active)", () => {
+    const r = visibleSessions(items(20), { expanded: false, activeId: undefined });
+    expect(r.shown.length).toBe(8);
+  });
+
   test("expanded shows everything", () => {
     const r = visibleSessions(items(20), { expanded: true, activeId: "s3" });
     expect(r.shown.length).toBe(20);
