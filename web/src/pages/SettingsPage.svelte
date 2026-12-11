@@ -14,7 +14,8 @@
   import { theme, type ThemeMode } from "../lib/theme.svelte.ts";
   import type { Language } from "../../../src/i18n/index.ts";
   import type { OAuthSessionState } from "../../../src/web/oauth.ts";
-  import type { SettingsSnapshot } from "../../../src/web/settings.ts";
+  import type { BuiltinProviderView, SettingsSnapshot } from "../../../src/web/settings.ts";
+  import { addableProviders, configuredProviders, providerReferences } from "../lib/providers.ts";
 
   type TabId = "providers" | "roles" | "platforms" | "agents" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
 
@@ -35,8 +36,11 @@
   let customProvidersDraft = $state<{ id: string; baseUrl: string; api: string; apiKeyEnv: string; secret: string }[]>([]);
   let modelsDraft = $state<{ ref: string; contextWindow: string; vision?: boolean }[]>([]);
   let newProvider = $state({ id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" });
-  let providerDialogOpen = $state(false);
+  /** The Add provider dialog: pick a built-in (search), enter its key, or fill the custom-provider form. */
+  let addDialog = $state<{ step: "pick" | "key" | "custom" | "envOnly"; query: string; provider?: BuiltinProviderView; key: string } | null>(null);
   let providerDialogError = $state<string | null>(null);
+  /** The built-in provider the Remove confirmation is open for. */
+  let removeTarget = $state<BuiltinProviderView | null>(null);
   let newModel = $state({ ref: "", contextWindow: "128000", vision: false });
 
   // OAuth modal state
@@ -233,10 +237,51 @@
     }
   }
 
-  function openProviderDialog(): void {
+  function openAddDialog(): void {
     newProvider = { id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" };
     providerDialogError = null;
-    providerDialogOpen = true;
+    addDialog = { step: "pick", query: "", key: "" };
+  }
+
+  function pickProvider(p: BuiltinProviderView): void {
+    if (!addDialog) return;
+    // A provider that takes both (Anthropic) asks for the key first and offers its OAuth sign-in beside it.
+    if (p.apiKeyEnv) {
+      addDialog = { ...addDialog, step: "key", provider: p, key: "" };
+    } else if (p.auth === "oauth") {
+      addDialog = null;
+      void startOAuth(p.id);
+    } else {
+      addDialog = { ...addDialog, step: "envOnly", provider: p };
+    }
+  }
+
+  async function saveAddedKey(): Promise<void> {
+    const env = addDialog?.provider?.apiKeyEnv;
+    const key = addDialog?.key.trim();
+    if (!env || !key) return;
+    if (await saveProvidersPayload({ secrets: { [env]: key } })) addDialog = null;
+    else providerDialogError = error ?? i18n.t("app.common.error");
+  }
+
+  async function removeProvider(p: BuiltinProviderView): Promise<void> {
+    saving = true;
+    error = null;
+    try {
+      const next = await apiPost<SettingsSnapshot>("/api/settings/providers/remove", { id: p.id });
+      syncDrafts(next);
+      removeTarget = null;
+      const after = next.providers.builtins.find((b) => b.id === p.id);
+      if (after?.configured && after.keySource === "environment") {
+        notice = i18n.t("app.settings.providers.stillConfigured", { env: after.apiKeyEnv ?? "" });
+      } else {
+        showSaved();
+      }
+    } catch (e) {
+      error = e instanceof Error ? e.message : i18n.t("app.common.error");
+    } finally {
+      saving = false;
+    }
   }
 
   async function addCustomProvider(): Promise<void> {
@@ -259,7 +304,7 @@
       return;
     }
     providerDialogError = null;
-    providerDialogOpen = false;
+    addDialog = null;
     newProvider = { id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" };
   }
 
@@ -622,99 +667,101 @@
     <p class="muted">{i18n.t("app.common.loading")}</p>
   {:else if snapshot}
     {#if tab === "providers"}
+      {@const rows = configuredProviders(snapshot.providers)}
       <section class="card section-card">
-        <div class="prov-grid">
-          {#each snapshot.providers.builtins as p (p.id)}
-            <div class="prov-item">
-              <div class="prov-head">
-                <div>
-                  <div class="prov-name">{p.name}</div>
-                  <div class="muted mono prov-id">{p.id}</div>
-                </div>
-                <span class="status-pill" class:ok={p.configured}>
-                  {p.configured ? i18n.t("app.settings.providers.configured") : i18n.t("app.settings.providers.notConfigured")}
-                </span>
-              </div>
-
-              <div class="prov-actions">
-                {#if p.auth === "oauth"}
-                  <button type="button" class="btn btn-sm" onclick={() => startOAuth(p.id)}>
-                    <Icon name="key" size={15} />
-                    <span>{i18n.t("app.settings.providers.oauthLogin")}</span>
-                  </button>
-                {/if}
-                {#if p.apiKeyEnv}
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    onclick={() => (openSecretKeyFor = openSecretKeyFor === p.apiKeyEnv ? null : (p.apiKeyEnv ?? null))}
-                  >
-                    {p.hasSecret
-                      ? i18n.t("app.settings.providers.replaceSecret")
-                      : i18n.t("app.settings.providers.setApiKey")}
-                  </button>
-                {/if}
-              </div>
-
-              {#if openSecretKeyFor && openSecretKeyFor === p.apiKeyEnv}
-                <form
-                  class="inline-secret"
-                  onsubmit={(e) => {
-                    e.preventDefault();
-                    if (p.apiKeyEnv) void saveProviderSecret(p.apiKeyEnv);
-                  }}
-                >
-                  <input
-                    type="password"
-                    class="input mono"
-                    placeholder={p.apiKeyEnv}
-                    bind:value={keyEdits[p.apiKeyEnv]}
-                    autocomplete="off"
-                  />
-                  <button type="submit" class="btn btn-primary btn-sm" disabled={saving}>
-                    {i18n.t("app.common.save")}
-                  </button>
-                </form>
-              {/if}
-            </div>
-          {/each}
+        <div class="section-head">
+          <h2>{i18n.t("app.settings.providers.configuredTitle")}</h2>
+          {#if rows.length > 0}
+            <button type="button" class="btn btn-sm" disabled={saving} onclick={openAddDialog}>
+              <Icon name="add" size={16} />
+              <span>{i18n.t("app.settings.providers.add")}</span>
+            </button>
+          {/if}
         </div>
-      </section>
 
-      <section class="card section-card">
-        <h2>{i18n.t("app.settings.providers.customTitle")}</h2>
-
-        {#if customProvidersDraft.length > 0}
+        {#if rows.length === 0}
+          <p class="muted">{i18n.t("app.settings.providers.noProviders")}</p>
+          <div>
+            <button type="button" class="btn btn-primary" disabled={saving} onclick={openAddDialog}>
+              <Icon name="add" size={16} />
+              <span>{i18n.t("app.settings.providers.add")}</span>
+            </button>
+          </div>
+        {:else}
           <div class="sublist">
-            {#each customProvidersDraft as cp, i (cp.id)}
-              <div class="sublist-row">
-                <div>
-                  <strong class="mono">{cp.id}</strong>
-                  <span class="muted mono"> · {cp.api} · {cp.baseUrl}</span>
+            {#each rows as row (`${row.kind}:${row.provider.id}`)}
+              <div class="prov-row">
+                <div class="prov-row-main">
+                  <div class="prov-row-text">
+                    {#if row.kind === "builtin"}
+                      <span class="prov-name">{row.provider.name}</span>
+                      <span class="muted mono prov-id">{row.provider.id}</span>
+                      {#if row.provider.keySource === "environment"}
+                        <div class="muted prov-note">{i18n.t("app.settings.providers.keyFromEnv", { env: row.provider.apiKeyEnv ?? "" })}</div>
+                      {/if}
+                    {:else}
+                      <span class="prov-name mono">{row.provider.id}</span>
+                      <div class="muted mono prov-note">{row.provider.api} · {row.provider.baseUrl}</div>
+                    {/if}
+                  </div>
+                  <div class="prov-actions">
+                    {#if row.kind === "builtin"}
+                      {@const p = row.provider}
+                      {#if p.auth === "oauth"}
+                        <button type="button" class="btn btn-sm" onclick={() => startOAuth(p.id)}>
+                          <Icon name="key" size={15} />
+                          <span>{i18n.t("app.settings.providers.oauthLogin")}</span>
+                        </button>
+                      {/if}
+                      {#if p.apiKeyEnv && p.keySource !== "environment"}
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onclick={() => (openSecretKeyFor = openSecretKeyFor === p.apiKeyEnv ? null : (p.apiKeyEnv ?? null))}
+                        >
+                          {p.hasSecret ? i18n.t("app.settings.providers.replaceSecret") : i18n.t("app.settings.providers.setApiKey")}
+                        </button>
+                      {/if}
+                      <button type="button" class="btn btn-sm" disabled={saving} onclick={() => (removeTarget = p)}>
+                        {i18n.t("app.settings.providers.remove")}
+                      </button>
+                    {:else}
+                      {@const id = row.provider.id}
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={saving}
+                        onclick={() => {
+                          customProvidersDraft = customProvidersDraft.filter((cp) => cp.id !== id);
+                          void saveProvidersPayload();
+                        }}
+                      >
+                        {i18n.t("app.common.delete")}
+                      </button>
+                    {/if}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onclick={() => {
-                    customProvidersDraft = customProvidersDraft.filter((_, idx) => idx !== i);
-                    void saveProvidersPayload();
-                  }}
-                >
-                  {i18n.t("app.common.delete")}
-                </button>
+                {#if row.kind === "builtin" && openSecretKeyFor && openSecretKeyFor === row.provider.apiKeyEnv}
+                  {@const env = row.provider.apiKeyEnv}
+                  <form
+                    class="inline-secret"
+                    onsubmit={(e) => {
+                      e.preventDefault();
+                      void saveProviderSecret(env);
+                    }}
+                  >
+                    <input type="password" class="input mono" placeholder={env} bind:value={keyEdits[env]} autocomplete="off" />
+                    <button type="submit" class="btn btn-primary btn-sm" disabled={saving}>{i18n.t("app.common.save")}</button>
+                  </form>
+                {/if}
               </div>
             {/each}
           </div>
         {/if}
+      </section>
 
-        <div>
-          <button type="button" class="btn" disabled={saving} onclick={openProviderDialog}>
-            <Icon name="add" size={16} />
-            <span>{i18n.t("app.settings.providers.addProvider")}</span>
-          </button>
-        </div>
-
-        <hr class="sep" />
+      <section class="card section-card">
+        <h2>{i18n.t("app.settings.providers.modelOverridesTitle")}</h2>
 
         {#if modelsDraft.length > 0}
           <div class="sublist">
@@ -1112,43 +1159,114 @@
 </div>
 </div>
 
-{#if providerDialogOpen}
-  <Modal title={i18n.t("app.settings.providers.addProvider")} onClose={() => (providerDialogOpen = false)}>
-    {#if providerDialogError}
-      <div class="alert alert-error">{providerDialogError}</div>
+{#if addDialog}
+  <Modal title={i18n.t("app.settings.providers.addTitle")} onClose={() => (addDialog = null)}>
+    {#if addDialog.step === "pick"}
+      {@const choices = addableProviders(snapshot?.providers.builtins ?? [], addDialog.query)}
+      <input class="input" bind:value={addDialog.query} placeholder={i18n.t("app.settings.providers.searchProviders")} />
+      <div class="pick-list">
+        {#each choices as p (p.id)}
+          <button type="button" class="pick-row" onclick={() => pickProvider(p)}>
+            <span class="prov-name">{p.name}</span>
+            <span class="muted mono prov-id">{p.id}</span>
+            {#if p.auth === "oauth"}<span class="status-pill">OAuth</span>{/if}
+          </button>
+        {:else}
+          <p class="muted">{i18n.t("app.settings.providers.noMatch")}</p>
+        {/each}
+        <button type="button" class="pick-row pick-custom" onclick={() => addDialog && (addDialog = { ...addDialog, step: "custom" })}>
+          <Icon name="add" size={16} />
+          <span>{i18n.t("app.settings.providers.customEntry")}</span>
+        </button>
+      </div>
+    {:else if addDialog.step === "key" && addDialog.provider}
+      {#if providerDialogError}
+        <div class="alert alert-error">{providerDialogError}</div>
+      {/if}
+      <form
+        class="field"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void saveAddedKey();
+        }}
+      >
+        <label for="add-key">{addDialog.provider.name} · <span class="mono">{addDialog.provider.apiKeyEnv}</span></label>
+        <input id="add-key" type="password" class="input mono" bind:value={addDialog.key} autocomplete="off" />
+      </form>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick={() => addDialog && (addDialog = { ...addDialog, step: "pick" })}>{i18n.t("app.settings.providers.back")}</button>
+        {#if addDialog.provider.auth === "oauth"}
+          {@const id = addDialog.provider.id}
+          <button type="button" class="btn" onclick={() => { addDialog = null; void startOAuth(id); }}>
+            <Icon name="key" size={15} />
+            <span>{i18n.t("app.settings.providers.oauthLogin")}</span>
+          </button>
+        {/if}
+        <button type="button" class="btn btn-primary" disabled={saving || !addDialog.key.trim()} onclick={saveAddedKey}>{i18n.t("app.common.save")}</button>
+      </div>
+    {:else if addDialog.step === "envOnly" && addDialog.provider}
+      <p class="muted">{i18n.t("app.settings.providers.envOnly", { name: addDialog.provider.name })}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick={() => addDialog && (addDialog = { ...addDialog, step: "pick" })}>{i18n.t("app.settings.providers.back")}</button>
+        <button type="button" class="btn btn-primary" onclick={() => (addDialog = null)}>{i18n.t("app.common.close")}</button>
+      </div>
+    {:else}
+      {#if providerDialogError}
+        <div class="alert alert-error">{providerDialogError}</div>
+      {/if}
+      <div class="form-grid">
+        <div class="field">
+          <label for="np-id">{i18n.t("app.settings.providers.providerId")}</label>
+          <input id="np-id" class="input mono" bind:value={newProvider.id} placeholder="myllm" />
+        </div>
+        <div class="field">
+          <label for="np-api">{i18n.t("app.settings.providers.apiFormat")}</label>
+          <select id="np-api" class="input mono" bind:value={newProvider.api}>
+            <option value="openai-completions">openai-completions</option>
+            <option value="openai-responses">openai-responses</option>
+            <option value="anthropic-messages">anthropic-messages</option>
+            <option value="google-generative-ai">google-generative-ai</option>
+          </select>
+        </div>
+        <div class="field span-2">
+          <label for="np-url">{i18n.t("app.settings.providers.baseUrl")}</label>
+          <input id="np-url" class="input mono" bind:value={newProvider.baseUrl} placeholder="https://llm.example.com/v1" />
+        </div>
+        <div class="field">
+          <label for="np-env">{i18n.t("app.settings.providers.apiKeyEnv")}</label>
+          <input id="np-env" class="input mono" bind:value={newProvider.apiKeyEnv} placeholder="MYLLM_API_KEY" />
+        </div>
+        <div class="field">
+          <label for="np-sec">{i18n.t("app.settings.providers.setApiKey")}</label>
+          <input id="np-sec" type="password" class="input mono" bind:value={newProvider.secret} autocomplete="off" />
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick={() => addDialog && (addDialog = { ...addDialog, step: "pick" })}>{i18n.t("app.settings.providers.back")}</button>
+        <button type="button" class="btn btn-primary" disabled={saving} onclick={addCustomProvider}>
+          {i18n.t("app.settings.providers.addProvider")}
+        </button>
+      </div>
     {/if}
-    <div class="form-grid">
-      <div class="field">
-        <label for="np-id">{i18n.t("app.settings.providers.providerId")}</label>
-        <input id="np-id" class="input mono" bind:value={newProvider.id} placeholder="myllm" />
-      </div>
-      <div class="field">
-        <label for="np-api">{i18n.t("app.settings.providers.apiFormat")}</label>
-        <select id="np-api" class="input mono" bind:value={newProvider.api}>
-          <option value="openai-completions">openai-completions</option>
-          <option value="openai-responses">openai-responses</option>
-          <option value="anthropic-messages">anthropic-messages</option>
-          <option value="google-generative-ai">google-generative-ai</option>
-        </select>
-      </div>
-      <div class="field span-2">
-        <label for="np-url">{i18n.t("app.settings.providers.baseUrl")}</label>
-        <input id="np-url" class="input mono" bind:value={newProvider.baseUrl} placeholder="https://llm.example.com/v1" />
-      </div>
-      <div class="field">
-        <label for="np-env">{i18n.t("app.settings.providers.apiKeyEnv")}</label>
-        <input id="np-env" class="input mono" bind:value={newProvider.apiKeyEnv} placeholder="MYLLM_API_KEY" />
-      </div>
-      <div class="field">
-        <label for="np-sec">{i18n.t("app.settings.providers.setApiKey")}</label>
-        <input id="np-sec" type="password" class="input mono" bind:value={newProvider.secret} autocomplete="off" />
-      </div>
-    </div>
+  </Modal>
+{/if}
+
+{#if removeTarget}
+  {@const p = removeTarget}
+  {@const refs = snapshot ? providerReferences(p.id, snapshot.roles.entries, snapshot.providers.models) : []}
+  <Modal title={i18n.t("app.settings.providers.removeTitle", { name: p.name })} onClose={() => (removeTarget = null)}>
+    <ul class="remove-list">
+      {#if p.oauthStored}<li>{i18n.t("app.settings.providers.removeLogout")}</li>{/if}
+      {#if p.keySource === "file"}<li>{i18n.t("app.settings.providers.removeKey", { env: p.apiKeyEnv ?? "" })}</li>{/if}
+      {#if p.override}<li>{i18n.t("app.settings.providers.removeOverride")}</li>{/if}
+      {#if p.keySource === "environment"}<li class="muted">{i18n.t("app.settings.providers.keyFromEnv", { env: p.apiKeyEnv ?? "" })}</li>{/if}
+    </ul>
+    {#if refs.length > 0}
+      <div class="alert alert-warning">{i18n.t("app.settings.providers.stillUsed", { refs: refs.join(", ") })}</div>
+    {/if}
     <div class="modal-actions">
-      <button type="button" class="btn" onclick={() => (providerDialogOpen = false)}>{i18n.t("app.common.cancel")}</button>
-      <button type="button" class="btn btn-primary" disabled={saving} onclick={addCustomProvider}>
-        {i18n.t("app.settings.providers.addProvider")}
-      </button>
+      <button type="button" class="btn" onclick={() => (removeTarget = null)}>{i18n.t("app.common.cancel")}</button>
+      <button type="button" class="btn btn-danger" disabled={saving} onclick={() => removeProvider(p)}>{i18n.t("app.settings.providers.remove")}</button>
     </div>
   </Modal>
 {/if}
@@ -1415,24 +1533,71 @@
     background: var(--primary-container);
     color: var(--on-primary-container);
   }
-  .prov-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: var(--space-3);
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
   }
-  .prov-item {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: var(--space-3);
+  .section-head h2 {
+    margin: 0;
+  }
+  .prov-row {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-1);
   }
-  .prov-head {
+  .prov-row-main {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    align-items: flex-start;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+  }
+  .prov-row-text {
+    min-width: 0;
+  }
+  .prov-note {
+    font-size: 12px;
+    margin-top: 2px;
+    overflow-wrap: anywhere;
+  }
+  .pick-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 50vh;
+    overflow-y: auto;
+    margin-top: var(--space-2);
+  }
+  .pick-row {
+    display: flex;
+    align-items: center;
     gap: var(--space-2);
+    width: 100%;
+    padding: 8px 10px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+  .pick-row:hover {
+    background: var(--surface-1);
+  }
+  .pick-custom {
+    margin-top: var(--space-2);
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    color: var(--primary);
+  }
+  .remove-list {
+    margin: 0 0 var(--space-3);
+    padding-left: 1.2em;
   }
   .prov-name {
     font-weight: 600;
@@ -1517,11 +1682,6 @@
   .role-name {
     font-weight: 600;
     font-size: 13px;
-  }
-  .sep {
-    border: none;
-    border-top: 1px solid var(--border);
-    margin: var(--space-2) 0;
   }
   .btn-sm {
     padding: 5px 12px;
