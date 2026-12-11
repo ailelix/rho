@@ -4,7 +4,7 @@ import { findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { log } from "../log.ts";
 import { loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
 import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
-import { modelChoices, providerChoices, providerKeyEnv } from "../models/choices.ts";
+import { modelChoices, providerChoices, providerKeyEnv, providerKeyEnvs } from "../models/choices.ts";
 import { KNOWN_ROLES, validateConfig } from "../models/roles.ts";
 import { writeModelsJson } from "../models/runtime.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
@@ -25,8 +25,8 @@ export interface BuiltinProviderView {
   hasSecret: boolean;
   /** Where the API key comes from: rho's env file (removable here), the process environment (not), or nowhere. */
   keySource: "file" | "environment" | null;
-  /** pi holds an OAuth login for this provider. */
-  oauthStored: boolean;
+  /** pi holds a credential for this provider in its own store (an OAuth login, or a key added through pi). */
+  credentialStored: boolean;
   models: string[];
   override?: { baseUrl?: string; apiKeyEnv?: string };
 }
@@ -217,9 +217,13 @@ function effectiveEnv(deps: SettingsHandlerDeps): Record<string, string | undefi
   return { ...deps.env, ...envFileValues(deps) };
 }
 
-/** pi says the provider's credentials come from the environment, but none of its variables is set any more. */
+/**
+ * pi says the provider's credentials come from the environment, but none of its key variables is set any more.
+ * Providers pi-ai lists no key variable for (AWS, Google ADC: ambient credentials) keep pi's answer.
+ */
 function envKeyGone(runtime: ModelRuntime, providerId: string, env: Record<string, string | undefined>): boolean {
-  return runtime.getProviderAuthStatus(providerId).source === "environment" && !findEnvKeys(providerId, definedOnly(env))?.length;
+  if (runtime.getProviderAuthStatus(providerId).source !== "environment" || !providerKeyEnvs(providerId)) return false;
+  return !findEnvKeys(providerId, definedOnly(env))?.length;
 }
 
 function definedOnly(env: Record<string, string | undefined>): Record<string, string> {
@@ -290,7 +294,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         ...(apiKeyEnv ? { apiKeyEnv } : {}),
         hasSecret: Boolean(apiKeyEnv && env[apiKeyEnv]),
         keySource: keySource(apiKeyEnv, fileEnv, deps.env),
-        oauthStored: c.auth === "oauth" && deps.runtime.getProviderAuthStatus(c.id).source === "stored",
+        credentialStored: deps.runtime.getProviderAuthStatus(c.id).source === "stored",
         models: modelChoices(deps.runtime, c.id),
         ...(override ? { override: { baseUrl: override.baseUrl, apiKeyEnv: override.apiKeyEnv } } : {}),
       };
@@ -1047,11 +1051,11 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       const id = typeof body?.id === "string" ? body.id.trim() : "";
       const view = buildSnapshot().providers.builtins.find((b) => b.id === id);
       if (!view) return json({ error: `"${id}" is not a built-in provider` }, 400);
-      if (view.oauthStored) {
+      if (view.credentialStored) {
         try {
           await deps.runtime.logout(id);
         } catch (e) {
-          return json({ error: `Could not log out of ${view.name}: ${errMsg(e)}` }, 400);
+          return json({ error: `Could not clear the credential pi stored for ${view.name}: ${errMsg(e)}` }, 400);
         }
       }
       const configText = readConfigText(deps.configFile) ?? "";

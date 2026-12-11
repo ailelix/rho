@@ -3,7 +3,7 @@ import { addableProviders, catalogModel, configuredProviders, providerReferences
 import type { BuiltinProviderView, CustomProviderView } from "../../src/web/settings.ts";
 
 const b = (id: string, name: string, extra: Partial<BuiltinProviderView> = {}): BuiltinProviderView => ({
-  id, name, auth: "api_key", configured: false, hasSecret: false, keySource: null, oauthStored: false, models: [], ...extra,
+  id, name, auth: "api_key", configured: false, hasSecret: false, keySource: null, credentialStored: false, models: [], ...extra,
 });
 const c = (id: string): CustomProviderView => ({ id, baseUrl: "https://x", api: "openai-completions", hasSecret: false });
 

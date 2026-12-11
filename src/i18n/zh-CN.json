@@ -321,7 +321,7 @@
         "envOnly": "{name} 从 rho 运行的环境中读取凭据（例如云服务凭据）。请在那里设置后重启 rho。",
         "remove": "移除",
         "removeTitle": "移除 {name}？",
-        "removeLogout": "退出它的 OAuth 登录",
+        "removeLogout": "清除 pi 为它保存的登录或密钥",
         "removeKey": "清除已保存的密钥（{env}）",
         "removeOverride": "删除它的地址 / 密钥变量覆盖",
         "stillUsed": "仍在使用它：{refs}。请修改，否则它们会出错。",

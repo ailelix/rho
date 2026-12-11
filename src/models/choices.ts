@@ -36,12 +36,18 @@ const EVERY_VAR = new Proxy({} as Record<string, string>, {
   has: () => true,
 });
 
+/** Every variable pi-ai reads a provider's API key from; undefined when it reads none (ambient credentials, unknown provider). */
+export function providerKeyEnvs(providerId: string): string[] | undefined {
+  const all = findEnvKeys(providerId, EVERY_VAR);
+  return all?.length ? all : undefined;
+}
+
 /**
  * The environment variable a provider's API key goes in: one that is already set, else the `…_API_KEY` one, else
  * pi's first. Undefined for providers whose credentials are ambient (AWS, Google ADC) or that pi does not know.
  */
 export function providerKeyEnv(providerId: string, env: Record<string, string | undefined>): string | undefined {
-  const all = findEnvKeys(providerId, EVERY_VAR);
+  const all = providerKeyEnvs(providerId);
   if (!all?.length) return undefined;
   return all.find((k) => env[k]) ?? all.find((k) => k.endsWith("_API_KEY")) ?? all[0];
 }

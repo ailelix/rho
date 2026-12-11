@@ -8,7 +8,7 @@ import { openDb, WebSessionStore } from "../../src/store/db.ts";
 import { WebServer } from "../../src/web/server.ts";
 import { createSettingsHandler, type SettingsSnapshot } from "../../src/web/settings.ts";
 
-function fakeRuntime(opts: { oauthPrompt?: boolean; staleEnv?: string[] } = {}): ModelRuntime & { loggedOut: string[] } {
+function fakeRuntime(opts: { oauthPrompt?: boolean; staleEnv?: string[]; storedKey?: string[] } = {}): ModelRuntime & { loggedOut: string[] } {
   const loggedOut: string[] = [];
   const models = [
     { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true, input: ["text", "image"] },
@@ -30,6 +30,8 @@ function fakeRuntime(opts: { oauthPrompt?: boolean; staleEnv?: string[] } = {}):
       },
       // Like pi's real providers: no envVar on the auth entry; the name comes from pi-ai's env key table.
       { id: "groq", name: "Groq", auth: { apiKey: { name: "Groq API key" } } },
+      // Ambient credentials (AWS profile/role): pi-ai lists no key variable for it.
+      { id: "amazon-bedrock", name: "Amazon Bedrock", auth: { apiKey: { name: "AWS credentials" } } },
     ],
     getProvider: (id: string) => {
       if (id === "anthropic") {
@@ -52,7 +54,9 @@ function fakeRuntime(opts: { oauthPrompt?: boolean; staleEnv?: string[] } = {}):
         ? { configured: true, source: "stored" }
         : opts.staleEnv?.includes(id)
           ? { configured: true, source: "environment" }
-          : { configured: false },
+          : opts.storedKey?.includes(id) && !loggedOut.includes(id)
+            ? { configured: true, source: "stored" }
+            : { configured: false },
     loggedOut,
     logout: async (id: string) => {
       loggedOut.push(id);
@@ -86,7 +90,7 @@ describe("web settings I API", () => {
     }
   });
 
-  function setupHarness(runtimeOpts: { oauthPrompt?: boolean; staleEnv?: string[] } = {}) {
+  function setupHarness(runtimeOpts: { oauthPrompt?: boolean; staleEnv?: string[]; storedKey?: string[] } = {}) {
     const root = mkdtempSync(join(tmpdir(), "rho-web-settings1-"));
     const agentDir = join(root, "agent");
     mkdirSync(agentDir, { recursive: true });
@@ -717,8 +721,8 @@ token = "literal-secret-value"
       const h = setupHarness();
       h.env.OPENAI_API_KEY = "x";
       const s = await snap(h);
-      expect(builtin(s, "anthropic")).toMatchObject({ keySource: "file", oauthStored: true });
-      expect(builtin(s, "openai")).toMatchObject({ keySource: "environment", oauthStored: false });
+      expect(builtin(s, "anthropic")).toMatchObject({ keySource: "file", credentialStored: true });
+      expect(builtin(s, "openai")).toMatchObject({ keySource: "environment", credentialStored: false });
     });
 
     test("a provider whose auth entry names no variable gets pi-ai's", async () => {
@@ -739,7 +743,7 @@ token = "literal-secret-value"
       expect(h.runtime.loggedOut).toEqual(["anthropic"]);
       const s = (await res.json()) as SettingsSnapshot;
       expect(s.restartRequired).toBe(true);
-      expect(builtin(s, "anthropic")).toMatchObject({ configured: false, keySource: null, oauthStored: false });
+      expect(builtin(s, "anthropic")).toMatchObject({ configured: false, keySource: null, credentialStored: false });
     });
 
     test("a key pi read at start but that is gone now does not count as configured", async () => {
@@ -747,6 +751,20 @@ token = "literal-secret-value"
       expect(builtin(await snap(h), "openai")).toMatchObject({ configured: false, keySource: null });
       h.env.OPENAI_API_KEY = "x";
       expect(builtin(await snap(h), "openai")).toMatchObject({ configured: true, keySource: "environment" });
+    });
+
+    test("ambient environment credentials still count as configured", async () => {
+      const h = setupHarness({ staleEnv: ["amazon-bedrock"] });
+      expect(builtin(await snap(h), "amazon-bedrock")).toMatchObject({ configured: true });
+    });
+
+    test("removing clears an API key pi stored itself", async () => {
+      const h = setupHarness({ storedKey: ["groq"] });
+      expect(builtin(await snap(h), "groq")).toMatchObject({ configured: true, credentialStored: true });
+      const res = await remove(h, "groq");
+      expect(res.status).toBe(200);
+      expect(h.runtime.loggedOut).toEqual(["groq"]);
+      expect(builtin((await res.json()) as SettingsSnapshot, "groq")).toMatchObject({ configured: false, credentialStored: false });
     });
 
     test("removing keeps custom models and roles", async () => {

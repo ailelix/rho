@@ -1264,7 +1264,7 @@
   {@const refs = snapshot ? providerReferences(p.id, snapshot.roles.entries, snapshot.providers.models) : []}
   <Modal title={i18n.t("app.settings.providers.removeTitle", { name: p.name })} onClose={() => (removeTarget = null)}>
     <ul class="remove-list">
-      {#if p.oauthStored}<li>{i18n.t("app.settings.providers.removeLogout")}</li>{/if}
+      {#if p.credentialStored}<li>{i18n.t("app.settings.providers.removeLogout")}</li>{/if}
       {#if p.keySource === "file"}<li>{i18n.t("app.settings.providers.removeKey", { env: p.apiKeyEnv ?? "" })}</li>{/if}
       {#if p.override}<li>{i18n.t("app.settings.providers.removeOverride")}</li>{/if}
       {#if p.keySource === "environment"}<li class="muted">{i18n.t("app.settings.providers.keyFromEnv", { env: p.apiKeyEnv ?? "" })}</li>{/if}

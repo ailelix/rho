@@ -321,7 +321,7 @@
         "envOnly": "{name} reads its credentials from the environment rho runs in (for example cloud credentials). Set them there and restart rho.",
         "remove": "Remove",
         "removeTitle": "Remove {name}?",
-        "removeLogout": "Log out of its OAuth sign-in",
+        "removeLogout": "Remove the sign-in or key pi stored for it",
         "removeKey": "Clear the stored key ({env})",
         "removeOverride": "Remove its base URL / key variable override",
         "stillUsed": "Still used by: {refs}. Change them, or they will fail.",
