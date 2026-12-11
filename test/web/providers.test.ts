@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addableProviders, configuredProviders, providerReferences } from "../../web/src/lib/providers.ts";
+import { addableProviders, catalogModel, configuredProviders, providerReferences } from "../../web/src/lib/providers.ts";
 import type { BuiltinProviderView, CustomProviderView } from "../../src/web/settings.ts";
 
 const b = (id: string, name: string, extra: Partial<BuiltinProviderView> = {}): BuiltinProviderView => ({
@@ -56,5 +56,21 @@ describe("providerReferences", () => {
 
   test("a provider id that is a prefix of another is not a match", () => {
     expect(providerReferences("open", [{ name: "default", model: "openai/b", fallback: [] }], [])).toEqual([]);
+  });
+});
+
+describe("catalogModel", () => {
+  const lists = [
+    { id: "openai", name: "OpenAI", custom: false, models: [{ id: "gpt-4o", ref: "openai/gpt-4o", contextWindow: 128000, vision: true }] },
+    { id: "relay", name: "relay", custom: true, models: [{ id: "m", ref: "relay/m" }] },
+  ];
+
+  test("finds a model by its ref", () => {
+    expect(catalogModel(lists, "openai/gpt-4o")).toMatchObject({ contextWindow: 128000, vision: true });
+    expect(catalogModel(lists, " relay/m ")?.id).toBe("m");
+  });
+
+  test("an unknown ref finds nothing", () => {
+    expect(catalogModel(lists, "myllm/qwen3:32b")).toBeUndefined();
   });
 });

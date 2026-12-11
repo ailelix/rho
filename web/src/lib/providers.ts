@@ -2,6 +2,7 @@
  * What the Settings → Providers tab shows: the providers rho can use, what the Add dialog offers, and what still
  * points at a provider before it is removed.
  */
+import type { CatalogModel, CatalogProvider } from "../../../src/models/catalog.ts";
 import type { BuiltinProviderView, CustomProviderView, RoleEntryView, SettingsSnapshot } from "../../../src/web/settings.ts";
 
 export type ProviderRow =
@@ -38,4 +39,14 @@ export function providerReferences(id: string, roles: RoleEntryView[], models: {
     ...roles.filter((r) => uses(r.model) || r.fallback.some(uses)).map((r) => `role ${r.name}`),
     ...models.filter((m) => uses(m.ref)).map((m) => `model ${m.ref}`),
   ];
+}
+
+/** The catalog's entry for a model ref, to prefill a model override's context window and vision. */
+export function catalogModel(providers: CatalogProvider[], ref: string): CatalogModel | undefined {
+  const r = ref.trim();
+  for (const p of providers) {
+    const m = p.models.find((x) => x.ref === r);
+    if (m) return m;
+  }
+  return undefined;
 }

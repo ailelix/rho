@@ -15,7 +15,7 @@
   import type { Language } from "../../../src/i18n/index.ts";
   import type { OAuthSessionState } from "../../../src/web/oauth.ts";
   import type { BuiltinProviderView, SettingsSnapshot } from "../../../src/web/settings.ts";
-  import { addableProviders, configuredProviders, providerReferences } from "../lib/providers.ts";
+  import { addableProviders, catalogModel, configuredProviders, providerReferences } from "../lib/providers.ts";
 
   type TabId = "providers" | "roles" | "platforms" | "agents" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
 
@@ -306,6 +306,14 @@
     providerDialogError = null;
     addDialog = null;
     newProvider = { id: "", baseUrl: "", api: "openai-completions", apiKeyEnv: "", secret: "" };
+  }
+
+  /** A model the catalog knows fills in its context window and vision; the owner can still change them. */
+  function fillFromCatalog(ref: string): void {
+    const m = catalogModel(modelLists.providers, ref);
+    if (!m) return;
+    if (m.contextWindow !== undefined) newModel.contextWindow = String(m.contextWindow);
+    if (m.vision !== undefined) newModel.vision = m.vision;
   }
 
   function addModelOverride(): void {
@@ -789,8 +797,8 @@
 
         <div class="form-grid">
           <div class="field">
-            <label for="nm-ref">{i18n.t("app.settings.providers.modelRef")}</label>
-            <input id="nm-ref" class="input mono" bind:value={newModel.ref} placeholder="myllm/qwen3:32b" />
+            <span class="field-label">{i18n.t("app.settings.providers.modelRef")}</span>
+            <ModelPicker mode="combo" bind:value={newModel.ref} placeholder="myllm/qwen3:32b" onPick={fillFromCatalog} />
           </div>
           <div class="field">
             <label for="nm-cw">{i18n.t("app.settings.providers.contextWindow")}</label>
@@ -1643,7 +1651,8 @@
     flex-direction: column;
     gap: 4px;
   }
-  .field label {
+  .field label,
+  .field .field-label {
     font-size: 12px;
     color: var(--text-muted);
     font-weight: 500;
