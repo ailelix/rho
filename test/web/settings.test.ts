@@ -6,9 +6,10 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { loadDotenv, parseConfig, type WebConfig } from "../../src/config/load.ts";
 import { openDb, WebSessionStore } from "../../src/store/db.ts";
 import { WebServer } from "../../src/web/server.ts";
-import { createSettingsHandler } from "../../src/web/settings.ts";
+import { createSettingsHandler, type SettingsSnapshot } from "../../src/web/settings.ts";
 
-function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime {
+function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime & { loggedOut: string[] } {
+  const loggedOut: string[] = [];
   const models = [
     { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true, input: ["text", "image"] },
     { provider: "openai", id: "gpt-4o", name: "GPT-4o", reasoning: false, input: ["text", "image"] },
@@ -44,7 +45,12 @@ function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime {
       }
       return undefined;
     },
-    getProviderAuthStatus: (id: string) => ({ configured: id === "anthropic" }),
+    getProviderAuthStatus: (id: string) =>
+      id === "anthropic" && !loggedOut.includes(id) ? { configured: true, source: "stored" } : { configured: false },
+    loggedOut,
+    logout: async (id: string) => {
+      loggedOut.push(id);
+    },
     hasAuth: (id: string) => id === "anthropic",
     getModelLevels: () => ["low", "medium", "high"],
     login: async (provider: string, _type: string, interaction: {
@@ -62,7 +68,7 @@ function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime {
       }
       return { kind: "oauth", access: "tok" } as never;
     },
-  } as unknown as ModelRuntime;
+  } as unknown as ModelRuntime & { loggedOut: string[] };
 }
 
 describe("web settings I API", () => {
@@ -114,25 +120,27 @@ describe("web settings I API", () => {
     const catalogCalls: string[] = [];
 
     let server!: WebServer;
+    const runtime = fakeRuntime(runtimeOpts);
+    const env: Record<string, string | undefined> = {
+      HOME: root,
+      ANTHROPIC_API_KEY: "sk-ant-super-secret",
+      RHO_WEB_USER: "alice",
+      RHO_WEB_PASSWORD: "very-secret-pass",
+      BRAVE_API_KEY: "brave-secret-123",
+      A2A_TOKEN: "test-a2a-token",
+    };
     const handler = createSettingsHandler({
       configFile,
       envFile,
       agentDir,
-      runtime: fakeRuntime(runtimeOpts),
+      runtime,
       catalog: {
         fresh: async (o) => {
           catalogCalls.push(o?.force ? "force" : "fresh");
           return [{ id: "relay", name: "relay", custom: true, models: [{ id: "m", ref: "relay/m" }] }];
         },
       },
-      env: {
-        HOME: root,
-        ANTHROPIC_API_KEY: "sk-ant-super-secret",
-        RHO_WEB_USER: "alice",
-        RHO_WEB_PASSWORD: "very-secret-pass",
-        BRAVE_API_KEY: "brave-secret-123",
-        A2A_TOKEN: "test-a2a-token",
-      },
+      env,
       webSessions: sessions,
       onWebCredentialsChanged: () => server.closeAuthenticatedSockets(),
       onRestart: async () => {
@@ -171,6 +179,8 @@ describe("web settings I API", () => {
       sessions,
       getRestarted: () => restarted,
       catalogCalls,
+      env,
+      runtime,
     };
   }
 
@@ -683,5 +693,66 @@ token = "literal-secret-value"
     }
     expect((await fetch(`${h.server.url}/api/settings/oauth/${ids[0]}`)).status).toBe(404);
     expect((await fetch(`${h.server.url}/api/settings/oauth/${ids[20]}`)).status).toBe(200);
+  });
+  describe("providers: key source and removal", () => {
+    const snap = async (h: ReturnType<typeof setupHarness>) =>
+      (await (await fetch(`${h.server.url}/api/settings`)).json()) as SettingsSnapshot;
+    const remove = (h: ReturnType<typeof setupHarness>, id: string) =>
+      fetch(`${h.server.url}/api/settings/providers/remove`, {
+        method: "POST",
+        headers: { Origin: h.server.url, "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+    const builtin = (s: SettingsSnapshot, id: string) => s.providers.builtins.find((b) => b.id === id)!;
+    const appendConfig = (h: ReturnType<typeof setupHarness>, lines: string[]) =>
+      writeFileSync(h.configFile, `${readFileSync(h.configFile, "utf8")}\n${lines.join("\n")}\n`);
+
+    test("the snapshot says where a provider's key comes from", async () => {
+      const h = setupHarness();
+      h.env.OPENAI_API_KEY = "x";
+      const s = await snap(h);
+      expect(builtin(s, "anthropic")).toMatchObject({ keySource: "file", oauthStored: true });
+      expect(builtin(s, "openai")).toMatchObject({ keySource: "environment", oauthStored: false });
+    });
+
+    test("removing a built-in clears its stored key, OAuth login and override", async () => {
+      const h = setupHarness();
+      appendConfig(h, ["[providers.anthropic]", 'base_url = "https://proxy.example"']);
+      const res = await remove(h, "anthropic");
+      expect(res.status).toBe(200);
+      const envText = readFileSync(h.envFile, "utf8");
+      expect(envText).not.toContain("ANTHROPIC_API_KEY");
+      expect(envText).toContain("BRAVE_API_KEY=brave-secret-123");
+      expect(parseConfig(readFileSync(h.configFile, "utf8"), {}, h.configFile).providers.anthropic).toBeUndefined();
+      expect(h.runtime.loggedOut).toEqual(["anthropic"]);
+      const s = (await res.json()) as SettingsSnapshot;
+      expect(s.restartRequired).toBe(true);
+      expect(builtin(s, "anthropic")).toMatchObject({ configured: false, keySource: null, oauthStored: false });
+    });
+
+    test("removing keeps custom models and roles", async () => {
+      const h = setupHarness();
+      appendConfig(h, ['[models."anthropic/x"]', "context_window = 1000"]);
+      expect((await remove(h, "anthropic")).status).toBe(200);
+      const cfg = parseConfig(readFileSync(h.configFile, "utf8"), {}, h.configFile);
+      expect(cfg.models["anthropic/x"]).toBeDefined();
+      expect(readFileSync(h.configFile, "utf8")).toContain('default = "anthropic/claude-sonnet-4-5"');
+    });
+
+    test("a key from the process environment is not removed", async () => {
+      const h = setupHarness();
+      h.env.OPENAI_API_KEY = "x";
+      const res = await remove(h, "openai");
+      expect(res.status).toBe(200);
+      expect(h.env.OPENAI_API_KEY).toBe("x");
+      expect(builtin((await res.json()) as SettingsSnapshot, "openai")).toMatchObject({ configured: true, keySource: "environment" });
+    });
+
+    test("remove refuses unknown and custom ids", async () => {
+      const h = setupHarness();
+      appendConfig(h, ["[providers.myllm]", 'base_url = "https://llm.example/v1"', 'api = "openai-completions"']);
+      expect((await remove(h, "nope")).status).toBe(400);
+      expect((await remove(h, "myllm")).status).toBe(400);
+    });
   });
 });

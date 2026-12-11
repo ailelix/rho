@@ -22,6 +22,10 @@ export interface BuiltinProviderView {
   configured: boolean;
   apiKeyEnv?: string;
   hasSecret: boolean;
+  /** Where the API key comes from: rho's env file (removable here), the process environment (not), or nowhere. */
+  keySource: "file" | "environment" | null;
+  /** pi holds an OAuth login for this provider. */
+  oauthStored: boolean;
   models: string[];
   override?: { baseUrl?: string; apiKeyEnv?: string };
 }
@@ -198,10 +202,28 @@ function ensureTable(root: TomlObj, key: string): TomlObj {
   return fresh;
 }
 
-function effectiveEnv(deps: SettingsHandlerDeps): Record<string, string | undefined> {
+function isTomlTable(v: unknown): v is TomlObj {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function envFileValues(deps: SettingsHandlerDeps): Record<string, string | undefined> {
   const fromFile: Record<string, string | undefined> = {};
   loadDotenv(deps.envFile, fromFile);
-  return { ...deps.env, ...fromFile };
+  return fromFile;
+}
+
+function effectiveEnv(deps: SettingsHandlerDeps): Record<string, string | undefined> {
+  return { ...deps.env, ...envFileValues(deps) };
+}
+
+function keySource(
+  envVar: string | undefined,
+  fileEnv: Record<string, string | undefined>,
+  processEnv: Record<string, string | undefined>,
+): BuiltinProviderView["keySource"] {
+  if (!envVar) return null;
+  if (fileEnv[envVar]) return "file";
+  return processEnv[envVar] ? "environment" : null;
 }
 
 function readRawRoles(toml: TomlObj): RoleEntryView[] {
@@ -240,6 +262,7 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
 
     const choices = providerChoices(deps.runtime);
     const builtinIds = new Set(choices.map((c) => c.id));
+    const fileEnv = envFileValues(deps);
     const runtimeProvidersById = new Map(deps.runtime.getProviders().map((p) => [p.id, p]));
 
     const builtins: BuiltinProviderView[] = choices.map((c) => {
@@ -254,6 +277,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         configured: c.configured || Boolean(apiKeyEnv && env[apiKeyEnv]),
         ...(apiKeyEnv ? { apiKeyEnv } : {}),
         hasSecret: Boolean(apiKeyEnv && env[apiKeyEnv]),
+        keySource: keySource(apiKeyEnv, fileEnv, deps.env),
+        oauthStored: c.auth === "oauth" && deps.runtime.getProviderAuthStatus(c.id).source === "stored",
         models: modelChoices(deps.runtime, c.id),
         ...(override ? { override: { baseUrl: override.baseUrl, apiKeyEnv: override.apiKeyEnv } } : {}),
       };
@@ -1001,6 +1026,38 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         { syncModelsJson: true },
       );
 
+      if (!res.ok) return json({ error: res.error }, 400);
+      return json(res.snapshot);
+    }
+
+    if (url.pathname === "/api/settings/providers/remove" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as { id?: unknown } | null;
+      const id = typeof body?.id === "string" ? body.id.trim() : "";
+      const view = buildSnapshot().providers.builtins.find((b) => b.id === id);
+      if (!view) return json({ error: `"${id}" is not a built-in provider` }, 400);
+      if (view.oauthStored) {
+        try {
+          await deps.runtime.logout(id);
+        } catch (e) {
+          return json({ error: `Could not log out of ${view.name}: ${errMsg(e)}` }, 400);
+        }
+      }
+      const configText = readConfigText(deps.configFile) ?? "";
+      const toml = (configText.trim() ? parseToml(configText) : {}) as TomlObj;
+      const hasOverride = isTomlTable(toml.providers) && toml.providers[id] !== undefined;
+      const fileKey = view.keySource === "file" ? view.apiKeyEnv : undefined;
+      // Logging out alone changes neither config.toml nor the env file, so it needs no restart.
+      if (!hasOverride && !fileKey) return json(buildSnapshot());
+      const res = await applyUpdate(
+        (t, secrets) => {
+          if (isTomlTable(t.providers)) {
+            delete t.providers[id];
+            if (Object.keys(t.providers).length === 0) delete t.providers;
+          }
+          if (fileKey) secrets[fileKey] = undefined;
+        },
+        { syncModelsJson: true },
+      );
       if (!res.ok) return json({ error: res.error }, 400);
       return json(res.snapshot);
     }
