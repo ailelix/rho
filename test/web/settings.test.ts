@@ -8,7 +8,7 @@ import { openDb, WebSessionStore } from "../../src/store/db.ts";
 import { WebServer } from "../../src/web/server.ts";
 import { createSettingsHandler, type SettingsSnapshot } from "../../src/web/settings.ts";
 
-function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime & { loggedOut: string[] } {
+function fakeRuntime(opts: { oauthPrompt?: boolean; staleEnv?: string[] } = {}): ModelRuntime & { loggedOut: string[] } {
   const loggedOut: string[] = [];
   const models = [
     { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true, input: ["text", "image"] },
@@ -48,7 +48,11 @@ function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime & { log
       return undefined;
     },
     getProviderAuthStatus: (id: string) =>
-      id === "anthropic" && !loggedOut.includes(id) ? { configured: true, source: "stored" } : { configured: false },
+      id === "anthropic" && !loggedOut.includes(id)
+        ? { configured: true, source: "stored" }
+        : opts.staleEnv?.includes(id)
+          ? { configured: true, source: "environment" }
+          : { configured: false },
     loggedOut,
     logout: async (id: string) => {
       loggedOut.push(id);
@@ -82,7 +86,7 @@ describe("web settings I API", () => {
     }
   });
 
-  function setupHarness(runtimeOpts: { oauthPrompt?: boolean } = {}) {
+  function setupHarness(runtimeOpts: { oauthPrompt?: boolean; staleEnv?: string[] } = {}) {
     const root = mkdtempSync(join(tmpdir(), "rho-web-settings1-"));
     const agentDir = join(root, "agent");
     mkdirSync(agentDir, { recursive: true });
@@ -736,6 +740,13 @@ token = "literal-secret-value"
       const s = (await res.json()) as SettingsSnapshot;
       expect(s.restartRequired).toBe(true);
       expect(builtin(s, "anthropic")).toMatchObject({ configured: false, keySource: null, oauthStored: false });
+    });
+
+    test("a key pi read at start but that is gone now does not count as configured", async () => {
+      const h = setupHarness({ staleEnv: ["openai"] });
+      expect(builtin(await snap(h), "openai")).toMatchObject({ configured: false, keySource: null });
+      h.env.OPENAI_API_KEY = "x";
+      expect(builtin(await snap(h), "openai")).toMatchObject({ configured: true, keySource: "environment" });
     });
 
     test("removing keeps custom models and roles", async () => {

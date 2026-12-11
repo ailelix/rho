@@ -1,5 +1,6 @@
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { log } from "../log.ts";
 import { loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
 import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
@@ -216,6 +217,15 @@ function effectiveEnv(deps: SettingsHandlerDeps): Record<string, string | undefi
   return { ...deps.env, ...envFileValues(deps) };
 }
 
+/** pi says the provider's credentials come from the environment, but none of its variables is set any more. */
+function envKeyGone(runtime: ModelRuntime, providerId: string, env: Record<string, string | undefined>): boolean {
+  return runtime.getProviderAuthStatus(providerId).source === "environment" && !findEnvKeys(providerId, definedOnly(env))?.length;
+}
+
+function definedOnly(env: Record<string, string | undefined>): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => typeof e[1] === "string" && e[1] !== ""));
+}
+
 function keySource(
   envVar: string | undefined,
   fileEnv: Record<string, string | undefined>,
@@ -275,7 +285,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
         id: c.id,
         name: c.name,
         auth: c.auth,
-        configured: c.configured || Boolean(apiKeyEnv && env[apiKeyEnv]),
+        // pi reads the environment when rho starts: a key removed since then still counts there until a restart.
+        configured: (c.configured && !envKeyGone(deps.runtime, c.id, env)) || Boolean(apiKeyEnv && env[apiKeyEnv]),
         ...(apiKeyEnv ? { apiKeyEnv } : {}),
         hasSecret: Boolean(apiKeyEnv && env[apiKeyEnv]),
         keySource: keySource(apiKeyEnv, fileEnv, deps.env),
