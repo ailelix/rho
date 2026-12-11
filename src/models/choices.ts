@@ -1,3 +1,4 @@
+import { findEnvKeys } from "@earendil-works/pi-ai/compat";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { THINKING_LEVELS } from "./ref.ts";
 
@@ -27,4 +28,20 @@ export function modelLevels(runtime: ModelRuntime, provider: string, modelId: st
   const m = runtime.getModels(provider).find((x) => x.id === modelId);
   if (!m?.reasoning) return [];
   return THINKING_LEVELS.filter((level) => m.thinkingLevelMap?.[level] !== null);
+}
+
+/** An env object in which every variable is set, so `findEnvKeys` lists every variable a provider reads. */
+const EVERY_VAR = new Proxy({} as Record<string, string>, {
+  get: (_t, k) => (typeof k === "string" ? "set" : undefined),
+  has: () => true,
+});
+
+/**
+ * The environment variable a provider's API key goes in: one that is already set, else the `…_API_KEY` one, else
+ * pi's first. Undefined for providers whose credentials are ambient (AWS, Google ADC) or that pi does not know.
+ */
+export function providerKeyEnv(providerId: string, env: Record<string, string | undefined>): string | undefined {
+  const all = findEnvKeys(providerId, EVERY_VAR);
+  if (!all?.length) return undefined;
+  return all.find((k) => env[k]) ?? all.find((k) => k.endsWith("_API_KEY")) ?? all[0];
 }

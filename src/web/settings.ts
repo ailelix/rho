@@ -3,7 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { log } from "../log.ts";
 import { loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
 import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
-import { modelChoices, providerChoices } from "../models/choices.ts";
+import { modelChoices, providerChoices, providerKeyEnv } from "../models/choices.ts";
 import { KNOWN_ROLES, validateConfig } from "../models/roles.ts";
 import { writeModelsJson } from "../models/runtime.ts";
 import type { CatalogProvider } from "../models/catalog.ts";
@@ -269,7 +269,8 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       const rp = runtimeProvidersById.get(c.id);
       const override = cfg.providers[c.id];
       const defaultEnvVar = (rp?.auth as { apiKey?: { envVar?: string } } | undefined)?.apiKey?.envVar;
-      const apiKeyEnv = override?.apiKeyEnv ?? defaultEnvVar;
+      // pi's real providers carry no envVar on their auth entry; pi-ai's env key table names it then.
+      const apiKeyEnv = override?.apiKeyEnv ?? defaultEnvVar ?? providerKeyEnv(c.id, env);
       return {
         id: c.id,
         name: c.name,

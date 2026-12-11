@@ -28,6 +28,8 @@ function fakeRuntime(opts: { oauthPrompt?: boolean } = {}): ModelRuntime & { log
         name: "OpenAI",
         auth: { apiKey: { name: "API key", envVar: "OPENAI_API_KEY" } },
       },
+      // Like pi's real providers: no envVar on the auth entry; the name comes from pi-ai's env key table.
+      { id: "groq", name: "Groq", auth: { apiKey: { name: "Groq API key" } } },
     ],
     getProvider: (id: string) => {
       if (id === "anthropic") {
@@ -713,6 +715,12 @@ token = "literal-secret-value"
       const s = await snap(h);
       expect(builtin(s, "anthropic")).toMatchObject({ keySource: "file", oauthStored: true });
       expect(builtin(s, "openai")).toMatchObject({ keySource: "environment", oauthStored: false });
+    });
+
+    test("a provider whose auth entry names no variable gets pi-ai's", async () => {
+      const h = setupHarness();
+      writeFileSync(h.envFile, `${readFileSync(h.envFile, "utf8")}GROQ_API_KEY=gsk-1\n`);
+      expect(builtin(await snap(h), "groq")).toMatchObject({ apiKeyEnv: "GROQ_API_KEY", keySource: "file", configured: true });
     });
 
     test("removing a built-in clears its stored key, OAuth login and override", async () => {
