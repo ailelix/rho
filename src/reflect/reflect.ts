@@ -42,7 +42,7 @@ export class RoleReflector implements Reflector {
 
   constructor(
     private readonly runtime: ModelRuntime,
-    private readonly ref: ModelRef,
+    private readonly ref: ModelRef | (() => ModelRef | undefined),
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs: number | (() => number) = 20_000,
     private readonly log: Logger = defaultLog,
@@ -51,6 +51,8 @@ export class RoleReflector implements Reflector {
 
   async review(view: RunView, signal?: AbortSignal, o?: { sessionId?: string; runId?: string }): Promise<Verdict> {
     if (signal?.aborted) return { kind: "ok" };
+    const ref = typeof this.ref === "function" ? this.ref() : this.ref;
+    if (!ref) return { kind: "ok" };
     const timeoutMs = typeof this.timeoutMs === "function" ? this.timeoutMs() : this.timeoutMs;
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,7 +60,7 @@ export class RoleReflector implements Reflector {
     const onStop = () => stopped.reject(new Error("reflect aborted"));
     signal?.addEventListener("abort", onStop, { once: true });
     try {
-      const model = findModel(this.runtime, this.ref);
+      const model = findModel(this.runtime, ref);
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
       const timedOut = Promise.withResolvers<never>();
       timer = setTimeout(() => {

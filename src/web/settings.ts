@@ -285,6 +285,9 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       if (apiKeyEnv) vars.add(apiKeyEnv);
       for (const k of providerKeyEnvs(rp.id) ?? []) vars.add(k);
     }
+    for (const p of Object.values(cfg.providers)) {
+      if (p.apiKeyEnv) vars.add(p.apiKeyEnv);
+    }
     return vars;
   }
 

@@ -27,7 +27,7 @@ export interface DecisionRuntime {
 
 export interface DecisionDeciderOptions {
   runtime: DecisionRuntime;
-  role: ModelRef | Pick<ResolvedRole, "primary" | "fallback">;
+  role: ModelRef | Pick<ResolvedRole, "primary" | "fallback"> | (() => ModelRef | Pick<ResolvedRole, "primary" | "fallback">);
   providers?: Record<string, ProviderConfig>;
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -128,19 +128,18 @@ function extractUsage(raw: unknown): { input: number; output: number; cost?: num
  * Walks `roles.approval`'s fallback chain on transport/auth/HTTP errors. Never throws: any failure escalates.
  */
 export class DecisionDecider implements ApprovalDecider {
-  private readonly refs: ModelRef[];
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly providers: Record<string, ProviderConfig>;
 
   constructor(private readonly o: DecisionDeciderOptions) {
-    this.refs = roleRefs(o.role);
     this.fetchImpl = o.fetch ?? fetch;
     this.timeoutMs = o.timeoutMs ?? 30_000;
     this.providers = o.providers ?? {};
   }
 
   async decide(req: DecisionRequest, signal?: AbortSignal): Promise<Decision> {
+    const refs = roleRefs(typeof this.o.role === "function" ? this.o.role() : this.o.role);
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -154,13 +153,13 @@ export class DecisionDecider implements ApprovalDecider {
 
       const tryAll = async (): Promise<Decision> => {
         let lastErr: unknown;
-        for (const [idx, ref] of this.refs.entries()) {
+        for (const [idx, ref] of refs.entries()) {
           if (combined.aborted) throw new Error("aborted");
           try {
             return await this.callOnce(ref, req, combined);
           } catch (e) {
             lastErr = e;
-            if (combined.aborted || idx + 1 >= this.refs.length) break;
+            if (combined.aborted || idx + 1 >= refs.length) break;
             log.warn(
               `decision model ${ref.provider}/${ref.model} failed (${e instanceof Error ? e.message : String(e)}); trying fallback`,
               "approval",

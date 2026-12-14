@@ -46,17 +46,19 @@ type Complete = (model: Model<any>, context: Context, signal?: AbortSignal) => P
 export class RoleTitler implements Titler {
   constructor(
     private readonly runtime: ModelRuntime,
-    private readonly ref: ModelRef,
+    private readonly ref: ModelRef | (() => ModelRef | undefined),
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs = 20_000,
     private readonly onUsage?: UsageSink,
   ) {}
 
   async title(input: { ownerText: string; reply: string }, signal?: AbortSignal, o?: { sessionId?: string }): Promise<string | undefined> {
+    const ref = typeof this.ref === "function" ? this.ref() : this.ref;
+    if (!ref) return undefined;
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const model = findModel(this.runtime, this.ref);
+      const model = findModel(this.runtime, ref);
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
       const timedOut = Promise.withResolvers<never>();
       timer = setTimeout(() => {

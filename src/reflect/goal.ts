@@ -104,7 +104,7 @@ export class RoleGoalJudge implements GoalJudge {
 
   constructor(
     private readonly runtime: ModelRuntime,
-    private readonly ref: ModelRef | undefined,
+    private readonly ref: ModelRef | undefined | (() => ModelRef | undefined),
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs: number | (() => number) = 20_000,
     private readonly log: Logger = defaultLog,
@@ -120,8 +120,9 @@ export class RoleGoalJudge implements GoalJudge {
     const onStop = () => stopped.reject(new Error("goal judge aborted"));
     signal?.addEventListener("abort", onStop, { once: true });
     try {
-      const ref = this.ref ?? input.fallbackRef;
-      const role = this.ref ? "reflect" : "default";
+      const configuredRef = typeof this.ref === "function" ? this.ref() : this.ref;
+      const ref = configuredRef ?? input.fallbackRef;
+      const role = configuredRef ? "reflect" : "default";
       const model = findModel(this.runtime, ref);
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
       const timedOut = Promise.withResolvers<never>();

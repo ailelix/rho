@@ -43,7 +43,7 @@ import { installWiring } from "../install/wiring.ts";
 import { log, type Level } from "../log.ts";
 import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
 import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
-import { applyLiveConfig } from "./live-config.ts";
+import { applyLiveConfig, createGatewayLiveHooks, validateRoleModels } from "./live-config.ts";
 import { knownPlaces } from "./places.ts";
 import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
@@ -547,31 +547,6 @@ export function buildRouter(d: RouterDeps): Router {
   return router;
 }
 
-function validateRoleModels(
-  runtime: ModelRuntime,
-  roles: ReturnType<typeof resolveRoles>,
-  opts: { approvalDecision?: boolean; providers?: Record<string, { baseUrl?: string }> } = {},
-): void {
-  for (const [name, r] of roles) {
-    if (!r) continue;
-    const isDecisionRole = Boolean(opts.approvalDecision && name === "approval");
-    for (const ref of [r.primary, ...r.fallback]) {
-      if (isDecisionRole) {
-        const baseUrl = opts.providers?.[ref.provider]?.baseUrl ?? runtime.getProvider(ref.provider)?.baseUrl;
-        if (!baseUrl) {
-          throw new ConfigError(`roles.${name}: unknown provider "${ref.provider}" (no base URL for Decisions API)`);
-        }
-      } else {
-        try { findModel(runtime, ref); } catch (e) { throw new ConfigError(`roles.${name}: ${(e as Error).message}`); }
-      }
-    }
-    for (const ref of r.fallback) {
-      if (!runtime.getProviderAuthStatus(ref.provider).configured)
-        log.warn(`roles.${name}: fallback ${ref.provider}/${ref.model} has no credentials for provider ${ref.provider}; it will be skipped`, "serve");
-    }
-  }
-}
-
 async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, releaseLock?: () => void): Promise<() => Promise<void>> {
   const { dataDir, workDir } = cfg.paths;
   const db = openDb(join(dataDir, "rho.db"));
@@ -622,7 +597,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   if (!defaultRole || !compactRole || !visionRole || !cronRole) throw new ConfigError("roles.default is required");
 
   const recordUsage: UsageSink = (ev) => recordUsageEvent(db, ev);
-  const describeImages = visionDescriber(runtime, visionRole, recordUsage);
+  let describeImagesImpl = visionDescriber(runtime, visionRole, recordUsage);
+  const describeImages: typeof describeImagesImpl = (images, o) => describeImagesImpl(images, o);
   const envFile = join(cfg.paths.configDir, ".env");
   const hiddenEnv = () => {
     const fresh = loadDotenv(envFile, {});
@@ -668,11 +644,11 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   const approvalDecider = cfg.experimental.approvalDecision
     ? new DecisionDecider({
         runtime,
-        role: roles.get("approval")!,
+        role: () => roles.get("approval")!,
         providers: cfg.providers,
         onUsage: recordUsage,
       })
-    : new RoleDecider(runtime, roles.get("approval")!, undefined, undefined, undefined, recordUsage);
+    : new RoleDecider(runtime, () => roles.get("approval")!, undefined, undefined, undefined, recordUsage);
   const approvals = new Approvals({
     config: cfg.approval,
     ruleFile,
@@ -813,14 +789,12 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     }
   }
 
-  const reflectRole = roles.get("reflect");
-  const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, () => cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage) : undefined;
-  const goalJudge = new RoleGoalJudge(runtime, reflectRole?.primary, undefined, () => cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage);
-  const titleRole = roles.get("title");
+  const reflector = new RoleReflector(runtime, () => roles.get("reflect")?.primary, undefined, () => cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage);
+  const goalJudge = new RoleGoalJudge(runtime, () => roles.get("reflect")?.primary, undefined, () => cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage);
   const router = buildRouter({
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, approvals,
     undo, runStore,
-    ...(titleRole ? { titler: new RoleTitler(runtime, titleRole.primary, undefined, undefined, recordUsage) } : {}),
+    titler: new RoleTitler(runtime, () => roles.get("title")?.primary, undefined, undefined, recordUsage),
     describeImages, openAgent, common: openCommon, sessionDirFor, toolsFor, cronOn, cronCtx, cronStore, watchStore,
     memPaths, memLimits, snapshotFor, releaseSnapshot, dataDir, workspace, home, media,
     installToolsFor: (r) => install.toolsFor(r),
@@ -868,6 +842,15 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     });
   };
 
+  const liveHooks = createGatewayLiveHooks({
+    cfg,
+    agentDir,
+    runtime,
+    roles,
+    catalog,
+    log,
+    onVisionRoleChanged: (r) => { describeImagesImpl = visionDescriber(runtime, r, recordUsage); },
+  });
   let stopAll: (() => Promise<void>) | undefined;
   let webServer: WebServer | undefined;
   const settingsHandler = webPlatform
@@ -875,7 +858,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         configFile: cfg.paths.configFile, envFile, agentDir, runtime, catalog, env: io.env,
         webSessions,
         onWebCredentialsChanged: () => webServer?.closeAuthenticatedSockets(),
-        onConfigChanged: (next, live, env) => applyLiveConfig({ cfg, log, approvals, hooks: {} }, next, live, env),
+        onConfigChanged: (next, live, env) => applyLiveConfig({ cfg, log, approvals, hooks: liveHooks }, next, live, env),
         settings2: {
           dataDir, workspace, cronStore, metaStore,
           watch: {

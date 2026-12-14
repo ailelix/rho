@@ -1,6 +1,10 @@
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { LiveHow } from "../config/live.ts";
-import type { RhoConfig } from "../config/load.ts";
-import type { Logger } from "../log.ts";
+import { ConfigError, type RhoConfig } from "../config/load.ts";
+import { log as defaultLog, type Logger } from "../log.ts";
+import { providerKeyEnvs } from "../models/choices.ts";
+import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
+import { findModel, writeModelsJson } from "../models/runtime.ts";
 
 export type LiveSubHook = "roles" | "models" | "providerKey";
 
@@ -12,6 +16,113 @@ export interface LiveTarget {
 }
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+function syncRecord<T>(dst: Record<string, T>, src: Record<string, T>): void {
+  for (const k of Object.keys(dst)) if (!(k in src)) delete dst[k];
+  Object.assign(dst, src);
+}
+
+/** Validates every configured role's primary and fallback models against the runtime and configured providers. */
+export function validateRoleModels(
+  runtime: ModelRuntime,
+  roles: ReturnType<typeof resolveRoles>,
+  opts: { approvalDecision?: boolean; providers?: Record<string, { baseUrl?: string }>; log?: Logger } = {},
+): void {
+  const logger = opts.log ?? defaultLog;
+  for (const [name, r] of roles) {
+    if (!r) continue;
+    const isDecisionRole = Boolean(opts.approvalDecision && name === "approval");
+    for (const ref of [r.primary, ...r.fallback]) {
+      if (isDecisionRole) {
+        const baseUrl = opts.providers?.[ref.provider]?.baseUrl ?? runtime.getProvider(ref.provider)?.baseUrl;
+        if (!baseUrl) {
+          throw new ConfigError(`roles.${name}: unknown provider "${ref.provider}" (no base URL for Decisions API)`);
+        }
+      } else {
+        try { findModel(runtime, ref); } catch (e) { throw new ConfigError(`roles.${name}: ${(e as Error).message}`); }
+      }
+    }
+    for (const ref of r.fallback) {
+      if (!runtime.getProviderAuthStatus(ref.provider).configured) {
+        logger.warn(`roles.${name}: fallback ${ref.provider}/${ref.model} has no credentials for provider ${ref.provider}; it will be skipped`, "serve");
+      }
+    }
+  }
+}
+
+export interface GatewayLiveHooksDeps {
+  cfg: RhoConfig;
+  agentDir: string;
+  runtime: ModelRuntime;
+  roles: Map<string, ResolvedRole | null>;
+  catalog: { refresh(force?: boolean): Promise<void> };
+  log: Logger;
+  onVisionRoleChanged?: (role: ResolvedRole) => void;
+}
+
+/** Builds the gateway's live hooks for provider API keys, custom providers/models, and role assignments. */
+export function createGatewayLiveHooks(deps: GatewayLiveHooksDeps): LiveTarget["hooks"] {
+  const { cfg, agentDir, runtime, roles, catalog, log, onVisionRoleChanged } = deps;
+  return {
+    async models(next) {
+      await writeModelsJson(agentDir, next.providers, next.models);
+      await runtime.refresh({ allowNetwork: false });
+      syncRecord(cfg.providers, next.providers);
+      syncRecord(cfg.models, next.models);
+      void catalog.refresh(true).catch(() => {});
+    },
+    async providerKey(next, keys, env) {
+      const rtProviders = runtime.getProviders();
+      for (const key of keys) {
+        const varName = key.slice(4);
+        const val = env[varName];
+        const ids = new Set<string>();
+        for (const p of rtProviders) {
+          const defaultEnv = (p.auth as { apiKey?: { envVar?: string } } | undefined)?.apiKey?.envVar;
+          const nextOverride = next.providers[p.id]?.apiKeyEnv;
+          const prevOverride = cfg.providers[p.id]?.apiKeyEnv;
+          const envs = new Set<string>([
+            ...(providerKeyEnvs(p.id) ?? []),
+            ...(defaultEnv ? [defaultEnv] : []),
+            ...(nextOverride ? [nextOverride] : []),
+            ...(prevOverride ? [prevOverride] : []),
+          ]);
+          if (envs.has(varName)) ids.add(p.id);
+        }
+        for (const [id, p] of Object.entries(next.providers)) {
+          if (p.apiKeyEnv === varName) ids.add(id);
+        }
+        for (const [id, p] of Object.entries(cfg.providers)) {
+          if (p.apiKeyEnv === varName) ids.add(id);
+        }
+        for (const id of ids) {
+          if (val) await runtime.setRuntimeApiKey(id, val);
+          else await runtime.removeRuntimeApiKey(id);
+        }
+      }
+    },
+    async roles(next) {
+      const nextRoles = resolveRoles(next.roles, { approvalDecision: cfg.experimental.approvalDecision });
+      validateRoleModels(runtime, nextRoles, {
+        approvalDecision: cfg.experimental.approvalDecision,
+        providers: next.providers,
+        log,
+      });
+      for (const [name, nextRole] of nextRoles) {
+        const cur = roles.get(name);
+        if (cur && nextRole) {
+          cur.primary = nextRole.primary;
+          cur.fallback = [...nextRole.fallback];
+        } else {
+          roles.set(name, nextRole);
+        }
+      }
+      const nextVision = nextRoles.get("vision");
+      if (nextVision) onVisionRoleChanged?.(nextVision);
+      cfg.roles = next.roles;
+    },
+  };
+}
 
 const COPY_FIELD: Record<string, (dst: RhoConfig, src: RhoConfig) => void> = {
   "runs.max_turns": (d, s) => { d.runs.maxTurns = s.runs.maxTurns; },
@@ -90,7 +201,7 @@ export async function applyLiveConfig(
     }
   }
 
-  for (const how of ["providerKey", "models", "roles"] as const) {
+  for (const how of ["models", "providerKey", "roles"] as const) {
     const keys = hookGroups[how];
     if (keys.length === 0) continue;
     const fn = target.hooks[how];

@@ -136,23 +136,20 @@ type Complete = (model: Model<any>, context: Context, signal?: AbortSignal) => P
 
 /** Decides tool calls that need approval with the approval role's model (with retry + fallback). Never throws: any failure escalates. */
 export class RoleDecider implements ApprovalDecider {
-  private readonly refs: ModelRef[];
-
   constructor(
     private readonly runtime: ModelRuntime,
-    refOrRole: ModelRef | Pick<ResolvedRole, "primary" | "fallback">,
+    private readonly refOrRole: ModelRef | Pick<ResolvedRole, "primary" | "fallback"> | (() => ModelRef | Pick<ResolvedRole, "primary" | "fallback">),
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
     private readonly timeoutMs = 60_000,
     private readonly retryOpts: Pick<RetryOptions, "maxRetries" | "baseDelayMs" | "sleep"> = {},
     private readonly onUsage?: UsageSink,
-  ) {
-    this.refs = roleRefs(refOrRole);
-  }
+  ) {}
 
   async decide(req: DecisionRequest, signal?: AbortSignal): Promise<Decision> {
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const refs = roleRefs(typeof this.refOrRole === "function" ? this.refOrRole() : this.refOrRole);
       const { systemPrompt, user } = decisionPrompt(req);
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
       const timedOut = new Promise<never>((_, reject) => {
@@ -163,7 +160,7 @@ export class RoleDecider implements ApprovalDecider {
       });
       const tryAll = async (): Promise<Decision> => {
         let lastErr: unknown;
-        for (const [idx, ref] of this.refs.entries()) {
+        for (const [idx, ref] of refs.entries()) {
           if (combined.aborted) throw new Error("aborted");
           try {
             const model = findModel(this.runtime, ref);
@@ -203,7 +200,7 @@ export class RoleDecider implements ApprovalDecider {
             return parseDecision(text);
           } catch (e) {
             lastErr = e;
-            if (combined.aborted || idx + 1 >= this.refs.length) break;
+            if (combined.aborted || idx + 1 >= refs.length) break;
             log.warn(`approval model ${ref.provider}/${ref.model} failed (${e instanceof Error ? e.message : String(e)}); trying fallback`, "approval");
           }
         }
