@@ -3,7 +3,7 @@ import type { LiveHow } from "../config/live.ts";
 import { ConfigError, type RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import { providerKeyEnvs } from "../models/choices.ts";
-import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
+import { resolveRoles, unaliasRoles, type ResolvedRole } from "../models/roles.ts";
 import { findModel, writeModelsJson } from "../models/runtime.ts";
 
 export type LiveSubHook = "roles" | "models" | "providerKey";
@@ -102,7 +102,7 @@ export function createGatewayLiveHooks(deps: GatewayLiveHooksDeps): LiveTarget["
       }
     },
     async roles(next) {
-      const nextRoles = resolveRoles(next.roles, { approvalDecision: cfg.experimental.approvalDecision });
+      const nextRoles = unaliasRoles(resolveRoles(next.roles, { approvalDecision: cfg.experimental.approvalDecision }));
       validateRoleModels(runtime, nextRoles, {
         approvalDecision: cfg.experimental.approvalDecision,
         providers: next.providers,

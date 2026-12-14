@@ -7,7 +7,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { parseConfig, type RhoConfig } from "../../src/config/load.ts";
 import { createNoteIndex, noteMarkers, recaller } from "../../src/memory/notes.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
-import { resolveRoles } from "../../src/models/roles.ts";
+import { resolveRoles, unaliasRoles } from "../../src/models/roles.ts";
 import { createModelRuntime, writeModelsJson } from "../../src/models/runtime.ts";
 import { RoleReflector } from "../../src/reflect/reflect.ts";
 import { buildView } from "../../src/reflect/view.ts";
@@ -403,6 +403,42 @@ describe("gateway live hooks for providerKey, models, and roles", () => {
       expect(badRes.failed).toHaveLength(1);
       expect(badRes.failed[0]!.key).toBe("roles.default");
       expect(defaultRole.primary).toEqual({ provider: "openai", model: "gpt-4o" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("roles hook with roles that fall back to default", () => {
+  const quietLog = { debug() {}, info() {}, warn() {}, error() {}, setLevel() {} } as unknown as Logger;
+
+  test("giving a previously unset role its own model leaves default and the other roles alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-live-roles-"));
+    try {
+      const agentDir = join(dir, "agent");
+      mkdirSync(agentDir, { recursive: true });
+      const text = (roles: string) =>
+        `[general]\ntimezone = "UTC"\n[web]\nenabled = true\nlisten = "127.0.0.1:0"\n[roles]\n${roles}\n`;
+      const env = { HOME: dir, ANTHROPIC_API_KEY: "sk-ant-test" };
+      const cfg = parseConfig(text('default = "anthropic/claude-sonnet-4-5"'), env, join(dir, "config.toml"));
+      await writeModelsJson(agentDir, cfg.providers, cfg.models);
+      const runtime = await createModelRuntime(agentDir);
+      const roles = unaliasRoles(resolveRoles(cfg.roles));
+      const defaultRole = roles.get("default")!;
+      const compactRole = roles.get("compact")!;
+      const hooks = createGatewayLiveHooks({ cfg, agentDir, runtime, roles, catalog: { refresh: async () => {} }, log: quietLog });
+
+      const next = parseConfig(
+        text('default = "anthropic/claude-sonnet-4-5"\nplan = "anthropic/claude-sonnet-4-6"'),
+        env,
+        join(dir, "config.toml"),
+      );
+      await hooks.roles!(next, ["roles.plan"], env);
+
+      expect(defaultRole.primary.model).toBe("claude-sonnet-4-5");
+      expect(compactRole.primary.model).toBe("claude-sonnet-4-5");
+      expect(roles.get("default")).toBe(defaultRole);
+      expect(roles.get("plan")!.primary.model).toBe("claude-sonnet-4-6");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

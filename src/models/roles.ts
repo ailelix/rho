@@ -81,3 +81,12 @@ export function validateConfig(text: string, env: Record<string, string | undefi
   resolveRoles(cfg.roles, { approvalDecision: cfg.experimental.approvalDecision });
   return cfg;
 }
+
+/**
+ * resolveRoles gives every unset role the same object as the role it falls back to. A live config change updates
+ * role objects in place (holders such as the Router keep a reference), so each name needs an object of its own;
+ * otherwise setting one role would change every role sharing it.
+ */
+export function unaliasRoles(roles: Map<string, ResolvedRole | null>): Map<string, ResolvedRole | null> {
+  return new Map([...roles].map(([name, r]) => [name, r && { ...r, fallback: [...r.fallback] }]));
+}

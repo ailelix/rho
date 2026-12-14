@@ -54,7 +54,7 @@ import { memorySearchTool, memoryStatusTool } from "../memory/tools.ts";
 import { pruneActivity, runManualUpkeep, runUpkeepTask, type UpkeepTaskOptions } from "../memory/upkeep-run.ts";
 import { ModelCatalog } from "../models/catalog.ts";
 import { parseModelRef, type ModelRef } from "../models/ref.ts";
-import { resolveRoles, type ResolvedRole } from "../models/roles.ts";
+import { resolveRoles, unaliasRoles, type ResolvedRole } from "../models/roles.ts";
 import { createModelRuntime, findModel, knownProviderIds, supportsImages, writeModelsJson } from "../models/runtime.ts";
 import { buildPlatforms, checkPlatformTokens } from "./platforms.ts";
 import { RoleGoalJudge, type GoalJudge } from "../reflect/goal.ts";
@@ -588,7 +588,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   });
   void catalog.refresh().catch(() => {});
 
-  const roles = resolveRoles(cfg.roles, { approvalDecision: cfg.experimental.approvalDecision });
+  // One object per role name, so a live roles change can update each in place without touching the others.
+  const roles = unaliasRoles(resolveRoles(cfg.roles, { approvalDecision: cfg.experimental.approvalDecision }));
   validateRoleModels(runtime, roles, { approvalDecision: cfg.experimental.approvalDecision, providers: cfg.providers });
   const defaultRole = roles.get("default");
   const compactRole = roles.get("compact");
