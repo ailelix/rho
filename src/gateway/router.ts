@@ -1231,12 +1231,19 @@ export class Router implements Gateway, RouterApi {
     if (busy) await out.ack("queued");
   }
 
-  /** Marks every loaded session to pick up an owner edit before its next run. A pending /refresh keeps its report. */
+  /**
+   * Marks every open session (a live agent; not a subagent or install run) to pick up an owner edit before its next
+   * run, and returns how many there are. A session with no agent needs nothing: it reads fresh state when it opens.
+   * A pending /refresh keeps its report.
+   */
   reloadOpenSessions(): number {
+    let n = 0;
     for (const s of this.sessions.values()) {
+      if (!s.agent || s.isSubagent || s.isInstall) continue;
       if (s.reloadWanted !== "refresh") s.reloadWanted = "edit";
+      n++;
     }
-    return this.sessions.size;
+    return n;
   }
 
   /**

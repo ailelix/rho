@@ -2521,6 +2521,37 @@ describe("plans", () => {
 });
 
 describe("reloadOpenSessions", () => {
+  test("counts only sessions with a live agent, not idle-closed ones", async () => {
+    const h = setup();
+    h.next().replyWith("a");
+    await h.router.message(place, recorder(), "open a");
+    await h.router.whenIdle(place);
+    h.clock.t += 31 * 60_000;
+    await h.router.sweepIdle();
+    expect(h.router.reloadOpenSessions()).toBe(0);
+  });
+
+  test("does not count a running subagent", async () => {
+    const sub = new FakeAgent();
+    const hold = sub.hold();
+    const h = setup({
+      opts: {
+        roles: new Map([["default", { primary, fallback: [] }], ["smol", { primary, fallback: [] }]]),
+        openSubagent: async () => sub,
+      },
+    });
+    h.next().replyWith("parent");
+    await h.router.message(place, recorder(), "open");
+    await h.router.whenIdle(place);
+    const parent = h.router.sessionState(h.sid());
+    const run = h.router.runSubagent(parent, "sub task", "smol");
+    await waitFor(() => sub.isStreaming);
+    expect(h.router.reloadOpenSessions()).toBe(1);
+    hold.release("sub done");
+    await run;
+  });
+
+
   test("reloadOpenSessions marks every loaded session and counts them", async () => {
     const h = setup();
     const a = h.next().replyWith("first a");
