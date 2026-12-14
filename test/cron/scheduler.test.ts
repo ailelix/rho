@@ -895,3 +895,60 @@ describe("webhook triggers", () => {
     expect(runs.list()[0]).toMatchObject({ kind: "watch", cronEntryId: e.id, trigger: "webhook", status: "done" });
   });
 });
+
+describe("not-resumed background error marking", () => {
+  test("a claimed task trigger with resumeCount = 1 marks the entry's interrupted run row", async () => {
+    const e = entry({ nextAt: new Date("2026-11-20T10:00:00Z"), name: "Claimed loop" });
+    const t = store.claim(e, e.nextAt!, NOW, TZ);
+    store.setResumeCount(t.id, 1);
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    runs.start({ id: "run-1", kind: "cron", trigger: "cron", cronEntryId: e.id, startedAt: NOW.getTime() - 1000 });
+    runs.markInterrupted(NOW.getTime());
+
+    const s = scheduler({ runs, runTask: async () => "nope" });
+    s.start();
+    await s.stop();
+
+    expect(runs.get("run-1")).toMatchObject({
+      notResumed: true,
+      replyHead: "interrupted twice; not resumed",
+    });
+  });
+
+  test("with auto_resume off, a running task marks the entry's interrupted run row", async () => {
+    const e = entry({ nextAt: new Date("2026-11-20T10:00:00Z"), name: "Off task" });
+    const t = store.claim(e, e.nextAt!, NOW, TZ);
+    store.finish(t.id, { status: "running" });
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    runs.start({ id: "run-1", kind: "cron", trigger: "cron", cronEntryId: e.id, startedAt: NOW.getTime() - 1000 });
+    runs.markInterrupted(NOW.getTime());
+
+    const s = scheduler({ autoResume: false, runs, runTask: async () => "nope" });
+    s.start();
+    await s.stop();
+
+    expect(runs.get("run-1")).toMatchObject({
+      notResumed: true,
+      replyHead: "interrupted by a restart; [runs] auto_resume is off",
+    });
+  });
+
+  test("a watch trigger cut off is not marked not resumed", async () => {
+    const watch = new WatchStore(db);
+    const e = entry({ kind: "watch", body: "check", criteria: "important", nextAt: NOW, name: "Watch1" });
+    store.claim(e, e.nextAt!, NOW, TZ);
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    runs.start({ id: "watch-run", kind: "watch", trigger: "cron", cronEntryId: e.id, startedAt: NOW.getTime() - 1000 });
+    runs.markInterrupted(NOW.getTime());
+
+    const s = scheduler({
+      runs,
+      watch: { store: watch, gate: async () => ({ ok: true, output: "" }), triage: async () => [] },
+    });
+    s.start();
+    await s.stop();
+
+    expect(runs.get("watch-run")).toMatchObject({ notResumed: false });
+    expect(runs.recentErrors(0)).toEqual([]);
+  });
+});

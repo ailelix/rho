@@ -1026,6 +1026,7 @@ export class Router implements Gateway, RouterApi {
         store.setResumeCount(rec.id, 0);
         store.setRunOwnerTexts(rec.id, null);
         store.setRunPeer(rec.id, null);
+        this.core.o.runStore?.markNotResumed({ sessionId: rec.id }, why);
         const g = goals?.get(rec.id);
         if (g && g.status === "active") goals?.set({ ...g, status: "paused" });
         if (off) this.core.log.info(`session ${short} (${title}) ${why}`, targetKey);

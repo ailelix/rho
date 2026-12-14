@@ -114,7 +114,9 @@ export class Scheduler {
       const silent = entry.place === SILENT_PLACE;
       if (t.status === "claimed") {
         if (resumes >= 1) {
-          this.o.store.finish(t.id, { status: "interrupted", output: "interrupted twice; not resumed" });
+          const output = "interrupted twice; not resumed";
+          this.o.store.finish(t.id, { status: "interrupted", output });
+          this.o.runs?.markNotResumed({ cronEntryId: entry.id }, output);
           this.cleanupSessionFile(t);
           if (!silent) {
             void this.post(entry.place, `⚠️ cron (${entryName(entry)}): interrupted twice and was not resumed.`, t.id).catch(() => []);
@@ -127,7 +129,9 @@ export class Scheduler {
       }
       // status === "running"
       if (resumes >= 1) {
-        this.o.store.finish(t.id, { status: "interrupted", output: "interrupted twice; not resumed" });
+        const output = "interrupted twice; not resumed";
+        this.o.store.finish(t.id, { status: "interrupted", output });
+        this.o.runs?.markNotResumed({ cronEntryId: entry.id }, output);
         this.cleanupSessionFile(t);
         this.log.warn(`cron entry ${entry.id} (${entryName(entry)}) was interrupted twice; not resuming`, "cron");
         if (!silent) {
@@ -136,7 +140,9 @@ export class Scheduler {
         continue;
       }
       if (this.o.autoResume === false) {
-        this.o.store.finish(t.id, { status: "interrupted", output: "interrupted by a restart; [runs] auto_resume is off" });
+        const output = "interrupted by a restart; [runs] auto_resume is off";
+        this.o.store.finish(t.id, { status: "interrupted", output });
+        this.o.runs?.markNotResumed({ cronEntryId: entry.id }, output);
         this.cleanupSessionFile(t);
         this.log.warn(`cron entry ${entry.id} (${entryName(entry)}) was interrupted by a restart; not resuming (auto_resume is off)`, "cron");
         continue;

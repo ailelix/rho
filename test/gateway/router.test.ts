@@ -4216,3 +4216,56 @@ describe("/learn", () => {
     }
   });
 });
+
+describe("resumeInterrupted background error marking", () => {
+  test("marks interrupted run notResumed when interrupted twice, and leaves resumed run unmarked", async () => {
+    const db = openDb(":memory:");
+    const runStore = new RunStore(db);
+    const h = setup({ opts: { runStore } });
+    h.outs.set(storeKey(place), recorder());
+
+    const sid = attachSession(h.store, place);
+    // First interruption (resumeCount = 0): session is resumed, so r1 stays unmarked.
+    runStore.start({ id: "r1", kind: "chat", trigger: "message", sessionId: sid, startedAt: h.clock.t - 2000 });
+    runStore.markInterrupted(h.clock.t - 1500);
+    h.store.setRunning(sid, true);
+    h.next().replyWith("resumed ok");
+    expect(await h.router.resumeInterrupted()).toBe(1);
+    await h.router.whenIdle(place);
+    expect(runStore.get("r1")).toMatchObject({ notResumed: false });
+
+    // Second interruption while a resumed run is active (resumeCount = 1): crash-loop guard stops resume and marks only r2.
+    runStore.start({ id: "r2", kind: "resume", trigger: "resume", sessionId: sid, startedAt: h.clock.t - 500 });
+    runStore.markInterrupted(h.clock.t);
+    h.store.setRunning(sid, true);
+    h.store.setResumeCount(sid, 1);
+    expect(await h.router.resumeInterrupted()).toBe(0);
+    expect(runStore.get("r1")).toMatchObject({ notResumed: false });
+    const errs = runStore.recentErrors(0);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toMatchObject({
+      id: "r2",
+      kind: "resume",
+      notResumed: true,
+      replyHead: "was interrupted twice and was not resumed",
+    });
+    db.close();
+  });
+
+  test("marks interrupted run notResumed when auto_resume is off", async () => {
+    const db = openDb(":memory:");
+    const runStore = new RunStore(db);
+    const h = setup({ runs: { autoResume: false }, opts: { runStore } });
+    const sid = attachSession(h.store, place);
+    runStore.start({ id: "r1", kind: "chat", trigger: "message", sessionId: sid, startedAt: h.clock.t - 1000 });
+    runStore.markInterrupted(h.clock.t);
+    h.store.setRunning(sid, true);
+
+    expect(await h.router.resumeInterrupted()).toBe(0);
+    expect(runStore.get("r1")).toMatchObject({
+      notResumed: true,
+      replyHead: "was interrupted by a restart and was not resumed ([runs] auto_resume is off)",
+    });
+    db.close();
+  });
+});
