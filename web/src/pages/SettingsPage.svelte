@@ -8,7 +8,8 @@
   import { apiGet, apiPost, apiPut } from "../lib/api.ts";
   import { formatTokens } from "../lib/format.ts";
   import ModelPicker from "../components/ModelPicker.svelte";
-  import { decisionModelLists, modelLists } from "../lib/models.svelte.ts";
+  import { decisionModelLists, modelLists, reloadModelLists } from "../lib/models.svelte.ts";
+  import { touchesModelLists } from "../lib/model-cache.ts";
   import { initFonts } from "../lib/fonts.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import { theme, type ThemeMode } from "../lib/theme.svelte.ts";
@@ -182,6 +183,8 @@
   }
 
   function showSaved(next?: SettingsSnapshot, prevPending: string[] = []): void {
+    // The pickers' hints come from cached lists: a live provider, model or key change makes them stale now.
+    if (next && touchesModelLists(next.appliedLive)) reloadModelLists();
     if (next && next.appliedLive.length > 0) {
       const notes = liveNotes(next.appliedLive).map((n) =>
         i18n.t(n === "models" ? "app.settings.liveNoteModels" : n === "sessions" ? "app.settings.liveNoteSessions" : "app.settings.liveNoteGoal"),
