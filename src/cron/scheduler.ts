@@ -157,7 +157,9 @@ export class Scheduler {
         this.launch(entry, { ...t, resumeCount: resumes + 1 }, true);
         continue;
       }
+      // No resume path (a job, or a task whose session file is gone): rho gives it up, so Activity lists it.
       this.o.store.finish(t.id, { status: "interrupted" });
+      this.o.runs?.markNotResumed({ cronEntryId: entry.id }, "interrupted by a restart; not resumed");
       this.cleanupSessionFile(t);
     }
     for (const entryId of webhookEntriesToPump) {

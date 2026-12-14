@@ -933,6 +933,21 @@ describe("not-resumed background error marking", () => {
     });
   });
 
+  test("a cut-off job run, which has no resume path, is marked not resumed", async () => {
+    const e = entry({ kind: "job", body: "echo hi", nextAt: new Date("2026-11-20T10:00:00Z"), name: "Nightly job" });
+    const t = store.claim(e, e.nextAt!, NOW, TZ);
+    store.finish(t.id, { status: "running" });
+    const runs = new RunStore(db, { now: () => NOW.getTime() });
+    runs.start({ id: "job-run", kind: "job", trigger: "cron", cronEntryId: e.id, startedAt: NOW.getTime() - 1000 });
+    runs.markInterrupted(NOW.getTime());
+
+    const s = scheduler({ runs, runTask: async () => "nope" });
+    s.start();
+    await s.stop();
+
+    expect(runs.get("job-run")).toMatchObject({ notResumed: true, replyHead: "interrupted by a restart; not resumed" });
+  });
+
   test("a watch trigger cut off is not marked not resumed", async () => {
     const watch = new WatchStore(db);
     const e = entry({ kind: "watch", body: "check", criteria: "important", nextAt: NOW, name: "Watch1" });
