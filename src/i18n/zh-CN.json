@@ -107,8 +107,8 @@
       "title": "活动",
       "errors": {
         "title": "后台错误",
-        "dismiss": "知道了",
-        "dismissAll": "全部知道了",
+        "dismiss": "忽略",
+        "dismissAll": "全部忽略",
         "open": "打开"
       },
       "filters": {
