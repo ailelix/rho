@@ -282,18 +282,17 @@ describe("Activity API", () => {
     const afterOne = (await (await authed(h, "/api/activity/pinned")).json()) as { errors: { id: string }[] };
     expect(afterOne.errors.map((r) => r.id)).toEqual(["int-1"]);
 
-    // A failure started after the dismiss-all request's time bound stays visible.
-    h.runs.start({ id: "newer-fail", kind: "job", trigger: "cron", cronEntryId: "e2", startedAt: NOW + 5000 });
+    // A failure the page did not show yet (it failed after the list was drawn) stays visible.
+    h.runs.start({ id: "newer-fail", kind: "job", trigger: "cron", cronEntryId: "e2", startedAt: NOW - 500 });
     h.runs.finish("newer-fail", { status: "failed", replyHead: "newer boom" });
-    h.setNow(NOW);
 
     expect((await authed(h, "/api/activity/errors/dismiss-all", { method: "GET" })).status).toBe(405);
-    const dismissAll = await authed(h, "/api/activity/errors/dismiss-all", { method: "POST", body: "{}" });
+    expect((await authed(h, "/api/activity/errors/dismiss-all", { method: "POST", body: "{}" })).status).toBe(400);
+    const dismissAll = await authed(h, "/api/activity/errors/dismiss-all", { method: "POST", body: JSON.stringify({ ids: ["int-1"] }) });
     expect(dismissAll.status).toBe(200);
     expect(await dismissAll.json()).toEqual({ ok: true, dismissed: 1 });
     expect(h.pinnedChanges).toBe(2);
 
-    h.setNow(NOW + 6000);
     const afterAll = (await (await authed(h, "/api/activity/pinned")).json()) as { errors: { id: string }[] };
     expect(afterAll.errors.map((r) => r.id)).toEqual(["newer-fail"]);
   });

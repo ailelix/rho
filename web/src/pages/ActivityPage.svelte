@@ -277,7 +277,7 @@
 
   async function dismissAllErrors(): Promise<void> {
     try {
-      await apiPost("/api/activity/errors/dismiss-all", {});
+      await apiPost("/api/activity/errors/dismiss-all", { ids: (pinned?.errors ?? []).map((r) => r.id) });
       actionMessage = t("actions.dismissed");
       await loadPinned();
     } catch (e) {

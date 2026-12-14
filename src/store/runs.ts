@@ -279,14 +279,18 @@ export class RunStore {
     return r.changes > 0;
   }
 
-  dismissAllErrors(since: number, until: number): number {
+  /**
+   * Dismisses the listed runs that are background errors: the ones the owner saw on the page, so an error that
+   * landed after the list was drawn stays. Ids that are not errors are ignored.
+   */
+  dismissErrors(ids: readonly string[]): number {
+    if (ids.length === 0) return 0;
     const r = this.db.query(
       `UPDATE runs SET error_dismissed = 1
        WHERE error_dismissed = 0
-         AND started_at >= ?
-         AND started_at <= ?
+         AND id IN (${ids.map(() => "?").join(", ")})
          AND ((status = 'failed' AND kind <> 'chat') OR (status = 'interrupted' AND not_resumed = 1))`,
-    ).run(since, until);
+    ).run(...ids);
     return r.changes;
   }
 

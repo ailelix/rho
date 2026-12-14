@@ -172,18 +172,21 @@ describe("RunStore", () => {
     db.close();
   });
 
-  test("dismiss all stops at the time bound", () => {
+  test("dismissing the shown errors leaves any error the owner has not seen", () => {
     const { db, runs } = setup();
     runs.start({ id: "e1", kind: "cron", trigger: "cron", startedAt: NOW - 3000 });
     runs.finish("e1", { status: "failed", replyHead: "err 1" });
     runs.start({ id: "e2", kind: "job", trigger: "job", startedAt: NOW - 2000 });
     runs.finish("e2", { status: "failed", replyHead: "err 2" });
-    runs.start({ id: "e3", kind: "watch", trigger: "watch", startedAt: NOW - 1000 });
-    runs.finish("e3", { status: "failed", replyHead: "err 3" });
+    runs.start({ id: "e3", kind: "watch", trigger: "watch", startedAt: NOW - 4000 });
+    runs.finish("e3", { status: "failed", replyHead: "err 3 (failed after the page was drawn)" });
+    runs.start({ id: "ok", kind: "job", trigger: "job", startedAt: NOW - 1000 });
+    runs.finish("ok", { status: "done" });
 
     const since = NOW - ERROR_PIN_DAYS * 86400_000;
-    expect(runs.dismissAllErrors(since, NOW - 2000)).toBe(2);
+    expect(runs.dismissErrors(["e1", "e2", "ok", "missing"])).toBe(2);
     expect(runs.recentErrors(since).map((r) => r.id)).toEqual(["e3"]);
+    expect(runs.get("ok")?.errorDismissed).toBe(false);
     db.close();
   });
 

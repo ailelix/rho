@@ -96,8 +96,14 @@ export async function handleActivityApi(ctx: WebRequestContext, deps: ActivityDe
 
   if (path === "/api/activity/errors/dismiss-all") {
     if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
-    const until = now();
-    const dismissed = deps.runs.dismissAllErrors(until - ERROR_PIN_DAYS * DAY_MS, until);
+    const parsed = await bodyOf(req);
+    if (!parsed.ok) return parsed.res;
+    // The page sends the errors it shows; one that arrived after it was drawn is not dismissed unseen.
+    const ids = parsed.body.ids;
+    if (!Array.isArray(ids) || ids.length > 200 || !ids.every((id) => typeof id === "string")) {
+      return json({ error: "ids must be an array of at most 200 run ids" }, 400);
+    }
+    const dismissed = deps.runs.dismissErrors(ids as string[]);
     deps.onPinnedChanged?.();
     return json({ ok: true, dismissed });
   }
