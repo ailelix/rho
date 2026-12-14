@@ -105,8 +105,8 @@ export interface WebPlatformOptions {
   inbox: string;
   commands: CommandRegistry;
   listSessions?: (placeKey: string) => WebSessionItem[];
-  cleanupProgress?: boolean;
-  secretTimeoutMs?: number;
+  cleanupProgress?: boolean | (() => boolean);
+  secretTimeoutMs?: number | (() => number);
   /** Cache for the owner's image attachments; without it the live frame only carries the count. */
   media?: MediaStore;
 }
@@ -284,8 +284,9 @@ export class WebPlatform implements Platform {
       };
       const onAbort = () => finish(undefined);
       signal?.addEventListener("abort", onAbort, { once: true });
-      if (this.o.secretTimeoutMs && this.o.secretTimeoutMs > 0) {
-        timer = setTimeout(() => finish(undefined), this.o.secretTimeoutMs);
+      const timeoutMs = typeof this.o.secretTimeoutMs === "function" ? this.o.secretTimeoutMs() : this.o.secretTimeoutMs;
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => finish(undefined), timeoutMs);
         timer.unref?.();
       }
       this.pendingSecrets.set(id, { request, resolve: finish, cleanup });

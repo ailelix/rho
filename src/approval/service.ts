@@ -158,7 +158,7 @@ export class Approvals implements ApprovalControl {
   private readonly shown = new Map<string, Shown>();
   private readonly byId = new Map<string, string>();
   private readonly tails = new Map<string, Promise<void>>();
-  private readonly configRules: { allow: Rule[]; ask: Rule[]; deny: Rule[] };
+  private configRules: { allow: Rule[]; ask: Rule[]; deny: Rule[] };
   private readonly after: (fn: () => void, ms: number) => () => void;
   private readonly log: Logger;
   private readonly newId: () => string;
@@ -174,6 +174,14 @@ export class Approvals implements ApprovalControl {
     this.tmpDir = o.tmpDir ?? (process.env.TMPDIR || undefined);
     const dirs = o.scratchDirs ?? ["/tmp", ...(this.tmpDir ? [this.tmpDir] : [])];
     this.scratchDirs = [...new Set(dirs.map((d) => realish(d)))].filter((d) => d !== "/");
+  }
+
+  setConfigRules(config: { allow: string[]; ask: string[]; deny: string[] }): void {
+    this.configRules = {
+      allow: config.allow.map(parseRule),
+      ask: config.ask.map(parseRule),
+      deny: config.deny.map(parseRule),
+    };
   }
 
   beginRun(place: string, run: RunInfo): void {

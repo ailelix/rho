@@ -21,7 +21,7 @@ export interface TuiPlatformOptions {
   /** The workspace, for `send_file`. */
   workspace: string;
   /** `[approval] timeout_seconds` in ms: an unanswered secret ask resolves undefined after it. */
-  secretTimeoutMs?: number;
+  secretTimeoutMs?: number | (() => number);
   log?: Logger;
 }
 

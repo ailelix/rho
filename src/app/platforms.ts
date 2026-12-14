@@ -15,7 +15,7 @@ export interface PlatformDeps {
   inbox: string;
   isNewPlace(key: string): boolean;
   cronStore: CronStore;
-  secretTimeoutMs: number;
+  secretTimeoutMs: number | (() => number);
   dataDir: string;
   transcribe?: TranscribeAudio;
 }

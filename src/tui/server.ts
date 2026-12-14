@@ -61,7 +61,7 @@ export interface TuiServerOptions {
   place: Place;
   log?: Logger;
   /** `[approval] timeout_seconds` in ms: an unanswered secret ask resolves undefined after it. */
-  secretTimeoutMs?: number;
+  secretTimeoutMs?: number | (() => number);
   /** Schedules the handshake deadline; injectable so tests need not wait 5 s. */
   after?(fn: () => void, ms: number): () => void;
 }
@@ -97,7 +97,7 @@ interface Peer {
 const pendingSecrets = new Map<string, (value: string | undefined) => void>();
 
 /** The one Outgoing shape: every frame the gateway produces, over whatever sink. Shared with the private engine. */
-export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: number): Outgoing => ({
+export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: number | (() => number)): Outgoing => ({
   reply: async (text) => send({ t: "reply", text }),
   typing: async () => {},
   progress: async (line) => send({ t: "progress", line }),
@@ -118,8 +118,9 @@ export const outgoingOver = (send: (frame: ServerFrame) => void, timeoutMs?: num
     pendingSecrets.set(id, done.resolve);
     const onAbort = () => done.resolve(undefined);
     signal?.addEventListener("abort", onAbort, { once: true });
-    send({ t: "secret", id, name, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
-    const timer = timeoutMs === undefined ? undefined : setTimeout(() => done.resolve(undefined), timeoutMs);
+    const ms = typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
+    send({ t: "secret", id, name, ...(ms !== undefined ? { timeoutMs: ms } : {}) });
+    const timer = ms === undefined ? undefined : setTimeout(() => done.resolve(undefined), ms);
     return done.promise.finally(() => {
       if (timer !== undefined) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);

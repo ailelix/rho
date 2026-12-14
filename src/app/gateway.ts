@@ -43,6 +43,7 @@ import { installWiring } from "../install/wiring.ts";
 import { log, type Level } from "../log.ts";
 import { RotatingFileSink, terminalTee } from "../utils/log-file.ts";
 import { postToHomeChannels, SHUTDOWN_NOTICE } from "./home.ts";
+import { applyLiveConfig } from "./live-config.ts";
 import { knownPlaces } from "./places.ts";
 import { ensureFiles, memoryPaths, readMemory } from "../memory/files.ts";
 import { loadRhoMcpConfig } from "../mcp/config.ts";
@@ -279,8 +280,8 @@ export function buildRouter(d: RouterDeps): Router {
       ? {
         reflect: {
           reflector,
-          maxChars: cfg.reflect.maxChars,
-          withheld: cfg.reflect.withheldResults,
+          get maxChars() { return cfg.reflect.maxChars; },
+          get withheld() { return cfg.reflect.withheldResults; },
           revise: async (agent, view, verdict, _turn, runPrompt) => {
             // The Router only calls this for a concern or a blocker.
             const note = verdict.kind === "concern" || verdict.kind === "blocker" ? verdict.note : "";
@@ -717,9 +718,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   };
   const recallFn = noteIndex
     ? recaller(noteIndex, {
-        maxNotes: cfg.memory.injectMaxNotes,
-        maxBytes: cfg.memory.injectMaxBytes,
-        genericShare: cfg.memory.genericShare,
+        get maxNotes() { return cfg.memory.injectMaxNotes; },
+        get maxBytes() { return cfg.memory.injectMaxBytes; },
+        get genericShare() { return cfg.memory.genericShare; },
       })
     : undefined;
   if (cfg.memory.enabled) {
@@ -755,20 +756,20 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     : io.noPlatforms
       ? []
       : [...buildPlatforms(cfg, {
-          commands, inbox, isNewPlace, cronStore, secretTimeoutMs: cfg.approval.timeoutSeconds * 1000, dataDir,
+          commands, inbox, isNewPlace, cronStore, secretTimeoutMs: () => cfg.approval.timeoutSeconds * 1000, dataDir,
           ...(transcribeAudio ? { transcribe: transcribeAudio } : {}),
         }).values()];
   const tui = io.noTuiSocket ? undefined : new TuiPlatform({
     path: join(dataDir, "rho.sock"), runs: cfg.runs, commands, workspace,
-    secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
+    secretTimeoutMs: () => cfg.approval.timeoutSeconds * 1000,
   });
   const webOn = cfg.web.enabled && !io.noPlatforms && !io.noWeb;
   const webPlatform = webOn
     ? new WebPlatform({
         workspace, inbox, commands, media,
         listSessions: (k) => router.sessionList(k),
-        cleanupProgress: cfg.runs.cleanupProgress,
-        secretTimeoutMs: cfg.approval.timeoutSeconds * 1000,
+        cleanupProgress: () => cfg.runs.cleanupProgress,
+        secretTimeoutMs: () => cfg.approval.timeoutSeconds * 1000,
       })
     : undefined;
   if (webPlatform) {
@@ -813,8 +814,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   }
 
   const reflectRole = roles.get("reflect");
-  const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage) : undefined;
-  const goalJudge = new RoleGoalJudge(runtime, reflectRole?.primary, undefined, cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage);
+  const reflector = reflectRole ? new RoleReflector(runtime, reflectRole.primary, undefined, () => cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage) : undefined;
+  const goalJudge = new RoleGoalJudge(runtime, reflectRole?.primary, undefined, () => cfg.reflect.timeoutSeconds * 1000, undefined, recordUsage);
   const titleRole = roles.get("title");
   const router = buildRouter({
     cfg, runtime, envFile, store, plans, goals, goalJudge, commands, roles, defaultRole, reflector, approvals,
@@ -874,6 +875,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
         configFile: cfg.paths.configFile, envFile, agentDir, runtime, catalog, env: io.env,
         webSessions,
         onWebCredentialsChanged: () => webServer?.closeAuthenticatedSockets(),
+        onConfigChanged: (next, live, env) => applyLiveConfig({ cfg, log, approvals, hooks: {} }, next, live, env),
         settings2: {
           dataDir, workspace, cronStore, metaStore,
           watch: {

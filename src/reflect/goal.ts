@@ -106,13 +106,14 @@ export class RoleGoalJudge implements GoalJudge {
     private readonly runtime: ModelRuntime,
     private readonly ref: ModelRef | undefined,
     private readonly complete: Complete = (m, c, signal) => runtime.completeSimple(m, c, { signal }),
-    private readonly timeoutMs = 20_000,
+    private readonly timeoutMs: number | (() => number) = 20_000,
     private readonly log: Logger = defaultLog,
     private readonly onUsage?: UsageSink,
   ) {}
 
   async judge(input: GoalJudgeInput, signal?: AbortSignal): Promise<GoalVerdict> {
     if (signal?.aborted) return { kind: "blocked", need: "goal stopped" };
+    const timeoutMs = typeof this.timeoutMs === "function" ? this.timeoutMs() : this.timeoutMs;
     const timeout = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stopped = Promise.withResolvers<never>();
@@ -125,9 +126,9 @@ export class RoleGoalJudge implements GoalJudge {
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
       const timedOut = Promise.withResolvers<never>();
       timer = setTimeout(() => {
-        timedOut.reject(new Error(`no answer within ${this.timeoutMs} ms`));
+        timedOut.reject(new Error(`no answer within ${timeoutMs} ms`));
         timeout.abort();
-      }, this.timeoutMs);
+      }, timeoutMs);
       const call = this.complete(
         model,
         {

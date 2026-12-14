@@ -67,7 +67,7 @@ export class DiscordPlatform implements Platform {
     /** The cron triggers, for attributing a reply to one of rho's posted outputs. */
     private readonly cron?: { byMessageId(id: string): { output: string } | undefined },
     /** `[approval] timeout_seconds` in ms: an unanswered secret ask resolves undefined after it. */
-    private readonly secretTimeoutMs?: number,
+    private readonly secretTimeoutMs?: number | (() => number),
     private readonly transcribe?: TranscribeAudio,
   ) {}
 
@@ -197,10 +197,11 @@ export class DiscordPlatform implements Platform {
     const onAbort = () => done.resolve(undefined);
     signal?.addEventListener("abort", onAbort, { once: true });
     // The same timeout as any approval prompt: after it the ask settles unanswered and the button dies.
+    const timeoutMs = (typeof this.secretTimeoutMs === "function" ? this.secretTimeoutMs() : this.secretTimeoutMs) ?? 300_000;
     const timer = setTimeout(() => {
       done.resolve(undefined);
       void ask.message?.edit({ content: `🔑 **${name}**: not entered in time.`, components: [] }).catch(() => {});
-    }, this.secretTimeoutMs ?? 300_000);
+    }, timeoutMs);
     return done.promise.finally(() => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);

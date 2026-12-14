@@ -1132,4 +1132,13 @@ describe("approval records", () => {
     expect(records[0]).toMatchObject({ decidedBy: "none", outcome: "skipped (owner away)" });
     expect(records[0]!.detail.length).toBeLessThanOrEqual(500);
   });
+
+  test("setConfigRules updates deny, allow, and ask rules live", async () => {
+    const { svc } = setup("ask");
+    expect(await svc.check(P, bash("echo ok"), { sessionFile: SF })).toEqual({ allow: true });
+
+    svc.setConfigRules({ allow: [], ask: [], deny: ["Bash(echo ok)"] });
+    const denied = await svc.check(P, bash("echo ok"), { sessionFile: SF });
+    expect(denied).toMatchObject({ allow: false });
+  });
 });

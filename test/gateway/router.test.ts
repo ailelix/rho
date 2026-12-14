@@ -435,6 +435,27 @@ describe("Router", () => {
     expect(out.progressLines[0]).toBe("10/∞: 💻 bash {}");
   });
 
+  test("a lower max_turns applies from the next run", async () => {
+    const sharedRuns = { ...runs, maxTurns: 10 };
+    const h = setup({ opts: { runs: sharedRuns } });
+    const a1 = h.next();
+    const held = a1.hold();
+    const out1 = recorder();
+    await h.router.message(place, out1, "first");
+    await waitFor(() => a1.isStreaming);
+    sharedRuns.maxTurns = 2;
+    held.release("done first");
+    await h.router.whenIdle(place);
+    expect(out1.replies).toEqual(["done first"]);
+
+    a1.turns(10, "bash", { command: "ls" }, "partial");
+    const out2 = recorder();
+    await h.router.message(place, out2, "second");
+    await h.router.whenIdle(place);
+    expect(a1.aborted).toBe(1);
+    expect(out2.replies).toEqual(["partial\n\n⏹️ Stopped: reached 2 turns."]);
+  });
+
   test("max_minutes aborts via the injected timer; 0 sets no timer", async () => {
     const h = setup();
     const a = h.next();
@@ -1965,6 +1986,39 @@ describe("reflect", () => {
     await h.router.whenIdle(place);
     expect(reviews).toBe(1);
     expect(out.replies).toEqual(["the answer"]);
+  });
+
+  test("reflect.maxChars getter updates apply to the next review", async () => {
+    let maxChars = 2000;
+    const seen: string[] = [];
+    const h = setup({
+      opts: {
+        reflect: {
+          reflector: {
+            review: async (view) => {
+              seen.push(view.reply);
+              return verdict({ kind: "ok" }) as never;
+            },
+          },
+          get maxChars() { return maxChars; },
+          withheld: [],
+          revise: async () => undefined,
+        },
+      },
+    });
+    const a = h.next();
+    a.turns(1, "bash", { command: "ls" }, "A".repeat(1500));
+    await h.router.message(place, recorder(), "first");
+    await h.router.whenIdle(place);
+
+    maxChars = 500;
+    a.turns(1, "bash", { command: "ls" }, "B".repeat(1500));
+    await h.router.message(place, recorder(), "second");
+    await h.router.whenIdle(place);
+
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.length).toBeGreaterThan(seen[1]!.length);
+    expect(seen[1]!.length).toBeLessThanOrEqual(500);
   });
 
   test("an aside rides along as an italic note", async () => {
