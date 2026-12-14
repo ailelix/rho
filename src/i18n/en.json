@@ -291,7 +291,7 @@
       "back": "Back",
       "selectPrompt": "Select a file or note to read.",
       "unsavedChangesConfirm": "Discard unsaved changes?",
-      "savedApplied": "Saved. {n} open sessions will use it from their next message.",
+      "savedApplied": "Saved. {n} open session(s) will use it from their next message.",
       "savedNoSessions": "Saved. No open sessions; new sessions will use it."
     },
     "settings": {

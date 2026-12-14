@@ -177,8 +177,9 @@
       const res = await apiGet<{ notes: MemoryNoteSummary[] }>(`/api/memory/notes?q=${encodeURIComponent(noteQuery)}`);
       if (request !== searchRequest) return;
       notesList = sortNotes(res.notes);
-      if (selected?.kind === "note" && !noteIsNew) {
-        selectedNote = notesList.find((n) => n.slug === selected.slug) ?? selectedNote;
+      const current = selected;
+      if (current?.kind === "note" && !noteIsNew) {
+        selectedNote = notesList.find((n) => n.slug === current.slug) ?? selectedNote;
       }
     } catch (e) {
       if (request === searchRequest) error = errorMessage(e);
