@@ -3,6 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { log } from "../log.ts";
 import { loadDotenv, parseConfig, type RhoConfig } from "../config/load.ts";
+import { classifyChanges, configChanges, envChanges, type LiveHow } from "../config/live.ts";
 import { readConfigText, renderEnv, writeConfig } from "../config/write.ts";
 import { modelChoices, providerChoices, providerKeyEnv, providerKeyEnvs } from "../models/choices.ts";
 import { KNOWN_ROLES, validateConfig } from "../models/roles.ts";
@@ -127,6 +128,8 @@ export interface PlatformsSnapshot {
 
 export interface SettingsSnapshot {
   restartRequired: boolean;
+  pendingRestart: string[];
+  appliedLive: string[];
   /** A restart was requested and this process is draining its runs before it exits. */
   restarting: boolean;
   /** Differs between processes: the WebUI waits for a new one to know a restart finished. */
@@ -189,6 +192,11 @@ export interface SettingsHandlerDeps {
   env: Record<string, string | undefined>;
   webSessions?: WebSessionStore;
   onWebCredentialsChanged?: () => void;
+  onConfigChanged?: (
+    next: RhoConfig,
+    live: { key: string; how: LiveHow }[],
+    env: Record<string, string | undefined>,
+  ) => Promise<{ failed: { key: string; error: string }[] }>;
   onRestart?: () => Promise<void>;
   settings2?: Settings2Options;
 }
@@ -263,12 +271,24 @@ function errMsg(e: unknown): string {
 
 /** Creates the WebUI Settings I REST handler (`/api/settings/*` and `/api/system/restart`). */
 export function createSettingsHandler(deps: SettingsHandlerDeps) {
-  let restartRequired = false;
+  const pendingRestart = new Set<string>();
   let restarting = false;
   const bootId = crypto.randomUUID();
   const oauth = new OAuthCoordinator();
 
-  function buildSnapshot(): SettingsSnapshot {
+  function builtinKeyVars(cfg: RhoConfig, env: Record<string, string | undefined>): Set<string> {
+    const vars = new Set<string>();
+    for (const rp of deps.runtime.getProviders()) {
+      const override = cfg.providers[rp.id];
+      const defaultEnvVar = (rp.auth as { apiKey?: { envVar?: string } } | undefined)?.apiKey?.envVar;
+      const apiKeyEnv = override?.apiKeyEnv ?? defaultEnvVar ?? providerKeyEnv(rp.id, env);
+      if (apiKeyEnv) vars.add(apiKeyEnv);
+      for (const k of providerKeyEnvs(rp.id) ?? []) vars.add(k);
+    }
+    return vars;
+  }
+
+  function buildSnapshot(appliedLive: string[] = []): SettingsSnapshot {
     const configText = readConfigText(deps.configFile) ?? "";
     const env = effectiveEnv(deps);
     const toml = (configText.trim() ? parseToml(configText) : {}) as TomlObj;
@@ -402,8 +422,11 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       })()
       : null;
 
+    const pending = [...pendingRestart].sort();
     return {
-      restartRequired,
+      restartRequired: pending.length > 0,
+      pendingRestart: pending,
+      appliedLive,
       restarting,
       bootId,
       providers: { builtins, custom, models },
@@ -504,6 +527,13 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
     }
 
     const curEnv = effectiveEnv(deps);
+    let prevCfg: RhoConfig | undefined;
+    try {
+      if (existingConfig !== undefined) prevCfg = parseConfig(existingConfig, curEnv, deps.configFile);
+    } catch {
+      prevCfg = undefined;
+    }
+    const prevKeyVars = prevCfg ? builtinKeyVars(prevCfg, curEnv) : new Set<string>();
     const secrets: Record<string, string | undefined> = {};
     const earlyErr = mutate(toml, secrets, curEnv);
     if (typeof earlyErr === "string") return { ok: false, error: earlyErr };
@@ -543,8 +573,36 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       await writeModelsJson(deps.agentDir, validated.providers, validated.models);
     }
 
-    restartRequired = true;
-    return { ok: true, snapshot: buildSnapshot() };
+    let appliedLive: string[] = [];
+    if (!prevCfg) {
+      pendingRestart.add("config");
+    } else {
+      const allKeys = [...new Set([...configChanges(prevCfg, validated), ...envChanges(curEnv, nextEnvMap)])].sort();
+      if (allKeys.length > 0) {
+        const keyVars = new Set([...prevKeyVars, ...builtinKeyVars(validated, nextEnvMap)]);
+        const { live, restart } = classifyChanges(allKeys, (name) => keyVars.has(name));
+        for (const k of restart) pendingRestart.add(k);
+        if (deps.onConfigChanged) {
+          if (live.length > 0) {
+            try {
+              const { failed } = await deps.onConfigChanged(validated, live, nextEnvMap);
+              const failedSet = new Set(failed.map((f) => f.key));
+              for (const f of failed) {
+                pendingRestart.add(f.key);
+                log.warn(`live config apply failed for ${f.key}: ${f.error}`, "web");
+              }
+              appliedLive = live.map((l) => l.key).filter((k) => !failedSet.has(k));
+            } catch (e) {
+              log.warn(`live config hook threw: ${errMsg(e)}`, "web");
+              for (const l of live) pendingRestart.add(l.key);
+            }
+          }
+        } else {
+          for (const l of live) pendingRestart.add(l.key);
+        }
+      }
+    }
+    return { ok: true, snapshot: buildSnapshot(appliedLive) };
   }
 
   const handleSettings2 = deps.settings2

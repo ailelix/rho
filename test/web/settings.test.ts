@@ -3,10 +3,11 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { loadDotenv, parseConfig, type WebConfig } from "../../src/config/load.ts";
+import { loadDotenv, parseConfig, type RhoConfig, type WebConfig } from "../../src/config/load.ts";
+import type { LiveHow } from "../../src/config/live.ts";
 import { openDb, WebSessionStore } from "../../src/store/db.ts";
 import { WebServer } from "../../src/web/server.ts";
-import { createSettingsHandler, type SettingsSnapshot } from "../../src/web/settings.ts";
+import { createSettingsHandler, type SettingsHandlerDeps, type SettingsSnapshot } from "../../src/web/settings.ts";
 
 function fakeRuntime(opts: { oauthPrompt?: boolean; staleEnv?: string[]; storedKey?: string[] } = {}): ModelRuntime & { loggedOut: string[] } {
   const loggedOut: string[] = [];
@@ -90,7 +91,14 @@ describe("web settings I API", () => {
     }
   });
 
-  function setupHarness(runtimeOpts: { oauthPrompt?: boolean; staleEnv?: string[]; storedKey?: string[] } = {}) {
+  function setupHarness(
+    runtimeOpts: {
+      oauthPrompt?: boolean;
+      staleEnv?: string[];
+      storedKey?: string[];
+      onConfigChanged?: SettingsHandlerDeps["onConfigChanged"];
+    } = {},
+  ) {
     const root = mkdtempSync(join(tmpdir(), "rho-web-settings1-"));
     const agentDir = join(root, "agent");
     mkdirSync(agentDir, { recursive: true });
@@ -156,6 +164,7 @@ describe("web settings I API", () => {
       onRestart: async () => {
         restarted++;
       },
+      ...(runtimeOpts.onConfigChanged ? { onConfigChanged: runtimeOpts.onConfigChanged } : {}),
     });
 
     const webCfg: WebConfig = {
@@ -790,6 +799,98 @@ token = "literal-secret-value"
       appendConfig(h, ["[providers.myllm]", 'base_url = "https://llm.example/v1"', 'api = "openai-completions"']);
       expect((await remove(h, "nope")).status).toBe(400);
       expect((await remove(h, "myllm")).status).toBe(400);
+    });
+  });
+
+  describe("live config classification and hooks", () => {
+    function liveHarness(failKeys: Set<string> = new Set()) {
+      const calls: { next: RhoConfig; live: { key: string; how: LiveHow }[]; env: Record<string, string | undefined> }[] = [];
+      const h = setupHarness({
+        onConfigChanged: async (next, live, env) => {
+          calls.push({ next, live, env });
+          return {
+            failed: live
+              .filter((l) => failKeys.has(l.key))
+              .map((l) => ({ key: l.key, error: "simulated hook failure" })),
+          };
+        },
+      });
+      const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+      const putGeneral = (body: Record<string, unknown>) =>
+        fetch(`${h.server.url}/api/settings/general`, { method: "PUT", headers, body: JSON.stringify(body) });
+      const putProviders = (body: Record<string, unknown>) =>
+        fetch(`${h.server.url}/api/settings/providers`, { method: "PUT", headers, body: JSON.stringify(body) });
+      return { h, calls, putGeneral, putProviders };
+    }
+
+    test("a save that changes nothing needs no restart", async () => {
+      const { calls, putGeneral } = liveHarness();
+      const res = await putGeneral({ timezone: "UTC", runs: { maxTurns: 200 } });
+      expect(res.status).toBe(200);
+      const snap = (await res.json()) as SettingsSnapshot;
+      expect(snap.restartRequired).toBe(false);
+      expect(snap.pendingRestart).toEqual([]);
+      expect(snap.appliedLive).toEqual([]);
+      expect(calls).toHaveLength(0);
+    });
+
+    test("live keys apply and only restart-only keys are pending", async () => {
+      const { calls, putGeneral } = liveHarness();
+      const res = await putGeneral({ timezone: "Asia/Shanghai", runs: { maxTurns: 50 } });
+      expect(res.status).toBe(200);
+      const snap = (await res.json()) as SettingsSnapshot;
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.live).toEqual([{ key: "runs.max_turns", how: "shared" }]);
+      expect(snap.appliedLive).toEqual(["runs.max_turns"]);
+      expect(snap.pendingRestart).toEqual(["general.timezone"]);
+      expect(snap.restartRequired).toBe(true);
+    });
+
+    test("pending restart keys accumulate across saves", async () => {
+      const { putGeneral } = liveHarness();
+      await putGeneral({ timezone: "Asia/Shanghai" });
+      const res = await putGeneral({ runs: { maxTurns: 42 } });
+      expect(res.status).toBe(200);
+      const snap = (await res.json()) as SettingsSnapshot;
+      expect(snap.appliedLive).toEqual(["runs.max_turns"]);
+      expect(snap.pendingRestart).toEqual(["general.timezone"]);
+      expect(snap.restartRequired).toBe(true);
+    });
+
+    test("a hook failure moves the key to pending", async () => {
+      const { putGeneral } = liveHarness(new Set(["log.level"]));
+      const res = await putGeneral({ log: { level: "debug" }, runs: { maxTurns: 42 } });
+      expect(res.status).toBe(200);
+      const snap = (await res.json()) as SettingsSnapshot;
+      expect(snap.appliedLive).toEqual(["runs.max_turns"]);
+      expect(snap.pendingRestart).toEqual(["log.level"]);
+      expect(snap.restartRequired).toBe(true);
+    });
+
+    test("without a hook every change needs a restart", async () => {
+      const h = setupHarness();
+      const res = await fetch(`${h.server.url}/api/settings/general`, {
+        method: "PUT",
+        headers: { Origin: h.server.url, "Content-Type": "application/json" },
+        body: JSON.stringify({ runs: { maxTurns: 42 } }),
+      });
+      expect(res.status).toBe(200);
+      const snap = (await res.json()) as SettingsSnapshot;
+      expect(snap.appliedLive).toEqual([]);
+      expect(snap.pendingRestart).toEqual(["runs.max_turns"]);
+      expect(snap.restartRequired).toBe(true);
+    });
+
+    test("a provider key saved in the env file is live", async () => {
+      const { calls, putProviders } = liveHarness();
+      const res = await putProviders({ secrets: { OPENAI_API_KEY: "x" } });
+      expect(res.status).toBe(200);
+      const snap = (await res.json()) as SettingsSnapshot;
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.live).toEqual([{ key: "env.OPENAI_API_KEY", how: "providerKey" }]);
+      expect(snap.appliedLive).toEqual(["env.OPENAI_API_KEY"]);
+      expect(snap.pendingRestart).toEqual([]);
+      expect(snap.restartRequired).toBe(false);
     });
   });
 });
