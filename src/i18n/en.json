@@ -299,8 +299,10 @@
       "restartNeeded": "Restart needed for: {keys}",
       "restartNow": "Restart serve",
       "restarting": "Waiting for active runs and restarting…",
-      "savedApplied": "Saved and applied: {keys}",
-      "savedOpenSessionsNote": " Open sessions keep their current model until reopened.",
+      "savedApplied": "Saved and applied: {keys}.",
+      "liveNoteModels": "Open sessions keep their current model until reopened.",
+      "liveNoteSessions": "Open sessions use the new memory settings once reopened.",
+      "liveNoteGoal": "A goal already running keeps its limits.",
       "savedRestartOnly": "Saved. Restart to apply.",
       "tabs": {
         "providers": "Providers & Models",

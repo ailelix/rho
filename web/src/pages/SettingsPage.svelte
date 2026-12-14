@@ -15,6 +15,7 @@
   import type { Language } from "../../../src/i18n/index.ts";
   import type { OAuthSessionState } from "../../../src/web/oauth.ts";
   import type { BuiltinProviderView, SettingsSnapshot } from "../../../src/web/settings.ts";
+  import { liveNotes } from "../lib/live-notice.ts";
   import { addableProviders, catalogModel, configuredProviders, providerReferences } from "../lib/providers.ts";
 
   type TabId = "providers" | "roles" | "platforms" | "agents" | "general" | "web" | "mcp" | "skills" | "cron" | "approval" | "logs";
@@ -182,10 +183,10 @@
 
   function showSaved(next?: SettingsSnapshot, prevPending: string[] = []): void {
     if (next && next.appliedLive.length > 0) {
-      let msg = i18n.t("app.settings.savedApplied", { keys: next.appliedLive.join(", ") });
-      if (next.appliedLive.some((k) => k.startsWith("roles.") || k.startsWith("providers.") || k.startsWith("models."))) {
-        msg += i18n.t("app.settings.savedOpenSessionsNote");
-      }
+      const notes = liveNotes(next.appliedLive).map((n) =>
+        i18n.t(n === "models" ? "app.settings.liveNoteModels" : n === "sessions" ? "app.settings.liveNoteSessions" : "app.settings.liveNoteGoal"),
+      );
+      const msg = [i18n.t("app.settings.savedApplied", { keys: next.appliedLive.join(", ") }), ...notes].join(i18n.lang === "zh-CN" ? "" : " ");
       showNotice(msg, 4500);
       return;
     }

@@ -299,8 +299,10 @@
       "restartNeeded": "以下设置需要重启才能生效：{keys}",
       "restartNow": "重启 serve",
       "restarting": "正在等待运行中任务结束并重启…",
-      "savedApplied": "已保存并生效：{keys}",
-      "savedOpenSessionsNote": "已打开的会话在重新打开前仍使用原来的模型。",
+      "savedApplied": "已保存并生效：{keys}。",
+      "liveNoteModels": "已打开的会话在重新打开前仍使用原来的模型。",
+      "liveNoteSessions": "已打开的会话重新打开后才使用新的记忆设置。",
+      "liveNoteGoal": "正在进行的 goal 保持原来的上限。",
       "savedRestartOnly": "已保存，重启后生效。",
       "tabs": {
         "providers": "提供商与模型",
