@@ -7,7 +7,7 @@ import type { ApprovalChoice } from "../approval/view.ts";
 import type { PendingApproval } from "../approval/service.ts";
 import { readRunToolCalls } from "../gateway/history.ts";
 import type { ApprovalRecordStore } from "../store/approvals.ts";
-import { RUN_KINDS, SKIPPED_PIN_DAYS, type RunKind } from "../store/runs.ts";
+import { ERROR_PIN_DAYS, RUN_KINDS, SKIPPED_PIN_DAYS, type RunKind } from "../store/runs.ts";
 import type { RunStore } from "../store/runs.ts";
 import type { UndoStore } from "../undo/store.ts";
 import { undoCommand } from "../undo/command.ts";
@@ -27,6 +27,7 @@ export interface ActivityDeps {
   /** The stored session's JSONL file, for the run detail's tool calls. */
   sessionFile(sessionId: string): string | undefined;
   now?: () => number;
+  onPinnedChanged?: () => void;
 }
 
 const isRunKind = (v: string): v is RunKind => (RUN_KINDS as readonly string[]).includes(v);
@@ -82,13 +83,23 @@ export async function handleActivityApi(ctx: WebRequestContext, deps: ActivityDe
 
   if (path === "/api/activity/pinned") {
     if (req.method !== "GET") return json({ error: "Method not allowed" }, 405);
+    const t = now();
     return json({
       running: deps.runs.running(),
       waiting: {
         approvals: deps.pendingAll(),
-        skipped: deps.runs.recentlySkipped(now() - SKIPPED_PIN_DAYS * DAY_MS),
+        skipped: deps.runs.recentlySkipped(t - SKIPPED_PIN_DAYS * DAY_MS),
       },
+      errors: deps.runs.recentErrors(t - ERROR_PIN_DAYS * DAY_MS),
     });
+  }
+
+  if (path === "/api/activity/errors/dismiss-all") {
+    if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    const until = now();
+    const dismissed = deps.runs.dismissAllErrors(until - ERROR_PIN_DAYS * DAY_MS, until);
+    deps.onPinnedChanged?.();
+    return json({ ok: true, dismissed });
   }
 
   const approvalMatch = /^\/api\/activity\/approvals\/([^/]+)$/.exec(path);
@@ -127,7 +138,7 @@ export async function handleActivityApi(ctx: WebRequestContext, deps: ActivityDe
     return json({ ok, text });
   }
 
-  const runMatch = /^\/api\/activity\/runs\/([^/]+?)(?:\/(stop|dismiss-skipped))?$/.exec(path);
+  const runMatch = /^\/api\/activity\/runs\/([^/]+?)(?:\/(stop|dismiss-skipped|dismiss-error))?$/.exec(path);
   if (!runMatch) return undefined;
   const id = decodeParam(runMatch[1]!);
   if (id === undefined) return json({ error: "Invalid run id" }, 400);
@@ -145,6 +156,13 @@ export async function handleActivityApi(ctx: WebRequestContext, deps: ActivityDe
     return deps.runs.dismissSkipped(id)
       ? json({ ok: true })
       : json({ error: "Run not found" }, 404);
+  }
+
+  if (action === "dismiss-error") {
+    if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    if (!deps.runs.dismissError(id)) return json({ error: "Run not found" }, 404);
+    deps.onPinnedChanged?.();
+    return json({ ok: true });
   }
 
   if (action !== undefined) return json({ error: "Not found" }, 404);

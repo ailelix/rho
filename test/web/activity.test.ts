@@ -39,6 +39,8 @@ interface Harness {
   answers: { id: string; choice: ApprovalChoice }[];
   stopped: string[];
   stopText: string;
+  pinnedChanges: number;
+  setNow: (ms: number) => void;
 }
 
 async function setup(): Promise<Harness> {
@@ -51,11 +53,14 @@ async function setup(): Promise<Harness> {
   const pending: PendingApproval[] = [];
   const answers: { id: string; choice: ApprovalChoice }[] = [];
   const stopped: string[] = [];
-  const harness = {
+  let clock = NOW;
+  const harness: Harness = {
     server: undefined as unknown as WebServer,
     cookie: "",
     db, runs, approvalRecords, undo, dir, pending, answers, stopped,
     stopText: "Stopped.",
+    pinnedChanges: 0,
+    setNow: (ms: number) => { clock = ms; },
   };
   const deps: ActivityDeps = {
     runs,
@@ -69,7 +74,8 @@ async function setup(): Promise<Harness> {
       return harness.stopText;
     },
     sessionFile: (sessionId) => (sessionId === "s1" ? join(dir, "s1.jsonl") : undefined),
-    now: () => NOW,
+    now: () => clock,
+    onPinnedChanged: () => { harness.pinnedChanges++; },
   };
   const store = new SessionStore(db);
   store.create({ id: "s1", platform: "web", attachedPlace: "web:web", attachedTitle: "web", reportPlace: "web:web", reportTitle: "web", now: NOW });
@@ -119,6 +125,8 @@ describe("Activity API auth", () => {
       ["GET", "/api/activity/runs/r1"],
       ["POST", "/api/activity/runs/r1/stop"],
       ["POST", "/api/activity/runs/r1/dismiss-skipped"],
+      ["POST", "/api/activity/runs/r1/dismiss-error"],
+      ["POST", "/api/activity/errors/dismiss-all"],
       ["POST", "/api/activity/approvals/a1"],
       ["POST", "/api/activity/undo/u1"],
     ];
@@ -245,5 +253,48 @@ describe("Activity API", () => {
 
     expect((await authed(h, "/api/activity/runs/nope")).status).toBe(404);
     expect((await authed(h, "/api/activity/runs/nope/dismiss-skipped", { method: "POST", body: "{}" })).status).toBe(404);
+  });
+
+  test("pinned lists background errors without failed chat runs; dismiss-error and dismiss-all manage them", async () => {
+    const h = await harness();
+    h.runs.start({ id: "chat-fail", kind: "chat", trigger: "message", sessionId: "s1", place: "web:web", startedAt: NOW - 3000 });
+    h.runs.finish("chat-fail", { status: "failed", replyHead: "owner saw it" });
+    h.runs.start({ id: "cron-fail", kind: "cron", trigger: "cron", place: "discord:dm", cronEntryId: "e1", startedAt: NOW - 2000 });
+    h.runs.finish("cron-fail", { status: "failed", replyHead: "cron timed out" });
+    h.runs.start({ id: "int-1", kind: "chat", trigger: "message", sessionId: "s1", place: "web:web", startedAt: NOW - 1000 });
+    h.runs.markInterrupted(NOW - 900);
+    h.runs.markNotResumed({ sessionId: "s1" }, "was interrupted twice and was not resumed");
+
+    const pinned = (await (await authed(h, "/api/activity/pinned")).json()) as {
+      errors: { id: string; replyHead: string }[];
+    };
+    expect(pinned.errors.map((r) => r.id)).toEqual(["int-1", "cron-fail"]);
+
+    expect((await authed(h, "/api/activity/runs/cron-fail/dismiss-error", { method: "GET" })).status).toBe(405);
+    expect((await authed(h, "/api/activity/runs/missing/dismiss-error", { method: "POST", body: "{}" })).status).toBe(404);
+    expect(h.pinnedChanges).toBe(0);
+
+    const dismissOne = await authed(h, "/api/activity/runs/cron-fail/dismiss-error", { method: "POST", body: "{}" });
+    expect(dismissOne.status).toBe(200);
+    expect(await dismissOne.json()).toEqual({ ok: true });
+    expect(h.pinnedChanges).toBe(1);
+
+    const afterOne = (await (await authed(h, "/api/activity/pinned")).json()) as { errors: { id: string }[] };
+    expect(afterOne.errors.map((r) => r.id)).toEqual(["int-1"]);
+
+    // A failure started after the dismiss-all request's time bound stays visible.
+    h.runs.start({ id: "newer-fail", kind: "job", trigger: "cron", cronEntryId: "e2", startedAt: NOW + 5000 });
+    h.runs.finish("newer-fail", { status: "failed", replyHead: "newer boom" });
+    h.setNow(NOW);
+
+    expect((await authed(h, "/api/activity/errors/dismiss-all", { method: "GET" })).status).toBe(405);
+    const dismissAll = await authed(h, "/api/activity/errors/dismiss-all", { method: "POST", body: "{}" });
+    expect(dismissAll.status).toBe(200);
+    expect(await dismissAll.json()).toEqual({ ok: true, dismissed: 1 });
+    expect(h.pinnedChanges).toBe(2);
+
+    h.setNow(NOW + 6000);
+    const afterAll = (await (await authed(h, "/api/activity/pinned")).json()) as { errors: { id: string }[] };
+    expect(afterAll.errors.map((r) => r.id)).toEqual(["newer-fail"]);
   });
 });

@@ -935,6 +935,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
             answerById: (id, choice) => approvals.answerById(id, choice),
             stopRun: (runId) => router.stopRun(runId),
             sessionFile: (sessionId) => store.get(sessionId)?.file ?? undefined,
+            onPinnedChanged: () => webPlatform.broadcastActivityPinned(),
           })) ??
           handleUsageApi(ctx, db, cfg.timezone) ??
           (await handleLogsApi(ctx, join(dataDir, "logs"))) ??
