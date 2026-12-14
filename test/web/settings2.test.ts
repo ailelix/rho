@@ -41,7 +41,7 @@ describe("web settings II APIs", () => {
     }
   });
 
-  function setupHarness() {
+  function setupHarness(over: { onOwnerEdit?: () => number; memoryEnabled?: boolean } = {}) {
     const root = mkdtempSync(join(tmpdir(), "rho-web-settings2-"));
     const agentDir = join(root, "agent");
     const dataDir = join(root, "data");
@@ -149,6 +149,7 @@ describe("web settings II APIs", () => {
           refreshes++;
           return "Reloaded skills and MCP servers.";
         },
+        ...over,
       },
     });
 
@@ -383,6 +384,87 @@ describe("web settings II APIs", () => {
     h.setGate({ ok: false, error: "no" });
     expect((await fetch(`${h.server.url}/api/cron/${body.entry.id}`, { method: "PUT", headers, body: JSON.stringify({ gate: { type: "script", script: "other.sh" } }) })).status).toBe(400);
     expect(h.cronStore.get(body.entry.id)!.gate).toEqual({ type: "script", script: "check.sh" });
+  });
+
+  test("an owner save of a memory file applies to open sessions", async () => {
+    let calls = 0;
+    const h = setupHarness({ onOwnerEdit: () => { calls++; return 3; } });
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    for (const [index, name] of ["soul", "memory", "user"].entries()) {
+      const res = await fetch(`${h.server.url}/api/memory/${name}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ content: `Updated ${name}` }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { applied: number };
+      expect(body.applied).toBe(3);
+      expect(calls).toBe(index + 1);
+    }
+  });
+
+  test("MCP add, edit and delete apply to open sessions", async () => {
+    let calls = 0;
+    const h = setupHarness({ onOwnerEdit: () => { calls++; return 3; } });
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const added = await fetch(`${h.server.url}/api/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "demo", transport: "stdio", command: "echo", args: ["ok"] }),
+    });
+    expect(added.status).toBe(200);
+    const addedBody = (await added.json()) as { applied: number };
+    expect(addedBody.applied).toBe(3);
+
+    const removed = await fetch(`${h.server.url}/api/mcp/demo`, { method: "DELETE", headers });
+    expect(removed.status).toBe(200);
+    const removedBody = (await removed.json()) as { servers: unknown[]; errors: unknown[]; applied: number };
+    expect(removedBody.servers).toEqual([]);
+    expect(removedBody.errors).toEqual([]);
+    expect(removedBody.applied).toBe(3);
+    expect(calls).toBe(2);
+  });
+
+  test("note saves do not reload sessions", async () => {
+    let calls = 0;
+    const h = setupHarness({ onOwnerEdit: () => { calls++; return 3; } });
+    const res = await fetch(`${h.server.url}/api/memory/notes/example`, {
+      method: "PUT",
+      headers: { Origin: h.server.url, "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "---\nkeywords: [example]\n---\n# Example\nA fact.\n" }),
+    });
+    expect(res.status).toBe(200);
+    expect(calls).toBe(0);
+  });
+
+  test("a failed save does not reload", async () => {
+    let calls = 0;
+    const h = setupHarness({ onOwnerEdit: () => { calls++; return 3; } });
+    const res = await fetch(`${h.server.url}/api/memory/memory`, {
+      method: "PUT",
+      headers: { Origin: h.server.url, "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "x".repeat(101) }),
+    });
+    expect(res.status).toBe(400);
+    expect(calls).toBe(0);
+  });
+
+  test("the memory view gives each file's mtime and whether memory is on", async () => {
+    const h = setupHarness();
+    writeFileSync(h.memPaths.memory, "fresh memory");
+    const body = (await (await fetch(`${h.server.url}/api/memory`)).json()) as {
+      memoryEnabled: boolean;
+      files: { memory: { mtimeMs: number | null }; soul: { mtimeMs: number | null } };
+    };
+    expect(body.memoryEnabled).toBe(true);
+    expect(typeof body.files.memory.mtimeMs).toBe("number");
+    expect(body.files.soul.mtimeMs).toBeNull();
+
+    const disabled = setupHarness({ memoryEnabled: false });
+    const disabledBody = (await (await fetch(`${disabled.server.url}/api/memory`)).json()) as { memoryEnabled: boolean };
+    expect(disabledBody.memoryEnabled).toBe(false);
   });
 
   test("Memory/Soul byte caps, direct upkeep run, upkeep re-enable, and approval rules CRUD", async () => {

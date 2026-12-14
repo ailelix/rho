@@ -61,6 +61,10 @@ export interface Settings2Options {
   memPaths: MemoryPaths;
   memLimits: MemoryLimits;
   notes?: { index: NoteIndex; dir: string; noteBytes: number };
+  /** Applies a successful owner edit to every loaded session and returns how many were marked. */
+  onOwnerEdit?: () => number;
+  /** Whether MEMORY.md, USER.md and notes are enabled; SOUL.md remains available when false. Defaults to true. */
+  memoryEnabled?: boolean;
   /** Places cron output can go, for the form's picker (home channels first). */
   places?: () => Promise<{ id: string; title: string; home: boolean }[]>;
   ruleFile?: RuleFile;
@@ -246,20 +250,23 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
     bytes: number;
     maxBytes: number;
     overLimit: boolean;
+    mtimeMs: number | null;
     error?: string;
   } {
     let diskBytes = 0;
+    let mtimeMs: number | null = null;
     try {
       const st = statSync(path);
       if (!st.isFile()) {
-        return { content: "", bytes: 0, maxBytes, overLimit: false, error: `${path} is not a file` };
+        return { content: "", bytes: 0, maxBytes, overLimit: false, mtimeMs, error: `${path} is not a file` };
       }
       diskBytes = st.size;
+      mtimeMs = st.mtimeMs;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-        return { content: "", bytes: 0, maxBytes, overLimit: false };
+        return { content: "", bytes: 0, maxBytes, overLimit: false, mtimeMs };
       }
-      return { content: "", bytes: 0, maxBytes, overLimit: false, error: `${path}: ${errMsg(e)}` };
+      return { content: "", bytes: 0, maxBytes, overLimit: false, mtimeMs, error: `${path}: ${errMsg(e)}` };
     }
     if (diskBytes > MAX_EDITABLE_BYTES) {
       return {
@@ -267,6 +274,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         bytes: diskBytes,
         maxBytes,
         overLimit: true,
+        mtimeMs,
         error: `${path} is ${diskBytes} bytes (too large to edit in the browser)`,
       };
     }
@@ -278,9 +286,10 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         bytes,
         maxBytes,
         overLimit: bytes > maxBytes,
+        mtimeMs,
       };
     } catch (e) {
-      return { content: "", bytes: diskBytes, maxBytes, overLimit: false, error: `${path}: ${errMsg(e)}` };
+      return { content: "", bytes: diskBytes, maxBytes, overLimit: false, mtimeMs, error: `${path}: ${errMsg(e)}` };
     }
   }
 
@@ -309,6 +318,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         : cronView ?? manualTrig ?? null;
 
     return {
+      memoryEnabled: deps.memoryEnabled ?? true,
       files: {
         memory: readEditableFile(deps.memPaths.memory, cap("memory", deps.memLimits)),
         user: readEditableFile(deps.memPaths.user, cap("user", deps.memLimits)),
@@ -515,6 +525,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       return json({
         servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })),
         errors: loaded.errors,
+        applied: deps.onOwnerEdit?.() ?? 0,
         ...(warnings.length ? { warnings } : {}),
       });
     }
@@ -526,7 +537,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       if ("error" in removed) return json({ error: removed.error }, 404);
       try { chmodSync(join(deps.agentDir, "mcp.json"), 0o600); } catch { /* ignore */ }
       const loaded = loadRhoMcpConfig(deps.agentDir);
-      return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors });
+      return json({ servers: loaded.servers.map((s) => ({ name: s.name, ...s.config })), errors: loaded.errors, applied: deps.onOwnerEdit?.() ?? 0 });
     }
 
     // --- Skills ---
@@ -1019,7 +1030,8 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       const tmp = `${targetPath}.tmp`;
       writeFileSync(tmp, body.content, "utf8");
       renameSync(tmp, targetPath);
-      return json(buildMemoryView());
+      const applied = deps.onOwnerEdit?.() ?? 0;
+      return json({ ...buildMemoryView(), applied });
     }
 
     // --- Approval & rules.toml ---

@@ -884,6 +884,8 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
           get scheduler() { return cronScheduler.current; },
           timeZone: cfg.timezone, cronTimeoutSeconds: cfg.cron.jobTimeoutSeconds,
           memPaths, memLimits, ruleFile, rulesPath: rulesFile,
+          onOwnerEdit: () => router.reloadOpenSessions(),
+          memoryEnabled: cfg.memory.enabled,
           ...(noteIndex ? { notes: { index: noteIndex, dir: memNotesDir, noteBytes: cfg.memory.noteBytes } } : {}),
           places: async () => {
             const homes = await Promise.all([...platforms.values()].map(async (p) => {
