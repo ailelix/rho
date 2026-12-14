@@ -35,7 +35,7 @@ keywords: [NAS, 服务器, 显卡, GPU, 2080Ti, 显存, VRAM, 22G, 内存, RAM, 
 - **Links and search**: notes link to each other with `[[slug]]`, and rho computes backlinks automatically. When automatic recall misses something, the `memory_search` tool searches notes (with their links and backlinks) first and past session transcripts second.
 - **Expiry and nightly upkeep**: a fact that stops being true on a known date carries `until YYYY-MM-DD`, e.g. `(2026-12-03, until 2026-12-15)`. Every night, upkeep deletes expired lines and empty notes in code, moves topic-specific details out of `MEMORY.md` and `USER.md` into notes, merges duplicates, splits oversized notes, fixes dangling links, and refines keywords.
 
-You can read, search, edit, and delete both the files and the notes in the WebUI under **Settings → Memory**.
+You can read, search, edit, and delete both the files and the notes in the WebUI's top-level **Memory** page.
 
 ```toml
 [memory]

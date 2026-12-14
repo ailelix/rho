@@ -4,6 +4,7 @@
   import Modal from "./Modal.svelte";
   import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
+  import { appliedNotice } from "../lib/memory-page.ts";
   import type { InstallJobState } from "../../../src/web/settings2.ts";
   import type { SettingsSnapshot } from "../../../src/web/settings.ts";
 
@@ -14,7 +15,7 @@
     onSaved,
     onError,
   }: {
-    tab: "mcp" | "skills" | "cron" | "memory" | "approval";
+    tab: "mcp" | "skills" | "cron" | "approval";
     snapshot: SettingsSnapshot;
     onReload: () => Promise<void>;
     onSaved: (msg?: string) => void;
@@ -71,42 +72,6 @@
     at: number;
     status: string;
     output: string;
-  }
-
-  interface MemoryFileView {
-    content: string;
-    bytes: number;
-    maxBytes: number;
-    overLimit?: boolean;
-    error?: string;
-  }
-
-  interface MemoryNoteSummary {
-    slug: string;
-    title: string;
-    keywords: string[];
-    bytes: number;
-    mtimeMs: number;
-  }
-
-  interface MemoryNoteDetail {
-    slug: string;
-    content: string;
-    links: { slug: string; missing: boolean }[];
-    backlinks: string[];
-  }
-
-  interface MemoryDataView {
-    files: {
-      memory: MemoryFileView;
-      user: MemoryFileView;
-      soul: MemoryFileView;
-    };
-    noteMaxBytes?: number;
-    upkeep: {
-      entry: CronEntryView | null;
-      lastTrigger: CronTriggerView | null;
-    };
   }
 
   let busy = $state(false);
@@ -188,25 +153,10 @@
     dedup: true,
   });
 
-  // Memory state
-  let memoryData = $state<MemoryDataView | null>(null);
-  let memDraft = $state({ memory: "", user: "", soul: "" });
-  let upkeepRunning = $state(false);
-  let notesList = $state<MemoryNoteSummary[]>([]);
-  let noteQuery = $state("");
-  let activeNote = $state<MemoryNoteDetail | null>(null);
-  let noteDraft = $state("");
-  let noteIsNew = $state(false);
-  let newNoteOpen = $state(false);
-  let newNoteSlug = $state("");
-
   // Approval state
   let apMode = $state<"ask" | "auto">("ask");
   let apPolicy = $state("");
   let savedAllowRules = $state<string[]>([]);
-
-  const encoder = new TextEncoder();
-  const utf8Bytes = (s: string) => encoder.encode(s).length;
 
   $effect(() => {
     apMode = snapshot.approval.mode;
@@ -221,7 +171,6 @@
     if (t === "mcp") void loadMcp();
     else if (t === "skills") void loadSkills();
     else if (t === "cron") { void loadCron(); void loadMcp(); }
-    else if (t === "memory") void loadMemory();
   });
 
   async function loadMcp(): Promise<void> {
@@ -256,100 +205,6 @@
     }
   }
 
-  async function loadMemory(): Promise<void> {
-    try {
-      const [res, notesRes] = await Promise.all([
-        apiGet<MemoryDataView>("/api/memory"),
-        apiGet<{ notes: MemoryNoteSummary[] }>(`/api/memory/notes?q=${encodeURIComponent(noteQuery)}`),
-      ]);
-      memoryData = res;
-      memDraft = {
-        memory: res.files.memory.content,
-        user: res.files.user.content,
-        soul: res.files.soul.content,
-      };
-      notesList = notesRes.notes;
-    } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
-    }
-  }
-
-  async function loadNotes(): Promise<void> {
-    try {
-      const res = await apiGet<{ notes: MemoryNoteSummary[] }>(`/api/memory/notes?q=${encodeURIComponent(noteQuery)}`);
-      notesList = res.notes;
-    } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
-    }
-  }
-
-  async function openNote(slug: string): Promise<void> {
-    onError("");
-    try {
-      const detail = await apiGet<MemoryNoteDetail>(`/api/memory/notes/${encodeURIComponent(slug)}`);
-      activeNote = detail;
-      noteDraft = detail.content;
-      noteIsNew = false;
-    } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
-    }
-  }
-
-  function startNewNote(): void {
-    const slug = newNoteSlug.trim();
-    if (!slug) return;
-    onError("");
-    activeNote = { slug, content: "", links: [], backlinks: [] };
-    noteDraft = `---\nkeywords: [${slug}]\n---\n# ${slug}\n\n`;
-    noteIsNew = true;
-    newNoteOpen = false;
-    newNoteSlug = "";
-  }
-
-  async function saveNote(): Promise<void> {
-    if (!activeNote) return;
-    busy = true;
-    onError("");
-    try {
-      const saved = await apiPut<MemoryNoteDetail>(`/api/memory/notes/${encodeURIComponent(activeNote.slug)}`, {
-        content: noteDraft,
-      });
-      activeNote = saved;
-      noteDraft = saved.content;
-      noteIsNew = false;
-      await loadNotes();
-      onSaved();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function deleteNote(): Promise<void> {
-    if (!activeNote) return;
-    if (noteIsNew) {
-      activeNote = null;
-      noteDraft = "";
-      noteIsNew = false;
-      return;
-    }
-    if (!confirm(i18n.t("app.settings.memory.deleteNoteConfirm", { slug: activeNote.slug }))) return;
-    busy = true;
-    onError("");
-    try {
-      await apiDelete(`/api/memory/notes/${encodeURIComponent(activeNote.slug)}`);
-      activeNote = null;
-      noteDraft = "";
-      await loadNotes();
-      onSaved();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
-    } finally {
-      busy = false;
-    }
-  }
-
   function parseKvLines(text: string, sep: "=" | ":"): Record<string, string> {
     const out: Record<string, string> = {};
     for (const raw of text.split(/\r?\n/)) {
@@ -370,7 +225,7 @@
       const hdrObj = parseKvLines(mcpForm.headers, ":");
       const secObj = parseKvLines(mcpForm.secrets, "=");
       const args = mcpForm.args.trim() ? mcpForm.args.trim().split(/\s+/) : [];
-      const res = await apiPost<{ servers: McpServerView[]; errors: string[]; warnings?: string[] }>("/api/mcp", {
+      const res = await apiPost<{ servers: McpServerView[]; errors: string[]; warnings?: string[]; applied: number }>("/api/mcp", {
         name: mcpForm.name.trim(),
         transport: mcpForm.transport,
         exposure: mcpForm.exposure,
@@ -400,7 +255,8 @@
       };
       mcpWarnings = res.warnings ?? [];
       mcpDialogOpen = false;
-      onSaved();
+      const notice = appliedNotice(res.applied);
+      onSaved(i18n.t(notice.key, notice.params));
     } catch (e) {
       mcpDialogError = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -447,10 +303,11 @@
   async function deleteMcp(name: string): Promise<void> {
     busy = true;
     try {
-      const res = await apiDelete<{ servers: McpServerView[]; errors: string[] }>(`/api/mcp/${encodeURIComponent(name)}`);
+      const res = await apiDelete<{ servers: McpServerView[]; errors: string[]; applied: number }>(`/api/mcp/${encodeURIComponent(name)}`);
       mcpServers = res.servers;
       mcpErrors = res.errors;
-      onSaved();
+      const notice = appliedNotice(res.applied);
+      onSaved(i18n.t(notice.key, notice.params));
     } catch (e) {
       onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
     } finally {
@@ -690,38 +547,6 @@
     if (!cronForm.criteria.trim()) return true;
     if (cronForm.scheduleKind === "webhook") return false;
     return cronForm.gateType === "mcp" ? !cronForm.gateServer || !cronForm.gateTool.trim() : !cronForm.gateScript.trim();
-  }
-
-  async function saveMemoryFile(name: "memory" | "user" | "soul"): Promise<void> {
-    busy = true;
-    onError("");
-    try {
-      memoryData = await apiPut<MemoryDataView>(`/api/memory/${name}`, { content: memDraft[name] });
-      onSaved();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function runUpkeepNow(): Promise<void> {
-    upkeepRunning = true;
-    onError("");
-    try {
-      await apiPost("/api/memory/upkeep/run");
-      await loadMemory();
-      onSaved();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
-    } finally {
-      upkeepRunning = false;
-    }
-  }
-
-  async function enableUpkeep(): Promise<void> {
-    memoryData = await apiPost<MemoryDataView>("/api/memory/upkeep/enable");
-    onSaved();
   }
 
   async function saveApproval(): Promise<void> {
@@ -1190,164 +1015,6 @@
       </div>
     </div>
   {/if}
-{:else if tab === "memory" && memoryData}
-  <section class="card section-card">
-    <div class="row-between">
-      <h2>{i18n.t("app.settings.memory.upkeepTitle")}</h2>
-      <div class="btn-row">
-        {#if !memoryData.upkeep.entry || memoryData.upkeep.entry.paused}
-          <button type="button" class="btn btn-sm" onclick={enableUpkeep}>
-            {i18n.t("app.settings.memory.reEnableUpkeep")}
-          </button>
-        {/if}
-        <button type="button" class="btn btn-primary btn-sm" disabled={upkeepRunning} onclick={runUpkeepNow}>
-          {upkeepRunning ? i18n.t("app.settings.memory.runningUpkeep") : i18n.t("app.settings.memory.runUpkeepNow")}
-        </button>
-      </div>
-    </div>
-    {#if !memoryData.upkeep.entry}
-      <p class="muted">{i18n.t("app.settings.memory.upkeepOff")}</p>
-    {/if}
-    <p class="muted sub mono">
-      {#if memoryData.upkeep.lastTrigger}
-        {i18n.t("app.settings.memory.lastRun")}: {new Date(memoryData.upkeep.lastTrigger.at).toLocaleString()} ({memoryData.upkeep.lastTrigger.status}) {memoryData.upkeep.lastTrigger.output}
-      {:else}
-        {i18n.t("app.settings.memory.neverRan")}
-      {/if}
-    </p>
-  </section>
-
-  {#each [["memory", "MEMORY.md"], ["user", "USER.md"], ["soul", "SOUL.md"]] as [key, filename]}
-    {@const k = key as "memory" | "user" | "soul"}
-    {@const fileInfo = memoryData.files[k]}
-    {@const used = fileInfo.error ? fileInfo.bytes : utf8Bytes(memDraft[k])}
-    {@const max = fileInfo.maxBytes}
-    {@const over = used > max || Boolean(fileInfo.overLimit && used > max)}
-    <section class="card section-card">
-      <div class="row-between">
-        <h3 class="mono">{filename}</h3>
-        <span class="mono sub" class:over-limit={over}>
-          {i18n.t("app.settings.memory.bytesUsed", { used, max })}
-        </span>
-      </div>
-      {#if fileInfo.error}
-        <div class="alert alert-error">{fileInfo.error}</div>
-      {:else if over}
-        <div class="alert alert-warning">{i18n.t("app.settings.memory.overLimitHint")}</div>
-      {/if}
-      <textarea rows={8} class="input mono" bind:value={memDraft[k]} disabled={Boolean(fileInfo.error)}></textarea>
-      <div>
-        <button type="button" class="btn btn-primary" disabled={busy || over || Boolean(fileInfo.error)} onclick={() => saveMemoryFile(k)}>
-          {i18n.t("app.common.save")}
-        </button>
-      </div>
-    </section>
-  {/each}
-
-  <section class="card section-card">
-    <div class="row-between">
-      <h3>{i18n.t("app.settings.memory.notesTitle")}</h3>
-      <button type="button" class="btn btn-sm" onclick={() => { newNoteOpen = !newNoteOpen; }}>
-        <Icon name="add" size={15} />
-        <span>{i18n.t("app.settings.memory.newNote")}</span>
-      </button>
-    </div>
-
-    {#if newNoteOpen}
-      <form class="install-bar" onsubmit={(e) => { e.preventDefault(); startNewNote(); }}>
-        <input
-          class="input mono"
-          placeholder={i18n.t("app.settings.memory.newNoteSlugPlaceholder")}
-          bind:value={newNoteSlug}
-        />
-        <button type="submit" class="btn btn-primary btn-sm" disabled={!newNoteSlug.trim()}>
-          {i18n.t("app.common.save")}
-        </button>
-        <button type="button" class="btn btn-sm" onclick={() => { newNoteOpen = false; newNoteSlug = ""; }}>
-          {i18n.t("app.common.cancel")}
-        </button>
-      </form>
-    {/if}
-
-    <input
-      type="search"
-      class="input"
-      placeholder={i18n.t("app.settings.memory.notesSearchPlaceholder")}
-      bind:value={noteQuery}
-      oninput={() => void loadNotes()}
-    />
-
-    {#if notesList.length === 0}
-      <p class="muted">{i18n.t("app.settings.memory.notesEmpty")}</p>
-    {:else}
-      <div class="item-list">
-        {#each notesList as n (n.slug)}
-          <button
-            type="button"
-            class="item-row note-row"
-            class:note-active={activeNote?.slug === n.slug}
-            onclick={() => void openNote(n.slug)}
-          >
-            <div>
-              <strong>{n.title}</strong>
-              <span class="muted mono sub"> ({n.slug})</span>
-              <div class="btn-row" style="margin-top: 4px;">
-                {#each n.keywords as kw}
-                  <span class="pill">{kw}</span>
-                {/each}
-              </div>
-            </div>
-            <span class="muted mono sub">{n.bytes} B</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
-
-    {#if activeNote}
-      {@const maxNoteBytes = memoryData.noteMaxBytes ?? 2048}
-      {@const usedNoteBytes = utf8Bytes(noteDraft)}
-      {@const overNote = usedNoteBytes > maxNoteBytes}
-      <hr class="sep" />
-      <div class="row-between">
-        <h4 class="mono">{activeNote.slug}.md</h4>
-        <span class="mono sub" class:over-limit={overNote}>
-          {i18n.t("app.settings.memory.bytesUsed", { used: usedNoteBytes, max: maxNoteBytes })}
-        </span>
-      </div>
-      {#if overNote}
-        <div class="alert alert-warning">{i18n.t("app.settings.memory.overLimitHint")}</div>
-      {/if}
-      <textarea rows={8} class="input mono" bind:value={noteDraft}></textarea>
-      {#if activeNote.links.length > 0}
-        <div class="btn-row sub">
-          <span class="muted">{i18n.t("app.settings.memory.links")}:</span>
-          {#each activeNote.links as link (link.slug)}
-            {#if link.missing}
-              <span class="pill note-missing">{link.slug} ({i18n.t("app.settings.memory.missing")})</span>
-            {:else}
-              <button type="button" class="pill note-chip" onclick={() => void openNote(link.slug)}>{link.slug}</button>
-            {/if}
-          {/each}
-        </div>
-      {/if}
-      {#if activeNote.backlinks.length > 0}
-        <div class="btn-row sub">
-          <span class="muted">{i18n.t("app.settings.memory.backlinks")}:</span>
-          {#each activeNote.backlinks as back (back)}
-            <button type="button" class="pill note-chip" onclick={() => void openNote(back)}>{back}</button>
-          {/each}
-        </div>
-      {/if}
-      <div class="btn-row">
-        <button type="button" class="btn btn-primary" disabled={busy || overNote} onclick={saveNote}>
-          {i18n.t("app.common.save")}
-        </button>
-        <button type="button" class="btn" disabled={busy} onclick={deleteNote}>
-          {i18n.t("app.common.delete")}
-        </button>
-      </div>
-    {/if}
-  </section>
 {:else if tab === "approval"}
   <section class="card section-card">
     <div class="form-grid">
@@ -1503,31 +1170,6 @@
   .pill.warn {
     background: var(--warning-bg);
     color: var(--warning);
-  }
-  .over-limit {
-    color: var(--danger);
-    font-weight: 600;
-  }
-  .note-row {
-    width: 100%;
-    text-align: left;
-    border: 1px solid transparent;
-    cursor: pointer;
-    font: inherit;
-    color: inherit;
-  }
-  .note-row:hover,
-  .note-active {
-    border-color: var(--border);
-  }
-  .note-chip {
-    border: none;
-    cursor: pointer;
-    font: inherit;
-    color: inherit;
-  }
-  .note-missing {
-    opacity: 0.55;
   }
   .form-grid {
     display: grid;

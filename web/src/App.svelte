@@ -9,10 +9,11 @@
   import ActivityPage from "./pages/ActivityPage.svelte";
   import ChatPage from "./pages/ChatPage.svelte";
   import LoginPage from "./pages/LoginPage.svelte";
+  import MemoryPage from "./pages/MemoryPage.svelte";
   import SettingsPage from "./pages/SettingsPage.svelte";
   import StatsPage from "./pages/StatsPage.svelte";
 
-  type Route = "chat" | "activity" | "stats" | "settings";
+  type Route = "chat" | "memory" | "activity" | "stats" | "settings";
 
   interface AuthMe {
     authenticated: boolean;
@@ -27,7 +28,7 @@
   function parseRoute(): Route {
     if (typeof window === "undefined") return "chat";
     const h = window.location.hash.replace(/^#\/?/, "").split("?")[0];
-    if (h === "activity" || h === "stats" || h === "settings") return h;
+    if (h === "memory" || h === "activity" || h === "stats" || h === "settings") return h;
     return "chat";
   }
 
@@ -84,6 +85,15 @@
         <button
           type="button"
           class="rail-btn"
+          class:active={route === "memory"}
+          onclick={() => navigate("memory")}
+        >
+          <span class="rail-pill"><Icon name="memory" /></span>
+          <span class="rail-label">{i18n.t("app.nav.memory")}</span>
+        </button>
+        <button
+          type="button"
+          class="rail-btn"
           class:active={route === "activity"}
           onclick={() => navigate("activity")}
         >
@@ -120,6 +130,8 @@
     <main class="shell-main">
       {#if route === "chat"}
         <ChatPage />
+      {:else if route === "memory"}
+        <MemoryPage />
       {:else if route === "activity"}
         <ActivityPage />
       {:else if route === "stats"}

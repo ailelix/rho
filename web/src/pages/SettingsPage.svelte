@@ -17,9 +17,9 @@
   import type { BuiltinProviderView, SettingsSnapshot } from "../../../src/web/settings.ts";
   import { addableProviders, catalogModel, configuredProviders, providerReferences } from "../lib/providers.ts";
 
-  type TabId = "providers" | "roles" | "platforms" | "agents" | "general" | "web" | "mcp" | "skills" | "cron" | "memory" | "approval" | "logs";
+  type TabId = "providers" | "roles" | "platforms" | "agents" | "general" | "web" | "mcp" | "skills" | "cron" | "approval" | "logs";
 
-  const TABS: TabId[] = ["providers", "roles", "platforms", "agents", "general", "web", "mcp", "skills", "cron", "memory", "approval", "logs"];
+  const TABS: TabId[] = ["providers", "roles", "platforms", "agents", "general", "web", "mcp", "skills", "cron", "approval", "logs"];
 
   let tab = $state<TabId>("providers");
   let loading = $state(true);
