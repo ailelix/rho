@@ -170,11 +170,30 @@
     }
   }
 
-  function showSaved(): void {
-    notice = i18n.t("app.common.saved");
-    setTimeout(() => {
-      if (notice === i18n.t("app.common.saved")) notice = null;
-    }, 2200);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showNotice(msg: string, ms = 2600): void {
+    notice = msg;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      if (notice === msg) notice = null;
+    }, ms);
+  }
+
+  function showSaved(next?: SettingsSnapshot, prevPending: string[] = []): void {
+    if (next && next.appliedLive.length > 0) {
+      let msg = i18n.t("app.settings.savedApplied", { keys: next.appliedLive.join(", ") });
+      if (next.appliedLive.some((k) => k.startsWith("roles.") || k.startsWith("providers.") || k.startsWith("models."))) {
+        msg += i18n.t("app.settings.savedOpenSessionsNote");
+      }
+      showNotice(msg, 4500);
+      return;
+    }
+    if (next && next.pendingRestart.some((k) => !prevPending.includes(k))) {
+      showNotice(i18n.t("app.settings.savedRestartOnly"), 3200);
+      return;
+    }
+    showNotice(i18n.t("app.common.saved"), 2200);
   }
 
   function setLanguage(lang: Language): void {
@@ -225,9 +244,10 @@
         };
       }
 
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPut<SettingsSnapshot>("/api/settings/providers", { providers, models, secrets });
       syncDrafts(next);
-      showSaved();
+      showSaved(next, prevPending);
       return true;
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
@@ -268,14 +288,15 @@
     saving = true;
     error = null;
     try {
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPost<SettingsSnapshot>("/api/settings/providers/remove", { id: p.id });
       syncDrafts(next);
       removeTarget = null;
       const after = next.providers.builtins.find((b) => b.id === p.id);
       if (after?.configured && after.keySource === "environment") {
-        notice = i18n.t("app.settings.providers.stillConfigured", { env: after.apiKeyEnv ?? "" });
+        showNotice(i18n.t("app.settings.providers.stillConfigured", { env: after.apiKeyEnv ?? "" }), 3200);
       } else {
-        showSaved();
+        showSaved(next, prevPending);
       }
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
@@ -334,9 +355,10 @@
         const fb = r.fallback.split(",").map((x) => x.trim()).filter(Boolean);
         roles[r.name] = fb.length ? { model: m, fallback: fb } : m;
       }
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPut<SettingsSnapshot>("/api/settings/roles", { roles });
       syncDrafts(next);
-      showSaved();
+      showSaved(next, prevPending);
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -348,9 +370,10 @@
     saving = true;
     error = null;
     try {
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPut<SettingsSnapshot>("/api/settings/platforms", payload);
       syncDrafts(next);
-      showSaved();
+      showSaved(next, prevPending);
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -384,9 +407,10 @@
           cwd: a.cwd.trim(),
           env: parseEnvText(a.env),
         }));
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPut<SettingsSnapshot>("/api/settings/acp", { agents });
       syncDrafts(next);
-      showSaved();
+      showSaved(next, prevPending);
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -418,9 +442,10 @@
       const agents = a2aAgentsDraft
         .filter((a) => a.name.trim())
         .map((a) => ({ name: a.name.trim(), url: a.url.trim(), tokenRef: a.tokenRef.trim(), tokenValue: a.tokenValue }));
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPut<SettingsSnapshot>("/api/settings/a2a", { agents });
       syncDrafts(next);
-      showSaved();
+      showSaved(next, prevPending);
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -453,6 +478,7 @@
     saving = true;
     error = null;
     try {
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPut<SettingsSnapshot>("/api/settings/general", {
         timezone: genTimezone.trim(),
         runs: genRuns,
@@ -463,7 +489,7 @@
         search: genSearch,
       });
       syncDrafts(next);
-      showSaved();
+      showSaved(next, prevPending);
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -476,6 +502,7 @@
     error = null;
     try {
       const splitLines = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const prevPending = snapshot?.pendingRestart ?? [];
       const next = await apiPut<SettingsSnapshot>("/api/settings/web", {
         enabled: webDraft.enabled,
         listen: webDraft.listen.trim(),
@@ -490,7 +517,7 @@
             }),
       });
       syncDrafts(next);
-      showSaved();
+      showSaved(next, prevPending);
     } catch (e) {
       error = e instanceof Error ? e.message : i18n.t("app.common.error");
     } finally {
@@ -594,6 +621,7 @@
   onDestroy(() => {
     destroyed = true;
     if (oauthTimer) clearInterval(oauthTimer);
+    if (noticeTimer) clearTimeout(noticeTimer);
   });
 </script>
 
@@ -606,9 +634,16 @@
     {/if}
   </header>
 
-  {#if restarting || snapshot?.restartRequired}
+  {#if restarting || (snapshot?.pendingRestart.length ?? 0) > 0}
+    {@const restartParts = i18n.t("app.settings.restartNeeded", { keys: "\0" }).split("\0")}
     <div class="restart-banner card">
-      <span>{restarting ? i18n.t("app.settings.restarting") : i18n.t("app.settings.restartNeeded")}</span>
+      {#if restarting}
+        <span>{i18n.t("app.settings.restarting")}</span>
+      {:else}
+        <span>
+          {restartParts[0]}<span class="mono">{snapshot?.pendingRestart.join(", ")}</span>{restartParts[1] ?? ""}
+        </span>
+      {/if}
       <button type="button" class="btn btn-primary" disabled={restarting} onclick={restartServe}>
         <Icon name="refresh" size={16} />
         <span>{i18n.t("app.settings.restartNow")}</span>
@@ -1150,12 +1185,13 @@
         {tab}
         {snapshot}
         onReload={load}
-        onSaved={(msg) => {
+        onSaved={(msg, next) => {
           if (msg) {
-            notice = msg;
-            setTimeout(() => {
-              if (notice === msg) notice = null;
-            }, 3000);
+            showNotice(msg, 3000);
+          } else if (next) {
+            const prevPending = snapshot?.pendingRestart ?? [];
+            syncDrafts(next);
+            showSaved(next, prevPending);
           } else {
             showSaved();
           }
@@ -1443,6 +1479,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: var(--space-3);
   }
   .page-head h1 {
@@ -1453,10 +1490,11 @@
   .saved-pill {
     font-size: 12px;
     padding: 4px 12px;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-md);
     background: var(--success-bg);
     color: var(--success);
     font-weight: 500;
+    max-width: 100%;
   }
   .restart-banner {
     display: flex;

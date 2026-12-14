@@ -18,7 +18,7 @@
     tab: "mcp" | "skills" | "cron" | "approval";
     snapshot: SettingsSnapshot;
     onReload: () => Promise<void>;
-    onSaved: (msg?: string) => void;
+    onSaved: (msg?: string, next?: SettingsSnapshot) => void;
     onError: (msg: string) => void;
   } = $props();
 
@@ -553,9 +553,8 @@
     busy = true;
     onError("");
     try {
-      await apiPut("/api/approval", { mode: apMode, policy: apPolicy });
-      await onReload();
-      onSaved();
+      const next = await apiPut<SettingsSnapshot>("/api/approval", { mode: apMode, policy: apPolicy });
+      onSaved(undefined, next);
     } catch (e) {
       onError(e instanceof Error ? e.message : i18n.t("app.common.error"));
     } finally {
