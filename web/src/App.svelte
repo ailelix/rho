@@ -4,6 +4,7 @@
   import Logo from "./components/Logo.svelte";
   import { apiGet, apiPost, setUnauthorizedHandler } from "./lib/api.ts";
   import { initFonts } from "./lib/fonts.ts";
+  import { canLeave } from "./lib/leave-guard.ts";
   import { i18n } from "./lib/i18n.svelte.ts";
   import "./lib/theme.svelte.ts";
   import ActivityPage from "./pages/ActivityPage.svelte";
@@ -32,7 +33,11 @@
     return "chat";
   }
 
+  /** Unsaved work on the current page (the Memory editor) is confirmed before leaving it. */
+  const confirmLeave = () => canLeave(() => confirm(i18n.t("app.memory.unsavedChangesConfirm")));
+
   function navigate(next: Route) {
+    if (next === route || !confirmLeave()) return;
     route = next;
     if (typeof window !== "undefined") window.location.hash = `#/${next}`;
   }
@@ -57,7 +62,14 @@
     });
     void refreshAuth();
     const onHash = () => {
-      route = parseRoute();
+      const next = parseRoute();
+      if (next === route) return;
+      // The browser's Back/Forward already changed the hash: put it back when the owner keeps editing.
+      if (!confirmLeave()) {
+        history.replaceState(null, "", `#/${route}`);
+        return;
+      }
+      route = next;
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);

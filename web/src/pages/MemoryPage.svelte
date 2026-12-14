@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { setLeaveGuard } from "../lib/leave-guard.ts";
   import Icon from "../components/Icon.svelte";
   import RichText from "../components/RichText.svelte";
   import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api.ts";
@@ -394,8 +395,19 @@
     }
   }
 
-  onMount(() => void load());
+  // A page reload or tab close with unsaved edits asks the browser's own question.
+  const onBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (dirty) e.preventDefault();
+  };
+
+  onMount(() => {
+    setLeaveGuard(() => dirty);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    void load();
+  });
   onDestroy(() => {
+    setLeaveGuard(null);
+    if (typeof window !== "undefined") window.removeEventListener("beforeunload", onBeforeUnload);
     if (noticeTimer) clearTimeout(noticeTimer);
     if (searchTimer) clearTimeout(searchTimer);
   });
