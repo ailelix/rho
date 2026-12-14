@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDb } from "../../src/store/db.ts";
-import { RunStore, type SkippedStep } from "../../src/store/runs.ts";
+import { ERROR_PIN_DAYS, RunStore, type SkippedStep } from "../../src/store/runs.ts";
 import { recordUsage } from "../../src/store/usage.ts";
 
 const NOW = Date.UTC(2026, 11, 4, 12, 0, 0);
@@ -91,5 +94,123 @@ describe("RunStore", () => {
     runs.finish("r1", { status: "done" });
     expect(seen).toEqual(["r1:running", "r1:done"]);
     db.close();
+  });
+
+  test("failed background runs are errors; failed chat runs are not", () => {
+    const { db, runs } = setup();
+    runs.start({ id: "c1", kind: "chat", trigger: "message", startedAt: NOW - 2000 });
+    runs.finish("c1", { status: "failed", replyHead: "provider error" });
+    runs.start({ id: "k1", kind: "cron", trigger: "daily", cronEntryId: "e1", startedAt: NOW - 1000 });
+    runs.finish("k1", { status: "failed", replyHead: "timed out" });
+
+    const errs = runs.recentErrors(NOW - ERROR_PIN_DAYS * 86400_000);
+    expect(errs.map((r) => ({ id: r.id, replyHead: r.replyHead }))).toEqual([
+      { id: "k1", replyHead: "timed out" },
+    ]);
+    db.close();
+  });
+
+  test("an interrupted run counts only once marked not resumed", () => {
+    const { db, runs } = setup();
+    runs.start({ id: "c1", kind: "chat", trigger: "message", sessionId: "s1", startedAt: NOW - 1000 });
+    runs.markInterrupted(NOW);
+    expect(runs.recentErrors(NOW - ERROR_PIN_DAYS * 86400_000)).toEqual([]);
+
+    expect(runs.markNotResumed({ sessionId: "s1" }, "was interrupted twice and was not resumed")).toBe(true);
+    const errs = runs.recentErrors(NOW - ERROR_PIN_DAYS * 86400_000);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toMatchObject({
+      id: "c1",
+      status: "interrupted",
+      notResumed: true,
+      replyHead: "was interrupted twice and was not resumed",
+    });
+    db.close();
+  });
+
+  test("markNotResumed picks the newest unmarked interrupted row", () => {
+    const { db, runs } = setup();
+    runs.start({ id: "r-old", kind: "chat", trigger: "message", sessionId: "s1", startedAt: NOW - 3000 });
+    runs.start({ id: "r-new", kind: "chat", trigger: "message", sessionId: "s1", startedAt: NOW - 1000 });
+    runs.markInterrupted(NOW);
+
+    expect(runs.markNotResumed({ sessionId: "s1" }, "first")).toBe(true);
+    expect(runs.get("r-new")).toMatchObject({ notResumed: true, replyHead: "first" });
+    expect(runs.get("r-old")).toMatchObject({ notResumed: false, replyHead: null });
+
+    expect(runs.markNotResumed({ sessionId: "s1" }, "second")).toBe(true);
+    expect(runs.get("r-old")).toMatchObject({ notResumed: true, replyHead: "second" });
+
+    expect(runs.markNotResumed({ sessionId: "s1" }, "third")).toBe(false);
+    db.close();
+  });
+
+  test("markNotResumed by cron entry", () => {
+    const { db, runs } = setup();
+    runs.start({ id: "k1", kind: "cron", trigger: "cron", cronEntryId: "e1", startedAt: NOW - 2000 });
+    runs.start({ id: "k2", kind: "cron", trigger: "cron", cronEntryId: "e2", startedAt: NOW - 1000 });
+    runs.markInterrupted(NOW);
+
+    expect(runs.markNotResumed({ cronEntryId: "e1" }, "interrupted twice; not resumed")).toBe(true);
+    expect(runs.get("k1")).toMatchObject({ notResumed: true, replyHead: "interrupted twice; not resumed" });
+    expect(runs.get("k2")).toMatchObject({ notResumed: false });
+    db.close();
+  });
+
+  test("dismissed errors and old errors drop out", () => {
+    const { db, runs } = setup();
+    runs.start({ id: "k1", kind: "cron", trigger: "cron", startedAt: NOW - 1000 });
+    runs.finish("k1", { status: "failed", replyHead: "boom" });
+    runs.start({ id: "old", kind: "cron", trigger: "cron", startedAt: NOW - 8 * 86400_000 });
+    runs.finish("old", { status: "failed", replyHead: "old boom" });
+
+    const since = NOW - ERROR_PIN_DAYS * 86400_000;
+    expect(runs.recentErrors(since).map((r) => r.id)).toEqual(["k1"]);
+    expect(runs.dismissError("k1")).toBe(true);
+    expect(runs.dismissError("missing")).toBe(false);
+    expect(runs.recentErrors(since)).toEqual([]);
+    db.close();
+  });
+
+  test("dismiss all stops at the time bound", () => {
+    const { db, runs } = setup();
+    runs.start({ id: "e1", kind: "cron", trigger: "cron", startedAt: NOW - 3000 });
+    runs.finish("e1", { status: "failed", replyHead: "err 1" });
+    runs.start({ id: "e2", kind: "job", trigger: "job", startedAt: NOW - 2000 });
+    runs.finish("e2", { status: "failed", replyHead: "err 2" });
+    runs.start({ id: "e3", kind: "watch", trigger: "watch", startedAt: NOW - 1000 });
+    runs.finish("e3", { status: "failed", replyHead: "err 3" });
+
+    const since = NOW - ERROR_PIN_DAYS * 86400_000;
+    expect(runs.dismissAllErrors(since, NOW - 2000)).toBe(2);
+    expect(runs.recentErrors(since).map((r) => r.id)).toEqual(["e3"]);
+    db.close();
+  });
+
+  test("migrated databases default both flags to 0", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rho-runs-mig-"));
+    const dbPath = join(dir, "rho.db");
+    try {
+      const db1 = openDb(dbPath);
+      db1.run("ALTER TABLE runs DROP COLUMN error_dismissed");
+      db1.run("ALTER TABLE runs DROP COLUMN not_resumed");
+      db1.run("PRAGMA user_version = 50");
+      db1.query(
+        "INSERT INTO runs(id, kind, trigger, started_at, status) VALUES('legacy', 'cron', 'cron', ?, 'interrupted')",
+      ).run(NOW - 1000);
+      db1.close();
+
+      const db2 = openDb(dbPath);
+      const runs = new RunStore(db2, { now: () => NOW });
+      expect(runs.get("legacy")).toMatchObject({
+        id: "legacy",
+        errorDismissed: false,
+        notResumed: false,
+      });
+      expect(runs.recentErrors(NOW - ERROR_PIN_DAYS * 86400_000)).toEqual([]);
+      db2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

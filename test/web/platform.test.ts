@@ -664,6 +664,7 @@ describe("WebPlatform", () => {
     const run: RunRecord = {
       id: "r1", kind: "chat", sessionId: "sess-1", place: "web:web", cronEntryId: null, trigger: "message",
       startedAt: 1000, endedAt: 2000, status: "done", turns: 1, replyHead: "hi", skipped: [], skippedDismissed: false,
+      errorDismissed: false, notResumed: false,
     };
     h.platform.broadcastActivityRun(run);
     const frame = await tab.waitFor("activity_run");

@@ -131,6 +131,9 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE cron_entries ADD COLUMN webhook_token_hash TEXT`,
   `ALTER TABLE cron_entries ADD COLUMN dedup INTEGER`,
   `ALTER TABLE cron_triggers ADD COLUMN payload TEXT`,
+  // v13 batch 4: background error triage flags on runs.
+  `ALTER TABLE runs ADD COLUMN error_dismissed INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE runs ADD COLUMN not_resumed INTEGER NOT NULL DEFAULT 0`,
 ];
 
 export function openDb(path: string): Database {

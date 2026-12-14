@@ -32,6 +32,8 @@ export interface RunRecord {
   replyHead: string | null;
   skipped: SkippedStep[];
   skippedDismissed: boolean;
+  errorDismissed: boolean;
+  notResumed: boolean;
 }
 
 /** A record with its usage join: total tokens, cost (null when unknown), calls, and skipped count. */
@@ -82,6 +84,8 @@ interface RunRow {
   reply_head: string | null;
   skipped: string;
   skipped_dismissed: number;
+  error_dismissed: number;
+  not_resumed: number;
 }
 
 interface SummaryRow extends RunRow {
@@ -93,6 +97,7 @@ interface SummaryRow extends RunRow {
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 export const SKIPPED_PIN_DAYS = 7;
+export const ERROR_PIN_DAYS = SKIPPED_PIN_DAYS;
 
 const isKind = (v: string): v is RunKind => (RUN_KINDS as readonly string[]).includes(v);
 const isStatus = (v: string): v is RunStatus => (RUN_STATUSES as readonly string[]).includes(v);
@@ -129,6 +134,8 @@ function toRecord(r: RunRow): RunRecord {
     replyHead: r.reply_head,
     skipped: parseSkipped(r.skipped),
     skippedDismissed: r.skipped_dismissed === 1,
+    errorDismissed: r.error_dismissed === 1,
+    notResumed: r.not_resumed === 1,
   };
 }
 
@@ -252,6 +259,49 @@ export class RunStore {
 
   dismissSkipped(id: string): boolean {
     const r = this.db.query("UPDATE runs SET skipped_dismissed = 1 WHERE id = ?").run(id);
+    return r.changes > 0;
+  }
+
+  /** Recent background errors (non-chat failures, or interrupted runs rho did not resume), newest first. */
+  recentErrors(since: number, limit = DEFAULT_LIMIT): RunRecord[] {
+    const rows = this.db.query(
+      `SELECT * FROM runs
+       WHERE error_dismissed = 0
+         AND started_at >= ?
+         AND ((status = 'failed' AND kind <> 'chat') OR (status = 'interrupted' AND not_resumed = 1))
+       ORDER BY started_at DESC, rowid DESC LIMIT ?`,
+    ).all(since, limit) as RunRow[];
+    return rows.map(toRecord);
+  }
+
+  dismissError(id: string): boolean {
+    const r = this.db.query("UPDATE runs SET error_dismissed = 1 WHERE id = ?").run(id);
+    return r.changes > 0;
+  }
+
+  dismissAllErrors(since: number, until: number): number {
+    const r = this.db.query(
+      `UPDATE runs SET error_dismissed = 1
+       WHERE error_dismissed = 0
+         AND started_at >= ?
+         AND started_at <= ?
+         AND ((status = 'failed' AND kind <> 'chat') OR (status = 'interrupted' AND not_resumed = 1))`,
+    ).run(since, until);
+    return r.changes;
+  }
+
+  /** Marks the newest unmarked interrupted run for a session or cron entry as not resumed, with the reason. */
+  markNotResumed(match: { sessionId: string } | { cronEntryId: string }, reason: string): boolean {
+    const col = "sessionId" in match ? "session_id" : "cron_entry_id";
+    const val = "sessionId" in match ? match.sessionId : match.cronEntryId;
+    const r = this.db.query(
+      `UPDATE runs SET not_resumed = 1, reply_head = ?
+       WHERE id = (
+         SELECT id FROM runs
+         WHERE ${col} = ? AND status = 'interrupted' AND not_resumed = 0
+         ORDER BY started_at DESC, rowid DESC LIMIT 1
+       )`,
+    ).run(reason, val);
     return r.changes > 0;
   }
 
