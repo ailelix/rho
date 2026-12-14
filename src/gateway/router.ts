@@ -1231,6 +1231,14 @@ export class Router implements Gateway, RouterApi {
     if (busy) await out.ack("queued");
   }
 
+  /** Marks every loaded session to pick up an owner edit before its next run. A pending /refresh keeps its report. */
+  reloadOpenSessions(): number {
+    for (const s of this.sessions.values()) {
+      if (s.reloadWanted !== "refresh") s.reloadWanted = "edit";
+    }
+    return this.sessions.size;
+  }
+
   /**
    * /refresh: reloads skills and reconnects MCP servers in the place's attached session. With a run
    * going it is queued after the run (never aborts the owner's work), and the reply says so.
@@ -1242,7 +1250,7 @@ export class Router implements Gateway, RouterApi {
     if (busy) {
       s.pending++;
       // The reload happens before the next queued message starts: whichever step of the chain comes first does it.
-      s.reloadWanted = true;
+      s.reloadWanted = "refresh";
       s.chain = s.chain.then(() => this.reloadIfWanted(s)).finally(() => { s.pending--; this.core.pushSessionStatus(s); });
       return "Refreshes when this run ends.";
     }
@@ -1262,11 +1270,12 @@ export class Router implements Gateway, RouterApi {
   }
 
   private async reloadIfWanted(s: SessionState): Promise<void> {
-    if (!s.reloadWanted) return;
+    const wanted = s.reloadWanted;
+    if (!wanted) return;
     s.reloadWanted = false;
     try {
       await s.agent?.reload();
-      if (s.persist && s.agent?.waitForMcp) {
+      if (wanted === "refresh" && s.persist && s.agent?.waitForMcp) {
         const report = formatMcpReport(await s.agent.waitForMcp(10_000));
         if (report) await s.sink.notice(`Reloaded skills and MCP servers.\n\n${report}`);
       }
@@ -1519,7 +1528,7 @@ export class Router implements Gateway, RouterApi {
     s.pending++;
     s.chain = s.chain
       .then(() => {
-        s.reloadWanted = true;
+        s.reloadWanted = "refresh";
         return this.reloadIfWanted(s);
       })
       .finally(() => {

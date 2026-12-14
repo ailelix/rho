@@ -2520,6 +2520,75 @@ describe("plans", () => {
   });
 });
 
+describe("reloadOpenSessions", () => {
+  test("reloadOpenSessions marks every loaded session and counts them", async () => {
+    const h = setup();
+    const a = h.next().replyWith("first a");
+    const b = h.next("c2").replyWith("first b");
+    await h.router.message(place, recorder(), "open a");
+    await h.router.message(other, recorder(), "open b");
+    await h.router.whenIdle(place);
+    await h.router.whenIdle(other);
+
+    expect(h.router.reloadOpenSessions()).toBe(2);
+    expect(a.reloaded).toBe(0);
+    expect(b.reloaded).toBe(0);
+
+    a.replyWith("second a");
+    b.replyWith("second b");
+    await h.router.message(place, recorder(), "next a");
+    await h.router.message(other, recorder(), "next b");
+    await h.router.whenIdle(place);
+    await h.router.whenIdle(other);
+    expect(a.reloaded).toBe(1);
+    expect(b.reloaded).toBe(1);
+    expect(a.prompts).toEqual(["open a", "next a"]);
+    expect(b.prompts).toEqual(["open b", "next b"]);
+  });
+
+  test("an edit reload during a run waits for the run", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const firstOut = recorder();
+    await h.router.message(place, firstOut, "go");
+    await waitFor(() => a.isStreaming);
+    const order: string[] = [];
+    a.script(() => { order.push(`second run (reloaded ${a.reloaded})`); });
+    await h.router.message(place, recorder(), "/queue later");
+
+    expect(h.router.reloadOpenSessions()).toBe(1);
+    expect(a.aborted).toBe(0);
+    expect(a.reloaded).toBe(0);
+    hold.release("done");
+    await h.router.whenIdle(place);
+
+    expect(firstOut.replies).toEqual(["done"]);
+    expect(order).toEqual(["second run (reloaded 1)"]);
+    expect(a.reloaded).toBe(1);
+  });
+
+  test("an edit reload posts no notice", async () => {
+    const h = setup();
+    const a = h.next().replyWith("first");
+    a.mcpStatus = { configErrors: [], servers: [{ name: "fs", state: "connected", tools: 4 }] };
+    a.waitForMcp = async () => a.mcpStatus!;
+    const out = recorder();
+    await h.router.message(place, out, "go");
+    await h.router.whenIdle(place);
+    const baseline = out.replies.length;
+
+    expect(h.router.reloadOpenSessions()).toBe(1);
+    a.replyWith("second");
+    await h.router.message(place, out, "next");
+    await h.router.whenIdle(place);
+
+    expect(a.reloaded).toBe(1);
+    expect(out.replies.slice(baseline)).toEqual(["second"]);
+    expect(out.replies.join("\n")).not.toContain("Reloaded skills and MCP servers");
+  });
+});
+
 describe("/refresh", () => {
   test("with no run it reloads at once; with no session it says so", async () => {
     const h = setup();

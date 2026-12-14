@@ -562,6 +562,7 @@ export async function openAgent(o: OpenAgentOptions): Promise<Agent> {
         mcpTracker?.beginReload();
         mcpWaitDue = true;
         if (o.soul) takeSoul();
+        o.memory?.snap.refresh("reload");
         await session.reload();
       } finally {
         mcpTracker?.endReload();

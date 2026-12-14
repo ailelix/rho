@@ -159,8 +159,8 @@ export interface SessionState {
   persist: boolean;
   /** The agent closes once the current run ends, so the next run opens it again (with the new platform's tools). */
   reopenAfterRun: boolean;
-  /** /refresh came during a run: reload before the next queued message, or when the run ends. */
-  reloadWanted: boolean;
+  /** Reload before the next queued message; owner edits are quiet, while /refresh and /learn report MCP state. */
+  reloadWanted: false | "refresh" | "edit";
   agent: Agent | undefined;
   chain: Promise<void>;
   pending: number;

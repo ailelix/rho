@@ -10,6 +10,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createModelRuntime } from "../../src/models/runtime.ts";
 import { readerTools } from "../../src/engine/reader-tools.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
+import { createSnapshots, type Snapshots } from "../../src/memory/snapshot.ts";
 
 // pi reads its agent dir (MCP config and logs, crash logs) from the environment and falls back to HOME:
 // point all of it into a sandbox so these tests never touch the real home or XDG dirs.
@@ -46,6 +47,7 @@ async function fauxAgent(o: {
   mcpWaitMs?: number;
   soul?: boolean;
   subagent?: boolean;
+  memory?: { snap: Snapshots };
 }) {
   const home = mkdtempSync(join(sandbox, "a-"));
   const agentDir = join(home, "agent");
@@ -70,6 +72,7 @@ async function fauxAgent(o: {
     ...(o.mcpWaitMs !== undefined ? { mcpWaitMs: o.mcpWaitMs } : {}),
     ...(o.soul ? { soul: true } : {}),
     ...(o.subagent ? { subagent: true } : {}),
+    ...(o.memory ? { memory: { ...o.memory, idleRefreshMinutes: 0 } } : {}),
   });
   return { agent, runtime, home, agentDir };
 }
@@ -116,6 +119,35 @@ describe("SOUL.md in the prompt", () => {
     expect(seen[1]).toContain("FIRST");
     expect(seen[1]).not.toContain("SECOND");
     expect(seen[2]).toContain("SECOND");
+  });
+});
+
+describe("memory snapshots", () => {
+  test("reload re-takes the memory snapshot", async () => {
+    const memoryDir = mkdtempSync(join(sandbox, "memory-"));
+    const memoryFile = join(memoryDir, "MEMORY.md");
+    const userFile = join(memoryDir, "USER.md");
+    writeFileSync(memoryFile, "FIRST MEMORY");
+    writeFileSync(userFile, "OWNER");
+    const snap = createSnapshots({ paths: { memory: memoryFile, user: userFile }, limits: { memoryBytes: 4096, userBytes: 4096 } });
+    const seen: string[] = [];
+    const a = await fauxAgent({
+      memory: { snap },
+      reply: (ctx) => { seen.push(JSON.stringify(ctx)); return fauxAssistantMessage("ok"); },
+    });
+
+    await a.agent.prompt("one");
+    writeFileSync(memoryFile, "SECOND MEMORY");
+    await a.agent.prompt("two");
+    await a.agent.reload();
+    await a.agent.prompt("three");
+    await a.agent.dispose();
+
+    expect(seen[0]).toContain("FIRST MEMORY");
+    expect(seen[1]).toContain("FIRST MEMORY");
+    expect(seen[1]).not.toContain("SECOND MEMORY");
+    expect(seen[2]).toContain("SECOND MEMORY");
+    expect(snap.lastTaken()?.reason).toBe("reload");
   });
 });
 

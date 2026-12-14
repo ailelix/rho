@@ -7,7 +7,7 @@ import { type Logger, log as defaultLog } from "../log.ts";
 import { readMemory, type MemoryLimits, type MemoryName, type MemoryPaths } from "./files.ts";
 import { notesDir as defaultNotesDir } from "./notes.ts";
 
-export type SnapshotReason = "start" | "compact" | "idle" | "manual";
+export type SnapshotReason = "start" | "compact" | "idle" | "manual" | "reload";
 
 export interface Snapshots {
   /** The text this session sees; taken on the first read and after refresh(). */
