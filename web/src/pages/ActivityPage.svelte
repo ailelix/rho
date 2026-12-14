@@ -5,6 +5,7 @@
   import { apiGet, apiPost } from "../lib/api.ts";
   import { formatTokens } from "../lib/format.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
+  import { placeLabel } from "../lib/place-label.ts";
   import { RUN_KINDS, type RunKind, type RunRecord, type RunSummary } from "../../../src/store/runs.ts";
   import type { ApprovalRecord } from "../../../src/store/approvals.ts";
   import type { PendingApproval } from "../../../src/approval/service.ts";
@@ -20,6 +21,7 @@
   interface Pinned {
     running: RunSummary[];
     waiting: { approvals: PendingApproval[]; skipped: RunRecord[] };
+    errors: RunRecord[];
   }
 
   interface DetailUndo extends UndoSummary {
@@ -51,6 +53,14 @@
   };
   const CHOICES: ApprovalChoice[] = ["once", "session", "always", "deny"];
   const PAGE = 50;
+  const AGE_STEPS: { seconds: number; unit: Intl.RelativeTimeFormatUnit }[] = [
+    { seconds: 31_557_600, unit: "year" },
+    { seconds: 2_629_800, unit: "month" },
+    { seconds: 604_800, unit: "week" },
+    { seconds: 86_400, unit: "day" },
+    { seconds: 3_600, unit: "hour" },
+    { seconds: 60, unit: "minute" },
+  ];
 
   let pinned = $state<Pinned | null>(null);
   let runs = $state<ActivityRun[]>([]);
@@ -99,7 +109,23 @@
     return `${h}h ${m % 60}m`;
   };
   const elapsed = (startedAt: number) => formatDuration(clock - startedAt);
-  const placeOf = (run: RunSummary) => run.place ?? (run.sessionId ? run.sessionId.slice(0, 8) : "—");
+  let ageFormatter = $derived(new Intl.RelativeTimeFormat(i18n.lang, { numeric: "auto" }));
+  const relativeAge = (at: number) => {
+    const sec = Math.max(0, clock - at) / 1000;
+    for (const step of AGE_STEPS) {
+      if (sec >= step.seconds) return ageFormatter.format(-Math.floor(sec / step.seconds), step.unit);
+    }
+    return ageFormatter.format(0, "second");
+  };
+  const placeOf = (run: RunRecord) => run.place ?? (run.sessionId ? run.sessionId.slice(0, 8) : "—");
+  const placeText = (run: RunRecord) => {
+    if (!run.place) return placeOf(run);
+    const colon = run.place.indexOf(":");
+    const rest = colon >= 0 ? run.place.slice(colon + 1) : "";
+    const labeled = rest ? placeLabel(run.place, rest) : "";
+    return labeled && labeled !== rest ? labeled : run.place;
+  };
+  const errorReason = (run: RunRecord) => run.replyHead || statusLabel(run.status);
 
   function entryFromHash(): string | null {
     if (typeof window === "undefined") return null;
@@ -133,7 +159,7 @@
       hasMore = false;
     }
     try {
-      const extra = reset || runs.length === 0 ? {} : { before: String(runs[runs.length - 1]!.startedAt) };
+      const extra: Record<string, string> = reset || runs.length === 0 ? {} : { before: String(runs[runs.length - 1]!.startedAt) };
       const res = await apiGet<{ runs: ActivityRun[] }>(`/api/activity?${params(extra)}`);
       runs = reset ? res.runs : mergeRuns(runs, res.runs);
       hasMore = res.runs.length === PAGE;
@@ -188,7 +214,7 @@
 
   function onFrame(frame: ServerFrame): void {
     if (frame.type === "activity_pinned") { void loadPinned(); return; }
-    if (frame.type !== "activity_run") return;
+    if (frame.type !== "activity_run" || !("run" in frame)) return;
     const run = frame.run;
     void loadPinned();
     void refreshRunSummary(run.id);
@@ -232,6 +258,26 @@
   async function dismissSkipped(id: string): Promise<void> {
     try {
       await apiPost(`/api/activity/runs/${encodeURIComponent(id)}/dismiss-skipped`, {});
+      actionMessage = t("actions.dismissed");
+      await loadPinned();
+    } catch (e) {
+      actionMessage = e instanceof Error ? e.message : t("actions.failed");
+    }
+  }
+
+  async function dismissError(id: string): Promise<void> {
+    try {
+      await apiPost(`/api/activity/runs/${encodeURIComponent(id)}/dismiss-error`, {});
+      actionMessage = t("actions.dismissed");
+      await loadPinned();
+    } catch (e) {
+      actionMessage = e instanceof Error ? e.message : t("actions.failed");
+    }
+  }
+
+  async function dismissAllErrors(): Promise<void> {
+    try {
+      await apiPost("/api/activity/errors/dismiss-all", {});
       actionMessage = t("actions.dismissed");
       await loadPinned();
     } catch (e) {
@@ -330,84 +376,116 @@
       <div class="alert">{actionMessage}</div>
     {/if}
 
-    <section class="pinned-grid">
-      <div class="card pinned-card">
+    {#if pinned && pinned.errors.length > 0}
+      <section class="card pinned-card errors-card" aria-label={t("errors.title")}>
         <div class="pinned-head">
-          <h2>{t("pinned.running")}</h2>
-          <span class="pill">{pinned?.running.length ?? 0}</span>
+          <div class="errors-title">
+            <h2>{t("errors.title")}</h2>
+            <span class="pill error-pill">{pinned.errors.length}</span>
+          </div>
+          <button type="button" class="btn btn-sm" onclick={dismissAllErrors}>
+            {t("errors.dismissAll")}
+          </button>
         </div>
-        {#if !pinned || pinned.running.length === 0}
-          <p class="muted">{t("pinned.nothingRunning")}</p>
-        {:else}
-          {#each pinned.running as run (run.id)}
-            <div class="pinned-row">
-              <span class="kind-icon"><Icon name={KIND_ICON[run.kind]} size={16} /></span>
-              <button type="button" class="row-main" onclick={() => openDetail(run.id)}>
-                <span class="strong">{placeOf(run)}</span>
-                <span class="muted mono sub">{kindLabel(run.kind)} · {triggerLabel(run.trigger)} · {elapsed(run.startedAt)}</span>
+        {#each pinned.errors as run (run.id)}
+          <div class="pinned-row error-row" title={errorReason(run)}>
+            <span class="kind-icon error-kind-icon"><Icon name={KIND_ICON[run.kind]} size={16} /></span>
+            <div class="error-main">
+              <div class="error-what">
+                <span class="strong">{placeText(run)}</span>
+                <span class="muted mono sub">{kindLabel(run.kind)} · {triggerLabel(run.trigger)} · {relativeAge(run.startedAt)}</span>
+              </div>
+              <div class="error-reason">{errorReason(run)}</div>
+            </div>
+            <div class="error-actions">
+              <button type="button" class="btn btn-sm" onclick={() => openDetail(run.id)}>
+                {t("errors.open")}
               </button>
-              <button type="button" class="btn btn-sm" onclick={() => stopRun(run.id)}>
-                {t("pinned.stop")}
+              <button type="button" class="btn btn-sm" onclick={() => dismissError(run.id)}>
+                {t("errors.dismiss")}
               </button>
             </div>
-          {/each}
-        {/if}
-      </div>
+          </div>
+        {/each}
+      </section>
+    {/if}
 
-      <div class="card pinned-card">
-        <div class="pinned-head">
-          <h2>{t("pinned.waiting")}</h2>
-          <span class="pill">{(pinned?.waiting.approvals.length ?? 0) + (pinned?.waiting.skipped.length ?? 0)}</span>
-        </div>
-        {#if pinned && pinned.waiting.approvals.length > 0}
-          <div class="waiting-group">
-            <div class="muted sub strong">{t("pinned.approvals")}</div>
-            {#each pinned.waiting.approvals as prompt (prompt.id)}
-              <div class="prompt">
-                <div class="mono sub"><strong>{prompt.tool}</strong> · {prompt.place}</div>
-                <div class="prompt-detail">{prompt.detail}</div>
-                {#if prompt.escalated}<div class="muted sub">{prompt.escalated}</div>{/if}
-                <div class="btn-row">
-                  {#each prompt.choices as choice}
-                    <button type="button" class="btn btn-sm" onclick={() => answer(prompt.id, choice)}>
-                      {choiceLabel(choice)}
-                    </button>
-                  {/each}
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-        {#if pinned && pinned.waiting.skipped.length > 0}
-          <div class="waiting-group">
-            <div class="muted sub strong">{t("pinned.skipped")}</div>
-            {#each pinned.waiting.skipped as run (run.id)}
-              <div class="prompt">
-                <button type="button" class="row-main" onclick={() => openDetail(run.id)}>
-                  <span class="strong">{placeOf(run)}</span>
-                  <span class="muted mono sub">{kindLabel(run.kind)} · {formatTime(run.startedAt)}</span>
-                </button>
-                {#each run.skipped as step}
-                  <div class="mono sub skipped-step">- {step.tool}: {step.detail}</div>
-                {/each}
-                <div class="btn-row">
-                  <button type="button" class="btn btn-sm" onclick={() => dismissSkipped(run.id)}>
-                    {t("pinned.dismiss")}
-                  </button>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-        {#if !pinned || (pinned.waiting.approvals.length === 0 && pinned.waiting.skipped.length === 0)}
-          <p class="muted">{t("pinned.nothingWaiting")}</p>
-        {/if}
+    <section class="card pinned-card">
+      <div class="pinned-head">
+        <h2>{t("pinned.waiting")}</h2>
+        <span class="pill">{(pinned?.waiting.approvals.length ?? 0) + (pinned?.waiting.skipped.length ?? 0)}</span>
       </div>
+      {#if pinned && pinned.waiting.approvals.length > 0}
+        <div class="waiting-group">
+          <div class="muted sub strong">{t("pinned.approvals")}</div>
+          {#each pinned.waiting.approvals as prompt (prompt.id)}
+            <div class="prompt">
+              <div class="mono sub"><strong>{prompt.tool}</strong> · {prompt.place}</div>
+              <div class="prompt-detail">{prompt.detail}</div>
+              {#if prompt.escalated}<div class="muted sub">{prompt.escalated}</div>{/if}
+              <div class="btn-row">
+                {#each prompt.choices as choice}
+                  <button type="button" class="btn btn-sm" onclick={() => answer(prompt.id, choice)}>
+                    {choiceLabel(choice)}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#if pinned && pinned.waiting.skipped.length > 0}
+        <div class="waiting-group">
+          <div class="muted sub strong">{t("pinned.skipped")}</div>
+          {#each pinned.waiting.skipped as run (run.id)}
+            <div class="prompt">
+              <button type="button" class="row-main" onclick={() => openDetail(run.id)}>
+                <span class="strong">{placeOf(run)}</span>
+                <span class="muted mono sub">{kindLabel(run.kind)} · {formatTime(run.startedAt)}</span>
+              </button>
+              {#each run.skipped as step}
+                <div class="mono sub skipped-step">- {step.tool}: {step.detail}</div>
+              {/each}
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm" onclick={() => dismissSkipped(run.id)}>
+                  {t("pinned.dismiss")}
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#if !pinned || (pinned.waiting.approvals.length === 0 && pinned.waiting.skipped.length === 0)}
+        <p class="muted">{t("pinned.nothingWaiting")}</p>
+      {/if}
     </section>
+
+    {#if !pinned || pinned.running.length === 0}
+      <p class="muted running-empty">{t("pinned.nothingRunning")}</p>
+    {:else}
+      <section class="card pinned-card running-card">
+        <div class="pinned-head">
+          <h2>{t("pinned.running")}</h2>
+          <span class="pill">{pinned.running.length}</span>
+        </div>
+        {#each pinned.running as run (run.id)}
+          <div class="pinned-row">
+            <span class="kind-icon"><Icon name={KIND_ICON[run.kind]} size={16} /></span>
+            <button type="button" class="row-main" onclick={() => openDetail(run.id)}>
+              <span class="strong">{placeOf(run)}</span>
+              <span class="muted mono sub">{kindLabel(run.kind)} · {triggerLabel(run.trigger)} · {elapsed(run.startedAt)}</span>
+            </button>
+            <button type="button" class="btn btn-sm" onclick={() => stopRun(run.id)}>
+              {t("pinned.stop")}
+            </button>
+          </div>
+        {/each}
+      </section>
+    {/if}
 
     <section class="card timeline">
       <div class="pinned-head">
-        <h2>{t("timeline.title")}</h2>
+        <h2 class="timeline-title">{t("timeline.title")}</h2>
         {#if entryFilter}
           <span class="pill entry-pill">
             {t("timeline.entryFilter")}: <span class="mono">{entryFilter.slice(0, 8)}</span>
@@ -451,7 +529,7 @@
               <span class="kind-icon"><Icon name={KIND_ICON[run.kind]} size={16} /></span>
               <span class="run-main">
                 <span class="run-top">
-                  <span class="strong">{placeOf(run)}</span>
+                  <span class="run-place">{placeOf(run)}</span>
                   <span class="muted mono sub">{kindLabel(run.kind)} · {triggerLabel(run.trigger)}</span>
                   <span class="pill status-{run.status}">{statusLabel(run.status)}</span>
                 </span>
@@ -590,11 +668,6 @@
     flex-direction: column;
     gap: var(--space-4);
   }
-  .pinned-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-    gap: var(--space-4);
-  }
   .pinned-card {
     /* A grid item never shrinks below its content by default; a long skipped step would push the card wider. */
     min-width: 0;
@@ -602,6 +675,59 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+  }
+  .errors-card {
+    background: var(--danger-bg);
+    border-color: var(--danger);
+  }
+  .errors-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .errors-title h2 {
+    color: var(--danger);
+  }
+  .error-pill {
+    background: var(--surface);
+    color: var(--danger);
+  }
+  .error-row {
+    border-top-color: color-mix(in srgb, var(--danger) 25%, transparent);
+    flex-wrap: wrap;
+  }
+  .error-kind-icon {
+    background: var(--surface);
+    color: var(--danger);
+  }
+  .error-main {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .error-what {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .error-reason {
+    font-size: 13px;
+    color: var(--danger);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .error-actions {
+    display: flex;
+    gap: var(--space-2);
+    flex-shrink: 0;
+  }
+  .running-empty {
+    margin: 0;
+    font-size: 13px;
   }
   .pinned-head {
     display: flex;
@@ -668,6 +794,17 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+  .timeline .timeline-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .timeline .run-row {
+    color: var(--text-muted);
+  }
+  .timeline .kind-icon {
+    opacity: 0.8;
   }
   .filters {
     display: flex;
@@ -802,7 +939,7 @@
     word-break: break-word;
   }
   .error-text {
-    color: var(--error, #b3261e);
+    color: var(--danger, #b3261e);
   }
   .status-running {
     background: var(--primary-container);

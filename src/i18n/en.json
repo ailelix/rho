@@ -105,6 +105,12 @@
     },
     "activity": {
       "title": "Activity",
+      "errors": {
+        "title": "Background errors",
+        "dismiss": "Dismiss",
+        "dismissAll": "Dismiss all",
+        "open": "Open"
+      },
       "filters": {
         "kinds": "Kinds",
         "place": "Place",

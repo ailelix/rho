@@ -105,6 +105,12 @@
     },
     "activity": {
       "title": "活动",
+      "errors": {
+        "title": "后台错误",
+        "dismiss": "知道了",
+        "dismissAll": "全部知道了",
+        "open": "打开"
+      },
       "filters": {
         "kinds": "类型",
         "place": "位置",
