@@ -111,6 +111,24 @@ test("the status line sits between the messages and the editor", () => {
   expect(s.lines()[line]).toContain("gpt-5.5 · 12.3k/200k");
 });
 
+test("the todo block and goal sit directly above the editor", () => {
+  const s = setup([{
+    t: "status",
+    view: {
+      ...status,
+      plan: [{ text: "write the report", status: "in_progress" }],
+      goal: { round: 3, maxRounds: 20, status: "active", text: "ship it" },
+    },
+  }]);
+  s.term.input("draft");
+  const lines = s.lines();
+  const editorTop = s.index("a3f2:Fix TUI");
+  expect(lines[editorTop - 1]).toContain("🎯 3/20 · ship it");
+  expect(lines[editorTop - 2]).toContain("└─ ■ write the report");
+  expect(lines[editorTop - 3]).toContain("TODO · 0/1");
+  expect(s.index("draft")).toBe(editorTop + 1);
+});
+
 test("a prompt shows above the status line, and Enter after the arm delay answers it", () => {
   const s = setup([{ t: "status", view: status }]);
   s.feed({ t: "approval", view: prompt });

@@ -40,6 +40,7 @@ import type { TuiView } from "../protocol.ts";
 import { commandProvider } from "./commands.ts";
 import { ARM_MS, classifyKey, type KeyContext, MIN_WIDTH, PopupModel, popupDetailOverflows, popupLines, type PopupStyle, SEND_ARM_MS } from "./popup.ts";
 import { type StatusStyle, statusLine, visible } from "./status-line.ts";
+import { todoBlockLines } from "./todo-block.ts";
 
 export interface ScreenOptions {
   view: TuiView;
@@ -348,6 +349,10 @@ export function startScreen(o: ScreenOptions): Screen {
   const editor = new InputEditor(tui, (width) =>
     statusLine(status, width, now(), STATUS, status?.running ? SPINNER_FRAMES[spinnerIdx] : undefined),
   );
+  const todoBlock: Component = {
+    render: (width) => todoBlockLines(status, width, STATUS),
+    invalidate() {},
+  };
   editor.setAutocompleteProvider(commandProvider(() => o.view.commands, (text) => o.view.complete(text), () => model.shown?.session?.short, () => pendingSecret !== undefined));
   // A draft the Router would run as a command (it trims the text) counts as one, so Tab stays the editor's there.
   // While a secret is asked the editor's Enter is the secret's (an empty one skips it): the popup is reachable
@@ -369,7 +374,7 @@ export function startScreen(o: ScreenOptions): Screen {
    */
   const fits = (width: number): boolean => {
     const lines = popupLines(model, width, editorCtx()).length;
-    return lines > 0 && progressSlot.render(width).length + lines + editor.render(width).length <= terminal.rows;
+    return lines > 0 && progressSlot.render(width).length + todoBlock.render(width).length + lines + editor.render(width).length <= terminal.rows;
   };
   // Enter waits again whenever the gate turns from off to on: a popup the owner could not reach comes back (a
   // resize, a shorter draft) at an unknown moment, and a key already in flight must not answer it. Sampled wherever
@@ -400,6 +405,7 @@ export function startScreen(o: ScreenOptions): Screen {
   const bottom = new Container();
   bottom.addChild(progressSlot);
   bottom.addChild(popup);
+  bottom.addChild(todoBlock);
   bottom.addChild(editor);
   const root = new VStack([
     { component: transcript, basis: "auto", grow: 1, shrink: 1, minSize: 0 },

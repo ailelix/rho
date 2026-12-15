@@ -96,23 +96,14 @@ test("escape codes in a title or model are shown, not obeyed", () => {
   expect(styled.replaceAll("\x1b[2m", "").replaceAll("\x1b[0m", "")).not.toContain("\x1b");
 });
 
-test("a plan shows its step count and in-progress step before the counts", () => {
+test("a plan leaves its current step to the todo block", () => {
   const view = { session: { short: "a3f9", title: "Tidy" }, model: "p/a", contextTokens: 5, contextWindow: 100, plan: [
     { text: "look", status: "done" }, { text: "write the report", status: "in_progress" },
   ] } as StatusView;
   const line = statusLine(view, 80, new Date("2026-11-22T08:00:00"));
-  expect(line).toContain("2/2 write the report");
+  expect(line).not.toContain("write the report");
+  expect(line).not.toContain("2/2");
   expect(line).toContain(" · 5/100 · 08:00");
-});
-
-test("a plan with no in-progress step shows only the counts; a long step is cut", () => {
-  const none = statusLine({ model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text: "a", status: "pending" }] } as StatusView, 80, new Date());
-  expect(none).not.toContain("1/1");
-  const long = statusLine({ session: { short: "a3f9", title: "T" }, model: "p/a", contextTokens: 1, contextWindow: 2, plan: [
-    { text: "x".repeat(200), status: "in_progress" },
-  ] } as StatusView, 60, new Date());
-  expect(long).toContain("…");
-  expect(long.length).toBeLessThanOrEqual(70);
 });
 
 test("a command's subagent shows activity at a place with no session", () => {
@@ -143,8 +134,9 @@ test("Plan 5: spinner and +N sub appear only while attached session is running",
 });
 
 test("/goal shows target and round on the status line", () => {
-  const active = statusLine({ ...view, goal: { round: 2, maxRounds: 20, status: "active" } }, 80, at);
+  const active = statusLine({ ...view, goal: { round: 2, maxRounds: 20, status: "active", text: "goal body stays in the todo block" } }, 80, at);
   expect(active).toContain("🎯 2/20");
+  expect(active).not.toContain("goal body");
   expect(visibleWidth(active)).toBe(80);
 
   const unlimitedPaused = statusLine({ ...view, goal: { round: 4, maxRounds: 0, status: "paused" } }, 80, at);
