@@ -33,13 +33,23 @@ export function closeMatches(name: string, names: readonly string[]): string[] {
   return names.filter((candidate) => candidate.toLowerCase().includes(needle)).slice(0, 3);
 }
 
-/** Recognise rho/pi's stored <skill> envelope without exposing its body in owner history. */
-export function parseSkillBlock(text: string): { name: string; rest: string } | undefined {
-  const head = /^<skill name="([^"\r\n]+)" location="[^"\r\n]+">\n/.exec(text);
+/** Recognise rho/pi's stored <skill> envelope, including after rho's quoted watch or cron context. */
+export function parseSkillBlock(text: string): { name: string; rest: string; prefix?: string } | undefined {
+  let block = text;
+  let prefix: string | undefined;
+  for (const marker of ["[Watch notices since your last message]\n", "[Earlier output from a cron trigger]\n"]) {
+    if (!text.startsWith(marker)) continue;
+    const split = text.indexOf("\n\n<skill name=\"", marker.length);
+    if (split < 0) return undefined;
+    prefix = text.slice(0, split);
+    block = text.slice(split + 2);
+    break;
+  }
+  const head = /^<skill name="([^"\r\n]+)" location="[^"\r\n]+">\n/.exec(block);
   if (!head) return undefined;
-  const close = text.lastIndexOf("</skill>");
+  const close = block.lastIndexOf("</skill>");
   if (close < head[0].length) return undefined;
-  const trailing = text.slice(close + "</skill>".length);
+  const trailing = block.slice(close + "</skill>".length);
   if (trailing && !trailing.startsWith("\n\n")) return undefined;
-  return { name: head[1]!, rest: trailing ? trailing.slice(2) : "" };
+  return { name: head[1]!, rest: trailing ? trailing.slice(2) : "", ...(prefix !== undefined ? { prefix } : {}) };
 }

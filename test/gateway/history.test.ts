@@ -34,12 +34,22 @@ test("readSessionHistory renders stored skill prompts as compact owner entries",
     msg("m2", "m1", "assistant", { content: [{ type: "text", text: "Done X." }], stopReason: "stop" }),
     msg("m3", "m2", "user", { content: block("") }),
     msg("m4", "m3", "assistant", { content: [{ type: "text", text: "Done." }], stopReason: "stop" }),
+    msg("m5", "m4", "user", { content: `[Watch notices since your last message]\nwatch detail\n\n${block("watch task")}` }),
+    msg("m6", "m5", "assistant", { content: [{ type: "text", text: "Watch done." }], stopReason: "stop" }),
+    msg("m7", "m6", "user", { content: `[Earlier output from a cron trigger]\nquoted output\n\n${block("cron task")}` }),
+    msg("m8", "m7", "assistant", { content: [{ type: "text", text: "Cron done." }], stopReason: "stop" }),
   ]);
   expect(await readSessionHistory(file, false)).toEqual([
     { kind: "you", text: "🧩 alpha\n\ndo X" },
     { kind: "rho", text: "Done X." },
     { kind: "you", text: "🧩 alpha" },
     { kind: "rho", text: "Done." },
+    { kind: "you", text: "[Watch notices since your last message]\nwatch detail" },
+    { kind: "you", text: "🧩 alpha\n\nwatch task" },
+    { kind: "rho", text: "Watch done." },
+    { kind: "you", text: "[Earlier output from a cron trigger]\nquoted output" },
+    { kind: "you", text: "🧩 alpha\n\ncron task" },
+    { kind: "rho", text: "Cron done." },
   ]);
   expect(JSON.stringify(await readSessionHistory(file, false))).not.toContain("Do A.");
 });

@@ -197,6 +197,7 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
         continue;
       }
       const images = media ? await cacheImages(media, msg.content) : [];
+      if (skill?.prefix) out.push({ kind: "you", text: skill.prefix, ...(inRun ? { steer: true } : {}) });
       out.push({
         kind: "you",
         text: skill ? `🧩 ${skill.name}${skill.rest ? `\n\n${skill.rest}` : ""}` : text,
