@@ -414,6 +414,74 @@ describe("web settings I API", () => {
     expect(snapAll.platforms.matrix).toMatchObject({ homeserver: "https://matrix.example.org", ownerId: "@you:example.org", rooms: ["!r1:example.org"], hasAccessToken: true });
   });
 
+  test("PUT /api/settings/platforms round-trips QQ, redacts AppSecret, retains credentials and removes the table", async () => {
+    const h = setupHarness();
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+    const put = (payload: Record<string, unknown>) => fetch(`${h.server.url}/api/settings/platforms`, {
+      method: "PUT", headers, body: JSON.stringify(payload),
+    });
+    const saved = await put({
+      qq: {
+        enabled: true,
+        appId: "app/openid+",
+        ownerId: "owner/openid+",
+        groupOwnerIds: ["member-one", "member/two"],
+        groups: ["group-one", "group/two"],
+        homeChannel: "group/two",
+        appSecretEnv: "CUSTOM_QQ_SECRET",
+        appSecretValue: "qq-web-secret",
+      },
+    });
+    expect(saved.status).toBe(200);
+    const savedBody = await saved.text();
+    expect(savedBody).not.toContain("qq-web-secret");
+    const snap = JSON.parse(savedBody) as { platforms: { qq: unknown } };
+    expect(snap.platforms.qq).toEqual({
+      enabled: true,
+      appId: "app/openid+",
+      ownerId: "owner/openid+",
+      groupOwnerIds: ["member-one", "member/two"],
+      groups: ["group-one", "group/two"],
+      homeChannel: "group/two",
+      appSecretEnv: "CUSTOM_QQ_SECRET",
+      hasAppSecret: true,
+    });
+    expect(readFileSync(h.envFile, "utf8")).toContain("CUSTOM_QQ_SECRET=qq-web-secret");
+    const savedConfig = readFileSync(h.configFile, "utf8");
+    expect(savedConfig).not.toContain("qq-web-secret");
+    expect(savedConfig).not.toContain("app_secret =");
+
+    const updated = await put({
+      qq: {
+        enabled: false,
+        appId: "app/openid+",
+        ownerId: "owner/openid+",
+        groupOwnerIds: ["member-one"],
+        groups: ["group-one"],
+        homeChannel: "",
+        appSecretEnv: "CUSTOM_QQ_SECRET",
+      },
+    });
+    expect(updated.status).toBe(200);
+    const updatedBody = await updated.text();
+    expect(updatedBody).not.toContain("qq-web-secret");
+    const updatedSnap = JSON.parse(updatedBody) as { platforms: { qq: { enabled: boolean; homeChannel: string; hasAppSecret: boolean } | null } };
+    expect(updatedSnap.platforms.qq).toMatchObject({ enabled: false, homeChannel: "", hasAppSecret: true });
+    expect(readFileSync(h.envFile, "utf8")).toContain("CUSTOM_QQ_SECRET=qq-web-secret");
+
+    const ownerless = await put({ qq: { enabled: true, appId: "app/openid+", ownerId: "  ", appSecretEnv: "CUSTOM_QQ_SECRET" } });
+    expect(ownerless.status).toBe(200);
+    const ownerlessSnap = await ownerless.json() as { platforms: { qq: { ownerId: string } } };
+    expect(ownerlessSnap.platforms.qq.ownerId).toBe("");
+    expect(readFileSync(h.configFile, "utf8")).not.toMatch(/^owner_id/m);
+
+    const removed = await put({ qq: null });
+    expect(removed.status).toBe(200);
+    const removedSnap = await removed.json() as { platforms: { qq: unknown } };
+    expect(removedSnap.platforms.qq).toBeNull();
+    expect(readFileSync(h.configFile, "utf8")).not.toContain("[platforms.qq]");
+  });
+
   test("PUT /api/settings/platforms round-trips the A2A server and keeps its token write-only", async () => {
     const h = setupHarness();
     const headers = { Origin: h.server.url, "Content-Type": "application/json" };

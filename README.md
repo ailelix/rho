@@ -18,7 +18,7 @@ Either take care of that yourself, or trust the LLM
 
 ## What it does
 
-- Runs one owner's agent across Discord, Telegram, Slack, Matrix, A2A, the TUI and a WebUI; each chat is a session you can move between them
+- Runs one owner's agent across Discord, Telegram, Slack, Matrix, QQ, A2A, the TUI and a WebUI; each chat is a session you can move between them
 - Keeps long-term memory in `MEMORY.md`, `USER.md`, and linked notes under `memory/`, recalling matching notes by keyword with a nightly upkeep task that maintains them and deletes expired facts
 - Schedules prompts, scripts and **watches**: a watch polls a gate (an MCP call or a script) and reports only important new items, through a tool-less triage model call
 - Asks before risky work, with an approval model in auto mode, and records writes for `/undo`

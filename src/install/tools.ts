@@ -34,6 +34,7 @@ const RESERVED_PLATFORM_ENV = new Set([
   "SLACK_BOT_TOKEN",
   "SLACK_APP_TOKEN",
   "MATRIX_ACCESS_TOKEN",
+  "QQ_APP_SECRET",
 ]);
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 

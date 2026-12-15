@@ -6,6 +6,7 @@ import type { CommandRegistry } from "../gateway/commands.ts";
 import type { Platform } from "../gateway/platform.ts";
 import { DiscordPlatform } from "../platforms/discord/platform.ts";
 import { MatrixPlatform } from "../platforms/matrix/platform.ts";
+import { QqPlatform } from "../platforms/qq/platform.ts";
 import type { TranscribeAudio } from "../platforms/shared/attachments.ts";
 import { SlackPlatform } from "../platforms/slack/platform.ts";
 import { TelegramPlatform } from "../platforms/telegram/platform.ts";
@@ -38,6 +39,9 @@ export function checkPlatformTokens(platforms: PlatformsConfig): void {
   }
   if (platforms.matrix?.enabled && !platforms.matrix.accessToken) {
     throw new ConfigError(`${platforms.matrix.accessTokenEnv} is not set (platforms.matrix.access_token_env)`);
+  }
+  if (platforms.qq?.enabled && !platforms.qq.appSecret) {
+    throw new ConfigError(`${platforms.qq.appSecretEnv} is not set (platforms.qq.app_secret_env)`);
   }
 }
 
@@ -96,6 +100,19 @@ export function buildPlatforms(cfg: RhoConfig, deps: PlatformDeps): Map<string, 
         deps.dataDir,
         deps.cronStore,
         deps.transcribe ? { transcribe: deps.transcribe } : {},
+      ),
+    );
+  }
+  if (cfg.platforms.qq?.enabled && cfg.platforms.qq.appSecret) {
+    out.set(
+      "qq",
+      new QqPlatform(
+        { ...cfg.platforms.qq, appSecret: cfg.platforms.qq.appSecret },
+        cfg.runs,
+        deps.commands,
+        deps.inbox,
+        deps.cronStore,
+        { dataDir: deps.dataDir, ...(deps.transcribe ? { transcribe: deps.transcribe } : {}) },
       ),
     );
   }

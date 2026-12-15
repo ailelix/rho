@@ -92,6 +92,17 @@ export interface MatrixPlatformView {
   hasAccessToken: boolean;
 }
 
+export interface QqPlatformView {
+  enabled: boolean;
+  appId: string;
+  ownerId: string;
+  groupOwnerIds: string[];
+  groups: string[];
+  homeChannel: string;
+  appSecretEnv: string;
+  hasAppSecret: boolean;
+}
+
 export interface AcpAgentView {
   name: string;
   command: string;
@@ -123,6 +134,7 @@ export interface PlatformsSnapshot {
   telegram: TelegramPlatformView | null;
   slack: SlackPlatformView | null;
   matrix: MatrixPlatformView | null;
+  qq: QqPlatformView | null;
   a2a: A2aServerView | null;
 }
 
@@ -380,6 +392,13 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
       cfg.platforms.matrix?.accessTokenEnv ??
       (rawMatrix && typeof rawMatrix.access_token_env === "string" ? rawMatrix.access_token_env : "MATRIX_ACCESS_TOKEN");
 
+    const rawQq = (rawPlatforms.qq && typeof rawPlatforms.qq === "object" && !Array.isArray(rawPlatforms.qq)
+      ? rawPlatforms.qq
+      : null) as TomlObj | null;
+    const qqAppSecretEnv =
+      cfg.platforms.qq?.appSecretEnv ??
+      (rawQq && typeof rawQq.app_secret_env === "string" ? rawQq.app_secret_env : "QQ_APP_SECRET");
+
     const rawAcp = (toml.acp && typeof toml.acp === "object" && !Array.isArray(toml.acp) ? toml.acp : {}) as TomlObj;
     const rawAcpAgents = (rawAcp.agents && typeof rawAcp.agents === "object" && !Array.isArray(rawAcp.agents) ? rawAcp.agents : {}) as TomlObj;
     const acp: AcpAgentView[] = Object.entries(rawAcpAgents).map(([name, value]) => {
@@ -480,6 +499,18 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
               homeChannel: cfg.platforms.matrix?.homeChannel ?? (typeof rawMatrix.home_channel === "string" ? rawMatrix.home_channel : ""),
               accessTokenEnv: matrixTokenEnv,
               hasAccessToken: Boolean(env[matrixTokenEnv]),
+            }
+          : null,
+        qq: rawQq
+          ? {
+              enabled: cfg.platforms.qq?.enabled ?? (typeof rawQq.enabled === "boolean" ? rawQq.enabled : true),
+              appId: cfg.platforms.qq?.appId ?? (typeof rawQq.app_id === "string" ? rawQq.app_id : ""),
+              ownerId: cfg.platforms.qq?.ownerId ?? (typeof rawQq.owner_id === "string" ? rawQq.owner_id : ""),
+              groupOwnerIds: cfg.platforms.qq?.groupOwnerIds ?? [],
+              groups: cfg.platforms.qq?.groups ?? [],
+              homeChannel: cfg.platforms.qq?.homeChannel ?? (typeof rawQq.home_channel === "string" ? rawQq.home_channel : ""),
+              appSecretEnv: qqAppSecretEnv,
+              hasAppSecret: Boolean(env[qqAppSecretEnv]),
             }
           : null,
       },
@@ -692,6 +723,16 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           accessTokenEnv?: unknown;
           accessTokenValue?: unknown;
         } | null;
+        qq?: {
+          enabled?: unknown;
+          appId?: unknown;
+          ownerId?: unknown;
+          groupOwnerIds?: unknown;
+          groups?: unknown;
+          homeChannel?: unknown;
+          appSecretEnv?: unknown;
+          appSecretValue?: unknown;
+        } | null;
         a2a?: {
           enabled?: unknown;
           name?: unknown;
@@ -804,6 +845,42 @@ export function createSettingsHandler(deps: SettingsHandlerDeps) {
           mx.access_token_env = accessTokenEnv;
           if (typeof body.matrix.accessTokenValue === "string" && body.matrix.accessTokenValue !== "") {
             secrets[accessTokenEnv] = body.matrix.accessTokenValue;
+          }
+        }
+        if (body.qq === null) {
+          delete platforms.qq;
+        } else if (body.qq !== undefined) {
+          const qv = body.qq;
+          if (typeof qv !== "object" || Array.isArray(qv)) return "qq must be an object";
+          const qq = ensureTable(platforms, "qq");
+          qq.enabled = typeof qv.enabled === "boolean" ? qv.enabled : true;
+          if (typeof qv.appId === "string") qq.app_id = qv.appId.trim();
+          if (typeof qv.ownerId === "string") {
+            const owner = qv.ownerId.trim();
+            if (owner) qq.owner_id = owner;
+            else delete qq.owner_id;
+          }
+          if (Array.isArray(qv.groupOwnerIds)) {
+            qq.group_owner_ids = qv.groupOwnerIds.map((id) => String(id).trim()).filter(Boolean);
+          }
+          if (Array.isArray(qv.groups)) {
+            qq.groups = qv.groups.map((id) => String(id).trim()).filter(Boolean);
+          }
+          if (typeof qv.homeChannel === "string") {
+            const home = qv.homeChannel.trim();
+            if (home) qq.home_channel = home;
+            else delete qq.home_channel;
+          }
+          const appSecretEnv = typeof qv.appSecretEnv === "string" && qv.appSecretEnv.trim()
+            ? qv.appSecretEnv.trim()
+            : "QQ_APP_SECRET";
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(appSecretEnv)) {
+            return "app_secret_env must be a valid environment variable name";
+          }
+          qq.app_secret_env = appSecretEnv;
+          delete qq.app_secret;
+          if (typeof qv.appSecretValue === "string" && qv.appSecretValue !== "") {
+            secrets[appSecretEnv] = qv.appSecretValue;
           }
         }
         if (body.a2a === null) {

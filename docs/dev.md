@@ -57,7 +57,7 @@ git push origin main v0.2.0
 | `src/app` | `serve` and `tui` wiring |
 | `src/engine` | the pi agent session, system prompt, subagents |
 | `src/gateway` | router, sessions, commands |
-| `src/platforms` | Discord, Telegram, Slack, Matrix |
+| `src/platforms` | Discord, Telegram, Slack, Matrix, QQ |
 | `src/approval` | rules, shell analysis, approval models |
 | `src/memory`, `src/cron`, `src/reflect` | the features in [guide.md](guide.md) |
 | `src/install`, `src/mcp`, `src/search` | skills, MCP servers, web tools |

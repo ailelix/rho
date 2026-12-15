@@ -33,12 +33,13 @@ describe("renderConfig", () => {
     expect(t).toContain('timezone = "Asia/Shanghai"');
   });
   test("platform tables render in fixed order and preserve unknown platform tables", () => {
-    const existing = '[platforms.custom]\nfoo = "bar"\n[platforms.matrix]\nhomeserver = "https://m.ex"\n';
+    const existing = '[platforms.custom]\nfoo = "bar"\n[platforms.qq]\napp_id = "app"\nowner_id = "owner"\n[platforms.matrix]\nhomeserver = "https://m.ex"\n';
     const t = renderConfig(existing, {
       platforms: { discord: { enabled: true, owner_id: "1", channels: [] } },
     });
     expect(t.indexOf("[platforms.discord]")).toBeLessThan(t.indexOf("[platforms.matrix]"));
-    expect(t.indexOf("[platforms.matrix]")).toBeLessThan(t.indexOf("[platforms.custom]"));
+    expect(t.indexOf("[platforms.matrix]")).toBeLessThan(t.indexOf("[platforms.qq]"));
+    expect(t.indexOf("[platforms.qq]")).toBeLessThan(t.indexOf("[platforms.custom]"));
     expect(t).toContain('foo = "bar"');
     const removed = renderConfig(t, { platforms: { discord: null } });
     expect(removed).not.toContain("[platforms.discord]");

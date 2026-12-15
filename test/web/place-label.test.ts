@@ -8,6 +8,8 @@ describe("placeLabel", () => {
     expect(placeLabel("telegram:42", "DM")).toBe("Telegram DM");
     expect(placeLabel("slack:D1", "DM")).toBe("Slack DM");
     expect(placeLabel("matrix:!r:x.org", "DM")).toBe("Matrix DM");
+    expect(placeLabel("qq:dm-user-openid", "DM")).toBe("QQ DM");
+    expect(placeLabel("qq:group-openid", "Project group")).toBe("QQ Project group");
     expect(placeLabel("tui:local", "terminal")).toBe("TUI terminal");
     expect(placeLabel("a2a:peer", "peer")).toBe("A2A peer");
     expect(placeLabel("cron:job", "job")).toBe("Cron job");

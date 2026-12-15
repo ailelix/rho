@@ -68,6 +68,7 @@ const MODULE_LAYER: Record<string, Layer> = {
   "platforms/telegram": "platforms",
   "platforms/slack": "platforms",
   "platforms/matrix": "platforms",
+  "platforms/qq": "platforms",
   "platforms/a2a": "platforms",
   tui: "platforms",
   web: "platforms",

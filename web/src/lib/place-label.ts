@@ -4,6 +4,7 @@ const PLATFORM_NAMES: Record<string, string> = {
   telegram: "Telegram",
   slack: "Slack",
   matrix: "Matrix",
+  qq: "QQ",
   tui: "TUI",
   a2a: "A2A",
   cron: "Cron",

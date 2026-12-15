@@ -1,7 +1,7 @@
 # Configuration Guide
 Start from `example.toml`, configure one or more platforms under `[platforms.<name>]`, and set your roles
 
-Secrets go in `.env` in the same directory as the config file, for example `DISCORD_BOT_TOKEN=...` and your model provider's key (`OPENROUTER_API_KEY=...`, etc.)
+Secrets go in `.env` in the same directory as the config file, for example `DISCORD_BOT_TOKEN=...`, `QQ_APP_SECRET=...`, and your model provider's key (`OPENROUTER_API_KEY=...`, etc.). QQ's AppSecret is resolved only from the variable named by `app_secret_env`; a literal `app_secret` in TOML is refused.
 
 The `[general]` section holds:
 
@@ -28,7 +28,7 @@ The `[general]` section holds:
 
 ## Speech
 
-`[speech.stt]` transcribes incoming voice messages (Telegram, Discord, Matrix) and registers the `transcribe` tool for other audio and video files; `[speech.tts]` registers the `speak` tool. Neither tool is given to subagents, upkeep, or A2A peers. A missing section or `enabled = false` turns that direction off.
+`[speech.stt]` transcribes incoming voice messages (Telegram, Discord, Matrix, QQ) and registers the `transcribe` tool for other audio and video files; `[speech.tts]` registers the `speak` tool. Neither tool is given to subagents, upkeep, or A2A peers. A missing section or `enabled = false` turns that direction off.
 
 ```toml
 [speech.stt]
@@ -118,13 +118,13 @@ or a script under `<data_dir>/cron/scripts` (or an absolute path), run like a jo
 
 ## Platforms
 
-Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`)
+Every messaging platform lives under `[platforms.<name>]` (`discord`, `telegram`, `slack`, `matrix`, `qq`)
 
 Common rules across all platforms:
 
-- **Owner only:** only messages from `owner_id` are acted on; messages from anyone else are ignored.
-- **Places:** a direct chat handles every message; a group chat handles only mentions unless listed in `channels` / `chats` / `rooms`. Threads and forum topics are places of their own.
-- **Home channel:** `home_channel` (`"dm"` or a channel, chat, or room ID) is where rho posts messages on its own
+- **Owner only:** only messages from `owner_id` are acted on; messages from anyone else are ignored. QQ scopes identities by chat kind: `owner_id` is the C2C `user_openid`, while `group_owner_ids` accepts group `member_openid` values (`owner_id` is also accepted there).
+- **Places:** a direct chat handles every message; a group chat handles only mentions unless listed in `channels` / `chats` / `rooms` / `groups`. Threads and forum topics are places of their own.
+- **Home channel:** `home_channel` (`"dm"` or a channel, chat, room ID, or QQ group openid) is where rho posts messages on its own
 
 ### Discord (`[platforms.discord]`)
 
@@ -165,6 +165,30 @@ rho connects via `/sync` long polling and currently supports **unencrypted rooms
 3. Set `owner_id` to your MXID (`@you:server`)
 
 rho joins rooms only on invites from `owner_id` and declines other invites
+
+### QQ (`[platforms.qq]`)
+
+rho supports the **official QQ Bot platform's C2C chats and QQ groups over WebSocket**. It does not connect to QQ channels/guilds, and WebSocket needs no public callback URL.
+
+1. In the [QQ open platform](https://q.qq.com/), create and configure an official bot, then copy its **AppID** and **AppSecret** from the app's management/development settings.
+2. Put the secret in `.env` as `QQ_APP_SECRET=...` (or your custom variable), never in TOML. Set `app_id` and `app_secret_env` under `[platforms.qq]`.
+3. Enable the C2C and group message events your bot needs in the portal. Groups normally deliver `GROUP_AT_MESSAGE_CREATE`; receiving every unmentioned group message through `GROUP_MESSAGE_CREATE` requires QQ to grant that additional permission.
+4. Leave `owner_id` out at first: QQ only reveals your openid once you message the bot. Without it rho connects but answers no one, and logs a warning saying so. Send the bot a C2C message and @ it from each group you want to use. rho's rate-limited `qq` diagnostics log ignored non-owner messages once per sender. The C2C diagnostic identifies the `user_openid` for `owner_id`; the group diagnostic identifies the `member_openid` for `group_owner_ids` and includes `group_openid=...` for `groups` or `home_channel`. They look like `ignored <C2C|group> message from non-owner <senderOpenID>` in rho's logs. Copy the `user_openid` into `owner_id` and restart rho.
+
+```toml
+[platforms.qq]
+enabled         = true
+app_id          = "102000000"
+app_secret_env  = "QQ_APP_SECRET"
+owner_id        = "C2C-user-openid"
+group_owner_ids = ["group-member-openid"]
+groups          = ["group-openid"]
+home_channel    = "dm"
+```
+
+`groups` lists group openids answered without an @mention, but unmentioned messages still arrive only when QQ has granted the full `GROUP_MESSAGE_CREATE` event. Without it, @mention the bot. QQ group openids are used directly for `home_channel` (for example `"group-openid"`), without a place prefix such as `qq:group-`. `home_channel = "dm"` uses the owner's C2C chat.
+
+Incoming C2C/group attachments are downloaded from QQ's URLs. Replies carry the incoming `msgId` as passive replies and are subject to QQ's **60-minute passive-reply window**. Cron, approvals, and other proactive/cross-place output use QQ's proactive send path and are subject to QQ's proactive-message quotas and delivery rules.
 
 ## WebUI (`[web]`)
 

@@ -113,6 +113,29 @@
       }),
     },
     {
+      id: "qq",
+      label: "QQ",
+      fields: [
+        { key: "appId", labelKey: "app.settings.platforms.appId", kind: "text", placeholder: "102000000" },
+        { key: "ownerId", labelKey: "app.settings.platforms.ownerId", kind: "text", placeholderKey: "app.settings.platforms.userOpenidHint" },
+        { key: "groupOwnerIds", labelKey: "app.settings.platforms.groupOwnerIds", kind: "list", placeholderKey: "app.settings.platforms.memberOpenidHint" },
+        { key: "groups", labelKey: "app.settings.platforms.groups", kind: "list", placeholderKey: "app.settings.platforms.groupOpenidHint" },
+        { key: "homeChannel", labelKey: "app.settings.platforms.homeChannel", kind: "text", placeholderKey: "app.settings.platforms.qqHomeChannelHint" },
+        { key: "appSecretEnv", labelKey: "app.settings.platforms.appSecretEnv", kind: "text", placeholder: "QQ_APP_SECRET" },
+        { key: "appSecretValue", labelKey: "app.settings.platforms.appSecretValue", kind: "token", hasSecretKey: "hasAppSecret" },
+      ],
+      defaults: () => ({
+        enabled: true,
+        appId: "",
+        ownerId: "",
+        groupOwnerIds: "",
+        groups: "",
+        homeChannel: "dm",
+        appSecretEnv: "QQ_APP_SECRET",
+        appSecretValue: "",
+      }),
+    },
+    {
       id: "a2a",
       label: "A2A",
       fields: [

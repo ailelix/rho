@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, findConfigFile, loadConfig, parseConfig } from "../../src/config/load.ts";
-import { platformSecretEnvNames } from "../../src/config/platforms.ts";
+import { hasEnabledPlatform, platformSecretEnvNames } from "../../src/config/platforms.ts";
 
 const base = `[general]\ntimezone = "UTC"\n[roles]\ndefault = "a/b"\n`;
 const parse = (toml: string, env: Record<string, string> = {}) => parseConfig(toml, { HOME: "/u", ...env }, "/h/config.toml");
@@ -85,6 +85,49 @@ describe("config", () => {
     expect(parse(`${base}[platforms.a2a]\nenabled = false\n`).platforms.a2a?.enabled).toBe(false);
     expect(parse(`${base}[platforms.a2a]\n`).platforms.a2a?.token).toBeUndefined();
     expect(() => parse(`${base}[a2a.server]\n`)).toThrow(/moved to \[platforms\.a2a\]/);
+  });
+
+  test("reads QQ openids and resolves AppSecret only from its configured environment variable", () => {
+    const defaults = parse(`${base}[platforms.qq]\napp_id = "app-1"\nowner_id = "owner-1"\n`);
+    expect(defaults.platforms.qq).toEqual({
+      enabled: true,
+      appId: "app-1",
+      appSecretEnv: "QQ_APP_SECRET",
+      ownerId: "owner-1",
+      groupOwnerIds: [],
+      groups: [],
+    });
+    expect(hasEnabledPlatform(defaults.platforms)).toBe(true);
+    expect(platformSecretEnvNames(defaults.platforms)).toEqual(["QQ_APP_SECRET"]);
+
+    const qq = parse(
+      `${base}[platforms.qq]\napp_id = "app/openid+with_punctuation="\napp_secret_env = "CUSTOM_QQ_SECRET"\nowner_id = "owner/openid+with_punctuation="\ngroup_owner_ids = ["member-one", "member/two"]\ngroups = ["group-one", "group/two"]\nhome_channel = "group/two"\n`,
+      { CUSTOM_QQ_SECRET: "qq-env-secret" },
+    );
+    expect(qq.platforms.qq).toEqual({
+      enabled: true,
+      appId: "app/openid+with_punctuation=",
+      appSecretEnv: "CUSTOM_QQ_SECRET",
+      appSecret: "qq-env-secret",
+      ownerId: "owner/openid+with_punctuation=",
+      groupOwnerIds: ["member-one", "member/two"],
+      groups: ["group-one", "group/two"],
+      homeChannel: "group/two",
+    });
+    expect(platformSecretEnvNames(qq.platforms)).toEqual(["CUSTOM_QQ_SECRET"]);
+
+    expect(() => parse(`${base}[platforms.qq]\nowner_id = "owner"\n`)).toThrow(/platforms\.qq\.app_id/);
+    expect(() => parse(`${base}[platforms.qq]\napp_id = ""\nowner_id = "owner"\n`)).toThrow(/platforms\.qq\.app_id/);
+    // The owner's openid is only learned by messaging the bot, so QQ may run without one.
+    expect(parse(`${base}[platforms.qq]\napp_id = "app"\n`).platforms.qq).not.toHaveProperty("ownerId");
+    expect(parse(`${base}[platforms.qq]\napp_id = "app"\nowner_id = ""\n`).platforms.qq).not.toHaveProperty("ownerId");
+    expect(() => parse(`${base}[platforms.qq]\napp_id = "app"\nowner_id = "owner"\nhome_channel = ""\n`)).toThrow(/platforms\.qq\.home_channel/);
+    expect(() => parse(`${base}[platforms.qq]\napp_id = "app"\nowner_id = "owner"\ngroups = "not-a-list"\n`)).toThrow(/platforms\.qq\.groups/);
+    expect(() => parse(`${base}[platforms.qq]\napp_id = "app"\nowner_id = "owner"\napp_secret = "literal-secret"\n`)).toThrow(/app_secret_env/);
+
+    const disabled = parse(`${base}[platforms.qq]\nenabled = false\napp_id = "app"\nowner_id = "owner"\n`);
+    expect(hasEnabledPlatform(disabled.platforms)).toBe(false);
+    expect(platformSecretEnvNames(disabled.platforms)).toEqual(["QQ_APP_SECRET"]);
   });
 
   test("reads roles in string and table form", () => {

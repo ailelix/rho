@@ -33,6 +33,16 @@ channels  = []                 # channels rho answers without an @mention
 # rooms            = []               # rooms rho answers without a mention (unencrypted only)
 # home_channel     = "dm"             # "dm", a room ID or an alias
 
+# Official QQ Bot C2C chats and groups (WebSocket; no channel/guild support).
+# [platforms.qq]
+# enabled         = true
+# app_id          = "102000000"
+# app_secret_env  = "QQ_APP_SECRET"    # put only QQ_APP_SECRET=... in .env, never app_secret here
+# owner_id        = "C2C-user-openid" # leave out at first; message the bot and copy the user_openid from rho's log
+# group_owner_ids = []                 # your group member_openid values (owner_id is accepted too)
+# groups          = []                 # group openids answered without an @mention
+# home_channel    = "dm"               # "dm" or a direct group openid (no qq:group- prefix)
+
 [web]
 enabled         = true
 listen          = "127.0.0.1:7300"

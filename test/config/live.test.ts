@@ -68,6 +68,16 @@ describe("configChanges", () => {
     next.paths.dataDir = "/other/data";
     next.dotenvNames = ["FOO"];
     next.platforms.discord!.token = "different";
+    prev.platforms.qq = {
+      enabled: true,
+      appId: "app",
+      appSecretEnv: "CUSTOM_QQ_SECRET",
+      appSecret: "old-secret",
+      ownerId: "owner",
+      groupOwnerIds: [],
+      groups: [],
+    };
+    next.platforms.qq = { ...prev.platforms.qq, appSecret: "new-secret" };
     next.web.credentials = { user: "a", password: "b" };
     expect(configChanges(prev, next)).toEqual([]);
   });

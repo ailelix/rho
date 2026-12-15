@@ -15,7 +15,7 @@ import { resolveMcpHeaders, type McpStatusSnapshot } from "../../src/mcp/transpo
 import { buildRouter } from "../../src/app/gateway.ts";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
 import { applyMcp } from "../../src/install/apply.ts";
-import { buildInstallTask, installTools, type InstallContext, writeEnv, writtenEnvNames } from "../../src/install/tools.ts";
+import { buildInstallTask, envCollision, installTools, type InstallContext, writeEnv, writtenEnvNames } from "../../src/install/tools.ts";
 import { installWiring } from "../../src/install/wiring.ts";
 import { GrantStore, openDb } from "../../src/store/db.ts";
 import { FakeAgent, memPlans, memSessions, recorder } from "../fakes.ts";
@@ -587,6 +587,12 @@ describe("npx/uvx pinning and secrets", () => {
       expect(r.isError).toBe(true);
       expect(hClash.text(r)).toContain("already in use");
     } finally { rmSync(hClash.root, { recursive: true, force: true }); }
+  });
+});
+
+describe("reserved environment names", () => {
+  test("QQ's default AppSecret variable cannot become an MCP secret", () => {
+    expect(envCollision({ configDir: rootSandbox }, "QQ_APP_SECRET")).toContain("already in use");
   });
 });
 

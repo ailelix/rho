@@ -222,7 +222,7 @@ export interface RouterDeps {
 }
 
 /** How the place picker names a platform whose home channel has no session yet. */
-const PLATFORM_NAMES: Record<string, string> = { discord: "Discord", telegram: "Telegram", slack: "Slack", matrix: "Matrix", tui: "TUI", web: "WebUI" };
+const PLATFORM_NAMES: Record<string, string> = { discord: "Discord", telegram: "Telegram", slack: "Slack", matrix: "Matrix", qq: "QQ", tui: "TUI", web: "WebUI" };
 
 /** Web tools for every non-vetting session: `web_fetch` is always registered, `web_search` only when `[search]` is not off. */
 export function searchToolsFor(search?: RhoConfig["search"], fetchOpts?: FetchDeps): ToolDefinition[] {

@@ -114,7 +114,7 @@ export function renderConfig(existing: string | undefined, a: SetupAnswers): str
       }
     }
     const ordered: Table = {};
-    for (const name of ["discord", "telegram", "slack", "matrix"]) {
+    for (const name of ["discord", "telegram", "slack", "matrix", "qq"]) {
       if (name in merged) ordered[name] = merged[name];
     }
     for (const [name, val] of Object.entries(merged)) {

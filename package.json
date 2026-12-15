@@ -27,6 +27,7 @@
     "@earendil-works/pi-tui": "1.5.2",
     "@mozilla/readability": "0.6.0",
     "@silvia-odwyer/photon-node": "0.3.4",
+    "@tencent-connect/qqbot-nodejs": "1.1.0",
     "commander": "15.1.0",
     "discord.js": "14.28.1",
     "linkedom": "0.18.15",

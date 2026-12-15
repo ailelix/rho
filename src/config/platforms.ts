@@ -1,6 +1,6 @@
 import { ConfigError } from "./error.ts";
 
-export const PLATFORM_NAMES = ["discord", "telegram", "slack", "matrix", "a2a"] as const;
+export const PLATFORM_NAMES = ["discord", "telegram", "slack", "matrix", "qq", "a2a"] as const;
 export type PlatformName = (typeof PLATFORM_NAMES)[number];
 
 export interface BasePlatformConfig {
@@ -39,6 +39,18 @@ export interface MatrixConfig extends BasePlatformConfig {
   rooms: string[];
 }
 
+export interface QqConfig extends Omit<BasePlatformConfig, "ownerId"> {
+  /** The owner's C2C user_openid. QQ shows it only once the owner messages the bot, so it may be unset at first. */
+  ownerId?: string;
+  appId: string;
+  appSecretEnv: string;
+  appSecret?: string;
+  /** Group member_openids accepted as the owner, in addition to ownerId. */
+  groupOwnerIds: string[];
+  /** Group openids answered without an @mention. */
+  groups: string[];
+}
+
 /** The inbound A2A endpoint. It has no owner or home channel of its own and mounts on the WebUI server. */
 export interface A2aPlatformConfig {
   enabled: boolean;
@@ -55,6 +67,7 @@ export interface PlatformsConfig {
   telegram?: TelegramConfig;
   slack?: SlackConfig;
   matrix?: MatrixConfig;
+  qq?: QqConfig;
   a2a?: A2aPlatformConfig;
 }
 
@@ -216,6 +229,31 @@ function parseMatrix(raw: unknown, env: Env): MatrixConfig {
   };
 }
 
+function parseQq(raw: unknown, env: Env): QqConfig {
+  const q = table(raw, "platforms.qq");
+  const enabled = bool(q.enabled, "platforms.qq.enabled", true);
+  const appId = str(q.app_id, "platforms.qq.app_id");
+  if (!appId) throw new ConfigError("platforms.qq.app_id is required and must be a non-empty string");
+  const appSecretEnv = str(q.app_secret_env, "platforms.qq.app_secret_env") ?? "QQ_APP_SECRET";
+  if (q.app_secret !== undefined) {
+    throw new ConfigError("platforms.qq.app_secret is not supported; use app_secret_env and keep the secret in .env");
+  }
+  // An empty owner_id means "not known yet", as setup and the WebUI may write before the owner messages the bot.
+  const ownerId = q.owner_id === "" ? undefined : str(q.owner_id, "platforms.qq.owner_id")?.trim();
+  const homeChannel = str(q.home_channel, "platforms.qq.home_channel");
+  const appSecret = env[appSecretEnv];
+  return {
+    enabled,
+    appId,
+    appSecretEnv,
+    ...(appSecret ? { appSecret } : {}),
+    ...(ownerId ? { ownerId } : {}),
+    groupOwnerIds: strList(q.group_owner_ids, "platforms.qq.group_owner_ids"),
+    groups: strList(q.groups, "platforms.qq.groups"),
+    ...(homeChannel !== undefined ? { homeChannel } : {}),
+  };
+}
+
 function parseA2a(raw: unknown, env: Env): A2aPlatformConfig {
   const a = table(raw, "platforms.a2a");
   const tokenEnv = str(a.token_env, "platforms.a2a.token_env") ?? "RHO_A2A_TOKEN";
@@ -243,6 +281,8 @@ export function parsePlatforms(raw: unknown, env: Env): PlatformsConfig {
       out.slack = parseSlack(val, env);
     } else if (name === "matrix") {
       out.matrix = parseMatrix(val, env);
+    } else if (name === "qq") {
+      out.qq = parseQq(val, env);
     } else if (name === "a2a") {
       out.a2a = parseA2a(val, env);
     } else {
@@ -259,11 +299,12 @@ export function platformSecretEnvNames(p: PlatformsConfig): string[] {
   if (p.telegram) names.push(p.telegram.tokenEnv);
   if (p.slack) names.push(p.slack.botTokenEnv, p.slack.appTokenEnv);
   if (p.matrix) names.push(p.matrix.accessTokenEnv);
+  if (p.qq) names.push(p.qq.appSecretEnv);
   if (p.a2a) names.push(p.a2a.tokenEnv);
   return names;
 }
 
 /** True when at least one configured messaging platform is enabled. */
 export function hasEnabledPlatform(p: PlatformsConfig): boolean {
-  return Boolean(p.discord?.enabled || p.telegram?.enabled || p.slack?.enabled || p.matrix?.enabled || p.a2a?.enabled);
+  return Boolean(p.discord?.enabled || p.telegram?.enabled || p.slack?.enabled || p.matrix?.enabled || p.qq?.enabled || p.a2a?.enabled);
 }

@@ -121,7 +121,7 @@ function diffNamedEntries(
   }
 }
 
-const PLATFORM_DERIVED = new Set(["token", "botToken", "appToken", "accessToken"]);
+const PLATFORM_DERIVED = new Set(["token", "botToken", "appToken", "accessToken", "appSecret"]);
 const WEB_DERIVED = new Set(["hostname", "port", "credentials", "missingCredential"]);
 const SEARCH_DERIVED = new Set(["apiKey"]);
 const SPEECH_DERIVED = new Set(["apiKey"]);

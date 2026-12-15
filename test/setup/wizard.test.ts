@@ -916,4 +916,75 @@ describe("v3 setup sections and Esc vs Ctrl+C", () => {
       fakeHs.stop(true);
     }
   });
+
+  test("QQ setup preserves an omitted home channel on interactive and --yes reruns", async () => {
+    writeConfig(`${ACME}\n[platforms.qq]\nenabled = true\napp_id = "app/openid+"\napp_secret_env = "QQ_APP_SECRET"\nowner_id = "owner/openid+"\ngroup_owner_ids = []\ngroups = []\n`);
+    const env = { ...baseEnv(), QQ_APP_SECRET: "qq-wizard-secret" };
+
+    for (const interactive of [true, false]) {
+      const s = prompts([[/Which messaging platforms/, multi(["qq"])]]);
+      expect(await setup({ ...io(s.p), env }, { section: "platform", interactive })).toBe(0);
+      const cfg = parseConfig(readFileSync(configFile, "utf8"), env, configFile);
+      expect(cfg.platforms.qq).toMatchObject({ appId: "app/openid+", ownerId: "owner/openid+" });
+      expect(cfg.platforms.qq).not.toHaveProperty("homeChannel");
+    }
+  });
+
+  test("QQ setup accepts an empty owner openid and leaves owner_id out with no home channel", async () => {
+    writeConfig(ACME);
+    const s = prompts([
+      [/Which messaging platforms/, multi(["qq"])],
+      [/QQ bot AppID/, "app-1"],
+      [/Your QQ C2C user_openid/, ""],
+      [/Your QQ group member_openids/, ""],
+      [/QQ group openids rho answers/, ""],
+      [/Home channel for rho notices/, ""],
+      [/Environment variable holding the QQ AppSecret/, "QQ_APP_SECRET"],
+      [/Paste the QQ AppSecret/, "qq-wizard-secret"],
+    ]);
+    expect(await setup(io(s.p), { section: "platform" })).toBe(0);
+    const cfgText = readFileSync(configFile, "utf8");
+    expect(cfgText).not.toMatch(/^owner_id/m);
+    const cfg = parseConfig(cfgText, { ...baseEnv(), QQ_APP_SECRET: "qq-wizard-secret" }, configFile);
+    expect(cfg.platforms.qq).toMatchObject({ enabled: true, appId: "app-1" });
+    expect(cfg.platforms.qq).not.toHaveProperty("ownerId");
+  });
+
+  test("QQ setup persists AppID, openids and AppSecret without putting the secret in TOML", async () => {
+    writeConfig(ACME);
+    const s = prompts([
+      [/Which messaging platforms/, multi(["qq"])],
+      [/QQ bot AppID/, "app/openid+"],
+      [/Your QQ C2C user_openid/, "owner/openid+"],
+      [/Your QQ group member_openids/, "member-one, member/two"],
+      [/QQ group openids rho answers/, "group-one, group/two"],
+      [/Home channel for rho notices/, "group/two"],
+      [/Environment variable holding the QQ AppSecret/, "CUSTOM_QQ_SECRET"],
+      [/Paste the QQ AppSecret/, "qq-wizard-secret"],
+    ]);
+    expect(await setup(io(s.p), { section: "platform" })).toBe(0);
+    expect(s.asked.some((a) => a.kind === "secret" && /QQ AppSecret/.test(a.message))).toBe(true);
+
+    const envText = readFileSync(join(dir, ".env"), "utf8");
+    expect(envText).toContain("CUSTOM_QQ_SECRET=qq-wizard-secret");
+    const cfgText = readFileSync(configFile, "utf8");
+    expect(cfgText).not.toContain("qq-wizard-secret");
+    expect(cfgText).not.toContain("app_secret =");
+    const cfg = parseConfig(cfgText, { ...baseEnv(), CUSTOM_QQ_SECRET: "qq-wizard-secret" }, configFile);
+    expect(cfg.platforms.qq).toEqual({
+      enabled: true,
+      appId: "app/openid+",
+      appSecretEnv: "CUSTOM_QQ_SECRET",
+      appSecret: "qq-wizard-secret",
+      ownerId: "owner/openid+",
+      groupOwnerIds: ["member-one", "member/two"],
+      groups: ["group-one", "group/two"],
+      homeChannel: "group/two",
+    });
+
+    const again = prompts([[/Which messaging platforms/, multi(["qq"])]]);
+    expect(await setup({ ...io(again.p), env: { ...baseEnv(), CUSTOM_QQ_SECRET: "qq-wizard-secret" } }, { section: "platform" })).toBe(0);
+    expect(readFileSync(configFile, "utf8")).toBe(cfgText);
+    expect(readFileSync(join(dir, ".env"), "utf8")).toBe(envText);
+  });
 });
