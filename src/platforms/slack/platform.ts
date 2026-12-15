@@ -10,7 +10,7 @@ import { FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval
 import { ingestAttachments, type IncomingAttachment } from "../shared/attachments.ts";
 import { normalizeCommand } from "../shared/command-text.ts";
 import { formatModelList } from "../shared/model-list.ts";
-import { ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply } from "../shared/split.ts";
 import { SlackApiError, SlackClient, type SlackMessageEvent, type SlackSocketEnvelope } from "./api.ts";
@@ -347,25 +347,32 @@ export class SlackPlatform implements Platform {
     return ids;
   }
 
+  private readonly progressByTarget = new Map<string, ProgressMessage>();
+
   private targetOutgoing(target: SlackTarget, sourceTs?: string): Outgoing {
-    const progress = new ProgressMessage(
-      async (text) => {
-        const sent = await this.client.chatPostMessage({
-          channel: target.channelId,
-          text,
-          ...(target.threadTs ? { thread_ts: target.threadTs } : {}),
-        });
-        return {
-          edit: async (next) => {
-            await this.client.chatUpdate({ channel: target.channelId, ts: sent.ts, text: next });
-          },
-          delete: async () => {
-            await this.client.chatDelete(target.channelId, sent.ts).catch(() => {});
-          },
-        };
-      },
-      { maxChars: 3000, lineChars: 120 },
-    );
+    const key = `${target.channelId}/${target.threadTs ?? ""}`;
+    let progress = this.progressByTarget.get(key);
+    if (!progress) {
+      progress = new ProgressMessage(
+        async (text) => {
+          const sent = await this.client.chatPostMessage({
+            channel: target.channelId,
+            text,
+            ...(target.threadTs ? { thread_ts: target.threadTs } : {}),
+          });
+          return {
+            edit: async (next) => {
+              await this.client.chatUpdate({ channel: target.channelId, ts: sent.ts, text: next });
+            },
+            delete: async () => {
+              await this.client.chatDelete(target.channelId, sent.ts).catch(() => {});
+            },
+          };
+        },
+        { maxChars: 3000, lineChars: 120 },
+      );
+      this.progressByTarget.set(key, progress);
+    }
 
     return {
       reply: async (text) => { await this.sendReplyPlan(target, text); },
@@ -373,6 +380,7 @@ export class SlackPlatform implements Platform {
       typing: async () => {},
       progress: (line) => progress.update(line),
       detail: (line) => progress.detail(line),
+      status: (view) => { void progress.header(headerFor(view)); },
       finishProgress: (ok) => progress.finish(ok, this.runs.cleanupProgress),
       ack: async (kind) => {
         if (!sourceTs) return;

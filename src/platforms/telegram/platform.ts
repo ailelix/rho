@@ -10,7 +10,7 @@ import { approvalText, FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../s
 import { ingestAttachments, type IncomingAttachment, type TranscribeAudio } from "../shared/attachments.ts";
 import { escapeHtml } from "../shared/markdown.ts";
 import { keepProvider, modelAt, pageCount, PICKER_TTL_MS } from "../shared/model-list.ts";
-import { ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply } from "../shared/split.ts";
 import {
@@ -379,6 +379,8 @@ export class TelegramPlatform implements Platform {
     return ids;
   }
 
+  private readonly progressByTarget = new Map<string, ProgressMessage>();
+
   private targetOutgoing(target: TelegramTarget, sourceMessageId?: number): Outgoing {
     let typingTimer: ReturnType<typeof setInterval> | undefined;
     const stopTyping = () => {
@@ -393,32 +395,37 @@ export class TelegramPlatform implements Platform {
         log.debug(`sendChatAction failed: ${errMsg(e)}`, "telegram");
       });
 
-    const progress = new ProgressMessage(
-      async (text) => {
-        const sent = await this.client.sendMessage({
-          chat_id: target.chatId,
-          text,
-          ...(target.threadId !== undefined ? { message_thread_id: target.threadId } : {}),
-        });
-        return {
-          edit: async (next) => {
-            try {
-              await this.client.editMessageText({
-                chat_id: target.chatId,
-                message_id: sent.message_id,
-                text: next,
-              });
-            } catch (e) {
-              if (!isNotModified(e)) throw e;
-            }
-          },
-          delete: async () => {
-            await this.client.deleteMessage(target.chatId, sent.message_id).catch(() => {});
-          },
-        };
-      },
-      { maxChars: 3000, lineChars: 120 },
-    );
+    const key = `${target.chatId}/${target.threadId ?? ""}`;
+    let progress = this.progressByTarget.get(key);
+    if (!progress) {
+      progress = new ProgressMessage(
+        async (text) => {
+          const sent = await this.client.sendMessage({
+            chat_id: target.chatId,
+            text,
+            ...(target.threadId !== undefined ? { message_thread_id: target.threadId } : {}),
+          });
+          return {
+            edit: async (next) => {
+              try {
+                await this.client.editMessageText({
+                  chat_id: target.chatId,
+                  message_id: sent.message_id,
+                  text: next,
+                });
+              } catch (e) {
+                if (!isNotModified(e)) throw e;
+              }
+            },
+            delete: async () => {
+              await this.client.deleteMessage(target.chatId, sent.message_id).catch(() => {});
+            },
+          };
+        },
+        { maxChars: 3000, lineChars: 120 },
+      );
+      this.progressByTarget.set(key, progress);
+    }
 
     return {
       reply: async (text) => {
@@ -437,6 +444,7 @@ export class TelegramPlatform implements Platform {
       },
       progress: (line) => progress.update(line),
       detail: (line) => progress.detail(line),
+      status: (view) => { void progress.header(headerFor(view)); },
       finishProgress: async (ok) => {
         stopTyping();
         await progress.finish(ok, this.runs.cleanupProgress);

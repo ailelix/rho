@@ -9,7 +9,7 @@ import { log } from "../../log.ts";
 import { FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval-text.ts";
 import { ingestAttachments, type IncomingAttachment, type TranscribeAudio } from "../shared/attachments.ts";
 import { formatModelList } from "../shared/model-list.ts";
-import { ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply } from "../shared/split.ts";
 import { MatrixApiError, MatrixClient, type MatrixEvent, type MatrixSyncResponse } from "./api.ts";
@@ -603,6 +603,8 @@ export class MatrixPlatform implements Platform {
     return ids;
   }
 
+  private readonly progressByTarget = new Map<string, ProgressMessage>();
+
   private targetOutgoing(target: MatrixTarget, sourceEventId?: string): Outgoing {
     let typingEntry: { timer: ReturnType<typeof setInterval>; roomId: string } | undefined;
     const stopTyping = () => {
@@ -615,20 +617,25 @@ export class MatrixPlatform implements Platform {
       }
     };
 
-    const progress = new ProgressMessage(
-      async (text) => {
-        const eventId = await this.sendMessage(target, text, "m.text");
-        return {
-          edit: async (next) => {
-            await this.editMessage(target.roomId, eventId, next);
-          },
-          delete: async () => {
-            await this.client.redactEvent(target.roomId, eventId, this.nextTxnId()).catch(() => {});
-          },
-        };
-      },
-      { maxChars: 3000, lineChars: 120, editIntervalMs: 3000 },
-    );
+    const key = `${target.roomId}/${target.threadRootId ?? ""}`;
+    let progress = this.progressByTarget.get(key);
+    if (!progress) {
+      progress = new ProgressMessage(
+        async (text) => {
+          const eventId = await this.sendMessage(target, text, "m.text");
+          return {
+            edit: async (next) => {
+              await this.editMessage(target.roomId, eventId, next);
+            },
+            delete: async () => {
+              await this.client.redactEvent(target.roomId, eventId, this.nextTxnId()).catch(() => {});
+            },
+          };
+        },
+        { maxChars: 3000, lineChars: 120, editIntervalMs: 3000 },
+      );
+      this.progressByTarget.set(key, progress);
+    }
 
     return {
       reply: async (text) => {
@@ -652,6 +659,7 @@ export class MatrixPlatform implements Platform {
       },
       progress: (line) => progress.update(line),
       detail: (line) => progress.detail(line),
+      status: (view) => { void progress.header(headerFor(view)); },
       finishProgress: async (ok) => {
         stopTyping();
         await progress.finish(ok, this.runs.cleanupProgress);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_LINE_CHARS, ProgressMessage } from "../../../src/platforms/shared/progress.ts";
+import { DEFAULT_LINE_CHARS, headerFor, ProgressMessage } from "../../../src/platforms/shared/progress.ts";
 
 function setup(o?: { maxChars?: number; lineChars?: number }) {
   const log: string[] = [];
@@ -122,6 +122,69 @@ test("detail + update share one message, shrink below 15 lines at maxChars, and 
   releaseSend();
   await Promise.all([p1, p2, pf]);
   expect(ops).toEqual(["send:✓ read: 1\n✓ read: 2"]);
+});
+
+test("a header is stored without a handle and sent above the first progress line", async () => {
+  const { log, p } = setup();
+  await p.header(["TODO · 0/1", "└─ ■ write", "🎯 3/20 · ship it"]);
+  expect(log).toEqual([]);
+  await p.update("1/200: write");
+  expect(log).toEqual(["send TODO · 0/1\n└─ ■ write\n🎯 3/20 · ship it\n1/200: write"]);
+});
+
+test("a changed header respects the throttle and an unchanged one does not edit", async () => {
+  const { log, p, at } = setup();
+  await p.header(["TODO · 0/1"]);
+  await p.update("1/200: a");
+  at(1000);
+  await p.header(["TODO · 1/2"]);
+  expect(log).toEqual(["send TODO · 0/1\n1/200: a"]);
+  await p.header(["TODO · 1/2"]);
+  expect(log).toEqual(["send TODO · 0/1\n1/200: a"]);
+  at(3000);
+  await p.update("2/200: b");
+  expect(log.at(-1)).toBe("edit TODO · 1/2\n2/200: b");
+});
+
+test("details give way before the header and the status line at maxChars", async () => {
+  const { log, p } = setup({ maxChars: 120 });
+  await p.header(["TODO · 0/2", "├─ ■ write", "└─ □ test", "🎯 3/20 · ship it"]);
+  for (let i = 0; i < 10; i++) await p.detail(`detail-${i}-${"x".repeat(20)}`);
+  await p.update("1/200: write");
+  await p.finish(true, false);
+  const text = log.at(-1)!.replace(/^edit /, "");
+  expect(text.length).toBeLessThanOrEqual(120);
+  expect(text.startsWith("TODO · 0/2\n")).toBe(true);
+  expect(text.endsWith("\n1/200: write")).toBe(true);
+  expect(text).not.toContain("detail-0-");
+  expect(text).not.toContain("detail-8-");
+});
+
+test("finish keeps a throttled header in the final edit and then clears it", async () => {
+  const { log, p, at } = setup();
+  await p.update("1/200: a");
+  at(1000);
+  await p.header(["TODO · 0/1", "└─ ■ write"]);
+  await p.finish(true, false);
+  expect(log).toEqual(["send 1/200: a", "edit TODO · 0/1\n└─ ■ write\n1/200: a"]);
+  await p.update("next run");
+  expect(log.at(-1)).toBe("send next run");
+});
+
+test("headerFor uses the shared todo and goal format", () => {
+  expect(headerFor({
+    model: "p/a",
+    contextTokens: null,
+    contextWindow: null,
+    plan: [{ text: "write", status: "in_progress" }],
+    goal: { round: 3, maxRounds: 0, status: "active", text: "ship it" },
+  })).toEqual(["TODO · 0/1", "└─ ■ write", "🎯 3/∞ · ship it"]);
+  expect(headerFor({
+    model: "p/a",
+    contextTokens: null,
+    contextWindow: null,
+    plan: [{ text: "write", status: "done" }],
+  })).toEqual(["✓ TODO 1/1"]);
 });
 
 test("each progress and detail line is cut to lineChars with an ellipsis", async () => {

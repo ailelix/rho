@@ -449,6 +449,36 @@ test("re-fix wave (B-M1): a full detail over 5 chunks is one message with instal
   for (const m of posted.slice(0, -1)) expect(m.content!.startsWith("```\n")).toBe(true);
 });
 
+test("a Discord status update edits the current progress header", async () => {
+  const { internals } = platform();
+  const ops: string[] = [];
+  const channel = {
+    ...fakeChannel({ dm: true }).channel,
+    send: async (m: { content?: string }) => {
+      ops.push(`send:${m.content ?? ""}`);
+      return { edit: async (x: { content?: string }) => { ops.push(`edit:${x.content ?? ""}`); }, delete: async () => {} };
+    },
+  };
+  internals.client = { user: { id: BOT }, channels: { fetch: async () => channel } };
+  // The event sink runs the progress message; Router status arrives through a separate public sink.
+  const privateInternals = internals as unknown as {
+    channelOutgoing(ch: unknown): Outgoing;
+    outgoing(place: string): Outgoing | undefined;
+  };
+  const eventOut = privateInternals.channelOutgoing(channel);
+  const publicOut = privateInternals.outgoing("discord:dm-9")!;
+  await eventOut.progress("1/200: write");
+  publicOut.status?.({
+    model: "p/a",
+    contextTokens: null,
+    contextWindow: null,
+    plan: [{ text: "write", status: "in_progress" }],
+  });
+  await Bun.sleep(0);
+  await eventOut.finishProgress(false);
+  expect(ops).toEqual(["send:1/200: write", "edit:TODO · 0/1\n└─ ■ write\n1/200: write"]);
+});
+
 test("Plan 4: outgoing().detail, registerCommands (status/resume), and command detail finishProgress", async () => {
   const { internals } = platform();
   const ops: string[] = [];

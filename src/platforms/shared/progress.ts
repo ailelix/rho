@@ -1,3 +1,6 @@
+import type { StatusView } from "../../gateway/platform.ts";
+import { foldPlan, goalLine, todoText } from "../../utils/todo-view.ts";
+
 export interface ProgressHandle {
   edit(text: string): Promise<void>;
   delete(): Promise<void>;
@@ -8,6 +11,15 @@ export const MAX_DETAIL_LINES = 15;
 export const DEFAULT_MAX_CHARS = 2000;
 /** Messaging platforms cannot be asked their width, so each progress or detail line is cut to this many characters by default. */
 export const DEFAULT_LINE_CHARS = 120;
+
+/** The run's plan and goal, in the same text form as the TUI block. */
+export function headerFor(view: StatusView): string[] {
+  const fold = foldPlan(view.plan);
+  const lines = fold ? todoText(fold) : [];
+  const goal = goalLine(view.goal, DEFAULT_LINE_CHARS);
+  if (goal !== undefined) lines.push(goal);
+  return lines;
+}
 
 export interface ProgressOptions {
   now?: () => number;
@@ -32,6 +44,7 @@ export class ProgressMessage {
   private unsent = false;
   private sentText: string | undefined;
   private statusText: string | undefined;
+  private headerLines: string[] = [];
   private readonly details: string[] = [];
   private chain: Promise<void> = Promise.resolve();
   private readonly now: () => number;
@@ -60,7 +73,8 @@ export class ProgressMessage {
     const build = (keep: number): string => {
       const hidden = this.details.length - keep;
       const slice = keep > 0 ? this.details.slice(-keep) : [];
-      const lines = hidden > 0 ? [`… ${hidden} earlier`, ...slice] : [...slice];
+      const details = keep > 0 && hidden > 0 ? [`… ${hidden} earlier`, ...slice] : [...slice];
+      const lines = [...this.headerLines, ...details];
       if (this.statusText !== undefined) lines.push(this.statusText);
       return lines.join("\n");
     };
@@ -70,7 +84,16 @@ export class ProgressMessage {
       keep--;
       text = build(keep);
     }
-    return text.length > this.maxChars ? text.slice(0, this.maxChars - 1) + "…" : text;
+    if (text.length <= this.maxChars) return text;
+    if (this.statusText !== undefined) {
+      const status = this.statusText.length > this.maxChars ? this.statusText.slice(0, this.maxChars - 1) + "…" : this.statusText;
+      const room = this.maxChars - status.length - 1;
+      const header = this.headerLines.join("\n");
+      if (room <= 0 || !header) return status;
+      const head = header.length > room ? header.slice(0, room - 1) + "…" : header;
+      return `${head}\n${status}`;
+    }
+    return text.slice(0, this.maxChars - 1) + "…";
   }
 
   private async flushNow(): Promise<void> {
@@ -105,6 +128,14 @@ export class ProgressMessage {
     return this.enqueue(() => this.flushNow());
   }
 
+  /** Update the plan/goal header without creating a progress message outside a run. */
+  header(lines: string[]): Promise<void> {
+    const next = lines.map((line) => clipLine(line, this.lineChars));
+    if (next.length === this.headerLines.length && next.every((line, i) => line === this.headerLines[i])) return Promise.resolve();
+    this.headerLines = next;
+    return this.handle ? this.enqueue(() => this.flushNow()) : Promise.resolve();
+  }
+
   finish(ok: boolean, cleanup: boolean): Promise<void> {
     return this.enqueue(async () => {
       const h = this.handle;
@@ -116,6 +147,7 @@ export class ProgressMessage {
       this.unsent = false;
       this.sentText = undefined;
       this.statusText = undefined;
+      this.headerLines = [];
       this.details.length = 0;
       if (!h) return;
       if (ok && cleanup) await h.delete();

@@ -13,7 +13,7 @@ import { log } from "../../log.ts";
 import { approvalText } from "../shared/approval-text.ts";
 import { ingestAttachments, type TranscribeAudio } from "../shared/attachments.ts";
 import { bareRef, keepProvider, modelAt, pageCount, PICKER_TTL_MS, type PickerState } from "../shared/model-list.ts";
-import { ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply, type LongReply } from "../shared/split.ts";
 import { approvalButtons, fullDetailPosts, parseApprovalButton } from "./approval.ts";
@@ -156,6 +156,7 @@ export class DiscordPlatform implements Platform {
       progress: async (l) => { await via((o) => o.progress(l)); },
       detail: async (l) => { await via((o) => o.detail?.(l) ?? Promise.resolve()); },
       finishProgress: async (ok) => { await via((o) => o.finishProgress(ok)); },
+      status: (view) => { void via(async (o) => { o.status?.(view); }); },
       ack: async () => {},
       attach: async (path, caption) => { await via((o) => o.attach(path, caption)); },
       approval: async (v) => {
@@ -244,20 +245,27 @@ export class DiscordPlatform implements Platform {
     await this.client?.application?.commands.set(defs);
   }
 
+  private readonly progressByChannel = new Map<string, ProgressMessage>();
+
   private channelOutgoing(channel: SendableChannels, message?: Message): Outgoing {
     const send = (o: MessageCreateOptions) => channel.send({ ...o, allowedMentions: NO_PING });
-    const progress = new ProgressMessage(async (text) => {
-      const sent = await send({ content: text });
-      return {
-        edit: async (t) => { await sent.edit({ content: t, allowedMentions: NO_PING }); },
-        delete: async () => { await sent.delete(); },
-      };
-    }, { maxChars: 2000, lineChars: 120 });
+    let progress = this.progressByChannel.get(channel.id);
+    if (!progress) {
+      progress = new ProgressMessage(async (text) => {
+        const sent = await send({ content: text });
+        return {
+          edit: async (t) => { await sent.edit({ content: t, allowedMentions: NO_PING }); },
+          delete: async () => { await sent.delete(); },
+        };
+      }, { maxChars: 2000, lineChars: 120 });
+      this.progressByChannel.set(channel.id, progress);
+    }
     return {
       reply: (text) => sendPlan(channel, planReply(text), 0),
       typing: async () => { await channel.sendTyping(); },
       progress: (line) => progress.update(line),
       detail: (line) => progress.detail(line),
+      status: (view) => { void progress.header(headerFor(view)); },
       finishProgress: (ok) => progress.finish(ok, this.runs.cleanupProgress),
       ack: async (kind) => { await message?.react(kind === "steered" ? "↪️" : "⏳"); },
       attach: async (path, caption) => { await send({ files: [{ attachment: path }], content: caption }); },
