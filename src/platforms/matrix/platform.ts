@@ -3,7 +3,7 @@ import { basename, dirname, extname } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { RhoConfig } from "../../config/load.ts";
 import type { MatrixConfig } from "../../config/platforms.ts";
-import type { CommandRegistry } from "../../gateway/commands.ts";
+import { isRunCommand, type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval-text.ts";
@@ -32,7 +32,6 @@ const MATRIX_IMAGE_LIMIT = 20 * 1024 * 1024;
 const TYPING_TIMEOUT_MS = 10_000;
 const TYPING_REFRESH_MS = 8_000;
 const STOP_DRAIN_TIMEOUT_MS = 3000;
-const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 const ENCRYPTED_NOTICE =
   "🔒 This room is end-to-end encrypted, and rho cannot read encrypted rooms yet. Create a room without encryption and invite rho.";
 
@@ -857,7 +856,7 @@ export class MatrixPlatform implements Platform {
     try {
       await this.gateway.message(place, out, text, images.length ? images : undefined, quoted);
     } finally {
-      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+      if (cmdName && !isRunCommand(matched)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "matrix"));
       }
     }

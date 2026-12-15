@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionCommands } from "../../src/gateway/session-commands.ts";
-import { approvalCommands, CommandRegistry, withIcon, helpCommand, coreCommands, undoCommands, type CommandContext, type RouterApi } from "../../src/gateway/commands.ts";
+import { approvalCommands, CommandRegistry, isRunCommand, withIcon, helpCommand, coreCommands, undoCommands, type CommandContext, type RouterApi } from "../../src/gateway/commands.ts";
 import type { Outgoing, Place } from "../../src/gateway/platform.ts";
 
 const place: Place = { platform: "discord", key: "c1", title: "t" };
@@ -286,4 +286,18 @@ test("/undo passes its arguments and completes recorded ids", async () => {
   const command = undoCommands()[0]!;
   const choices = command.complete!("", fakeRouter({ undoChoices: (p) => [{ value: p || "a1b2", label: "a1b2  /tmp/a" }] }).router);
   expect(choices).toEqual([{ value: "a1b2", label: "a1b2  /tmp/a" }]);
+});
+
+describe("isRunCommand", () => {
+  const m = (name: string, args: string) => ({ command: { name }, args });
+  test("steer and queue always run; /skill runs only when it names a skill", () => {
+    expect(isRunCommand(m("steer", "x"))).toBe(true);
+    expect(isRunCommand(m("queue", ""))).toBe(true);
+    expect(isRunCommand(m("skill", "alpha go"))).toBe(true);
+    expect(isRunCommand(m("skill", "list"))).toBe(false);
+    expect(isRunCommand(m("skill", "  "))).toBe(false);
+    expect(isRunCommand(m("skill", "remove alpha"))).toBe(false);
+    expect(isRunCommand(m("status", ""))).toBe(false);
+    expect(isRunCommand(null)).toBe(false);
+  });
 });

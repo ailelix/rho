@@ -216,3 +216,16 @@ export function helpCommand(registry: CommandRegistry): Command {
     },
   };
 }
+
+/**
+ * A command that hands the owner's text to the session as a run, rather than answering by itself: `/steer`,
+ * `/queue`, and `/skill <name> …` (not `/skill`, `/skill list` or `/skill remove`). Platforms echo such a command
+ * as the owner's message, render its answer as model output, and leave the run's progress open.
+ */
+export function isRunCommand(m: { command: { name: string }; args: string } | null | undefined): boolean {
+  if (!m) return false;
+  if (m.command.name === "steer" || m.command.name === "queue") return true;
+  if (m.command.name !== "skill") return false;
+  const first = m.args.trim().split(/\s+/)[0] ?? "";
+  return first !== "" && first !== "list" && first !== "remove";
+}

@@ -3,7 +3,7 @@ import { basename, dirname } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { RhoConfig } from "../../config/load.ts";
 import type { SlackConfig } from "../../config/platforms.ts";
-import type { CommandRegistry } from "../../gateway/commands.ts";
+import { isRunCommand, type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval-text.ts";
@@ -30,7 +30,6 @@ import {
 const SLACK_TEXT_LIMIT = 3900;
 const SLACK_IMAGE_LIMIT = 20 * 1024 * 1024;
 const STOP_DRAIN_TIMEOUT_MS = 3000;
-const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -498,7 +497,7 @@ export class SlackPlatform implements Platform {
     try {
       await this.gateway.message(place, out, text, images.length ? images : undefined, quoted);
     } finally {
-      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+      if (cmdName && !isRunCommand(matched)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "slack"));
       }
     }
@@ -565,7 +564,7 @@ export class SlackPlatform implements Platform {
     try {
       await this.gateway.message(place, out, text);
     } finally {
-      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+      if (cmdName && !isRunCommand(matched)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "slack"));
       }
     }

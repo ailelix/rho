@@ -5,7 +5,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ServerWebSocket } from "bun";
 import type { ApprovalHandle, ApprovalView } from "../approval/view.ts";
-import type { CommandRegistry } from "../gateway/commands.ts";
+import { isRunCommand, type CommandRegistry } from "../gateway/commands.ts";
 import type { MediaStore } from "../store/media.ts";
 import type { RunRecord } from "../store/runs.ts";
 import {
@@ -36,7 +36,6 @@ const IMAGE_UPLOAD_LIMIT = 20 * 1024 * 1024;
 const FILE_UPLOAD_LIMIT = 50 * 1024 * 1024;
 const MAX_ACTIVE_DETAILS = 60;
 const MAX_DOWNLOAD_TOKENS = 200;
-const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 const isHistorySwitchCommand = (name: string | undefined, args: string): boolean =>
   name === "new" || (name === "session" && /^load(?:\s|$)/i.test(args.trim()));
 
@@ -464,7 +463,7 @@ export class WebPlatform implements Platform {
     const cmdName = matched?.command.name;
     // A slash command's output is plain text with meaningful line breaks (tables, lists), unlike a model reply,
     // which is markdown: mark it so the WebUI keeps its lines instead of collapsing them into one paragraph.
-    const commandReply = Boolean(matched) && !(cmdName && RUN_COMMANDS.has(cmdName));
+    const commandReply = Boolean(matched) && !isRunCommand(matched);
     let cmdProgress = false;
     const out: Outgoing = {
       ...baseOut,
@@ -476,7 +475,7 @@ export class WebPlatform implements Platform {
       detail: async (line) => { cmdProgress = true; await baseOut.detail?.(line); },
     };
 
-    if (!cmdName || RUN_COMMANDS.has(cmdName)) {
+    if (!cmdName || isRunCommand(matched)) {
       const imageUrls = images?.length ? await this.cacheImages(images) : [];
       this.broadcast({
         type: "user_message",
@@ -497,7 +496,7 @@ export class WebPlatform implements Platform {
       log.error(`web dispatch failed: ${errMsg(e)}`, "web");
       this.broadcast({ type: "error", message: errMsg(e) });
     } finally {
-      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+      if (cmdName && !isRunCommand(matched)) {
         if (cmdProgress || !this.gateway.status(WEB_PLACE_ID).running) {
           await baseOut.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "web"));
         }

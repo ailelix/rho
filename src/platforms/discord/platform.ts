@@ -7,7 +7,7 @@ import {
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
 import type { DiscordConfig } from "../../config/platforms.ts";
-import { type CommandRegistry } from "../../gateway/commands.ts";
+import { isRunCommand, type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { approvalText } from "../shared/approval-text.ts";
@@ -25,7 +25,6 @@ const IMAGE_LIMIT = 20 * 1024 * 1024;
 const NO_TEXT_OPTION = new Set(["new", "compact", "help", "status", "context"]);
 const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
 /** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
-const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -338,7 +337,7 @@ export class DiscordPlatform implements Platform {
     try {
       await this.gateway.message(placeOf(key, title), out, text, images.length ? images : undefined, quoted);
     } finally {
-      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+      if (cmdName && !isRunCommand(matched)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "discord"));
       }
     }
@@ -594,7 +593,6 @@ export class DiscordPlatform implements Platform {
     };
     const title = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
     const matched = this.commands.match(text);
-    const cmdName = matched?.command.name ?? "";
     const startText = matched?.command.started?.(matched.args);
     if (startText) {
       startShown = true;
@@ -603,13 +601,13 @@ export class DiscordPlatform implements Platform {
     try {
       await this.gateway.message(placeOf(placeKey(meta), title), out, text);
     } finally {
-      if (!RUN_COMMANDS.has(cmdName)) {
+      if (!isRunCommand(matched)) {
         await base.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "discord"));
       }
     }
     if (answered) return;
     // /steer or /queue on an idle place started a run; its reply comes later, in the channel.
-    if (RUN_COMMANDS.has(cmdName)) await confirm(ACK_TEXT.queued);
+    if (isRunCommand(matched)) await confirm(ACK_TEXT.queued);
     else await i.deleteReply().catch(() => undefined);
   }
 }
