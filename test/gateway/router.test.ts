@@ -1892,6 +1892,29 @@ describe("pending watch context", () => {
     expect(f.infos[0]!.ownerText).toBe(`handle it\n\n${NOTE}`);
   });
 
+  test("a /skill run leaves watch items for the next owner message", async () => {
+    let pending = [item];
+    const h = setup({ opts: { watchPending: () => { const out = pending; pending = []; return out; } } });
+    h.next().replyWith("skill done");
+    await h.router.messageAs(place, recorder(), "<skill name=\"a\" location=\"/s/a/SKILL.md\">\nReferences are relative to /s/a.\n\nBODY\n</skill>", "/skill a");
+    await h.router.whenIdle(place);
+    expect(h.opened[0]!.prompts[0]!).not.toContain("Watch notices");
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "handle it");
+    await h.router.whenIdle(place);
+    expect(h.opened[0]!.prompts.at(-1)!).toStartWith("[Watch notices since your last message]\n");
+  });
+
+  test("a message with watch items is titled from what was prompted, as before", async () => {
+    const asked: string[] = [];
+    const h = setup({ opts: { watchPending: () => [item], titler: { title: async (i) => { asked.push(i.ownerText); return "T"; } } } });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "handle it");
+    await h.router.whenIdle(place);
+    expect(asked[0]).toStartWith("[Watch notices since your last message]\n");
+    expect(asked[0]).not.toContain(NOTE);
+  });
+
   test("nothing pending leaves the prompt alone", async () => {
     const h = setup({ opts: { watchPending: () => [] } });
     h.next().replyWith("ok");

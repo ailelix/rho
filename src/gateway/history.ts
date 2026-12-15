@@ -148,7 +148,8 @@ export async function hasSessionMessages(file: string): Promise<boolean> {
  * files above `MAX_SESSION_FILE_BYTES` read the bounded tail with a compaction marker, malformed lines are skipped,
  * and tool calls are included only when `detailed` is true.
  */
-export async function readSessionHistory(file: string, detailed: boolean, media?: MediaStore): Promise<HistoryEntry[]> {
+/** `skillsRoot` (rho's `<agentDir>/skills`) lets real `/skill` invocations show as `🧩 name`; without it none collapse. */
+export async function readSessionHistory(file: string, detailed: boolean, media?: MediaStore, skillsRoot?: string): Promise<HistoryEntry[]> {
   const { parsed, tailed } = await readSessionEntries(file);
 
   const path = activePath(parsed);
@@ -187,7 +188,7 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
       const raw = messageText(msg.content, true);
       const text = withoutRecall(raw);
       if (!text.trim()) continue;
-      const skill = parseSkillBlock(text);
+      const skill = skillsRoot ? parseSkillBlock(text, skillsRoot) : undefined;
       const internal = internalPrompt(text);
       if (internal) {
         // A revision replaces the reply reflect held back, which was never posted.
@@ -197,7 +198,6 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
         continue;
       }
       const images = media ? await cacheImages(media, msg.content) : [];
-      if (skill?.prefix) out.push({ kind: "you", text: skill.prefix, ...(inRun ? { steer: true } : {}) });
       out.push({
         kind: "you",
         text: skill ? `🧩 ${skill.name}${skill.rest ? `\n\n${skill.rest}` : ""}` : text,

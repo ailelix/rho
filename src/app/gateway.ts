@@ -308,6 +308,7 @@ export function buildRouter(d: RouterDeps): Router {
     goal: cfg.goal,
     ...(goalJudge ? { goalJudge } : {}),
     ...(media ? { media } : {}),
+    ...(agentDirPath ? { skillsDir: join(agentDirPath, "skills") } : {}),
     ...(d.watchPending ? { watchPending: d.watchPending } : {}),
     ...(d.recall ? { recall: d.recall } : {}),
     runs: cfg.runs,

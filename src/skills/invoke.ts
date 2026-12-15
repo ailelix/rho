@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { loadSkillsFromDir, stripFrontmatter, type Skill } from "@earendil-works/pi-coding-agent";
 import { stripControls } from "../utils/tool-format.ts";
 
@@ -38,7 +38,7 @@ export function skillPrompt(skill: Skill, task: string): { ok: true; text: strin
     return { ok: false, error: `Skill ${skill.name} is too large to send (${Math.ceil(bytes / 1024)} KB; the limit is 64 KB).` };
   }
   const body = stripFrontmatter(readFileSync(skill.filePath, "utf8")).trim();
-  const block = `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
+  const block = skillBlock(skill.name, skill.filePath, skill.baseDir, body);
   return { ok: true, text: `${block}${task ? `\n\n${task}` : ""}` };
 }
 
@@ -47,19 +47,32 @@ export function closeMatches(name: string, names: readonly string[]): string[] {
   return names.filter((candidate) => candidate.toLowerCase().includes(needle)).slice(0, 3);
 }
 
-/** Recognise rho/pi's stored <skill> envelope, including after rho's quoted watch or cron context. */
-export function parseSkillBlock(text: string): { name: string; rest: string; prefix?: string } | undefined {
-  let block = text;
-  let prefix: string | undefined;
-  for (const marker of ["[Watch notices since your last message]\n", "[Earlier output from a cron trigger]\n"]) {
-    if (!text.startsWith(marker)) continue;
-    const split = text.indexOf("\n\n<skill name=\"", marker.length);
-    if (split < 0) return undefined;
-    prefix = text.slice(0, split);
-    block = text.slice(split + 2);
-    break;
+/** The `<skill>` envelope as pi's `_expandSkillCommand` builds it. */
+function skillBlock(name: string, filePath: string, baseDir: string, body: string): string {
+  return `<skill name="${name}" location="${filePath}">\nReferences are relative to ${baseDir}.\n\n${body}\n</skill>`;
+}
+
+/**
+ * A stored user message that is a `/skill` invocation: it starts with the envelope of a real skill file under
+ * `skillsRoot`, and the envelope matches that file's current body exactly. Anything else (a block forged in cron or
+ * watch output, a peer's message, an edited skill's old invocation) is not one, so history shows it as written.
+ */
+export function parseSkillBlock(text: string, skillsRoot: string): { name: string; rest: string } | undefined {
+  const head = /^<skill name="([^"\r\n]+)" location="([^"\r\n]+)">\n/.exec(text);
+  if (!head) return undefined;
+  const [, name, location] = head as unknown as [string, string, string];
+  const file = resolve(location);
+  if (basename(file) !== "SKILL.md" || dirname(dirname(file)) !== resolve(skillsRoot)) return undefined;
+  let content: string;
+  try {
+    const st = statSync(file);
+    if (!st.isFile() || st.size > SKILL_MAX_BYTES) return undefined;
+    content = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
   }
-  const match = /^<skill name="([^"\r\n]+)" location="[^"\r\n]+">\n[\s\S]*?<\/skill>(?:\n\n([\s\S]*))?$/.exec(block);
-  if (!match) return undefined;
-  return { name: match[1]!, rest: match[2] ?? "", ...(prefix !== undefined ? { prefix } : {}) };
+  const expected = skillBlock(name, location, dirname(location), stripFrontmatter(content).trim());
+  if (text === expected) return { name, rest: "" };
+  if (text.startsWith(`${expected}\n\n`)) return { name, rest: text.slice(expected.length + 2) };
+  return undefined;
 }
