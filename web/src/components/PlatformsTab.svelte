@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { copyText } from "../lib/clipboard.ts";
   import { i18n } from "../lib/i18n.svelte.ts";
   import { slackManifestJson } from "../../../src/platforms/slack/manifest.ts";
@@ -187,6 +188,8 @@
     return d;
   }
 
+  // Rebuilt from the saved snapshot only. Reading `open` here made every toggle or "Add" rerun it and drop the
+  // draft "Add" had just created, since an unsaved platform has no snapshot view yet.
   $effect(() => {
     const next: DraftMap = {};
     for (const spec of PLATFORMS) {
@@ -194,7 +197,9 @@
       const d = buildDraft(spec, view);
       if (d) {
         next[spec.id] = d;
-        if (!(spec.id in open)) open[spec.id] = true;
+        untrack(() => {
+          if (!(spec.id in open)) open[spec.id] = true;
+        });
       }
     }
     drafts = next;
