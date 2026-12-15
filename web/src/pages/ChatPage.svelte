@@ -31,6 +31,7 @@
   import type { ApprovalChoice } from "../../../src/approval/view.ts";
   import type { CommandInfo, StatusView } from "../../../src/gateway/platform.ts";
   import type { HistoryEntry } from "../../../src/gateway/history.ts";
+  import { foldPlan } from "../../../src/utils/todo-view.ts";
 
   type TranscriptItem =
     | { id: string; kind: "compacted" }
@@ -68,6 +69,8 @@
   let uploading = $state(false);
 
   let status = $state<StatusView | null>(null);
+  const todoFold = $derived(foldPlan(status?.plan));
+  let todoExpanded = $state(false);
   let sessions = $state<WebSessionItem[]>([]);
   let commands = $state<CommandInfo[]>([]);
   let transcript = $state<TranscriptItem[]>([]);
@@ -109,7 +112,9 @@
   let completeSeq = 0;
 
   let scrollEl = $state<HTMLDivElement | null>(null);
+  let chatMainEl = $state<HTMLElement | null>(null);
   let contentEl = $state<HTMLDivElement | null>(null);
+  let dockEl = $state<HTMLDivElement | null>(null);
   let sentinelEl = $state<HTMLDivElement | null>(null);
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
@@ -161,6 +166,11 @@
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function goalRound(goal: NonNullable<StatusView["goal"]>): string {
+    const round = i18n.t("app.chat.goal.round", { r: goal.round, max: goal.maxRounds === 0 ? "∞" : goal.maxRounds });
+    return `${round}${goal.status === "active" ? "" : ` (${goal.status})`}`;
   }
 
   function eventText(e: Extract<HistoryEntry, { kind: "event" }>): string {
@@ -283,6 +293,7 @@
         switchState = resetSwitch();
         stopSwitchTimer();
         status = frame.status;
+        todoExpanded = false;
         sessions = frame.sessions;
         commands = frame.commands;
         transcript = mapHistory(frame.history);
@@ -311,6 +322,7 @@
         if (switchState.target !== null) return;
         stopSwitchTimer();
         transcript = mapHistory(frame.history);
+        todoExpanded = false;
         windowStart = windowOnFrame(windowStart, "history", transcript.length);
         runStart = activeProgress !== undefined || activeDetails.length > 0 ? transcript.length : undefined;
         pinned = true;
@@ -677,11 +689,17 @@
   }
 
   onMount(() => {
-    if (typeof ResizeObserver !== "undefined" && contentEl) {
-      resizeObserver = new ResizeObserver(() => {
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.target === dockEl && chatMainEl && dockEl) {
+            chatMainEl.style.setProperty("--dock-h", `${dockEl.getBoundingClientRect().height}px`);
+          }
+        }
         if (pinned) applyPinnedScroll();
       });
-      resizeObserver.observe(contentEl);
+      if (contentEl) resizeObserver.observe(contentEl);
+      if (dockEl) resizeObserver.observe(dockEl);
     }
     if (typeof IntersectionObserver !== "undefined" && scrollEl) {
       sentinelObserver = new IntersectionObserver(
@@ -775,6 +793,7 @@
 
   <section
     class="chat-main"
+    bind:this={chatMainEl}
     aria-label={i18n.t("app.nav.chat")}
     ondragover={(e) => {
       e.preventDefault();
@@ -1092,7 +1111,59 @@
       </div>
     </div>
 
-    <div class="composer-wrap">
+    <div class="composer-dock" bind:this={dockEl}>
+      {#if todoFold && !todoFold.allDone}
+        <div class="todo-card card" class:expanded={todoExpanded}>
+          <button
+            type="button"
+            class="todo-heading"
+            aria-expanded={todoExpanded}
+            aria-controls="chat-todo-steps"
+            onclick={() => (todoExpanded = !todoExpanded)}
+          >
+            <span>{i18n.t("app.chat.todo.title")} · {todoFold.done}/{todoFold.total}</span>
+            <Icon name="expand" size={15} />
+          </button>
+          <div class="todo-steps" id="chat-todo-steps">
+            {#if todoExpanded}
+              {#each status?.plan ?? [] as step, i (i)}
+                <div
+                  class="todo-step"
+                  class:todo-done={step.status === "done"}
+                  class:todo-active={step.status === "in_progress"}
+                  class:todo-pending={step.status === "pending"}
+                >
+                  <span class="todo-mark">{step.status === "done" ? "✓" : step.status === "in_progress" ? "■" : "□"}</span>
+                  <span>{step.text}</span>
+                </div>
+              {/each}
+            {:else}
+              {#each todoFold.lines as line, i (i)}
+                <div
+                  class="todo-step"
+                  class:todo-done={line.kind === "done"}
+                  class:todo-active={line.kind === "active"}
+                  class:todo-pending={line.kind === "pending"}
+                >
+                  <span class="todo-mark">{line.kind === "done" ? "✓" : line.kind === "active" ? "■" : "□"}</span>
+                  <span>{line.kind === "done" ? i18n.t("app.chat.todo.done", { n: line.count }) : line.text}</span>
+                </div>
+              {/each}
+              {#if todoFold.more > 0}
+                <div class="todo-more muted">{i18n.t("app.chat.todo.more", { n: todoFold.more })}</div>
+              {/if}
+            {/if}
+          </div>
+        </div>
+      {/if}
+
+      {#if status?.goal}
+        <div class="goal-line" title={status.goal.text ?? goalRound(status.goal)}>
+          🎯 {i18n.t("app.activity.kinds.goal")} · {goalRound(status.goal)}{status.goal.text ? ` · ${status.goal.text}` : ""}
+        </div>
+      {/if}
+
+      <div class="composer-wrap">
       {#if completionOpen && completions.length > 0}
         <div class="completion-popup card" role="listbox">
           {#each completions.slice(0, 10) as item, idx (item.value)}
@@ -1215,6 +1286,7 @@
             <span class="send-label">{i18n.t("app.chat.send")}</span>
           </button>
         </div>
+      </div>
       </div>
     </div>
   </section>
@@ -1440,6 +1512,7 @@
     flex: 1;
     overflow-y: auto;
     padding: var(--space-4);
+    padding-bottom: calc(var(--dock-h, 0px) + 16px);
   }
   .transcript.switching {
     opacity: 0.55;
@@ -1777,19 +1850,99 @@
     padding: 0;
     font-size: 12px;
   }
-  .composer-wrap {
-    position: relative;
-    padding: var(--space-3) var(--space-4) var(--space-4);
-    border-top: 1px solid var(--border);
-    background: var(--surface);
+  .composer-dock {
+    position: absolute;
+    left: 50%;
+    bottom: var(--space-4);
+    transform: translateX(-50%);
+    z-index: 10;
+    width: min(820px, calc(100% - 32px));
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
   }
+  .composer-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  .todo-card {
+    align-self: flex-start;
+    width: 100%;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .todo-heading {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+  }
+  .todo-heading:hover {
+    background: var(--surface-1);
+  }
+  .todo-heading :global(svg) {
+    transition: transform 0.15s;
+  }
+  .todo-card.expanded .todo-heading :global(svg) {
+    transform: rotate(180deg);
+  }
+  .todo-steps {
+    padding: 0 6px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12px;
+  }
+  .todo-card.expanded .todo-steps {
+    max-height: min(320px, 40vh);
+    overflow-y: auto;
+  }
+  .todo-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 3px 5px;
+    border-radius: var(--radius-sm);
+    overflow-wrap: anywhere;
+  }
+  .todo-mark {
+    flex-shrink: 0;
+    width: 12px;
+    text-align: center;
+  }
+  .todo-done,
+  .todo-pending,
+  .todo-more {
+    color: var(--text-muted);
+  }
+  .todo-active {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+  }
+  .todo-more {
+    padding: 3px 5px 3px 24px;
+  }
+  .goal-line {
+    min-width: 0;
+    padding: 0 12px;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .completion-popup {
     position: absolute;
-    left: var(--space-4);
-    right: var(--space-4);
+    left: 0;
+    right: 0;
     bottom: 100%;
     margin-bottom: 6px;
     max-height: 240px;
@@ -1830,7 +1983,7 @@
   }
   .attachment-popup {
     position: absolute;
-    right: var(--space-4);
+    right: 0;
     bottom: 100%;
     z-index: 16;
     width: min(360px, calc(100% - 2 * var(--space-4)));
@@ -1940,6 +2093,10 @@
     align-items: flex-end;
     gap: var(--space-2);
     padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    box-shadow: var(--shadow);
   }
   .composer-actions {
     display: flex;
@@ -2015,6 +2172,10 @@
   }
 
   @media (max-width: 860px) {
+    .composer-dock {
+      width: calc(100% - 32px);
+      bottom: var(--space-3);
+    }
     .btn-icon.menu-toggle {
       display: inline-flex;
     }

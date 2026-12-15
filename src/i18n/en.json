@@ -74,6 +74,14 @@
       "revised": "Reply revised after review",
       "goalStarted": "Goal started",
       "goalContinuing": "Continuing goal (round {round})",
+      "goal": {
+        "round": "round {r}/{max}"
+      },
+      "todo": {
+        "title": "TODO",
+        "done": "{n} done",
+        "more": "+{n} more"
+      },
       "learnStarted": "Learning a skill",
       "subagentFinished": "Subagent {short} finished",
       "subagentFailed": "Subagent {short} failed",
