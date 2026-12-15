@@ -45,6 +45,9 @@ describe("skill invocation", () => {
     if (withTask.ok) expect(parseSkillBlock(withTask.text)).toEqual({ name: "alpha", rest: "go" });
     const tagTask = skillPrompt(alpha, "Explain the </skill> tag");
     if (tagTask.ok) expect(parseSkillBlock(tagTask.text)).toEqual({ name: "alpha", rest: "Explain the </skill> tag" });
+    writeFileSync(alpha.filePath, "---\nname: alpha\ndescription: does a\n---\nExplain </skill> inside the body.\n");
+    const tagBody = skillPrompt(alpha, "go");
+    if (tagBody.ok) expect(parseSkillBlock(tagBody.text)).toEqual({ name: "alpha", rest: "go" });
     expect(parseSkillBlock("plain text")).toBeUndefined();
 
     mkdirSync(join(skills, "new"), { recursive: true });

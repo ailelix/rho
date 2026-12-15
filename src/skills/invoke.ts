@@ -59,11 +59,7 @@ export function parseSkillBlock(text: string): { name: string; rest: string; pre
     block = text.slice(split + 2);
     break;
   }
-  const head = /^<skill name="([^"\r\n]+)" location="[^"\r\n]+">\n/.exec(block);
-  if (!head) return undefined;
-  const close = block.indexOf("</skill>");
-  if (close < head[0].length) return undefined;
-  const trailing = block.slice(close + "</skill>".length);
-  if (trailing && !trailing.startsWith("\n\n")) return undefined;
-  return { name: head[1]!, rest: trailing ? trailing.slice(2) : "", ...(prefix !== undefined ? { prefix } : {}) };
+  const match = /^<skill name="([^"\r\n]+)" location="[^"\r\n]+">\n[\s\S]*?<\/skill>(?:\n\n([\s\S]*))?$/.exec(block);
+  if (!match) return undefined;
+  return { name: match[1]!, rest: match[2] ?? "", ...(prefix !== undefined ? { prefix } : {}) };
 }

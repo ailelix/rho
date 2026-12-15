@@ -40,6 +40,8 @@ test("readSessionHistory renders stored skill prompts as compact owner entries",
     msg("m8", "m7", "assistant", { content: [{ type: "text", text: "Cron done." }], stopReason: "stop" }),
     msg("m9", "m8", "user", { content: block("Explain the </skill> tag") }),
     msg("m10", "m9", "assistant", { content: [{ type: "text", text: "Explained." }], stopReason: "stop" }),
+    msg("m11", "m10", "user", { content: block("body tag task").replace("Do A.", "Do A. </skill> inside the body.") }),
+    msg("m12", "m11", "assistant", { content: [{ type: "text", text: "Body tag handled." }], stopReason: "stop" }),
   ]);
   expect(await readSessionHistory(file, false)).toEqual([
     { kind: "you", text: "🧩 alpha\n\ndo X" },
@@ -54,6 +56,8 @@ test("readSessionHistory renders stored skill prompts as compact owner entries",
     { kind: "rho", text: "Cron done." },
     { kind: "you", text: "🧩 alpha\n\nExplain the </skill> tag" },
     { kind: "rho", text: "Explained." },
+    { kind: "you", text: "🧩 alpha\n\nbody tag task" },
+    { kind: "rho", text: "Body tag handled." },
   ]);
   expect(JSON.stringify(await readSessionHistory(file, false))).not.toContain("Do A.");
 });
