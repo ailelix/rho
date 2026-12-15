@@ -188,7 +188,7 @@ home_channel    = "dm"
 
 `groups` lists group openids answered without an @mention, but unmentioned messages still arrive only when QQ has granted the full `GROUP_MESSAGE_CREATE` event. Without it, @mention the bot. QQ group openids are used directly for `home_channel` (for example `"group-openid"`), without a place prefix such as `qq:group-`. `home_channel = "dm"` uses the owner's C2C chat.
 
-Incoming C2C/group attachments are downloaded from QQ's URLs. Replies carry the incoming `msgId` as passive replies and are subject to QQ's **60-minute passive-reply window**. Cron, approvals, and other proactive/cross-place output use QQ's proactive send path and are subject to QQ's proactive-message quotas and delivery rules.
+C2C replies are sent as QQ markdown; group replies are plain text. Incoming C2C/group attachments are downloaded from QQ's URLs. Replies carry the incoming `msgId` as passive replies and are subject to QQ's **60-minute passive-reply window**. Cron, approvals, and other proactive/cross-place output use QQ's proactive send path and are subject to QQ's proactive-message quotas and delivery rules.
 
 ## WebUI (`[web]`)
 

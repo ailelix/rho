@@ -55,6 +55,7 @@ export interface QqBotClient {
   start: QQBot["start"];
   stop: QQBot["stop"];
   sendText: QQBot["sendText"];
+  sendMarkdown: QQBot["sendMarkdown"];
   sendMedia: QQBot["sendMedia"];
   sendTyping: QQBot["sendTyping"];
 }
@@ -318,12 +319,20 @@ export class QqPlatform implements Platform {
     if (ref && ref !== response.id) ids.push(ref);
   }
 
+  /**
+   * C2C text goes out as QQ markdown (checked live on a quick-create bot: headings, emphasis, code, lists, quotes
+   * and tables render). Group markdown is unverified, so groups keep plain text.
+   */
+  private sendText(target: ReplyTarget, text: string): Promise<MessageResponse> {
+    return target.scope === "c2c" ? this.bot.sendMarkdown(target, text) : this.bot.sendText(target, text);
+  }
+
   private async sendReplyPlan(target: ReplyTarget, text: string, reserve: () => ReplyTarget = () => target): Promise<string[]> {
     if (!text.trim()) return [];
     const plan = planReply(text, { limit: QQ_TEXT_LIMIT, maxMessages: 4 });
     const ids: string[] = [];
     for (const chunk of plan.messages) {
-      this.addResponseIds(ids, await this.bot.sendText(reserve(), chunk));
+      this.addResponseIds(ids, await this.sendText(reserve(), chunk));
     }
     if (plan.file) {
       const { message } = await this.bot.sendMedia({
@@ -381,7 +390,7 @@ export class QqPlatform implements Platform {
         if (view.fullDetail !== undefined) {
           const chunks = fullDetailMessages(view.fullDetail, QQ_TEXT_LIMIT - 100);
           if (chunks.length <= FULL_DETAIL_MAX_MESSAGES) {
-            for (const chunk of chunks) await this.bot.sendText(reserve(), chunk);
+            for (const chunk of chunks) await this.sendText(reserve(), chunk);
           } else {
             await this.bot.sendMedia({
               target: reserve(),
@@ -396,10 +405,10 @@ export class QqPlatform implements Platform {
           limit: QQ_TEXT_LIMIT - 100,
           hint: "Reply with `/approval [once|session|always] [<id>]`, or `/deny [<id>]`.",
         };
-        await this.bot.sendText(reserve(), approvalText(view, undefined, options));
+        await this.sendText(reserve(), approvalText(view, undefined, options));
         return {
           settle: async (outcome) => {
-            await this.bot.sendText(reserve(), approvalText(view, outcome, options));
+            await this.sendText(reserve(), approvalText(view, outcome, options));
           },
         };
       },

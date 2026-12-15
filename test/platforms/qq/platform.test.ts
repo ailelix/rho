@@ -23,7 +23,7 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MESSAGE_TIME_MS = Date.parse("2026-01-01T00:00:00Z");
 
 class FakeQqBot implements QqBotClient {
-  readonly texts: { target: ReplyTarget; content: string }[] = [];
+  readonly texts: { target: ReplyTarget; content: string; markdown?: true }[] = [];
   readonly media: MediaOptions[] = [];
   readonly typing: ReplyTarget[] = [];
   readonly typingSeconds: (number | undefined)[] = [];
@@ -91,6 +91,13 @@ class FakeQqBot implements QqBotClient {
   async sendText(target: ReplyTarget, content: string): Promise<{ id: string; timestamp: number; ext_info: { ref_idx: string } }> {
     if (this.sendError) throw this.sendError;
     this.texts.push({ target: { ...target }, content });
+    const id = `out-${++this.nextId}`;
+    return { id, timestamp: 1, ext_info: { ref_idx: `ref-${id}` } };
+  }
+
+  async sendMarkdown(target: ReplyTarget, content: string): Promise<{ id: string; timestamp: number; ext_info: { ref_idx: string } }> {
+    if (this.sendError) throw this.sendError;
+    this.texts.push({ target: { ...target }, content, markdown: true });
     const id = `out-${++this.nextId}`;
     return { id, timestamp: 1, ext_info: { ref_idx: `ref-${id}` } };
   }
@@ -465,6 +472,30 @@ describe("QqPlatform", () => {
     await out.reply("b");
     await out.reply("c");
     expect(h.fake.texts.every((m) => m.target.msgId === "typing-source")).toBe(true);
+  });
+
+  test("C2C text goes out as QQ markdown, passive or proactive, while group text stays plain", async () => {
+    const h = await started();
+    await h.plat.handleMessage(c2c("hi", { id: "md-source" }));
+    await h.received[0]!.out.reply("**bold**");
+    await h.plat.post("qq:dm-C2C-OWNER", "# cron");
+    await h.plat.handleMessage(group("<@!APP1> hi", { id: "group-md" }));
+    await h.received[1]!.out.reply("**group**");
+    expect(h.fake.texts).toEqual([
+      { target: { scope: "c2c", targetId: "C2C-OWNER", msgId: "md-source" }, content: "**bold**", markdown: true },
+      { target: { scope: "c2c", targetId: "C2C-OWNER" }, content: "# cron", markdown: true },
+      { target: { scope: "group", targetId: "UNLISTED", msgId: "group-md" }, content: "**group**" },
+    ]);
+  });
+
+  test("C2C approval prompts and their settlement are markdown", async () => {
+    const h = await started();
+    await h.plat.handleMessage(c2c("run", { id: "md-approval" }));
+    const approval = await h.received[0]!.out.approval({
+      id: "a1", tool: "bash", detail: "rm -rf x", reasons: ["deletes"], alwaysRules: [], choices: ["once", "deny"],
+    });
+    await approval.settle("Denied.");
+    expect(h.fake.texts.map((m) => m.markdown)).toEqual([true, true]);
   });
 
   test("typing never falls back to a proactive send", async () => {
