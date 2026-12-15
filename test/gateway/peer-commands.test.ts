@@ -7,6 +7,7 @@ describe("peer command gate", () => {
     for (const [name, args] of [
       ["install", ""],
       ["skill", "remove foo"],
+      ["skill", "alpha go"],
       ["mcp", "remove foo"],
       ["approval", "once"],
       ["deny", ""],
@@ -38,6 +39,7 @@ describe("peer command gate", () => {
       ["compact", ""],
       ["refresh", ""],
       ["help", ""],
+      ["skill", ""],
       ["skill", "list"],
       ["mcp", "list"],
     ] as const) {

@@ -14,6 +14,7 @@ export function peerCommandAllowed(name: string, args: string): boolean {
     case "learn":
       return false;
     case "skill":
+      return sub === "" || sub === "list";
     case "mcp":
       return sub !== "remove";
     case "session":

@@ -57,7 +57,7 @@ function harness(over: Partial<InstallContext> = {}) {
   return { root, dirs, ctx, tools, asks, secretsAsk, run, text };
 }
 
-function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subagent?: (task: string, stagingDir: string, tools: unknown[]) => Promise<string> } = {}) {
+function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subagent?: (task: string, stagingDir: string, tools: unknown[]) => Promise<string>; agent?: (agent: FakeAgent) => void } = {}) {
   const root = mkdtempSync(join(rootSandbox, "w-"));
   const dirs = { agentDir: join(root, "agent"), dataDir: join(root, "data"), configDir: join(root, "cfg") };
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
@@ -77,6 +77,8 @@ function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subage
     log: quiet,
     newId: () => `p${++n}`,
   });
+  const store = memSessions();
+  const opened: FakeAgent[] = [];
   const commands = new CommandRegistry();
   for (const c of coreCommands()) commands.register(c);
   for (const c of sessionCommands()) commands.register(c);
@@ -97,7 +99,7 @@ function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subage
     router: () => router,
   });
   router = buildRouter({
-    cfg, runtime: {} as never, envFile: join(root, ".env"), store: memSessions(), plans: memPlans(), commands,
+    cfg, runtime: {} as never, envFile: join(root, ".env"), store, plans: memPlans(), commands,
     roles: new Map([["default", { primary: model, fallback: [] }]]), defaultRole: { primary: model, fallback: [] },
     reflector: undefined, approvals, describeImages: async () => "", common: (() => ({})) as never, sessionDirFor: () => root,
     toolsFor: () => [], cronOn: false, cronCtx: {} as never, cronStore: {} as CronStore,
@@ -123,18 +125,20 @@ function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subage
         if (o.mcpStatus) a.mcpStatus = o.mcpStatus;
         openedTools.push((openReq.customTools ?? []).map((t) => t.name));
       }
+      o.agent?.(a);
+      opened.push(a);
       return a as Agent;
     },
   });
   for (const c of install.commands()) commands.register(c);
   commands.register(helpCommand(commands));
-  return { root, dirs, router, approvals, timers, openedTools, installRuns, commands, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, dirs, router, approvals, timers, store, opened, openedTools, installRuns, commands, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 type CronStore = import("../../src/cron/store.ts").CronStore;
 
 describe("v3 install tools and commands surface", () => {
-  test("exposes only install, skill_list, mcp_list tools (no v2 tools) and /install, /skill list|remove, /mcp list|remove", () => {
+  test("exposes only install, skill_list, mcp_list tools (no v2 tools) and /install, /skill list|remove, /mcp list|remove", async () => {
     const h = harness();
     try {
       expect(h.tools.map((t) => t.name)).toEqual(["install", "skill_list", "mcp_list"]);
@@ -147,9 +151,12 @@ describe("v3 install tools and commands surface", () => {
       expect(names).toContain("skill");
       expect(names).toContain("mcp");
       expect(w.router.complete("/skill ")).toEqual([
-        { value: "list", label: "list" },
-        { value: "remove", label: "remove" },
+        { value: "list", label: "list — list installed skills" },
+        { value: "remove", label: "remove — remove a skill" },
       ]);
+      const emptyOut = recorder();
+      await w.router.message(placeA, emptyOut, "/skill list");
+      expect(emptyOut.replies.at(-1)).toBe("No skills installed.");
       expect(w.router.complete("/mcp ")).toEqual([
         { value: "list", label: "list" },
         { value: "remove", label: "remove" },
@@ -161,18 +168,18 @@ describe("v3 install tools and commands surface", () => {
     const w = wired();
     try {
       mkdirSync(join(w.dirs.agentDir, "skills", "pdf"), { recursive: true });
-      writeFileSync(join(w.dirs.agentDir, "skills", "pdf", "SKILL.md"), "---\nname: pdf\n---\n");
+      writeFileSync(join(w.dirs.agentDir, "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: pdf\n---\n");
       applyMcp({ agentDir: w.dirs.agentDir, name: "docs", server: { url: "https://example.com/mcp" } });
 
       const out = recorder();
       await w.router.message(placeA, out, "/skill list");
-      expect(out.replies.at(-1)).toBe("pdf");
+      expect(out.replies.at(-1)).toBe("pdf — pdf");
       await w.router.message(placeA, out, "/skill remove pdf");
       expect(out.replies.at(-1)).toBe("Removed skill pdf.");
       expect(existsSync(join(w.dirs.agentDir, "skills", "pdf"))).toBe(false);
 
       await w.router.message(placeA, out, "/skill remove alpha extra");
-      expect(out.replies.at(-1)).toBe("Usage: /skill list | remove <name>");
+      expect(out.replies.at(-1)).toBe("Usage: /skill <name> [task] | list | remove <name>");
 
       await w.router.message(placeA, out, "/mcp list");
       expect(out.replies.at(-1)).toBe("docs (https://example.com/mcp)");
@@ -181,6 +188,68 @@ describe("v3 install tools and commands surface", () => {
       await w.router.message(placeA, out, "/mcp remove docs");
       expect(out.replies.at(-1)).toBe("Removed MCP server docs.");
       expect(out.approvals).toHaveLength(0);
+    } finally { w.cleanup(); }
+  });
+
+  test("/skill invokes, lists, completes and removes skills by their loaded names", async () => {
+    const w = wired({ agent: (a) => { a.replyWith("agent one"); } });
+    try {
+      const skills = join(w.dirs.agentDir, "skills");
+      for (const name of ["a", "b", "c"]) mkdirSync(join(skills, name), { recursive: true });
+      writeFileSync(join(skills, "a", "SKILL.md"), "---\nname: alpha\ndescription: does a\n---\nDo A.\n");
+      writeFileSync(join(skills, "b", "SKILL.md"), "---\nname: broken\n---\nNo description.\n");
+      writeFileSync(join(skills, "c", "SKILL.md"), "---\ndescription: c\ndisable-model-invocation: true\n---\nDo C.\n");
+
+      expect(w.router.complete("/skill ")).toEqual([
+        { value: "list", label: "list — list installed skills" },
+        { value: "remove", label: "remove — remove a skill" },
+        { value: "alpha", label: "alpha — does a" },
+        { value: "c", label: "c — c" },
+      ]);
+      expect(w.router.complete("/skill remove a")).toEqual([{ value: "remove alpha", label: "alpha" }]);
+      expect(w.router.complete("/skill alpha ")).toEqual([]);
+
+      const out = recorder();
+      await w.router.message(placeA, out, "/skill alpha go");
+      await w.router.whenIdle(placeA);
+      expect(out.replies).toEqual(["agent one"]);
+      const a = w.opened[0]!;
+      expect(a.prompts[0]).toContain("<skill name=\"alpha\"");
+      expect(a.prompts[0]).toContain("Do A.");
+      expect(a.prompts[0]).toEndWith("\n\ngo");
+
+      const hold = a.hold();
+      await w.router.message(placeA, out, "/skill alpha");
+      await waitFor(() => a.isStreaming);
+      expect(a.prompts[1]).toEndWith("</skill>");
+      expect(w.store.attached("discord:c1")?.runOwnerTexts).toEqual(["/skill alpha"]);
+      hold.release("agent two");
+      await w.router.whenIdle(placeA);
+      expect(out.replies).toEqual(["agent one", "agent two"]);
+
+      await w.router.message(placeA, out, "/skill nope");
+      expect(out.replies.at(-1)).toBe("No skill named nope.");
+      await w.router.message(placeA, out, "/skill alp");
+      expect(out.replies.at(-1)).toBe("No skill named alp. Close: alpha.");
+      await w.router.message(placeA, out, "/skill a");
+      expect(out.replies.at(-1)).toBe("No skill named a. Close: alpha.");
+      expect(a.prompts).toHaveLength(2);
+
+      await w.router.message(placeA, out, "/skill list");
+      const listing = "alpha — does a\nc — c\nNot loadable (no description): b";
+      expect(out.replies.at(-1)).toBe(listing);
+      await w.router.message(placeA, out, "/skill");
+      expect(out.replies.at(-1)).toBe(listing);
+
+      mkdirSync(join(skills, "huge"), { recursive: true });
+      writeFileSync(join(skills, "huge", "SKILL.md"), `---\ndescription: huge\n---\n${"x".repeat(70_000)}`);
+      await w.router.message(placeA, out, "/skill huge go");
+      expect(out.replies.at(-1)).toBe("Skill huge is too large to send (69 KB; the limit is 64 KB).");
+      expect(a.prompts).toHaveLength(2);
+
+      await w.router.message(placeA, out, "/skill remove alpha");
+      expect(out.replies.at(-1)).toBe("Removed skill alpha.");
+      expect(existsSync(join(skills, "a"))).toBe(false);
     } finally { w.cleanup(); }
   });
 
