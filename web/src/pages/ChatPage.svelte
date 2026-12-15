@@ -120,6 +120,7 @@
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
 
   let resizeObserver: ResizeObserver | undefined;
+  const observedPopups = new Set<HTMLElement>();
   let sentinelObserver = $state<IntersectionObserver | undefined>(undefined);
   let pinned = true;
   let lastPinnedTop = 0;
@@ -221,11 +222,24 @@
     const main = chatMainEl;
     const dock = dockEl;
     if (!main || !dock) return;
+    const popups = new Set(dock.querySelectorAll<HTMLElement>(".completion-popup, .attachment-popup"));
+    if (resizeObserver) {
+      for (const old of observedPopups) {
+        if (!popups.has(old)) {
+          resizeObserver.unobserve(old);
+          observedPopups.delete(old);
+        }
+      }
+      for (const popup of popups) {
+        if (!observedPopups.has(popup)) {
+          resizeObserver.observe(popup);
+          observedPopups.add(popup);
+        }
+      }
+    }
     const box = dock.getBoundingClientRect();
     let visualTop = box.top;
-    for (const popup of dock.querySelectorAll<HTMLElement>(".completion-popup, .attachment-popup")) {
-      visualTop = Math.min(visualTop, popup.getBoundingClientRect().top);
-    }
+    for (const popup of popups) visualTop = Math.min(visualTop, popup.getBoundingClientRect().top);
     main.style.setProperty("--dock-h", `${box.height + Math.max(0, box.top - visualTop)}px`);
   }
 
@@ -739,6 +753,7 @@
     stopSwitchTimer();
     resizeObserver?.disconnect();
     resizeObserver = undefined;
+    observedPopups.clear();
     sentinelObserver?.disconnect();
     sentinelObserver = undefined;
     if (reconnectTimer) clearTimeout(reconnectTimer);
