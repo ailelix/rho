@@ -3698,6 +3698,32 @@ describe("/goal", () => {
     expect(out2.replies.at(-1)).toContain("Remaining: more work");
   });
 
+  test("status carries goal text capped at 500 characters", async () => {
+    const goals = memGoals();
+    const h = setup({
+      opts: {
+        goals,
+        goal: { maxRounds: 0, maxHours: 4 },
+        goalJudge: { judge: async () => ({ kind: "blocked", need: "finish later" }) },
+      },
+    });
+    const a = h.next();
+    const gate = a.hold();
+    const text = "x".repeat(2000);
+    await h.router.message(place, recorder(), `/goal ${text}`);
+    await waitFor(() => a.isStreaming);
+
+    try {
+      const goal = h.router.status(storeKey(place)).goal;
+      expect(goal?.maxRounds).toBe(0);
+      expect(goal?.text).toHaveLength(500);
+      expect(goal?.text?.endsWith("…")).toBe(true);
+    } finally {
+      gate.release("partial");
+      await h.router.whenIdle(place);
+    }
+  });
+
   test("BLOCKED pauses, bare /goal & /status report goal state, /stop pauses without clearing, and /goal clear clears", async () => {
     const goals = memGoals();
     const verdicts: GoalVerdict[] = [{ kind: "blocked", need: "need staging key" }];
@@ -3729,7 +3755,7 @@ describe("/goal", () => {
 
     await h.router.message(place, out, "/status");
     expect(out.replies.at(-1)).toContain("Goal: 🎯 1/20 (blocked) — deploy staging");
-    expect(h.router.status(storeKey(place)).goal).toEqual({ round: 1, maxRounds: 20, status: "blocked" });
+    expect(h.router.status(storeKey(place)).goal).toEqual({ round: 1, maxRounds: 20, status: "blocked", text: "deploy staging" });
 
     // Hold next resumed round so /stop pauses mid-run
     const gate = a.hold();

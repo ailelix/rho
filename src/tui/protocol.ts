@@ -92,7 +92,8 @@ const isGoal = (v: unknown): v is StatusView["goal"] =>
   isObject(v)
   && typeof v.round === "number" && Number.isInteger(v.round) && v.round >= 0
   && typeof v.maxRounds === "number" && Number.isInteger(v.maxRounds) && v.maxRounds >= 0
-  && str(v.status) && GOAL_STATUSES.has(v.status);
+  && str(v.status) && GOAL_STATUSES.has(v.status)
+  && (v.text === undefined || str(v.text));
 
 /** The status line's view as it crosses the socket. */
 function isStatus(v: unknown): v is StatusView {

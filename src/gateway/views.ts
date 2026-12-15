@@ -1,6 +1,7 @@
 import { computeContextBreakdown, formatContextReport } from "../engine/context.ts";
 import { formatMcpReport, type McpStatusSnapshot } from "../mcp/transport.ts";
 import type { PlanStep, SessionRecord } from "../store/db.ts";
+import { capGoalText } from "../utils/todo-view.ts";
 import { compactCount } from "../utils/visible.ts";
 import { readSessionHistory, type HistoryEntry } from "./history.ts";
 import { shortIds } from "./ids.ts";
@@ -74,7 +75,7 @@ export class RouterViews {
       contextTokens: whole(s?.agent?.contextTokens() ?? null),
       contextWindow: whole(window),
       ...(rec && plans?.get(rec.id)?.length ? { plan: plans.get(rec.id)! } : {}),
-      ...(g ? { goal: { round: g.round, maxRounds: g.maxRounds, status: g.status } } : {}),
+      ...(g ? { goal: { round: g.round, maxRounds: g.maxRounds, status: g.status, text: capGoalText(g.text) } } : {}),
       ...(running ? { running: true } : {}),
       ...(subagents > 0 ? { subagents } : {}),
       ...(acpSubagents > 0 ? { acpSubagents } : {}),

@@ -187,6 +187,9 @@ test("Plan 5: status running/subagents and history frames round-trip and reject 
 test("status goal and goal history events round-trip and reject invalid payloads", () => {
   const view = { model: "p/a", contextTokens: 10, contextWindow: 100, goal: { round: 2, maxRounds: 20, status: "active" as const } };
   expect(parseServerFrame(encode({ t: "status", view }).trim())).toEqual({ t: "status", view });
+  const withText = { ...view, goal: { ...view.goal, text: "ship it" } };
+  expect(parseServerFrame(encode({ t: "status", view: withText }).trim())).toEqual({ t: "status", view: withText });
+  expect(isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: { ...withText, goal: { ...withText.goal, text: 42 } } })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: { ...view, goal: { round: -1, maxRounds: 20, status: "active" } } })))).toBe(true);
   expect(isFrameError(parseServerFrame(JSON.stringify({ t: "status", view: { ...view, goal: { round: 1, maxRounds: 20, status: "weird" } } })))).toBe(true);
 

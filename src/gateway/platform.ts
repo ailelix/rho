@@ -32,7 +32,7 @@ export interface StatusView {
   /** The attached session's plan, when it has one. */
   plan?: PlanStep[];
   /** The attached session's `/goal` progress, when a goal exists. */
-  goal?: { round: number; maxRounds: number; status: GoalStatus };
+  goal?: { round: number; maxRounds: number; status: GoalStatus; text?: string };
   /** True while the attached session has an active or queued run. */
   running?: boolean;
   /** Number of running subagents in the attached session (omitted when 0). */
