@@ -41,7 +41,10 @@ describe("web settings II APIs", () => {
     }
   });
 
-  function setupHarness(over: { onOwnerEdit?: () => number; memoryEnabled?: boolean } = {}) {
+  function setupHarness(
+    over: { onOwnerEdit?: () => number; memoryEnabled?: boolean } = {},
+    behavior: { lateScheduler?: boolean } = {},
+  ) {
     const root = mkdtempSync(join(tmpdir(), "rho-web-settings2-"));
     const agentDir = join(root, "agent");
     const dataDir = join(root, "data");
@@ -102,6 +105,8 @@ describe("web settings II APIs", () => {
       hiddenEnv: [],
     });
 
+    let activeScheduler: Scheduler | undefined = behavior.lateScheduler ? undefined : scheduler;
+
     // Put a local source directory for skill installation test
     const localSkillSrc = join(workspace, "my-skill");
     mkdirSync(localSkillSrc, { recursive: true });
@@ -123,7 +128,7 @@ describe("web settings II APIs", () => {
           validateGate: (gate) => (gate.type === "mcp" && gate.server === "missing" ? 'MCP server "missing" is not configured in mcp.json' : undefined),
           runGate: async () => gateResult,
         },
-        scheduler,
+        scheduler: () => activeScheduler,
         timeZone: "UTC",
         cronTimeoutSeconds: 60,
         memPaths,
@@ -152,6 +157,8 @@ describe("web settings II APIs", () => {
         ...over,
       },
     });
+
+    activeScheduler = scheduler;
 
     const webCfg: WebConfig = {
       enabled: true,
@@ -336,6 +343,32 @@ describe("web settings II APIs", () => {
 
     expect((await fetch(`${h.server.url}/api/cron/${id}`, { method: "DELETE", headers })).status).toBe(200);
     expect(h.cronStore.get(id)).toBeUndefined();
+  });
+
+  test("cron API resolves a scheduler installed after the settings handler", async () => {
+    const h = setupHarness({}, { lateScheduler: true });
+    const nudge = spyOn(h.scheduler, "nudge");
+    const headers = { Origin: h.server.url, "Content-Type": "application/json" };
+
+    const createRes = await fetch(`${h.server.url}/api/cron`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        kind: "task",
+        name: "Late scheduler",
+        scheduleKind: "cron",
+        scheduleValue: "0 9 * * *",
+        place: "web:web",
+        body: "Late scheduler",
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { entry: { id: string } };
+
+    const runRes = await fetch(`${h.server.url}/api/cron/${created.entry.id}/run`, { method: "POST", headers });
+    expect(await runRes.json()).toMatchObject({ ok: true });
+    expect(runRes.status).toBe(200);
+    expect(nudge).toHaveBeenCalledTimes(1);
   });
 
   test("Watch CRUD validates its place, gate and criteria, seeds current items, and shows state", async () => {

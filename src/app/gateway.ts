@@ -868,7 +868,7 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
             validateGate: (gate) => gateProblem(gate, { dataDir, mcpServers: loadRhoMcpConfig(agentDir).servers.map((m) => m.name) }),
             runGate: watchGate,
           },
-          get scheduler() { return cronScheduler.current; },
+          scheduler: () => cronScheduler.current,
           timeZone: cfg.timezone, cronTimeoutSeconds: cfg.cron.jobTimeoutSeconds,
           memPaths, memLimits, ruleFile, rulesPath: rulesFile,
           onOwnerEdit: () => router.reloadOpenSessions(),

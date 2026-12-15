@@ -55,7 +55,8 @@ export interface Settings2Options {
   metaStore: MetaStore;
   /** Watches' state and gate; absent in tests that do not create watches. */
   watch?: WatchToolDeps;
-  scheduler?: Scheduler;
+  /** Resolves at request time because the scheduler is installed after this handler is constructed. */
+  scheduler?: () => Scheduler | undefined;
   timeZone: string;
   cronTimeoutSeconds: number;
   memPaths: MemoryPaths;
@@ -670,7 +671,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
             webhookTokenHash: createdToken!.hash,
             now, timeZone: deps.timeZone,
           });
-          deps.scheduler?.nudge();
+          deps.scheduler?.()?.nudge();
           return json({ entry: serializeCronEntry(entry, w), token: createdToken!.token });
         }
         const gate = parseGate(body.gate);
@@ -689,7 +690,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         const current = splitItems(gateResult.output, gate.type);
         w.store.markSeen(entry.id, current.map(itemHash), now);
         w.store.reset(entry.id, now);
-        deps.scheduler?.nudge();
+        deps.scheduler?.()?.nudge();
         return json({ entry: serializeCronEntry(entry, w), seeded: current.length });
       }
       const entry = deps.cronStore.add({
@@ -706,7 +707,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
         now,
         timeZone: deps.timeZone,
       });
-      deps.scheduler?.nudge();
+      deps.scheduler?.()?.nudge();
       return json({
         entry: serializeCronEntry(entry, deps.watch),
         ...(createdToken ? { token: createdToken.token } : {}),
@@ -730,8 +731,9 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
       if (rest.endsWith("/run") && req.method === "POST") {
         const id = decodeParam(rest.slice(0, -"/run".length));
         if (id === undefined) return json({ error: "Invalid cron entry id encoding" }, 400);
-        if (!deps.scheduler) return json({ error: "Cron scheduler is disabled" }, 400);
-        const res = deps.scheduler.runNow(id);
+        const scheduler = deps.scheduler?.();
+        if (!scheduler) return json({ error: "Cron scheduler is disabled" }, 400);
+        const res = scheduler.runNow(id);
         if (!res.ok) return json({ error: res.error }, res.status);
         return json({ ok: true, triggerId: res.triggerId });
       }
@@ -871,7 +873,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           w.store.markSeen(id, reseed.items.map(itemHash), now);
           w.store.reset(id, now);
         }
-        deps.scheduler?.nudge();
+        deps.scheduler?.()?.nudge();
         return json({
           entry: serializeCronEntry(deps.cronStore.get(id)!, deps.watch),
           ...(shownToken ? { token: shownToken } : {}),
@@ -880,7 +882,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
 
       if (req.method === "DELETE") {
         deps.cronStore.remove(id);
-        deps.scheduler?.nudge();
+        deps.scheduler?.()?.nudge();
         return json({ ok: true });
       }
     }
@@ -912,7 +914,7 @@ export function createSettings2Handler(deps: Settings2HostDeps) {
           timeoutSeconds: deps.cronTimeoutSeconds,
         });
       }
-      deps.scheduler?.nudge();
+      deps.scheduler?.()?.nudge();
       return json(buildMemoryView());
     }
 
