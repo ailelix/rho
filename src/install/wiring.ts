@@ -6,6 +6,7 @@ import { argPreview as clipRequest } from "../gateway/progress.ts";
 import type { Outgoing } from "../gateway/platform.ts";
 import type { OpenRequest, Router } from "../gateway/router.ts";
 import { formatMcpLines } from "../mcp/transport.ts";
+import { closeMatches, loadInvocable, skillLabel, skillListText, skillPrompt } from "../skills/invoke.ts";
 import { removeMcp, removeSkill } from "./apply.ts";
 import { installedMcp, installedSkills } from "./inventory.ts";
 import { installTools, runInstall, type InstallContext } from "./tools.ts";
@@ -84,6 +85,28 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
       true,
     );
 
+  const skillComplete = (args: string) => {
+    const trimmed = args.trimStart();
+    const [first = "", ...tail] = trimmed.split(/(\s+)/);
+    if (tail.length > 0) {
+      if (first !== "remove") return [];
+      const rest = trimmed.slice(first.length).trimStart();
+      return loadInvocable(o.agentDir).skills
+        .map((skill) => skill.name)
+        .filter((name) => name.startsWith(rest))
+        .map((name) => ({ value: `remove ${name}`, label: name }));
+    }
+    const fixed = [
+      { value: "list", label: "list — list installed skills" },
+      { value: "remove", label: "remove — remove a skill" },
+    ];
+    const skills = loadInvocable(o.agentDir).skills.map((skill) => ({
+      value: skill.name,
+      label: skillLabel(skill, 60),
+    }));
+    return [...fixed, ...skills].filter((item) => item.value.startsWith(first));
+  };
+
   const subComplete = (args: string, names: () => string[]) => {
     const trimmed = args.trimStart();
     if (!/\s/.test(trimmed)) {
@@ -145,25 +168,33 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
       {
         name: "skill",
         aliases: [],
-        usage: "list | remove <name>",
-        description: "List or remove installed skills",
-        subcommands: [
-          { name: "list", description: "List installed skills" },
-          { name: "remove", description: "Remove an installed skill", arg: "<name>" },
-        ],
-        complete: (args) => subComplete(args, () => installedSkills(o.agentDir).map((s) => s.name)),
+        usage: "<name> [task] | list | remove <name>",
+        description: "Run, list or remove skills",
+        complete: skillComplete,
         async run(c) {
-          const parts = c.args.trim().split(/\s+/).filter(Boolean);
-          const [sub = "", name = ""] = parts;
-          if (sub === "list" && parts.length === 1) {
-            const list = installedSkills(o.agentDir);
-            return list.length ? list.map((s) => s.name).join("\n") : "No skills installed.";
+          const args = c.args.trim();
+          const [name = ""] = args.split(/\s+/, 1);
+          if (!name || name === "list") return skillListText(o.agentDir);
+          if (name === "remove") {
+            const requested = args.slice(name.length).trim();
+            if (!requested || /\s/.test(requested)) return "Usage: /skill <name> [task] | list | remove <name>";
+            const { skills } = loadInvocable(o.agentDir);
+            const loaded = skills.find((skill) => skill.name === requested);
+            const directory = loaded && installedSkills(o.agentDir).find((skill) => skill.dir === loaded.baseDir)?.name;
+            const res = removeSkill({ agentDir: o.agentDir, name: directory ?? requested });
+            return "error" in res ? res.error : `Removed skill ${requested}.`;
           }
-          if (sub === "remove" && parts.length === 2) {
-            const res = removeSkill({ agentDir: o.agentDir, name });
-            return "error" in res ? res.error : `Removed skill ${res.name}.`;
+
+          const task = args.slice(name.length).trim();
+          const { skills } = loadInvocable(o.agentDir);
+          const skill = skills.find((candidate) => candidate.name === name);
+          if (!skill) {
+            const close = closeMatches(name, skills.map((candidate) => candidate.name));
+            return `No skill named ${name}.${close.length ? ` Close: ${close.join(", ")}.` : ""}`;
           }
-          return "Usage: /skill list | remove <name>";
+          const prompt = skillPrompt(skill, task);
+          if (!prompt.ok) return prompt.error;
+          await c.router.messageAs(c.place, c.out, prompt.text, task || `/skill ${name}`);
         },
       },
       {

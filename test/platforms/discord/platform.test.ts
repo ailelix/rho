@@ -77,7 +77,7 @@ const message = (channel: unknown, content: string, seenOpts?: unknown[]) => ({
   react: async () => {},
 });
 
-function interaction(channel: unknown, commandName: string, arg?: string, sub?: string) {
+function interaction(channel: unknown, commandName: string, arg?: string, sub?: string, named: Record<string, string> = {}) {
   const calls: string[] = [];
   let deleted = false;
   const i = {
@@ -85,7 +85,7 @@ function interaction(channel: unknown, commandName: string, arg?: string, sub?: 
     channel,
     channelId: "10",
     commandName,
-    options: { getString: () => arg ?? null, getSubcommand: () => sub ?? null },
+    options: { getString: (name: string) => name === "text" ? (arg ?? null) : (named[name] ?? null), getSubcommand: () => sub ?? null },
     reply: async () => { calls.push("reply"); },
     deferReply: async () => { calls.push("defer"); },
     editReply: async (m: { content: string }) => {
@@ -275,6 +275,15 @@ describe("cron output", () => {
   });
 });
 
+test("/skill leaves the real run's progress open", async () => {
+  const finished: boolean[] = [];
+  const { internals } = platform(async (r) => {
+    r.out.finishProgress = async (ok) => { finished.push(ok); };
+  }, () => true, undefined, [{ name: "skill", aliases: [], usage: "<name> [task]", description: "Run a skill", run: async () => {} }]);
+  await internals.onMessage(message(fakeChannel({ dm: true }).channel, "/skill alpha go"));
+  expect(finished).toEqual([]);
+});
+
 describe("outgoing and autocomplete", () => {
   test("outgoing posts to a dm by place id", async () => {
     const { internals } = platform();
@@ -306,6 +315,66 @@ describe("outgoing and autocomplete", () => {
     expect(responded).toHaveLength(25);
     expect(responded[0]).toEqual({ name: "L".repeat(100), value: "/stop a0" });
   });
+});
+
+test("/skill registers name/task, joins interactions, and autocompletes each option", async () => {
+  const skill: Command = {
+    name: "skill", aliases: [], usage: "<name> [task]", description: "Run, list or remove skills",
+    complete: () => [], run: async () => {},
+  };
+  const mcp: Command = {
+    name: "mcp", aliases: [], usage: "list | remove <name>", description: "Manage MCP",
+    subcommands: [{ name: "list", description: "List MCP" }, { name: "remove", description: "Remove MCP", arg: "<name>" }],
+    run: async () => {},
+  };
+  const { internals, received } = platform(async () => {}, () => true, undefined, [skill, mcp]);
+  type Definition = { name: string; options: { name: string; type: number; description: string; required?: boolean; autocomplete?: boolean }[] };
+  let definitions: Definition[] = [];
+  internals.client = { user: { id: BOT }, application: { commands: { set: async (defs: Definition[]) => { definitions = defs; } } } };
+  // The tests intentionally drive the private Discord transport boundaries without a live client.
+  const privateInternals = internals as unknown as {
+    registerCommands(): Promise<void>;
+    onAutocomplete(i: unknown): Promise<void>;
+  };
+  await privateInternals.registerCommands();
+  expect(definitions.find((def) => def.name === "skill")?.options).toEqual([
+    { name: "name", description: "Skill name", type: 3, required: true, autocomplete: true },
+    { name: "task", description: "Task", type: 3, required: false, autocomplete: true },
+  ]);
+  expect(definitions.find((def) => def.name === "mcp")?.options.map((option) => option.type)).toEqual([1, 1]);
+
+  const { channel } = fakeChannel({ dm: true });
+  await internals.onInteraction(interaction(channel, "skill", undefined, undefined, { name: "alpha", task: "go" }).i);
+  await internals.onInteraction(interaction(channel, "skill", undefined, undefined, { name: "alpha" }).i);
+  expect(received.map((entry) => entry.text)).toEqual(["/skill alpha go", "/skill alpha"]);
+
+  const queries: string[] = [];
+  internals.gateway.complete = (text) => {
+    queries.push(text);
+    if (text === "/skill al") return [{ value: "alpha", label: "alpha — does a" }];
+    if (text === "/skill remove a") return [{ value: "remove alpha", label: "alpha" }];
+    if (text === "/skill ") return Array.from({ length: 30 }, (_, i) => ({ value: `${"v".repeat(120)}${i}`, label: "n".repeat(120) }));
+    return [];
+  };
+  const respondTo = async (focused: { name: string; value: string }, nameValue?: string) => {
+    let choices: { name: string; value: string }[] = [];
+    await privateInternals.onAutocomplete({
+      user: { id: OWNER }, commandName: "skill",
+      options: { getFocused: () => focused, getString: (name: string) => name === "name" ? (nameValue ?? null) : null },
+      respond: async (next: { name: string; value: string }[]) => { choices = next; },
+    });
+    return choices;
+  };
+  expect(await respondTo({ name: "name", value: "al" })).toEqual([{ name: "alpha — does a", value: "alpha" }]);
+  expect(await respondTo({ name: "task", value: "a" }, "remove")).toEqual([{ name: "alpha", value: "alpha" }]);
+  expect(await respondTo({ name: "task", value: "" }, "alpha")).toEqual([]);
+  const long = await respondTo({ name: "name", value: "" });
+  expect(long).toHaveLength(25);
+  for (const choice of long) {
+    expect(choice.name).toHaveLength(100);
+    expect(choice.value).toHaveLength(100);
+  }
+  expect(queries).toEqual(["/skill al", "/skill remove a", "/skill "]);
 });
 
 describe("approval buttons", () => {

@@ -139,9 +139,12 @@ async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: 
   for (const c of coreCommands()) commands.register(c);
   const inbox = join(dir, "workspace", "inbox");
   const received: Received[] = [];
+  const finished: boolean[] = [];
   const answeredApprovals: { id: string; choice: string }[] = [];
   const gateway: Gateway = {
     message: async (place, out, text, images, quoted) => {
+      const finish = out.finishProgress;
+      out.finishProgress = async (ok) => { finished.push(ok); await finish(ok); };
       received.push({ place, text, images, quoted, out });
       if (text.startsWith("/model ")) await out.reply(`Switched to ${text.slice(7)}`);
     },
@@ -174,7 +177,7 @@ async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: 
     expect(received.length).toBe(before + 1);
     return received.at(-1)!;
   };
-  return { fake, plat, commands, received, answeredApprovals, cronByMsg, dm };
+  return { fake, plat, commands, received, finished, answeredApprovals, cronByMsg, dm };
 }
 
 const sent = (fake: ReturnType<typeof startFakeTelegramApi>, method: string) => fake.calls.filter((c) => c.method === method);
@@ -245,6 +248,13 @@ describe("TelegramPlatform", () => {
     await active.out.finishProgress(false);
     expect(sent(h.fake, "sendMessage").filter((call) => call.body.text === "turn 2")).toHaveLength(0);
     expect(sent(h.fake, "editMessageText").filter((call) => call.body.text === "turn 2")).toHaveLength(1);
+  });
+
+  test("/skill leaves the real run's progress open", async () => {
+    const h = await harness();
+    h.commands.register({ name: "skill", aliases: [], usage: "<name> [task]", description: "Run a skill", run: async () => {} });
+    await h.dm("/skill alpha go");
+    expect(h.finished).toEqual([]);
   });
 
   test("ack reacts 👀 when queued and 🤔 when steered", async () => {

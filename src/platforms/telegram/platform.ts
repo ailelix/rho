@@ -3,7 +3,7 @@ import { basename, dirname, extname } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { RhoConfig } from "../../config/load.ts";
 import type { TelegramConfig } from "../../config/platforms.ts";
-import type { CommandRegistry } from "../../gateway/commands.ts";
+import { isRunCommand, type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { approvalText, FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval-text.ts";
@@ -42,7 +42,6 @@ const TG_IMAGE_LIMIT = 20 * 1024 * 1024;
 const TYPING_REFRESH_MS = 4000;
 const STOP_DRAIN_TIMEOUT_MS = 3000;
 const PHOTO_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
-const RUN_COMMANDS = new Set(["steer", "queue"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isNotModified = (e: unknown) => e instanceof TelegramApiError && /message is not modified/i.test(e.description);
@@ -659,7 +658,7 @@ export class TelegramPlatform implements Platform {
     try {
       await this.gateway.message(place, out, text, images.length ? images : undefined, quoted);
     } finally {
-      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+      if (cmdName && !isRunCommand(matched)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "telegram"));
       }
     }

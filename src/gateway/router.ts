@@ -259,19 +259,31 @@ export class Router implements Gateway, RouterApi {
       this.core.pushStatus(key);
       return;
     }
+    await this.deliver(place, out, text, images, quoted);
+  }
+
+  /** Deliver an expanded prompt while approval, recall and history hear the owner's own task. */
+  async messageAs(place: Place, out: Outgoing, text: string, ownerText: string): Promise<void> {
+    await this.deliver(place, out, text, undefined, undefined, ownerText);
+  }
+
+  private async deliver(place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, quoted: string | undefined, ownerOverride?: string): Promise<void> {
+    const key = placeId(place);
+    const peer = this.core.isPeerPlace(key);
     const s = this.core.sessionFor(place);
     s.lastActive = this.core.now();
     // A reply to a cron output carries that output into this run as quoted context. The approval run is told only
     // the owner's own words, plus a fixed line: cron output is a page or a script's stdout, never the owner's voice.
-    const rawOwnerText = text;
-    let ownerText = peer ? "" : text;
+    const rawOwnerText = ownerOverride ?? text;
+    let ownerText = peer ? "" : rawOwnerText;
     if (quoted && !peer) {
-      ownerText = `${text}\n\n${CRON_REPLY_NOTE}`;
+      ownerText = `${rawOwnerText}\n\n${CRON_REPLY_NOTE}`;
       text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
     }
     // Watch items wait here rather than in a session file: the next owner message carries them as quoted data,
     // and the approval run hears only the owner's words plus one fixed note.
-    const pending = !peer ? this.core.o.watchPending?.(key) ?? [] : [];
+    // A /skill run (an ownerOverride) leaves them for the next plain message: a skill prompt carries no quoted text.
+    const pending = !peer && ownerOverride === undefined ? this.core.o.watchPending?.(key) ?? [] : [];
     if (pending.length > 0) {
       text = `[Watch notices since your last message]\n${pending.join("\n\n")}\n\n${text}`;
       ownerText = ownerText ? `${ownerText}\n\n${WATCH_CONTEXT_NOTE}` : WATCH_CONTEXT_NOTE;
@@ -298,7 +310,7 @@ export class Router implements Gateway, RouterApi {
       // While a run is between its last turn and its reply (reflect holds that window open), the message waits:
       // say so, rather than leaving the owner with silence for the length of a review.
       const waiting = s.pending > 0 || s.running;
-      this.enqueue(s, place, out, text, images, waiting ? "queue" : "message", ownerText);
+      this.enqueue(s, place, out, text, images, waiting ? "queue" : "message", ownerText, ownerOverride);
       if (waiting) await out.ack("queued");
       return;
     }
@@ -321,7 +333,7 @@ export class Router implements Gateway, RouterApi {
       }
     }
     this.core.log.info(`queued as the next run (${why})`, placeId(place));
-    this.enqueue(s, place, out, text, images, "queue", ownerText);
+    this.enqueue(s, place, out, text, images, "queue", ownerText, ownerOverride);
     await out.ack("queued");
   }
 
@@ -375,7 +387,7 @@ export class Router implements Gateway, RouterApi {
     void sink.detail?.(recallDetailLine(slugs)).catch((e) => this.core.log.warn(`detail progress failed: ${errMsg(e)}`));
   }
 
-  private enqueue(s: SessionState, place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): void {
+  private enqueue(s: SessionState, place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string, titleText?: string): void {
     const countsAsOwnerQueue = trigger === "queue";
     if (countsAsOwnerQueue) s.queuedOwnerPrompts++;
     s.pending++;
@@ -383,7 +395,7 @@ export class Router implements Gateway, RouterApi {
       .then(async () => {
         if (countsAsOwnerQueue) s.queuedOwnerPrompts = Math.max(0, s.queuedOwnerPrompts - 1);
         await this.reloadIfWanted(s);
-        await this.run(s, placeId(place), out, text, images, trigger, ownerText);
+        await this.run(s, placeId(place), out, text, images, trigger, ownerText, titleText);
       })
       .catch((e) => this.core.log.error(`run crashed: ${errMsg(e)}`, this.core.ctx(s)))
       .finally(() => {
@@ -406,7 +418,8 @@ export class Router implements Gateway, RouterApi {
    * An owner's run: while the session is attached there, the sink points at the place whose message started it, and the run's typing, reply,
    * progress finish, session file, title and compaction go through or onto the session.
    */
-  private async run(s: SessionState, placeKey: string, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string): Promise<void> {
+  /** `titleText` names a new session instead of the prompt (a /skill run: its task, not the skill's body). */
+  private async run(s: SessionState, placeKey: string, out: Outgoing, text: string, images: ImageContent[] | undefined, trigger: Trigger, ownerText?: string, titleText?: string): Promise<void> {
     if (this.core.shuttingDown) return;
     const { sink } = s;
     // Only while the session is still attached to the place whose message started this run does the sink point
@@ -483,7 +496,7 @@ export class Router implements Gateway, RouterApi {
       await sink.finishProgress(r.ok).catch(sendFailed("progress finish"));
       const agent = s.agent;
       if (agent?.sessionFile) this.core.o.store.setFile(s.id, agent.sessionFile);
-      const nameFrom = ownerMessages ? ownerMessages[0] : r.prompted;
+      const nameFrom = ownerMessages ? ownerMessages[0] : (titleText ?? r.prompted);
       if (r.replyText !== undefined && nameFrom !== undefined) this.nameSession(s, nameFrom, r.replyText);
       const tokens = agent?.contextTokens() ?? null;
       const { compactAt } = this.core.o.sessions;
@@ -577,7 +590,8 @@ export class Router implements Gateway, RouterApi {
     const historyFile = s.agent?.sessionFile ?? (s.persist ? this.core.o.store.get(s.id)?.file ?? undefined : undefined);
     let recentOwnerMessages: string[] | undefined;
     if (historyFile !== undefined && o.peerRequest === undefined) {
-      const words = (await readSessionHistory(historyFile, false)).flatMap((e) => (e.kind === "you" ? [e.text] : []));
+      // The reviewer hears a past /skill as `🧩 name task`, the owner's words, not the skill's body.
+      const words = (await readSessionHistory(historyFile, false, undefined, this.core.o.skillsDir)).flatMap((e) => (e.kind === "you" ? [e.text] : []));
       if (words.length > 0) recentOwnerMessages = words.slice(-5);
     }
     this.core.o.approvals?.beginRun(s.id, {
@@ -687,7 +701,7 @@ export class Router implements Gateway, RouterApi {
       let aside: string | undefined;
       if (reply.kind === "text" && this.core.o.reflect && !o.skipReflect && !goalActive && !limitNote && !s.stopRequested) {
         const decided = await this.review(
-          s, ctx, agent, text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid, runId,
+          s, ctx, agent, o.ownerText ?? text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid, runId,
         );
         if (s.stopRequested) {
           reply = { kind: "aborted" };

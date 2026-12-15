@@ -7,7 +7,7 @@ import {
 } from "discord.js";
 import type { RhoConfig } from "../../config/load.ts";
 import type { DiscordConfig } from "../../config/platforms.ts";
-import { type CommandRegistry } from "../../gateway/commands.ts";
+import { isRunCommand, type CommandRegistry } from "../../gateway/commands.ts";
 import { placeId, type Gateway, type Outgoing, type Place, type Platform } from "../../gateway/platform.ts";
 import { log } from "../../log.ts";
 import { approvalText } from "../shared/approval-text.ts";
@@ -25,7 +25,6 @@ const IMAGE_LIMIT = 20 * 1024 * 1024;
 const NO_TEXT_OPTION = new Set(["new", "compact", "help", "status", "context"]);
 const ACK_TEXT = { steered: "↪️ Steered.", queued: "⏳ Queued." } as const;
 /** Slash commands that hand text to a run: their deferred reply is a confirmation, and the run's reply goes to the channel. */
-const RUN_COMMANDS = new Set(["steer", "queue"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -236,8 +235,13 @@ export class DiscordPlatform implements Platform {
         name,
         description: c.description.slice(0, 100),
         contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
-        // A command with subcommands registers them natively; what follows one is plain text, never autocompleted.
-        options: c.subcommands
+        // /skill takes a free-text task, so it cannot use Discord's native subcommands beside that option.
+        options: c.name === "skill"
+          ? [
+            { name: "name", description: "Skill name", type: ApplicationCommandOptionType.String as const, required: true, autocomplete: true },
+            { name: "task", description: "Task", type: ApplicationCommandOptionType.String as const, required: false, autocomplete: true },
+          ]
+          : c.subcommands
           ? c.subcommands.map((sc) => ({
             name: sc.name, description: sc.description.slice(0, 100), type: ApplicationCommandOptionType.Subcommand as const,
             options: sc.arg === undefined ? [] : [{
@@ -361,7 +365,7 @@ export class DiscordPlatform implements Platform {
     try {
       await this.gateway.message(placeOf(key, title), out, text, images.length ? images : undefined, quoted);
     } finally {
-      if (cmdName && !RUN_COMMANDS.has(cmdName)) {
+      if (cmdName && !isRunCommand(matched)) {
         await out.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "discord"));
       }
     }
@@ -478,9 +482,20 @@ export class DiscordPlatform implements Platform {
 
   private async onAutocomplete(i: AutocompleteInteraction): Promise<void> {
     if (!this.gateway || i.user.id !== this.cfg.ownerId) return;
-    const focused = i.options.getFocused();
-    const items = this.gateway.complete(`/${i.commandName} ${focused}`);
-    await i.respond(items.slice(0, 25).map(({ value, label }) => ({ name: label.slice(0, 100), value })));
+    const option = i.options.getFocused(true);
+    const focusedObject = typeof option === "string" ? undefined : option;
+    const focused = focusedObject ? String(focusedObject.value) : option;
+    let items;
+    if (i.commandName === "skill" && focusedObject?.name === "task") {
+      const name = i.options.getString("name");
+      items = name === "remove"
+        ? this.gateway.complete(`/skill remove ${focused}`).map((item) => ({ ...item, value: item.value.replace(/^remove\s+/, "") }))
+        : [];
+    } else {
+      items = this.gateway.complete(`/${i.commandName} ${focused}`);
+    }
+    const clip = (text: string) => text.slice(0, 100);
+    await i.respond(items.slice(0, 25).map(({ value, label }) => ({ name: clip(label), value: clip(value) })));
   }
 
   /** A secret modal's submission: the value settles the ask, empty leaves it unanswered. */
@@ -550,13 +565,17 @@ export class DiscordPlatform implements Platform {
     }
     const sub = i.options.getSubcommand(false);
     const arg = i.options.getString("text");
+    const skillName = i.commandName === "skill" ? i.options.getString("name")?.trim() : undefined;
+    const skillTask = skillName !== undefined ? i.options.getString("task")?.trim() : undefined;
     if (i.commandName === "model" && !arg?.trim() && this.gateway.models) {
       const pickerMeta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
       const pickerTitle = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
       await i.editReply({ ...(await this.openPicker(placeOf(placeKey(pickerMeta), pickerTitle), channel)), allowedMentions: NO_PING });
       return;
     }
-    const text = `/${i.commandName}${sub ? ` ${sub}` : ""}${arg ? ` ${arg}` : ""}`;
+    const text = skillName !== undefined
+      ? `/skill ${skillName}${skillTask ? ` ${skillTask}` : ""}`
+      : `/${i.commandName}${sub ? ` ${sub}` : ""}${arg ? ` ${arg}` : ""}`;
     const meta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
     const base = this.channelOutgoing(channel);
 
@@ -602,7 +621,6 @@ export class DiscordPlatform implements Platform {
     };
     const title = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
     const matched = this.commands.match(text);
-    const cmdName = matched?.command.name ?? "";
     const startText = matched?.command.started?.(matched.args);
     if (startText) {
       startShown = true;
@@ -611,13 +629,13 @@ export class DiscordPlatform implements Platform {
     try {
       await this.gateway.message(placeOf(placeKey(meta), title), out, text);
     } finally {
-      if (!RUN_COMMANDS.has(cmdName)) {
+      if (!isRunCommand(matched)) {
         await base.finishProgress(true).catch((e) => log.warn(`progress finish failed: ${errMsg(e)}`, "discord"));
       }
     }
     if (answered) return;
     // /steer or /queue on an idle place started a run; its reply comes later, in the channel.
-    if (RUN_COMMANDS.has(cmdName)) await confirm(ACK_TEXT.queued);
+    if (isRunCommand(matched)) await confirm(ACK_TEXT.queued);
     else await i.deleteReply().catch(() => undefined);
   }
 }

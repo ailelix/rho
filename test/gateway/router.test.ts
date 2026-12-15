@@ -149,6 +149,51 @@ function gatedCall(h: ReturnType<typeof setup>, svc: Approvals, a: FakeAgent): v
 }
 
 describe("Router", () => {
+  test("messageAs sends the expanded prompt but keeps the owner's task as owner text", async () => {
+    const f = fakeApprovals();
+    const titles: { ownerText: string; reply: string }[] = [];
+    const recalls: string[] = [];
+    const reflected: string[] = [];
+    const h = setup({
+      opts: {
+        approvals: f.ctl,
+        titler: { title: async (input) => { titles.push(input); return "Skill task"; } },
+        recall: (text) => { recalls.push(text); return undefined; },
+        reflect: {
+          reflector: { review: async (view) => { reflected.push(view.ownerText); return { kind: "ok" } as never; } },
+          maxChars: 8000,
+          withheld: [],
+          revise: async () => undefined,
+        },
+      },
+    });
+    const a = h.next().turns(1, "bash", { command: "ls" }, "done");
+    const prompt = "<skill name=\"alpha\" location=\"/skills/a/SKILL.md\">\nReferences are relative to /skills/a.\n\nBODY\n</skill>\n\ngo";
+    await h.router.messageAs(place, recorder(), prompt, "go");
+    await h.router.whenIdle(place);
+
+    expect(a.prompts[0]).toContain("BODY");
+    expect(f.infos[0]?.ownerText).toBe("go");
+    expect(titles).toEqual([{ ownerText: "go", reply: "done" }]);
+    expect(recalls).toEqual(["go"]);
+    expect(reflected).toEqual(["go"]);
+  });
+
+  test("messageAs steers an expanded skill prompt during a held run", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "first");
+    await waitFor(() => a.isStreaming);
+    await h.router.messageAs(place, out, "<skill name=\"alpha\" location=\"/a\">\n\nBODY\n</skill>\n\ngo", "go");
+    expect(a.steered).toHaveLength(1);
+    expect(a.steered[0]).toContain("BODY");
+    expect(out.acks).toContain("steered");
+    hold.release("done");
+    await h.router.whenIdle(place);
+  });
+
   test("posts the assistant text", async () => {
     const h = setup();
     h.next().replyWith("hello");
@@ -1845,6 +1890,29 @@ describe("pending watch context", () => {
     expect(prompt.endsWith("handle it")).toBe(true);
     expect(calls).toEqual(["discord:c1"]);
     expect(f.infos[0]!.ownerText).toBe(`handle it\n\n${NOTE}`);
+  });
+
+  test("a /skill run leaves watch items for the next owner message", async () => {
+    let pending = [item];
+    const h = setup({ opts: { watchPending: () => { const out = pending; pending = []; return out; } } });
+    h.next().replyWith("skill done");
+    await h.router.messageAs(place, recorder(), "<skill name=\"a\" location=\"/s/a/SKILL.md\">\nReferences are relative to /s/a.\n\nBODY\n</skill>", "/skill a");
+    await h.router.whenIdle(place);
+    expect(h.opened[0]!.prompts[0]!).not.toContain("Watch notices");
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "handle it");
+    await h.router.whenIdle(place);
+    expect(h.opened[0]!.prompts.at(-1)!).toStartWith("[Watch notices since your last message]\n");
+  });
+
+  test("a message with watch items is titled from what was prompted, as before", async () => {
+    const asked: string[] = [];
+    const h = setup({ opts: { watchPending: () => [item], titler: { title: async (i) => { asked.push(i.ownerText); return "T"; } } } });
+    h.next().replyWith("ok");
+    await h.router.message(place, recorder(), "handle it");
+    await h.router.whenIdle(place);
+    expect(asked[0]).toStartWith("[Watch notices since your last message]\n");
+    expect(asked[0]).not.toContain(NOTE);
   });
 
   test("nothing pending leaves the prompt alone", async () => {

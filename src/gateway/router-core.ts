@@ -96,6 +96,8 @@ export interface RouterOptions {
   goalJudge?: GoalJudge;
   /** Image cache for history entries; absent when the platform cannot show images. */
   media?: MediaStore;
+  /** rho's `<agentDir>/skills`: history shows a real `/skill` invocation as `🧩 name` instead of the skill's body. */
+  skillsDir?: string;
   /** Names of MCP servers configured in `<agentDir>/mcp.json`, for `/status` before a session opens. */
   configuredMcpNames?: () => string[];
   /**

@@ -204,6 +204,7 @@ describe("WebPlatform", () => {
       root,
       workspace,
       inbox,
+      commands,
       media,
       platform,
       gateway,
@@ -651,6 +652,45 @@ describe("WebPlatform", () => {
     expect(tab.frames.filter((f) => f.type === "user_message")).toHaveLength(0);
 
     running = false;
+  });
+
+  test("/skill echoes the owner, treats the answer as model output, and leaves run progress open", async () => {
+    const h = setupHarness();
+    h.commands.register({ name: "skill", aliases: [], usage: "<name> [task]", description: "Run a skill", run: async () => {} });
+    h.setMessageHandler(async (_place, out) => {
+      await out.progress("running the skill");
+      await out.reply("skill answer");
+    });
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    const dispatch = h.platform.dispatchMessage("/skill alpha hello");
+    const reply = await tab.waitFor("reply", (frame) => frame.text === "skill answer");
+    await dispatch;
+    expect(tab.frames.filter((frame) => frame.type === "user_message").map((frame) => frame.text)).toEqual(["/skill alpha hello"]);
+    expect(reply.command).not.toBe(true);
+    expect(tab.frames.filter((frame) => frame.type === "finish_progress")).toHaveLength(0);
+  });
+
+  test("/skill list and /skill remove are ordinary commands: plain-text replies, no echo", async () => {
+    const h = setupHarness();
+    h.commands.register({ name: "skill", aliases: [], usage: "<name> [task]", description: "Run a skill", run: async () => {} });
+    h.setMessageHandler(async (_place, out) => {
+      await out.reply("alpha — does a\nbeta — does b");
+    });
+    await h.platform.start(h.gateway);
+    h.server.start();
+    const tab = await connectWs(h.server.url);
+    cleanups.push(() => tab.ws.close());
+    await tab.waitFor("welcome");
+
+    await h.platform.dispatchMessage("/skill list");
+    const reply = await tab.waitFor("reply", (frame) => frame.text === "alpha — does a\nbeta — does b");
+    expect(reply.command).toBe(true);
+    expect(tab.frames.filter((frame) => frame.type === "user_message")).toHaveLength(0);
   });
 
   test("broadcasts Activity run and pinned frames to an authenticated tab", async () => {
