@@ -10,7 +10,7 @@ import { approvalText, FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../s
 import { ingestAttachments, type IncomingAttachment, type TranscribeAudio } from "../shared/attachments.ts";
 import { escapeHtml } from "../shared/markdown.ts";
 import { keepProvider, modelAt, pageCount, PICKER_TTL_MS } from "../shared/model-list.ts";
-import { headerFor, ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressHub, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply } from "../shared/split.ts";
 import {
@@ -379,7 +379,7 @@ export class TelegramPlatform implements Platform {
     return ids;
   }
 
-  private readonly progressByTarget = new Map<string, ProgressMessage>();
+  private readonly progressHubsByTarget = new Map<string, ProgressHub>();
 
   private targetOutgoing(target: TelegramTarget, sourceMessageId?: number): Outgoing {
     let typingTimer: ReturnType<typeof setInterval> | undefined;
@@ -396,9 +396,14 @@ export class TelegramPlatform implements Platform {
       });
 
     const key = `${target.chatId}/${target.threadId ?? ""}`;
-    let progress = this.progressByTarget.get(key);
-    if (!progress) {
-      progress = new ProgressMessage(
+    let hub = this.progressHubsByTarget.get(key);
+    if (!hub) {
+      hub = new ProgressHub();
+      this.progressHubsByTarget.set(key, hub);
+    }
+    let progress: ProgressMessage | undefined;
+    const startProgress = () => {
+      const current = progress ?? new ProgressMessage(
         async (text) => {
           const sent = await this.client.sendMessage({
             chat_id: target.chatId,
@@ -424,8 +429,10 @@ export class TelegramPlatform implements Platform {
         },
         { maxChars: 3000, lineChars: 120 },
       );
-      this.progressByTarget.set(key, progress);
-    }
+      progress = current;
+      hub.start(current);
+      return current;
+    };
 
     return {
       reply: async (text) => {
@@ -442,12 +449,15 @@ export class TelegramPlatform implements Platform {
           this.typingTimers.add(typingTimer);
         }
       },
-      progress: (line) => progress.update(line),
-      detail: (line) => progress.detail(line),
-      status: (view) => { void progress.header(headerFor(view)); },
+      progress: (line) => startProgress().update(line),
+      detail: (line) => startProgress().detail(line),
+      status: (view) => { hub.header(headerFor(view)); },
       finishProgress: async (ok) => {
         stopTyping();
-        await progress.finish(ok, this.runs.cleanupProgress);
+        const current = progress;
+        if (!current) return;
+        try { await current.finish(ok, this.runs.cleanupProgress); }
+        finally { hub.finish(current); }
       },
       ack: async (kind) => {
         if (sourceMessageId === undefined) return;

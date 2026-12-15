@@ -171,6 +171,27 @@ test("finish keeps a throttled header in the final edit and then clears it", asy
   expect(log.at(-1)).toBe("send next run");
 });
 
+test("a header arriving while the first send is in flight reaches the final edit", async () => {
+  const log: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let markSending!: () => void;
+  const sending = new Promise<void>((resolve) => { markSending = resolve; });
+  const p = new ProgressMessage(async (text) => {
+    markSending();
+    await gate;
+    log.push(`send ${text}`);
+    return { edit: async (next) => { log.push(`edit ${next}`); }, delete: async () => {} };
+  });
+  const first = p.update("turn");
+  await sending;
+  const changed = p.header(["TODO · 0/1", "└─ ■ write"]);
+  release();
+  await Promise.all([first, changed]);
+  await p.finish(true, false);
+  expect(log).toEqual(["send turn", "edit TODO · 0/1\n└─ ■ write\nturn"]);
+});
+
 test("headerFor uses the shared todo and goal format", () => {
   expect(headerFor({
     model: "p/a",

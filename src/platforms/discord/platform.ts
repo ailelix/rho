@@ -13,7 +13,7 @@ import { log } from "../../log.ts";
 import { approvalText } from "../shared/approval-text.ts";
 import { ingestAttachments, type TranscribeAudio } from "../shared/attachments.ts";
 import { bareRef, keepProvider, modelAt, pageCount, PICKER_TTL_MS, type PickerState } from "../shared/model-list.ts";
-import { headerFor, ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressHub, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply, type LongReply } from "../shared/split.ts";
 import { approvalButtons, fullDetailPosts, parseApprovalButton } from "./approval.ts";
@@ -134,6 +134,8 @@ export class DiscordPlatform implements Platform {
     return ids;
   }
 
+  private readonly statusChains = new Map<string, Promise<void>>();
+
   /** An Outgoing for any place by its Router id; the channel is resolved when each method is called. */
   outgoing(place: string): Outgoing | undefined {
     if (!place.startsWith("discord:") || !/^(?:dm|channel|thread)-.+$/.test(place.slice("discord:".length))) return undefined;
@@ -156,7 +158,13 @@ export class DiscordPlatform implements Platform {
       progress: async (l) => { await via((o) => o.progress(l)); },
       detail: async (l) => { await via((o) => o.detail?.(l) ?? Promise.resolve()); },
       finishProgress: async (ok) => { await via((o) => o.finishProgress(ok)); },
-      status: (view) => { void via(async (o) => { o.status?.(view); }); },
+      status: (view) => {
+        const previous = this.statusChains.get(place) ?? Promise.resolve();
+        const next = previous.catch(() => {}).then(async () => { await via(async (o) => { o.status?.(view); }); });
+        this.statusChains.set(place, next);
+        const clear = () => { if (this.statusChains.get(place) === next) this.statusChains.delete(place); };
+        void next.then(clear, clear);
+      },
       ack: async () => {},
       attach: async (path, caption) => { await via((o) => o.attach(path, caption)); },
       approval: async (v) => {
@@ -245,28 +253,40 @@ export class DiscordPlatform implements Platform {
     await this.client?.application?.commands.set(defs);
   }
 
-  private readonly progressByChannel = new Map<string, ProgressMessage>();
+  private readonly progressHubsByChannel = new Map<string, ProgressHub>();
 
   private channelOutgoing(channel: SendableChannels, message?: Message): Outgoing {
     const send = (o: MessageCreateOptions) => channel.send({ ...o, allowedMentions: NO_PING });
-    let progress = this.progressByChannel.get(channel.id);
-    if (!progress) {
-      progress = new ProgressMessage(async (text) => {
+    let hub = this.progressHubsByChannel.get(channel.id);
+    if (!hub) {
+      hub = new ProgressHub();
+      this.progressHubsByChannel.set(channel.id, hub);
+    }
+    let progress: ProgressMessage | undefined;
+    const startProgress = () => {
+      const current = progress ?? new ProgressMessage(async (text) => {
         const sent = await send({ content: text });
         return {
           edit: async (t) => { await sent.edit({ content: t, allowedMentions: NO_PING }); },
           delete: async () => { await sent.delete(); },
         };
       }, { maxChars: 2000, lineChars: 120 });
-      this.progressByChannel.set(channel.id, progress);
-    }
+      progress = current;
+      hub.start(current);
+      return current;
+    };
     return {
       reply: (text) => sendPlan(channel, planReply(text), 0),
       typing: async () => { await channel.sendTyping(); },
-      progress: (line) => progress.update(line),
-      detail: (line) => progress.detail(line),
-      status: (view) => { void progress.header(headerFor(view)); },
-      finishProgress: (ok) => progress.finish(ok, this.runs.cleanupProgress),
+      progress: (line) => startProgress().update(line),
+      detail: (line) => startProgress().detail(line),
+      status: (view) => { hub.header(headerFor(view)); },
+      finishProgress: async (ok) => {
+        const current = progress;
+        if (!current) return;
+        try { await current.finish(ok, this.runs.cleanupProgress); }
+        finally { hub.finish(current); }
+      },
       ack: async (kind) => { await message?.react(kind === "steered" ? "↪️" : "⏳"); },
       attach: async (path, caption) => { await send({ files: [{ attachment: path }], content: caption }); },
       approval: async (v) => {

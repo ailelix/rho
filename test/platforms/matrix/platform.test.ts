@@ -224,7 +224,7 @@ async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: 
     expect(received.length).toBe(before + 1);
     return received.at(-1)!;
   };
-  return { fake, plat, received, approvals, cronByMsg, dataDir, timeline, opsMessage };
+  return { fake, plat, commands, received, approvals, cronByMsg, dataDir, timeline, opsMessage };
 }
 
 const sentMessages = (fake: ReturnType<typeof startFakeHomeserver>) => fake.reqs.filter((r) => r.path.includes("/send/m.room.message/"));
@@ -290,6 +290,17 @@ describe("MatrixPlatform", () => {
     const reply = sentMessages(fake).at(-1)!;
     expect(reply.body?.formatted_body).toBe("<p><strong>All green</strong></p>");
     expect((reply.body?.["m.relates_to"] as Record<string, unknown>)?.rel_type).toBe("m.thread");
+  });
+
+  test("an unrelated command does not reset an active run's progress", async () => {
+    const h = await harness();
+    h.commands.register({ name: "context", aliases: [], usage: "", description: "Context", run: async () => "context" });
+    const active = await h.opsMessage("start");
+    await active.out.progress("turn 1");
+    await h.opsMessage("/context");
+    await active.out.progress("turn 2");
+    await active.out.finishProgress(false);
+    expect(sentMessages(h.fake).filter((call) => call.body?.body === "turn 2")).toHaveLength(0);
   });
 
   test("an image becomes an image and a file goes to the inbox, through authenticated media with the v3 fallback", async () => {

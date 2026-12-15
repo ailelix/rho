@@ -40,6 +40,8 @@ function clipLine(line: string, lineChars: number): string {
  */
 export class ProgressMessage {
   private handle: ProgressHandle | null = null;
+  /** True from the first update/detail until finish, including while the first send is unresolved. */
+  private started = false;
   private lastAt = 0;
   private unsent = false;
   private sentText: string | undefined;
@@ -97,6 +99,8 @@ export class ProgressMessage {
   }
 
   private async flushNow(): Promise<void> {
+    // A header arriving after finish belongs to the next run and must not create a message on its own.
+    if (!this.started && !this.handle) return;
     const t = this.now();
     const text = this.render();
     if (!text) return;
@@ -119,11 +123,13 @@ export class ProgressMessage {
   }
 
   update(line: string): Promise<void> {
+    this.started = true;
     this.statusText = clipLine(line, this.lineChars);
     return this.enqueue(() => this.flushNow());
   }
 
   detail(line: string): Promise<void> {
+    this.started = true;
     this.details.push(clipLine(line, this.lineChars));
     return this.enqueue(() => this.flushNow());
   }
@@ -133,12 +139,13 @@ export class ProgressMessage {
     const next = lines.map((line) => clipLine(line, this.lineChars));
     if (next.length === this.headerLines.length && next.every((line, i) => line === this.headerLines[i])) return Promise.resolve();
     this.headerLines = next;
-    return this.handle ? this.enqueue(() => this.flushNow()) : Promise.resolve();
+    return this.handle || this.started ? this.enqueue(() => this.flushNow()) : Promise.resolve();
   }
 
   finish(ok: boolean, cleanup: boolean): Promise<void> {
     return this.enqueue(async () => {
       const h = this.handle;
+      this.started = false;
       const dirty = this.unsent;
       const prevSent = this.sentText;
       const finalText = this.render();
@@ -153,5 +160,28 @@ export class ProgressMessage {
       if (ok && cleanup) await h.delete();
       else if (dirty && finalText && finalText !== prevSent) await h.edit(finalText);
     });
+  }
+}
+
+/** Status shared within a channel/thread without transferring ownership of any sink's progress handle. */
+export class ProgressHub {
+  private readonly active = new Set<ProgressMessage>();
+  private latest: string[] = [];
+
+  /** Register a sink's first progress activity and seed its header before its first send. */
+  start(progress: ProgressMessage): void {
+    this.active.add(progress);
+    void progress.header(this.latest);
+  }
+
+  /** Apply a status header to active run messages, or store it for the next run without sending one. */
+  header(lines: string[]): void {
+    this.latest = [...lines];
+    for (const progress of this.active) void progress.header(lines);
+  }
+
+  /** Finish only this sink's message; unrelated active sinks keep their own handles. */
+  finish(progress: ProgressMessage): void {
+    this.active.delete(progress);
   }
 }

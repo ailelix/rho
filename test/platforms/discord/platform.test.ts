@@ -449,6 +449,62 @@ test("re-fix wave (B-M1): a full detail over 5 chunks is one message with instal
   for (const m of posted.slice(0, -1)) expect(m.content!.startsWith("```\n")).toBe(true);
 });
 
+test("an unrelated command does not reset another sink's active run", async () => {
+  const { internals } = platform();
+  const ops: string[] = [];
+  const channel = {
+    ...fakeChannel({ dm: true }).channel,
+    send: async (m: { content?: string }) => {
+      ops.push(`send:${m.content ?? ""}`);
+      return { edit: async (x: { content?: string }) => { ops.push(`edit:${x.content ?? ""}`); }, delete: async () => {} };
+    },
+  };
+  // Two ordinary command sinks must share status, not ownership of the active run's handle.
+  const privateInternals = internals as unknown as { channelOutgoing(ch: unknown): Outgoing };
+  const active = privateInternals.channelOutgoing(channel);
+  const unrelated = privateInternals.channelOutgoing(channel);
+  await active.progress("turn 1");
+  await unrelated.finishProgress(true);
+  await active.progress("turn 2");
+  await active.finishProgress(false);
+  expect(ops).toEqual(["send:turn 1", "edit:turn 2"]);
+});
+
+test("Discord status views cannot apply out of order", async () => {
+  const { internals } = platform();
+  const ops: string[] = [];
+  const channel = {
+    ...fakeChannel({ dm: true }).channel,
+    send: async (m: { content?: string }) => {
+      ops.push(`send:${m.content ?? ""}`);
+      return { edit: async (x: { content?: string }) => { ops.push(`edit:${x.content ?? ""}`); }, delete: async () => {} };
+    },
+  };
+  let releaseFirst!: () => void;
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let fetches = 0;
+  internals.client = { user: { id: BOT }, channels: { fetch: async () => { if (++fetches === 1) await first; return channel; } } };
+  // The event sink owns the message; two independent public sinks reverse resolution on purpose.
+  const privateInternals = internals as unknown as {
+    channelOutgoing(ch: unknown): Outgoing;
+    outgoing(place: string): Outgoing | undefined;
+  };
+  const active = privateInternals.channelOutgoing(channel);
+  await active.progress("turn");
+  const view = (text: string): Parameters<NonNullable<Outgoing["status"]>>[0] => ({
+    model: "p/a", contextTokens: null, contextWindow: null, plan: [{ text, status: "in_progress" }],
+  });
+  privateInternals.outgoing("discord:dm-9")!.status?.(view("OLD"));
+  privateInternals.outgoing("discord:dm-9")!.status?.(view("NEW"));
+  await Bun.sleep(0);
+  releaseFirst();
+  await Bun.sleep(10);
+  await active.finishProgress(false);
+  const last = ops.at(-1) ?? "";
+  expect(last).toContain("NEW");
+  expect(last).not.toContain("OLD");
+});
+
 test("a Discord status update edits the current progress header", async () => {
   const { internals } = platform();
   const ops: string[] = [];

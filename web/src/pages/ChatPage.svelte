@@ -217,6 +217,18 @@
     runStart = undefined;
   }
 
+  function updateDockHeight(): void {
+    const main = chatMainEl;
+    const dock = dockEl;
+    if (!main || !dock) return;
+    const box = dock.getBoundingClientRect();
+    let visualTop = box.top;
+    for (const popup of dock.querySelectorAll<HTMLElement>(".completion-popup, .attachment-popup")) {
+      visualTop = Math.min(visualTop, popup.getBoundingClientRect().top);
+    }
+    main.style.setProperty("--dock-h", `${box.height + Math.max(0, box.top - visualTop)}px`);
+  }
+
   function applyPinnedScroll(): void {
     if (!scrollEl) return;
     scrollEl.scrollTop = scrollEl.scrollHeight;
@@ -688,14 +700,23 @@
     drawerOpen = false;
   }
 
+  $effect(() => {
+    attachOpen;
+    completionOpen;
+    completions.length;
+    pendingImages.length;
+    pendingFiles.length;
+    void tick().then(() => {
+      if (disposed) return;
+      updateDockHeight();
+      if (pinned) applyPinnedScroll();
+    });
+  });
+
   onMount(() => {
     if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver((entries) => {
-        for (const entry of entries) {
-          if (entry.target === dockEl && chatMainEl && dockEl) {
-            chatMainEl.style.setProperty("--dock-h", `${dockEl.getBoundingClientRect().height}px`);
-          }
-        }
+      resizeObserver = new ResizeObserver(() => {
+        updateDockHeight();
         if (pinned) applyPinnedScroll();
       });
       if (contentEl) resizeObserver.observe(contentEl);
@@ -1917,6 +1938,12 @@
     flex-shrink: 0;
     width: 12px;
     text-align: center;
+  }
+  .todo-card:not(.expanded) .todo-step > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .todo-done,
   .todo-pending,

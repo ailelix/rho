@@ -185,7 +185,7 @@ async function harness() {
     await waitFor(() => received.length > before);
     return received.at(-1)!;
   };
-  return { fake, plat, received, approvals, cronByMsg, mention };
+  return { fake, plat, commands, received, approvals, cronByMsg, mention };
 }
 
 const postMessages = (fake: ReturnType<typeof startFakeSlackServer>) => fake.calls.filter((c) => c.method === "chat.postMessage");
@@ -215,6 +215,18 @@ describe("SlackPlatform", () => {
     expect(received[0]!.text).toContain("inspect file");
     expect(received[0]!.text).toContain("[Attachment saved:");
     expect(received[0]!.out.secret).toBeUndefined();
+  });
+
+  test("an unrelated command does not reset an active run's progress", async () => {
+    const h = await harness();
+    h.commands.register({ name: "context", aliases: [], usage: "", description: "Context", run: async () => "context" });
+    const active = await h.mention();
+    await active.out.progress("turn 1");
+    await h.mention("1700.context", { text: "<@UBOT> /context" });
+    await active.out.progress("turn 2");
+    await active.out.finishProgress(false);
+    expect(postMessages(h.fake).filter((call) => call.body.text === "turn 2")).toHaveLength(0);
+    expect(h.fake.calls.filter((call) => call.method === "chat.update" && call.body.text === "turn 2")).toHaveLength(1);
   });
 
   test("a reply Slack rejects as invalid_blocks is sent again as plain text", async () => {

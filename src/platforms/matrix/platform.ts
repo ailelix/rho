@@ -9,7 +9,7 @@ import { log } from "../../log.ts";
 import { FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval-text.ts";
 import { ingestAttachments, type IncomingAttachment, type TranscribeAudio } from "../shared/attachments.ts";
 import { formatModelList } from "../shared/model-list.ts";
-import { headerFor, ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressHub, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply } from "../shared/split.ts";
 import { MatrixApiError, MatrixClient, type MatrixEvent, type MatrixSyncResponse } from "./api.ts";
@@ -603,7 +603,7 @@ export class MatrixPlatform implements Platform {
     return ids;
   }
 
-  private readonly progressByTarget = new Map<string, ProgressMessage>();
+  private readonly progressHubsByTarget = new Map<string, ProgressHub>();
 
   private targetOutgoing(target: MatrixTarget, sourceEventId?: string): Outgoing {
     let typingEntry: { timer: ReturnType<typeof setInterval>; roomId: string } | undefined;
@@ -618,9 +618,14 @@ export class MatrixPlatform implements Platform {
     };
 
     const key = `${target.roomId}/${target.threadRootId ?? ""}`;
-    let progress = this.progressByTarget.get(key);
-    if (!progress) {
-      progress = new ProgressMessage(
+    let hub = this.progressHubsByTarget.get(key);
+    if (!hub) {
+      hub = new ProgressHub();
+      this.progressHubsByTarget.set(key, hub);
+    }
+    let progress: ProgressMessage | undefined;
+    const startProgress = () => {
+      const current = progress ?? new ProgressMessage(
         async (text) => {
           const eventId = await this.sendMessage(target, text, "m.text");
           return {
@@ -634,8 +639,10 @@ export class MatrixPlatform implements Platform {
         },
         { maxChars: 3000, lineChars: 120, editIntervalMs: 3000 },
       );
-      this.progressByTarget.set(key, progress);
-    }
+      progress = current;
+      hub.start(current);
+      return current;
+    };
 
     return {
       reply: async (text) => {
@@ -657,12 +664,15 @@ export class MatrixPlatform implements Platform {
           this.typingTimers.add(typingEntry);
         }
       },
-      progress: (line) => progress.update(line),
-      detail: (line) => progress.detail(line),
-      status: (view) => { void progress.header(headerFor(view)); },
+      progress: (line) => startProgress().update(line),
+      detail: (line) => startProgress().detail(line),
+      status: (view) => { hub.header(headerFor(view)); },
       finishProgress: async (ok) => {
         stopTyping();
-        await progress.finish(ok, this.runs.cleanupProgress);
+        const current = progress;
+        if (!current) return;
+        try { await current.finish(ok, this.runs.cleanupProgress); }
+        finally { hub.finish(current); }
       },
       ack: async (kind) => {
         if (!sourceEventId) return;

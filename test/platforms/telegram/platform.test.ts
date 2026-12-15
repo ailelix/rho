@@ -174,7 +174,7 @@ async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: 
     expect(received.length).toBe(before + 1);
     return received.at(-1)!;
   };
-  return { fake, plat, received, answeredApprovals, cronByMsg, dm };
+  return { fake, plat, commands, received, answeredApprovals, cronByMsg, dm };
 }
 
 const sent = (fake: ReturnType<typeof startFakeTelegramApi>, method: string) => fake.calls.filter((c) => c.method === method);
@@ -233,6 +233,18 @@ describe("TelegramPlatform", () => {
     });
     await received[0]!.out.reply("in the topic");
     expect(sent(fake, "sendMessage").at(-1)!.body.message_thread_id).toBe(55);
+  });
+
+  test("an unrelated command does not reset an active run's progress", async () => {
+    const h = await harness();
+    h.commands.register({ name: "context", aliases: [], usage: "", description: "Context", run: async () => "context" });
+    const active = await h.dm("start");
+    await active.out.progress("turn 1");
+    await h.dm("/context");
+    await active.out.progress("turn 2");
+    await active.out.finishProgress(false);
+    expect(sent(h.fake, "sendMessage").filter((call) => call.body.text === "turn 2")).toHaveLength(0);
+    expect(sent(h.fake, "editMessageText").filter((call) => call.body.text === "turn 2")).toHaveLength(1);
   });
 
   test("ack reacts 👀 when queued and 🤔 when steered", async () => {

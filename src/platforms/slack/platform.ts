@@ -10,7 +10,7 @@ import { FULL_DETAIL_MAX_MESSAGES, fullDetailMessages } from "../shared/approval
 import { ingestAttachments, type IncomingAttachment } from "../shared/attachments.ts";
 import { normalizeCommand } from "../shared/command-text.ts";
 import { formatModelList } from "../shared/model-list.ts";
-import { headerFor, ProgressMessage } from "../shared/progress.ts";
+import { headerFor, ProgressHub, ProgressMessage } from "../shared/progress.ts";
 import { sendFileTool } from "../shared/send-file.ts";
 import { planReply } from "../shared/split.ts";
 import { SlackApiError, SlackClient, type SlackMessageEvent, type SlackSocketEnvelope } from "./api.ts";
@@ -347,13 +347,18 @@ export class SlackPlatform implements Platform {
     return ids;
   }
 
-  private readonly progressByTarget = new Map<string, ProgressMessage>();
+  private readonly progressHubsByTarget = new Map<string, ProgressHub>();
 
   private targetOutgoing(target: SlackTarget, sourceTs?: string): Outgoing {
     const key = `${target.channelId}/${target.threadTs ?? ""}`;
-    let progress = this.progressByTarget.get(key);
-    if (!progress) {
-      progress = new ProgressMessage(
+    let hub = this.progressHubsByTarget.get(key);
+    if (!hub) {
+      hub = new ProgressHub();
+      this.progressHubsByTarget.set(key, hub);
+    }
+    let progress: ProgressMessage | undefined;
+    const startProgress = () => {
+      const current = progress ?? new ProgressMessage(
         async (text) => {
           const sent = await this.client.chatPostMessage({
             channel: target.channelId,
@@ -371,17 +376,24 @@ export class SlackPlatform implements Platform {
         },
         { maxChars: 3000, lineChars: 120 },
       );
-      this.progressByTarget.set(key, progress);
-    }
+      progress = current;
+      hub.start(current);
+      return current;
+    };
 
     return {
       reply: async (text) => { await this.sendReplyPlan(target, text); },
       // Slack bots have no typing indicator outside the Assistants API.
       typing: async () => {},
-      progress: (line) => progress.update(line),
-      detail: (line) => progress.detail(line),
-      status: (view) => { void progress.header(headerFor(view)); },
-      finishProgress: (ok) => progress.finish(ok, this.runs.cleanupProgress),
+      progress: (line) => startProgress().update(line),
+      detail: (line) => startProgress().detail(line),
+      status: (view) => { hub.header(headerFor(view)); },
+      finishProgress: async (ok) => {
+        const current = progress;
+        if (!current) return;
+        try { await current.finish(ok, this.runs.cleanupProgress); }
+        finally { hub.finish(current); }
+      },
       ack: async (kind) => {
         if (!sourceTs) return;
         const name = kind === "steered" ? "leftwards_arrow_with_hook" : "hourglass_flowing_sand";
