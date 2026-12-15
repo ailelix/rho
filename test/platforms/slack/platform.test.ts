@@ -153,9 +153,12 @@ async function harness() {
   for (const c of coreCommands()) commands.register(c);
   const inbox = join(dir, "workspace", "inbox");
   const received: { place: Place; text: string; quoted?: string; out: Outgoing }[] = [];
+  const finished: boolean[] = [];
   const approvals: { id: string; choice: string }[] = [];
   const gateway: Gateway = {
     message: async (place, out, text, _images, quoted) => {
+      const finish = out.finishProgress;
+      out.finishProgress = async (ok) => { finished.push(ok); await finish(ok); };
       received.push({ place, text, quoted, out });
     },
     answerApproval: async (id, choice) => {
@@ -185,7 +188,7 @@ async function harness() {
     await waitFor(() => received.length > before);
     return received.at(-1)!;
   };
-  return { fake, plat, received, approvals, cronByMsg, mention };
+  return { fake, plat, commands, received, finished, approvals, cronByMsg, mention };
 }
 
 const postMessages = (fake: ReturnType<typeof startFakeSlackServer>) => fake.calls.filter((c) => c.method === "chat.postMessage");
@@ -215,6 +218,13 @@ describe("SlackPlatform", () => {
     expect(received[0]!.text).toContain("inspect file");
     expect(received[0]!.text).toContain("[Attachment saved:");
     expect(received[0]!.out.secret).toBeUndefined();
+  });
+
+  test("/skill leaves the real run's progress open", async () => {
+    const h = await harness();
+    h.commands.register({ name: "skill", aliases: [], usage: "<name> [task]", description: "Run a skill", run: async () => {} });
+    await h.mention("1700.skill", { text: "<@UBOT> /skill alpha go" });
+    expect(h.finished).toEqual([]);
   });
 
   test("a reply Slack rejects as invalid_blocks is sent again as plain text", async () => {

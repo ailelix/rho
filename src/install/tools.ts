@@ -17,7 +17,8 @@ import { join, resolve } from "node:path";
 import { ENV_KEY_RE, loadDotenv, quoteEnvValue } from "../config/load.ts";
 import { ENV_NAME, passesToEveryServer } from "../mcp/transport.ts";
 import { applyMcp, applySkill, checkMcpSlot, entryExists, hasNonRegular, insideDir, MCP_NAME, plainName } from "./apply.ts";
-import { installedMcp, installedSkills } from "./inventory.ts";
+import { installedMcp } from "./inventory.ts";
+import { skillListText } from "../skills/invoke.ts";
 import { STOPPED, type Clock } from "./limits.ts";
 import { type FetchLike, pinCommand, runnerRegistry } from "./pin.ts";
 import { createStageTool, createStagingSession, type SpawnLike, type StagingSession } from "./stage.ts";
@@ -676,8 +677,7 @@ export function installTools(ctx: InstallContext): ToolDefinition[] {
     description: "List installed skills.",
     parameters: emptyParams,
     async execute() {
-      const list = installedSkills(ctx.agentDir);
-      return result(list.length ? list.map((s) => s.name).join("\n") : "No skills installed.");
+      return result(skillListText(ctx.agentDir));
     },
   };
 

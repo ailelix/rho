@@ -32,7 +32,7 @@ const MATRIX_IMAGE_LIMIT = 20 * 1024 * 1024;
 const TYPING_TIMEOUT_MS = 10_000;
 const TYPING_REFRESH_MS = 8_000;
 const STOP_DRAIN_TIMEOUT_MS = 3000;
-const RUN_COMMANDS = new Set(["steer", "queue"]);
+const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 const ENCRYPTED_NOTICE =
   "🔒 This room is end-to-end encrypted, and rho cannot read encrypted rooms yet. Create a room without encryption and invite rho.";
 

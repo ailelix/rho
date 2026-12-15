@@ -240,6 +240,9 @@ describe("v3 install tools and commands surface", () => {
       expect(out.replies.at(-1)).toBe(listing);
       await w.router.message(placeA, out, "/skill");
       expect(out.replies.at(-1)).toBe(listing);
+      const modelTools = harness(w.dirs);
+      expect(modelTools.text(await modelTools.run("skill_list"))).toBe(listing);
+      rmSync(modelTools.root, { recursive: true, force: true });
 
       mkdirSync(join(skills, "huge"), { recursive: true });
       writeFileSync(join(skills, "huge", "SKILL.md"), `---\ndescription: huge\n---\n${"x".repeat(70_000)}`);

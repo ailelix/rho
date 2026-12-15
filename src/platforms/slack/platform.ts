@@ -30,7 +30,7 @@ import {
 const SLACK_TEXT_LIMIT = 3900;
 const SLACK_IMAGE_LIMIT = 20 * 1024 * 1024;
 const STOP_DRAIN_TIMEOUT_MS = 3000;
-const RUN_COMMANDS = new Set(["steer", "queue"]);
+const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

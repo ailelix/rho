@@ -275,6 +275,15 @@ describe("cron output", () => {
   });
 });
 
+test("/skill leaves the real run's progress open", async () => {
+  const finished: boolean[] = [];
+  const { internals } = platform(async (r) => {
+    r.out.finishProgress = async (ok) => { finished.push(ok); };
+  }, () => true, undefined, [{ name: "skill", aliases: [], usage: "<name> [task]", description: "Run a skill", run: async () => {} }]);
+  await internals.onMessage(message(fakeChannel({ dm: true }).channel, "/skill alpha go"));
+  expect(finished).toEqual([]);
+});
+
 describe("outgoing and autocomplete", () => {
   test("outgoing posts to a dm by place id", async () => {
     const { internals } = platform();

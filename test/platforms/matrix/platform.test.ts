@@ -187,9 +187,12 @@ async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: 
   const dataDir = join(dir, "data");
   const inbox = join(dir, "workspace", "inbox");
   const received: Received[] = [];
+  const finished: boolean[] = [];
   const approvals: { id: string; choice: string }[] = [];
   const gateway: Gateway = {
     message: async (place, out, text, images, quoted) => {
+      const finish = out.finishProgress;
+      out.finishProgress = async (ok) => { finished.push(ok); await finish(ok); };
       received.push({ place, text, images, quoted, out });
     },
     answerApproval: async (id, choice) => {
@@ -224,7 +227,7 @@ async function harness(extraOpts: { transcribe?: (a: { bytes: Uint8Array; name: 
     expect(received.length).toBe(before + 1);
     return received.at(-1)!;
   };
-  return { fake, plat, received, approvals, cronByMsg, dataDir, timeline, opsMessage };
+  return { fake, plat, commands, received, finished, approvals, cronByMsg, dataDir, timeline, opsMessage };
 }
 
 const sentMessages = (fake: ReturnType<typeof startFakeHomeserver>) => fake.reqs.filter((r) => r.path.includes("/send/m.room.message/"));
@@ -290,6 +293,13 @@ describe("MatrixPlatform", () => {
     const reply = sentMessages(fake).at(-1)!;
     expect(reply.body?.formatted_body).toBe("<p><strong>All green</strong></p>");
     expect((reply.body?.["m.relates_to"] as Record<string, unknown>)?.rel_type).toBe("m.thread");
+  });
+
+  test("/skill leaves the real run's progress open", async () => {
+    const h = await harness();
+    h.commands.register({ name: "skill", aliases: [], usage: "<name> [task]", description: "Run a skill", run: async () => {} });
+    await h.opsMessage("/skill alpha go");
+    expect(h.finished).toEqual([]);
   });
 
   test("an image becomes an image and a file goes to the inbox, through authenticated media with the v3 fallback", async () => {

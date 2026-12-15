@@ -42,7 +42,7 @@ const TG_IMAGE_LIMIT = 20 * 1024 * 1024;
 const TYPING_REFRESH_MS = 4000;
 const STOP_DRAIN_TIMEOUT_MS = 3000;
 const PHOTO_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
-const RUN_COMMANDS = new Set(["steer", "queue"]);
+const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isNotModified = (e: unknown) => e instanceof TelegramApiError && /message is not modified/i.test(e.description);

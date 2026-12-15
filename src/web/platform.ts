@@ -36,7 +36,7 @@ const IMAGE_UPLOAD_LIMIT = 20 * 1024 * 1024;
 const FILE_UPLOAD_LIMIT = 50 * 1024 * 1024;
 const MAX_ACTIVE_DETAILS = 60;
 const MAX_DOWNLOAD_TOKENS = 200;
-const RUN_COMMANDS = new Set(["steer", "queue"]);
+const RUN_COMMANDS = new Set(["steer", "queue", "skill"]);
 const isHistorySwitchCommand = (name: string | undefined, args: string): boolean =>
   name === "new" || (name === "session" && /^load(?:\s|$)/i.test(args.trim()));
 

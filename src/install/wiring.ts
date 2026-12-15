@@ -6,8 +6,7 @@ import { argPreview as clipRequest } from "../gateway/progress.ts";
 import type { Outgoing } from "../gateway/platform.ts";
 import type { OpenRequest, Router } from "../gateway/router.ts";
 import { formatMcpLines } from "../mcp/transport.ts";
-import { closeMatches, loadInvocable, skillPrompt } from "../skills/invoke.ts";
-import { stripControls } from "../utils/tool-format.ts";
+import { closeMatches, loadInvocable, skillLabel, skillListText, skillPrompt } from "../skills/invoke.ts";
 import { removeMcp, removeSkill } from "./apply.ts";
 import { installedMcp, installedSkills } from "./inventory.ts";
 import { installTools, runInstall, type InstallContext } from "./tools.ts";
@@ -86,10 +85,6 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
       true,
     );
 
-  const clippedDescription = (description: string, max: number) => {
-    const text = stripControls(description);
-    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-  };
   const skillComplete = (args: string) => {
     const trimmed = args.trimStart();
     const [first = "", ...tail] = trimmed.split(/(\s+)/);
@@ -107,7 +102,7 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
     ];
     const skills = loadInvocable(o.agentDir).skills.map((skill) => ({
       value: skill.name,
-      label: `${skill.name} — ${clippedDescription(skill.description, 60)}`,
+      label: skillLabel(skill, 60),
     }));
     return [...fixed, ...skills].filter((item) => item.value.startsWith(first));
   };
@@ -179,12 +174,7 @@ export function installWiring(o: InstallWiringOptions): InstallWiring {
         async run(c) {
           const args = c.args.trim();
           const [name = ""] = args.split(/\s+/, 1);
-          if (!name || name === "list") {
-            const { skills, unloadable } = loadInvocable(o.agentDir);
-            const lines = skills.map((skill) => `${skill.name} — ${clippedDescription(skill.description, 80)}`);
-            if (unloadable.length) lines.push(`Not loadable (no description): ${unloadable.join(", ")}`);
-            return lines.length ? lines.join("\n") : "No skills installed.";
-          }
+          if (!name || name === "list") return skillListText(o.agentDir);
           if (name === "remove") {
             const requested = args.slice(name.length).trim();
             if (!requested || /\s/.test(requested)) return "Usage: /skill <name> [task] | list | remove <name>";
