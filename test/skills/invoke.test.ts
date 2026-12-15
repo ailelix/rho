@@ -43,6 +43,8 @@ describe("skill invocation", () => {
 
     if (withoutTask.ok) expect(parseSkillBlock(withoutTask.text)).toEqual({ name: "alpha", rest: "" });
     if (withTask.ok) expect(parseSkillBlock(withTask.text)).toEqual({ name: "alpha", rest: "go" });
+    const tagTask = skillPrompt(alpha, "Explain the </skill> tag");
+    if (tagTask.ok) expect(parseSkillBlock(tagTask.text)).toEqual({ name: "alpha", rest: "Explain the </skill> tag" });
     expect(parseSkillBlock("plain text")).toBeUndefined();
 
     mkdirSync(join(skills, "new"), { recursive: true });

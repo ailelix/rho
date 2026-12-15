@@ -61,7 +61,7 @@ export function parseSkillBlock(text: string): { name: string; rest: string; pre
   }
   const head = /^<skill name="([^"\r\n]+)" location="[^"\r\n]+">\n/.exec(block);
   if (!head) return undefined;
-  const close = block.lastIndexOf("</skill>");
+  const close = block.indexOf("</skill>");
   if (close < head[0].length) return undefined;
   const trailing = block.slice(close + "</skill>".length);
   if (trailing && !trailing.startsWith("\n\n")) return undefined;

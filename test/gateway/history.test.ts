@@ -38,6 +38,8 @@ test("readSessionHistory renders stored skill prompts as compact owner entries",
     msg("m6", "m5", "assistant", { content: [{ type: "text", text: "Watch done." }], stopReason: "stop" }),
     msg("m7", "m6", "user", { content: `[Earlier output from a cron trigger]\nquoted output\n\n${block("cron task")}` }),
     msg("m8", "m7", "assistant", { content: [{ type: "text", text: "Cron done." }], stopReason: "stop" }),
+    msg("m9", "m8", "user", { content: block("Explain the </skill> tag") }),
+    msg("m10", "m9", "assistant", { content: [{ type: "text", text: "Explained." }], stopReason: "stop" }),
   ]);
   expect(await readSessionHistory(file, false)).toEqual([
     { kind: "you", text: "🧩 alpha\n\ndo X" },
@@ -50,6 +52,8 @@ test("readSessionHistory renders stored skill prompts as compact owner entries",
     { kind: "you", text: "[Earlier output from a cron trigger]\nquoted output" },
     { kind: "you", text: "🧩 alpha\n\ncron task" },
     { kind: "rho", text: "Cron done." },
+    { kind: "you", text: "🧩 alpha\n\nExplain the </skill> tag" },
+    { kind: "rho", text: "Explained." },
   ]);
   expect(JSON.stringify(await readSessionHistory(file, false))).not.toContain("Do A.");
 });

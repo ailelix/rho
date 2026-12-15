@@ -3,7 +3,8 @@ export const PEER_COMMAND_DENIED = "Not available to A2A agents.";
 
 /** Whether a peer may run `name` with `args`; the blocked set is about reaching beyond its session or the install. */
 export function peerCommandAllowed(name: string, args: string): boolean {
-  const sub = args.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  const first = args.trim().split(/\s+/)[0] ?? "";
+  const sub = first.toLowerCase();
   switch (name) {
     case "install":
     case "approval":
@@ -14,7 +15,7 @@ export function peerCommandAllowed(name: string, args: string): boolean {
     case "learn":
       return false;
     case "skill":
-      return sub === "" || sub === "list";
+      return first === "" || first === "list";
     case "mcp":
       return sub !== "remove";
     case "session":

@@ -153,14 +153,21 @@ describe("Router", () => {
     const f = fakeApprovals();
     const titles: { ownerText: string; reply: string }[] = [];
     const recalls: string[] = [];
+    const reflected: string[] = [];
     const h = setup({
       opts: {
         approvals: f.ctl,
         titler: { title: async (input) => { titles.push(input); return "Skill task"; } },
         recall: (text) => { recalls.push(text); return undefined; },
+        reflect: {
+          reflector: { review: async (view) => { reflected.push(view.ownerText); return { kind: "ok" } as never; } },
+          maxChars: 8000,
+          withheld: [],
+          revise: async () => undefined,
+        },
       },
     });
-    const a = h.next().replyWith("done");
+    const a = h.next().turns(1, "bash", { command: "ls" }, "done");
     const prompt = "<skill name=\"alpha\" location=\"/skills/a/SKILL.md\">\nReferences are relative to /skills/a.\n\nBODY\n</skill>\n\ngo";
     await h.router.messageAs(place, recorder(), prompt, "go");
     await h.router.whenIdle(place);
@@ -169,6 +176,7 @@ describe("Router", () => {
     expect(f.infos[0]?.ownerText).toBe("go");
     expect(titles).toEqual([{ ownerText: "go", reply: "done" }]);
     expect(recalls).toEqual(["go"]);
+    expect(reflected).toEqual(["go"]);
   });
 
   test("messageAs steers an expanded skill prompt during a held run", async () => {

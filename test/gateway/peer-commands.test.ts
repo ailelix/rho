@@ -8,6 +8,7 @@ describe("peer command gate", () => {
       ["install", ""],
       ["skill", "remove foo"],
       ["skill", "alpha go"],
+      ["skill", "List do X"],
       ["mcp", "remove foo"],
       ["approval", "once"],
       ["deny", ""],

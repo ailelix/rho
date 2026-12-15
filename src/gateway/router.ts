@@ -698,7 +698,7 @@ export class Router implements Gateway, RouterApi {
       let aside: string | undefined;
       if (reply.kind === "text" && this.core.o.reflect && !o.skipReflect && !goalActive && !limitNote && !s.stopRequested) {
         const decided = await this.review(
-          s, ctx, agent, text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid, runId,
+          s, ctx, agent, o.ownerText ?? text, reply.text, transcript, turns, this.core.o.reflect, promptOnce, ownerSid, runId,
         );
         if (s.stopRequested) {
           reply = { kind: "aborted" };
