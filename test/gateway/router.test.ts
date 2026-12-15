@@ -149,6 +149,43 @@ function gatedCall(h: ReturnType<typeof setup>, svc: Approvals, a: FakeAgent): v
 }
 
 describe("Router", () => {
+  test("messageAs sends the expanded prompt but keeps the owner's task as owner text", async () => {
+    const f = fakeApprovals();
+    const titles: { ownerText: string; reply: string }[] = [];
+    const recalls: string[] = [];
+    const h = setup({
+      opts: {
+        approvals: f.ctl,
+        titler: { title: async (input) => { titles.push(input); return "Skill task"; } },
+        recall: (text) => { recalls.push(text); return undefined; },
+      },
+    });
+    const a = h.next().replyWith("done");
+    const prompt = "<skill name=\"alpha\" location=\"/skills/a/SKILL.md\">\nReferences are relative to /skills/a.\n\nBODY\n</skill>\n\ngo";
+    await h.router.messageAs(place, recorder(), prompt, "go");
+    await h.router.whenIdle(place);
+
+    expect(a.prompts[0]).toContain("BODY");
+    expect(f.infos[0]?.ownerText).toBe("go");
+    expect(titles).toEqual([{ ownerText: "go", reply: "done" }]);
+    expect(recalls).toEqual(["go"]);
+  });
+
+  test("messageAs steers an expanded skill prompt during a held run", async () => {
+    const h = setup();
+    const a = h.next();
+    const hold = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "first");
+    await waitFor(() => a.isStreaming);
+    await h.router.messageAs(place, out, "<skill name=\"alpha\" location=\"/a\">\n\nBODY\n</skill>\n\ngo", "go");
+    expect(a.steered).toHaveLength(1);
+    expect(a.steered[0]).toContain("BODY");
+    expect(out.acks).toContain("steered");
+    hold.release("done");
+    await h.router.whenIdle(place);
+  });
+
   test("posts the assistant text", async () => {
     const h = setup();
     h.next().replyWith("hello");

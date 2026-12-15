@@ -259,14 +259,25 @@ export class Router implements Gateway, RouterApi {
       this.core.pushStatus(key);
       return;
     }
+    await this.deliver(place, out, text, images, quoted);
+  }
+
+  /** Deliver an expanded prompt while approval, recall and history hear the owner's own task. */
+  async messageAs(place: Place, out: Outgoing, text: string, ownerText: string): Promise<void> {
+    await this.deliver(place, out, text, undefined, undefined, ownerText);
+  }
+
+  private async deliver(place: Place, out: Outgoing, text: string, images: ImageContent[] | undefined, quoted: string | undefined, ownerOverride?: string): Promise<void> {
+    const key = placeId(place);
+    const peer = this.core.isPeerPlace(key);
     const s = this.core.sessionFor(place);
     s.lastActive = this.core.now();
     // A reply to a cron output carries that output into this run as quoted context. The approval run is told only
     // the owner's own words, plus a fixed line: cron output is a page or a script's stdout, never the owner's voice.
-    const rawOwnerText = text;
-    let ownerText = peer ? "" : text;
+    const rawOwnerText = ownerOverride ?? text;
+    let ownerText = peer ? "" : rawOwnerText;
     if (quoted && !peer) {
-      ownerText = `${text}\n\n${CRON_REPLY_NOTE}`;
+      ownerText = `${rawOwnerText}\n\n${CRON_REPLY_NOTE}`;
       text = `[Earlier output from a cron trigger]\n${quoted}\n\n${text}`;
     }
     // Watch items wait here rather than in a session file: the next owner message carries them as quoted data,
@@ -483,7 +494,7 @@ export class Router implements Gateway, RouterApi {
       await sink.finishProgress(r.ok).catch(sendFailed("progress finish"));
       const agent = s.agent;
       if (agent?.sessionFile) this.core.o.store.setFile(s.id, agent.sessionFile);
-      const nameFrom = ownerMessages ? ownerMessages[0] : r.prompted;
+      const nameFrom = ownerMessages ? ownerMessages[0] : (ownerText ?? r.prompted);
       if (r.replyText !== undefined && nameFrom !== undefined) this.nameSession(s, nameFrom, r.replyText);
       const tokens = agent?.contextTokens() ?? null;
       const { compactAt } = this.core.o.sessions;

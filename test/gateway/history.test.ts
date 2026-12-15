@@ -27,6 +27,23 @@ const msg = (id: string, parentId: string | null, role: string, extra: Record<st
   message: { role, ...extra },
 });
 
+test("readSessionHistory renders stored skill prompts as compact owner entries", async () => {
+  const block = (task: string) => `<skill name="alpha" location="/skills/a/SKILL.md">\nReferences are relative to /skills/a.\n\nDo A.\n</skill>${task ? `\n\n${task}` : ""}`;
+  const file = writeJsonl([
+    msg("m1", null, "user", { content: block("do X") }),
+    msg("m2", "m1", "assistant", { content: [{ type: "text", text: "Done X." }], stopReason: "stop" }),
+    msg("m3", "m2", "user", { content: block("") }),
+    msg("m4", "m3", "assistant", { content: [{ type: "text", text: "Done." }], stopReason: "stop" }),
+  ]);
+  expect(await readSessionHistory(file, false)).toEqual([
+    { kind: "you", text: "🧩 alpha\n\ndo X" },
+    { kind: "rho", text: "Done X." },
+    { kind: "you", text: "🧩 alpha" },
+    { kind: "rho", text: "Done." },
+  ]);
+  expect(JSON.stringify(await readSessionHistory(file, false))).not.toContain("Do A.");
+});
+
 test("readSessionHistory replays conversation back to start and hides tools in default mode", async () => {
   const file = writeJsonl([
     { type: "session", version: 3, id: "s1", timestamp: "2026-11-27T00:00:00.000Z", cwd: "/w" },

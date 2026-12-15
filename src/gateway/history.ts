@@ -6,6 +6,7 @@
 import { open, type FileHandle } from "node:fs/promises";
 import { detailLine, recallDetailLine } from "./progress.ts";
 import { recalledSlugs, withoutRecall } from "../memory/notes.ts";
+import { parseSkillBlock } from "../skills/invoke.ts";
 import { visible } from "../utils/visible.ts";
 import type { MediaStore } from "../store/media.ts";
 import { internalPrompt, type InternalPrompt } from "./internal-prompts.ts";
@@ -186,6 +187,7 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
       const raw = messageText(msg.content, true);
       const text = withoutRecall(raw);
       if (!text.trim()) continue;
+      const skill = parseSkillBlock(text);
       const internal = internalPrompt(text);
       if (internal) {
         // A revision replaces the reply reflect held back, which was never posted.
@@ -197,7 +199,7 @@ export async function readSessionHistory(file: string, detailed: boolean, media?
       const images = media ? await cacheImages(media, msg.content) : [];
       out.push({
         kind: "you",
-        text,
+        text: skill ? `🧩 ${skill.name}${skill.rest ? `\n\n${skill.rest}` : ""}` : text,
         ...(inRun ? { steer: true } : {}),
         ...(images.length ? { images } : {}),
       });

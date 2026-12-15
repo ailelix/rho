@@ -6,6 +6,8 @@ export interface CommandContext { place: Place; out: Outgoing; args: string; rou
 
 /** Implemented by Router (Task 9). */
 export interface RouterApi {
+  /** Sends text like an owner message while keeping a distinct owner task for approval, recall and titles. */
+  messageAs(place: Place, out: Outgoing, text: string, ownerText: string): Promise<void>;
   /** Detaches the place's session (it keeps running and reports here) so the place starts fresh; returns the reply text. */
   offload(place: Place, out: Outgoing): Promise<string>;
   /** Starts a detached session running `text`, reporting to this place. */

@@ -20,6 +20,7 @@ function fakeRouter(over: Partial<RouterApi> = {}) {
     stop: async (_p, id) => { calls.push(id ? `stop:${id}` : "stop"); return "Stopped."; },
     steer: async (_p, _o, t) => { calls.push(`steer:${t}`); },
     queue: async (_p, _o, t) => { calls.push(`queue:${t}`); },
+    messageAs: async () => {},
     compact: async () => { calls.push("compact"); return "compacted"; },
     model: async (_p, a) => { calls.push(`model:${a}`); return `model says ${a}`; },
     approve: async (_p, scope, id) => { calls.push(id ? `approve:${scope}:${id}` : `approve:${scope}`); },
