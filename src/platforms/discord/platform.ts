@@ -227,8 +227,13 @@ export class DiscordPlatform implements Platform {
         name,
         description: c.description.slice(0, 100),
         contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
-        // A command with subcommands registers them natively; what follows one is plain text, never autocompleted.
-        options: c.subcommands
+        // /skill takes a free-text task, so it cannot use Discord's native subcommands beside that option.
+        options: c.name === "skill"
+          ? [
+            { name: "name", description: "Skill name", type: ApplicationCommandOptionType.String as const, required: true, autocomplete: true },
+            { name: "task", description: "Task", type: ApplicationCommandOptionType.String as const, required: false, autocomplete: true },
+          ]
+          : c.subcommands
           ? c.subcommands.map((sc) => ({
             name: sc.name, description: sc.description.slice(0, 100), type: ApplicationCommandOptionType.Subcommand as const,
             options: sc.arg === undefined ? [] : [{
@@ -450,9 +455,20 @@ export class DiscordPlatform implements Platform {
 
   private async onAutocomplete(i: AutocompleteInteraction): Promise<void> {
     if (!this.gateway || i.user.id !== this.cfg.ownerId) return;
-    const focused = i.options.getFocused();
-    const items = this.gateway.complete(`/${i.commandName} ${focused}`);
-    await i.respond(items.slice(0, 25).map(({ value, label }) => ({ name: label.slice(0, 100), value })));
+    const option = i.options.getFocused(true);
+    const focusedObject = typeof option === "string" ? undefined : option;
+    const focused = focusedObject ? String(focusedObject.value) : option;
+    let items;
+    if (i.commandName === "skill" && focusedObject?.name === "task") {
+      const name = i.options.getString("name");
+      items = name === "remove"
+        ? this.gateway.complete(`/skill remove ${focused}`).map((item) => ({ ...item, value: item.value.replace(/^remove\s+/, "") }))
+        : [];
+    } else {
+      items = this.gateway.complete(`/${i.commandName} ${focused}`);
+    }
+    const clip = (text: string) => text.slice(0, 100);
+    await i.respond(items.slice(0, 25).map(({ value, label }) => ({ name: clip(label), value: clip(value) })));
   }
 
   /** A secret modal's submission: the value settles the ask, empty leaves it unanswered. */
@@ -522,13 +538,17 @@ export class DiscordPlatform implements Platform {
     }
     const sub = i.options.getSubcommand(false);
     const arg = i.options.getString("text");
+    const skillName = i.commandName === "skill" ? i.options.getString("name")?.trim() : undefined;
+    const skillTask = skillName !== undefined ? i.options.getString("task")?.trim() : undefined;
     if (i.commandName === "model" && !arg?.trim() && this.gateway.models) {
       const pickerMeta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
       const pickerTitle = channel.isDMBased() ? "DM" : "name" in channel ? `#${channel.name}` : "channel";
       await i.editReply({ ...(await this.openPicker(placeOf(placeKey(pickerMeta), pickerTitle), channel)), allowedMentions: NO_PING });
       return;
     }
-    const text = `/${i.commandName}${sub ? ` ${sub}` : ""}${arg ? ` ${arg}` : ""}`;
+    const text = skillName !== undefined
+      ? `/skill ${skillName}${skillTask ? ` ${skillTask}` : ""}`
+      : `/${i.commandName}${sub ? ` ${sub}` : ""}${arg ? ` ${arg}` : ""}`;
     const meta = metaOf({ authorId: i.user.id, authorIsBot: false, mentionsBot: false }, channel);
     const base = this.channelOutgoing(channel);
 
