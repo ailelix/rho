@@ -64,7 +64,7 @@ describe("todo view", () => {
 
   test("cuts the goal line to its display width", () => {
     const line = goalLine({ round: 3, maxRounds: 0, status: "active", text: "x".repeat(2000) }, 20)!;
-    expect(line.length).toBeLessThanOrEqual(20);
+    expect([...line].length).toBeLessThanOrEqual(20);
     expect(line.endsWith("…")).toBe(true);
   });
 
@@ -74,5 +74,22 @@ describe("todo view", () => {
     expect(capped.length).toBe(500);
     expect(capped.endsWith("…")).toBe(true);
     expect(capGoalText("short")).toBe("short");
+  });
+});
+
+describe("cutting never splits a character", () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  test("capGoalText counts characters, not UTF-16 units", () => {
+    const capped = capGoalText("😀".repeat(600));
+    expect(lone.test(capped)).toBe(false);
+    expect([...capped].length).toBe(GOAL_TEXT_CAP);
+  });
+
+  test("goalLine cuts emoji text whole", () => {
+    for (let width = 8; width < 20; width++) {
+      const line = goalLine({ round: 1, maxRounds: 5, status: "active", text: "😀".repeat(40) }, width)!;
+      expect(lone.test(line)).toBe(false);
+      expect([...line].length).toBeLessThanOrEqual(width);
+    }
   });
 });

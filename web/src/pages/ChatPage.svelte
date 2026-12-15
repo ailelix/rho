@@ -240,7 +240,9 @@
     const box = dock.getBoundingClientRect();
     let visualTop = box.top;
     for (const popup of popups) visualTop = Math.min(visualTop, popup.getBoundingClientRect().top);
-    main.style.setProperty("--dock-h", `${box.height + Math.max(0, box.top - visualTop)}px`);
+    // From the top of the dock (or a popup above it) to the bottom of the chat area, so the offset under the
+    // floating dock counts too and the transcript's last item keeps its gap above the dock.
+    main.style.setProperty("--dock-h", `${Math.max(0, main.getBoundingClientRect().bottom - visualTop)}px`);
   }
 
   function applyPinnedScroll(): void {
@@ -1548,6 +1550,7 @@
     flex: 1;
     overflow-y: auto;
     padding: var(--space-4);
+    /* --dock-h reaches from the dock's top to the bottom edge; 16px more keeps a gap above it. */
     padding-bottom: calc(var(--dock-h, 0px) + 16px);
   }
   .transcript.switching {

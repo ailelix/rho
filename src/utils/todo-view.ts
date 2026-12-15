@@ -16,7 +16,7 @@ export interface TodoFold {
 export const GOAL_TEXT_CAP = 500;
 
 export function capGoalText(text: string): string {
-  return text.length > GOAL_TEXT_CAP ? `${text.slice(0, GOAL_TEXT_CAP - 1)}…` : text;
+  return cut(text, GOAL_TEXT_CAP);
 }
 
 export function foldPlan(plan: readonly PlanStepLike[] | undefined, maxLines = 4): TodoFold | undefined {
@@ -50,9 +50,11 @@ export function todoText(fold: TodoFold): string[] {
   return [`TODO · ${fold.done}/${fold.total}`, ...lines.map((line, i) => `${i === lines.length - 1 ? "└─" : "├─"} ${line}`)];
 }
 
+/** Cuts by code points, so an emoji or other astral character is never split into a lone surrogate. */
 function cut(text: string, width: number): string {
-  if (text.length <= width) return text;
-  return width < 1 ? "" : `${text.slice(0, width - 1)}…`;
+  const chars = [...text];
+  if (chars.length <= width) return text;
+  return width < 1 ? "" : `${chars.slice(0, width - 1).join("")}…`;
 }
 
 export function goalLine(goal: GoalView | undefined, width: number): string | undefined {
