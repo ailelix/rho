@@ -208,7 +208,7 @@ describe("upkeep execution wiring", () => {
     ensureFiles(memPaths);
 
     const approvals = new Approvals({
-      config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
+      config: { mode: "ask", policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] },
       ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
       grants: new GrantStore(db),
       decider: { decide: async () => { throw new Error("never"); } },

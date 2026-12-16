@@ -138,6 +138,7 @@ const COPY_FIELD: Record<string, (dst: RhoConfig, src: RhoConfig) => void> = {
   "approval.mode": (d, s) => { d.approval.mode = s.approval.mode; },
   "approval.policy": (d, s) => { d.approval.policy = s.approval.policy; },
   "approval.timeout_seconds": (d, s) => { d.approval.timeoutSeconds = s.approval.timeoutSeconds; },
+  "approval.cron_timeout_seconds": (d, s) => { d.approval.cronTimeoutSeconds = s.approval.cronTimeoutSeconds; },
   "approval.allow": (d, s) => { d.approval.allow = [...s.approval.allow]; },
   "approval.ask": (d, s) => { d.approval.ask = [...s.approval.ask]; },
   "approval.deny": (d, s) => { d.approval.deny = [...s.approval.deny]; },

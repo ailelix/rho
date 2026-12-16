@@ -95,7 +95,7 @@ export interface RhoConfig {
   roles: Record<string, RoleSpec>;
   models: Record<string, ModelOverride>;
   providers: Record<string, ProviderConfig>;
-  approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; allow: string[]; ask: string[]; deny: string[] };
+  approval: { mode: "ask" | "auto"; policy: string; timeoutSeconds: number; cronTimeoutSeconds: number; allow: string[]; ask: string[]; deny: string[] };
   cron: { enabled: boolean; jobTimeoutSeconds: number; tickSeconds: number };
   memory: {
     enabled: boolean;
@@ -578,10 +578,14 @@ function parseApproval(raw: unknown): RhoConfig["approval"] {
   const timeout = a.timeout_seconds ?? 300;
   if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout <= 0)
     throw new ConfigError("approval.timeout_seconds must be a positive integer");
+  const cronTimeout = a.cron_timeout_seconds ?? 43200;
+  if (typeof cronTimeout !== "number" || !Number.isInteger(cronTimeout) || cronTimeout <= 0)
+    throw new ConfigError("approval.cron_timeout_seconds must be a positive integer");
   return {
     mode,
     policy: (a.policy as string | undefined) ?? "",
     timeoutSeconds: timeout,
+    cronTimeoutSeconds: cronTimeout,
     allow: ruleList(a.allow, "approval.allow"),
     ask: ruleList(a.ask, "approval.ask"),
     deny: ruleList(a.deny, "approval.deny"),

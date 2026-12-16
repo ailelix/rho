@@ -182,7 +182,7 @@ describe("Router.runSubagent", () => {
 function withApprovals(o: { calls?: number; preGrants?: string[] } = {}) {
   const store = new SessionStore(openDb(":memory:"));
   const approvals = new Approvals({
-    config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
+    config: { mode: "ask", policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] },
     ruleFile: new RuleFile(join(import.meta.dir, ".never-written", "rules.toml"), quiet),
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },

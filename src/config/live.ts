@@ -37,6 +37,7 @@ export const LIVE_KEYS: Readonly<Record<string, LiveHow>> = {
   "approval.ask": "approvalRules",
   "approval.deny": "approvalRules",
   "approval.timeout_seconds": "approvalTimeout",
+  "approval.cron_timeout_seconds": "approvalTimeout",
   "runs.cleanup_progress": "webProgress",
   "memory.inject_max_notes": "recall",
   "memory.inject_max_bytes": "recall",

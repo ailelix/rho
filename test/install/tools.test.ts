@@ -64,7 +64,7 @@ function wired(o: { mode?: "ask" | "auto"; mcpStatus?: McpStatusSnapshot; subage
   const timers: { fn: () => void; cancelled: boolean }[] = [];
   let n = 0;
   const approvals = new Approvals({
-    config: { mode: o.mode ?? "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] },
+    config: { mode: o.mode ?? "ask", policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] },
     ruleFile: new RuleFile(join(root, "rules.toml"), quiet),
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => ({ verdict: "APPROVE" as const, reason: "auto decider approves everything" }) },

@@ -234,15 +234,17 @@ rho asks before the agent does something risky, such as changing rho's own confi
 - `ask` (default): rho asks you
 - `auto`: the `approval` role decides. It approves read-only or reversible local work, denies irreversible or outward-facing effects that clearly exceed the task, and asks you only when such a call's intent is unclear; `policy` is extra guidance for it
 
-You answer with the buttons on the prompt, or with `/approval` and `/deny`
+You answer with the buttons on the prompt, or with `/approval` and `/deny`. A cron task asks you the way a conversation does: its prompt goes to the entry's place and to Activity, and it waits `cron_timeout_seconds` (12 hours by default)
 
 ```toml
 [approval]
-mode   = "ask"
-policy = ""
-allow  = ["Bash(git push*)"]   # never ask
-ask    = []                    # always ask
-deny   = ["Bash(rm -rf ~*)"]   # never run
+mode                 = "ask"
+policy               = ""
+timeout_seconds      = 300
+cron_timeout_seconds = 43200
+allow                = ["Bash(git push*)"]   # never ask
+ask                  = []                    # always ask
+deny                 = ["Bash(rm -rf ~*)"]   # never run
 ```
 
 "Always allow" saves the rule to `rules.toml` next to `config.toml`

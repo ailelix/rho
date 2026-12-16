@@ -117,6 +117,7 @@ compact_at           = 0.7    # compact once the context passes this fraction of
 mode            = "ask"        # ask | auto
 policy          = ""           # guidance for the approval role in auto mode
 timeout_seconds = 300
+cron_timeout_seconds = 43200  # how long a cron task waits for your answer
 allow = []                     # e.g. "Bash(git push*)"
 ask   = []
 deny  = []

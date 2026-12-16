@@ -117,6 +117,19 @@ describe("classifyChanges and LIVE_KEYS", () => {
     expect(res.restart).toEqual(["env.BRAVE_API_KEY", "general.timezone"]);
   });
 
+  test("approval.cron_timeout_seconds is a live approvalTimeout key", () => {
+    expect(LIVE_KEYS["approval.cron_timeout_seconds"]).toBe("approvalTimeout");
+    const prev = makeConfig();
+    const next = makeConfig();
+    next.approval.cronTimeoutSeconds = 3600;
+    const changes = configChanges(prev, next);
+    expect(changes).toEqual(["approval.cron_timeout_seconds"]);
+    expect(classifyChanges(changes, () => false)).toEqual({
+      live: [{ key: "approval.cron_timeout_seconds", how: "approvalTimeout" }],
+      restart: [],
+    });
+  });
+
   test("every non-pattern, non-env key in LIVE_KEYS exists in RhoConfig", () => {
     const cfg = makeConfig();
     for (const key of Object.keys(LIVE_KEYS)) {

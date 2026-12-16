@@ -120,7 +120,7 @@ describe("ACP agent", () => {
     const secret = join(dir, "secret.txt");
     writeFileSync(secret, "secret");
     const approvals = new Approvals({
-      config: { mode: "ask", policy: "", timeoutSeconds: 5, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
+      config: { mode: "ask", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
       ruleFile: new RuleFile(join(dir, "rules.toml")),
       grants: new GrantStore(openDb(":memory:")),
       decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,
@@ -175,7 +175,7 @@ describe("ACP agent", () => {
     const inside = join(workspace, "written.txt");
     const outside = join(dir, "outside.txt");
     const approvals = new Approvals({
-      config: { mode: "ask", policy: "", timeoutSeconds: 5, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
+      config: { mode: "ask", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
       ruleFile: new RuleFile(join(dir, "rules.toml")),
       grants: new GrantStore(openDb(":memory:")),
       decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,
@@ -350,7 +350,7 @@ describe("ACP agent", () => {
 test("an ACP write takes its undo record between the check and the write", async () => {
   const undo = new UndoStore(join(dir, "undo"));
   const approvals = new Approvals({
-    config: { mode: "ask", policy: "", timeoutSeconds: 5, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
+    config: { mode: "ask", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
     ruleFile: new RuleFile(join(dir, "rules.toml")),
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,

@@ -340,9 +340,12 @@ describe("config", () => {
     expect(() => loadConfig(join(mkdtempSync(join(tmpdir(), "rho-cfg-")), "config.toml"))).toThrow(/config\.toml/);
   });
   test("[approval] defaults, validation and round trip", () => {
-    expect(parse(base).approval).toEqual({ mode: "ask", policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [] });
+    expect(parse(base).approval).toEqual({ mode: "ask", policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] });
+    expect(parse(`${base}[approval]\ncron_timeout_seconds = 3600\n`).approval.cronTimeoutSeconds).toBe(3600);
     expect(() => parse(`${base}[approval]\nmode = "yolo"\n`)).toThrow(/approval\.mode must be "ask" or "auto"/);
     expect(() => parse(`${base}[approval]\ntimeout_seconds = 0\n`)).toThrow(/approval\.timeout_seconds must be a positive integer/);
+    expect(() => parse(`${base}[approval]\ncron_timeout_seconds = 0\n`)).toThrow(/approval\.cron_timeout_seconds must be a positive integer/);
+    expect(() => parse(`${base}[approval]\ncron_timeout_seconds = 1.5\n`)).toThrow(/approval\.cron_timeout_seconds must be a positive integer/);
     expect(() => parse(`${base}[approval]\ntrusted_mcp = ["docs"]\n`)).toThrow(/approval\.trusted_mcp was removed in v3; delete the trusted_mcp line under \[approval\] in config\.toml/);
     expect(() => parse(`${base}[approval]\nallow = ["Foo(x)"]\n`)).toThrow(/^approval\.allow\[0\]: Foo\(x\)/);
     expect(() => parse(`${base}[approval]\nallow = ["Read", "Foo(x)"]\n`)).toThrow(

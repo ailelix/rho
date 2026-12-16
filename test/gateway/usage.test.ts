@@ -171,7 +171,7 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       },
       models: {},
       providers: {},
-      approval: { mode: "auto", policy: "", timeoutSeconds: 5, allow: [], ask: [], deny: [] },
+      approval: { mode: "auto", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] },
       cron: { enabled: true, jobTimeoutSeconds: 30, tickSeconds: 30 },
       memory: {
         enabled: false,

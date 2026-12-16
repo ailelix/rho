@@ -48,7 +48,7 @@ function setup(
   const grants = new GrantStore(openDb(":memory:"));
   const lines: string[] = [];
   const records: ApprovalRecordInput[] = [];
-  const config: RhoConfig["approval"] = { mode, policy: "", timeoutSeconds: 300, allow: [], ask: [], deny: [], ...configOver };
+  const config: RhoConfig["approval"] = { mode, policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [], ...configOver };
   let n = 0;
   const svc = new Approvals({
     config, ruleFile, grants, decider, workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242, installPaths,
@@ -759,7 +759,7 @@ describe("v3 simplified install paths in Approvals (F5/v3)", () => {
 
   test("a rule allowing write covers skills/ and mcp.json, while agent extensions still ask once-only", async () => {
     const { svc, out } = setup("ask", {
-      config: { mode: "ask", policy: "", timeoutSeconds: 300, allow: ["Write", "Write(**)", "Bash(echo*)"], ask: [], deny: [] },
+      config: { mode: "ask", policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: ["Write", "Write(**)", "Bash(echo*)"], ask: [], deny: [] },
     });
     expect(await svc.check(P, write(`${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF })).toEqual({ allow: true });
     expect(await svc.check(P, bash(`echo x > ${AGENT}/skills/pdf/SKILL.md`), { sessionFile: SF })).toEqual({ allow: true });
@@ -778,7 +778,7 @@ describe("v3 simplified install paths in Approvals (F5/v3)", () => {
       const { svc, out, decider } = setup(mode, {
         installPaths: paths,
         agentExempt: [join(agent, "MEMORY.md"), join(agent, "USER.md")],
-        config: { mode, policy: "", timeoutSeconds: 300, allow: ["Write", "Write(**)", "Write(/**)"], ask: [], deny: [] },
+        config: { mode, policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: ["Write", "Write(**)", "Write(/**)"], ask: [], deny: [] },
       });
       void svc.check(P, write(join(agent, "MEMORY.md")), { sessionFile: SF });
       await tick();
