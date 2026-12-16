@@ -188,6 +188,8 @@ export interface SessionState {
   subagents: Set<SessionState>;
   /** Recorded from the current run, so a subagent it starts is attended exactly when it is, with its grants and owner words. */
   attended: boolean;
+  cron?: { entry: string };
+  title?: string;
   preGrants: string[] | undefined;
   /** The owner messages of the session's active (or most recent) run, inherited by subagents. */
   runOwnerMessages: string[];
@@ -237,6 +239,7 @@ export interface RunInput {
   role: ResolvedRole;
   /** false only for a cron task: plan 3's unattended approval rules apply. */
   attended: boolean;
+  cron?: { entry: string };
   preGrants?: string[];
   trigger: Trigger;
   /** What the approval run is told the owner said; the prompt text when absent. */
@@ -315,7 +318,7 @@ export class RouterCore {
 
   newState(id: string, short: string, platform: string, persist: boolean, follow?: () => SinkMode | undefined): SessionState {
     const state: SessionState = {
-      id, short, sink: new SessionSink(() => ({ short: state.short, title: this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
+      id, short, sink: new SessionSink(() => ({ short: state.short, title: state.title ?? this.o.store.get(id)?.title ?? UNTITLED }), follow), platform, persist, reopenAfterRun: false, reloadWanted: false,
       agent: undefined, chain: Promise.resolve(), pending: 0, queuedOwnerPrompts: 0, running: false, stopRequested: false, abortRequested: false, turns: 0, runStartedAt: undefined, runId: undefined,
       lastActive: this.now(), subagents: new Set(), attended: true, preGrants: undefined, runOwnerMessages: [], place: undefined,
     };

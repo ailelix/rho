@@ -12,7 +12,7 @@ const entry: CronEntry = {
 const trigger: CronTrigger = { id: "t1", entryId: "e1", at: new Date(0), status: "running", output: "", messageIds: [], sessionFile: "/x/s.jsonl" };
 
 function runner() {
-  const calls: { prompt: string; meta: { ownerText?: string; sessionFile?: string; trigger?: "cron" | "webhook" } }[] = [];
+  const calls: { prompt: string; meta: { ownerText?: string; sessionFile?: string; trigger?: "cron" | "webhook"; entryName?: string } }[] = [];
   const run = cronTaskRunner({
     cronStore: { lastSuccess: () => undefined } as unknown as CronStore,
     roles: new Map(),
@@ -28,6 +28,7 @@ test("a fresh cron trigger is prompted with, and judged against, the entry's bod
   await run(entry, trigger);
   expect(calls[0]!.prompt).toBe("summarise the inbox");
   expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
+  expect(calls[0]!.meta.entryName).toBe("summarise the inbox");
   expect(calls[0]!.meta.sessionFile).toBeUndefined();
 });
 
@@ -36,6 +37,7 @@ test("a resumed cron trigger is prompted with RESUME_PROMPT but still judged aga
   await run(entry, trigger, { resume: true });
   expect(calls[0]!.prompt).toBe(RESUME_PROMPT);
   expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
+  expect(calls[0]!.meta.entryName).toBe("summarise the inbox");
   expect(calls[0]!.meta.sessionFile).toBe("/x/s.jsonl");
 });
 
@@ -100,4 +102,5 @@ test("an empty webhook payload runs the entry body alone", async () => {
   expect(calls[0]!.prompt).toBe("summarise the inbox");
   expect(calls[0]!.meta.ownerText).toBe("summarise the inbox");
   expect(calls[0]!.meta.trigger).toBe("webhook");
+  expect(calls[0]!.meta.entryName).toBe("summarise the inbox");
 });

@@ -786,3 +786,43 @@ test("a cron parent's subagent inherits the entry body as the owner's words", as
   expect(subRun.ownerMessages).toEqual(["cron entry body"]);
   expect(subRun.delegatedMessages).toEqual(["task text"]);
 });
+
+test("a cron parent's subagent asks like its parent", async () => {
+  const begun: { id: string; attended?: boolean; cron?: { entry: string }; delegatedMessages?: string[] }[] = [];
+  const approvals = {
+    beginRun: (id: string, info: { attended: boolean; cron?: { entry: string }; delegatedMessages?: string[] }) => { begun.push({ id, ...info }); },
+    noteOwnerMessage: () => {},
+    endRun: () => {},
+    pending: () => false,
+    answer: async () => "nothing" as const,
+    answerById: async () => false,
+    clearSession: () => {},
+    move: async () => false,
+    confirm: async () => false,
+  };
+  let router!: Router;
+  const { router: r } = setup({
+    opts: {
+      approvals,
+      open: async (open) => {
+        const parent = new FakeAgent();
+        parent.script(async (self) => {
+          await router.runSubagent(router.sessionState(open.sessionId), "task text", "smol");
+          self.emit({ role: "assistant", content: [{ type: "text", text: "parent done" }], stopReason: "stop" });
+        });
+        return parent;
+      },
+      openSubagent: async () => {
+        const sub = new FakeAgent();
+        sub.replyWith("sub done");
+        return sub;
+      },
+    },
+  });
+  router = r;
+  const reply = await router.unattended(place, "cron entry body", [], { primary, fallback: [] }, { entryName: "nightly" });
+  expect(reply).toContain("parent done");
+  const subRun = begun.find((b) => b.delegatedMessages !== undefined)!;
+  expect(subRun.cron).toEqual({ entry: "nightly" });
+  expect(subRun.attended).toBe(false);
+});

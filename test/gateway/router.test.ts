@@ -13,6 +13,7 @@ import type { Agent } from "../../src/engine/agent.ts";
 import { internalPrompt, learnPrompt } from "../../src/gateway/internal-prompts.ts";
 import { newSessionId, shortIds } from "../../src/gateway/ids.ts";
 import { Router, type BtwOpenRequest, type OpenRequest, type RouterOptions } from "../../src/gateway/router.ts";
+import { RunInterruptedError } from "../../src/gateway/router-core.ts";
 import { RouterViews } from "../../src/gateway/views.ts";
 import type { ModelRef } from "../../src/models/ref.ts";
 import { GrantStore, openDb, type SessionStore } from "../../src/store/db.ts";
@@ -141,10 +142,12 @@ function realApprovals(): Approvals {
  * then replies "ran it" or "not run".
  */
 function gatedCall(h: ReturnType<typeof setup>, svc: Approvals, a: FakeAgent): void {
-  a.script(async (ag) => {
+  a.script(async (ag, _text, _events, signal) => {
     const key = h.requests[h.opened.indexOf(ag)]!.approvalKey;
-    const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl" });
-    ag.emit({ role: "assistant", content: [{ type: "text", text: r.allow ? "ran it" : "not run" }], stopReason: "stop" });
+    const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl", ...(signal ? { signal } : {}) });
+    ag.emit(signal?.aborted
+      ? { role: "assistant", content: [], stopReason: "aborted" }
+      : { role: "assistant", content: [{ type: "text", text: r.allow ? "ran it" : "not run" }], stopReason: "stop" });
   });
 }
 
@@ -2350,6 +2353,61 @@ describe("an unattended run", () => {
     expect(reply).toBe("partial\n\n⏹️ Stopped: reached 1 turns.");
     expect(a.prompts).toEqual(["cron work"]);
     expect(a.models).toEqual([]);
+  });
+
+  test("a cron task's prompt goes to its place, labelled with the entry, and the run goes on after the answer", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    gatedCall(h, svc, h.next());
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+    expect(placeOut.approvals[0]).toMatchObject({ tool: "bash", detail: "rm -rf build", attached: false, session: { title: "nightly" } });
+    expect(svc.pendingAll()[0]!.from).toBe("nightly");
+    expect(await svc.answerById(placeOut.approvals[0]!.id, "once")).toBe(true);
+    expect(await run).toBe("ran it");
+    expect(placeOut.settled).toEqual(["✅ Allowed once."]);
+    expect(placeOut.replies).toEqual([]);
+    expect(placeOut.progressLines).toEqual([]);
+  });
+
+  test("an upkeep run and a run without an entry name still ask nobody", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+
+    gatedCall(h, svc, h.next());
+    expect(await h.router.unattended(place, "upkeep work", [], cron, { upkeep: true, entryName: "x" })).toBe("not run");
+    expect(placeOut.approvals).toEqual([]);
+
+    gatedCall(h, svc, h.next());
+    expect(await h.router.unattended(place, "cron work", [], cron)).toBe("not run");
+    expect(placeOut.approvals).toEqual([]);
+  });
+
+  test("an unreachable place: the prompt still waits in Activity", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc, outgoingFor: () => undefined } });
+    gatedCall(h, svc, h.next());
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => svc.pendingAll().length === 1);
+    expect(await svc.answerById(svc.pendingAll()[0]!.id, "once")).toBe(true);
+    expect(await run).toBe("ran it");
+  });
+
+  test("shutdown while a cron prompt waits settles it as stopped and leaves the trigger to resume", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    gatedCall(h, svc, h.next());
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+    await h.router.shutdown();
+    await expect(run).rejects.toBeInstanceOf(RunInterruptedError);
+    expect(placeOut.settled).toEqual(["⏹️ Not run: the run was stopped."]);
   });
 });
 

@@ -286,6 +286,7 @@ export class RouterSubagents {
         text,
         role: resolved,
         attended: parent.attended,
+        ...(parent.cron ? { cron: parent.cron } : {}),
         ...(parent.preGrants ? { preGrants: parent.preGrants } : {}),
         trigger: "subagent",
         ownerText: "",

@@ -9,7 +9,7 @@ import { parseModelRef, type ModelRef } from "../src/models/ref.ts";
 import { GoalStore, openDb, PlanStore, SessionStore } from "../src/store/db.ts";
 
 type Msg = { role: string; content?: unknown; stopReason?: string; errorMessage?: string };
-type Script = (agent: FakeAgent, text: string, events?: RunEvents) => Promise<void> | void;
+type Script = (agent: FakeAgent, text: string, events?: RunEvents, signal?: AbortSignal) => Promise<void> | void;
 
 const refString = (r: ModelRef) => `${r.provider}/${r.model}${r.level ? `:${r.level}` : ""}`;
 const assistant = (text: string, stopReason = "stop"): Msg => ({ role: "assistant", content: [{ type: "text", text }], stopReason });
@@ -41,6 +41,7 @@ export class FakeAgent implements Agent {
   compactError: Error | undefined;
   private readonly scripts: Script[] = [];
   private onAbort: (() => void) | undefined;
+  private abortCtrl: AbortController | undefined;
   private abortRequested = false;
   private run: Msg[] | undefined;
 
@@ -105,10 +106,13 @@ export class FakeAgent implements Agent {
     const run: Msg[] = [];
     this.run = run;
     this.messages.push({ role: "user", content: text });
+    const ctrl = new AbortController();
+    this.abortCtrl = ctrl;
     try {
       const s = this.scripts.shift() ?? ((a) => { a.emit(assistant("ok")); });
-      await s(this, text, events);
+      await s(this, text, events, ctrl.signal);
     } finally {
+      this.abortCtrl = undefined;
       this.isStreaming = false;
       this.run = undefined;
     }
@@ -118,7 +122,7 @@ export class FakeAgent implements Agent {
     if (this.steerError) throw this.steerError;
     this.steered.push(text);
   }
-  async abort(): Promise<void> { this.aborted++; this.abortRequested = true; this.onAbort?.(); }
+  async abort(): Promise<void> { this.aborted++; this.abortRequested = true; this.abortCtrl?.abort(); this.onAbort?.(); }
   async setModel(ref: ModelRef): Promise<void> {
     if (this.setModelError) throw this.setModelError;
     const refused = this.refusedModels.get(`${ref.provider}/${ref.model}`);

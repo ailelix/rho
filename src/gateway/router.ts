@@ -50,6 +50,7 @@ import { RouterSessionOps } from "./session-ops.ts";
 import { RouterSubagents } from "./subagents.ts";
 import { formatElapsed, RouterViews } from "./views.ts";
 import { undoCommand } from "../undo/command.ts";
+import { promptOnlyOut } from "./cron-prompts.ts";
 
 export type { BtwOpenRequest, OpenRequest, RouterOptions, SubagentOptions } from "./router-core.ts";
 
@@ -184,6 +185,8 @@ export class Router implements Gateway, RouterApi {
       onSessionFile?: (file: string) => void;
       /** The cron entry's prompt the approval run is shown; `text` when absent (a resumed trigger passes its entry's body). */
       ownerText?: string;
+      /** Display name for the cron entry, used to label approval prompts in the place and Activity. */
+      entryName?: string;
       /** Activity trigger for fresh unattended runs; defaults to `"cron"`. */
       trigger?: "cron" | "webhook";
     },
@@ -197,6 +200,15 @@ export class Router implements Gateway, RouterApi {
     s.interruptedByShutdown = false;
     // The entry's body is the run's owner message, so a subagent it opens inherits the owner's words.
     s.runOwnerMessages = [o?.ownerText ?? text];
+    const cron = o?.entryName && !o.upkeep ? { entry: o.entryName } : undefined;
+    if (cron) {
+      s.title = cron.entry;
+      const key = placeId(place);
+      s.sink.point({
+        kind: "detached",
+        out: promptOnlyOut(this.core.o.outgoingFor(key), (m) => this.core.log.warn(m, key)),
+      });
+    }
     this.core.sessions.set(id, s);
     s.running = true;
     try {
@@ -209,6 +221,7 @@ export class Router implements Gateway, RouterApi {
         text,
         role,
         attended: false,
+        ...(cron ? { cron } : {}),
         preGrants,
         trigger: existingFile ? "resume" : (o?.trigger ?? "cron"),
         ...(o?.ownerText !== undefined ? { ownerText: o.ownerText } : {}),
@@ -544,6 +557,7 @@ export class Router implements Gateway, RouterApi {
     s.abortRequested = false;
     s.turns = 0;
     s.attended = o.attended;
+    s.cron = o.cron;
     s.preGrants = o.preGrants;
     const { sink } = s;
     const ownerSid = this.core.ownerSessionId(s);
@@ -596,6 +610,7 @@ export class Router implements Gateway, RouterApi {
     }
     this.core.o.approvals?.beginRun(s.id, {
       out: sink, runId, ownerText: o.ownerText ?? o.text, attended: o.attended,
+      ...(o.cron ? { cron: o.cron } : {}),
       ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
       ...(ownerSid ? { sessionId: ownerSid } : {}),
       ...(o.ownerMessages ? { ownerMessages: o.ownerMessages } : {}),

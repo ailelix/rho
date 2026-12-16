@@ -3,7 +3,7 @@ import { RESUME_PROMPT } from "../gateway/router-core.ts";
 import { log, type Logger } from "../log.ts";
 import type { ResolvedRole } from "../models/roles.ts";
 import type { RunTaskOptions } from "./scheduler.ts";
-import { SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
+import { entryName, SILENT_PLACE, type CronEntry, type CronStore, type CronTrigger } from "./store.ts";
 
 const UPKEEP_FALLBACK_WINDOW_MS = 24 * 60 * 60_000;
 
@@ -56,6 +56,7 @@ export function cronTaskRunner(o: {
       persistFile?: boolean;
       onSessionFile?: (file: string) => void;
       ownerText?: string;
+      entryName?: string;
       trigger?: "cron" | "webhook";
     },
   ) => Promise<string>;
@@ -94,6 +95,7 @@ export function cronTaskRunner(o: {
       persistFile: true,
       // A resumed trigger is prompted with RESUME_PROMPT; its approvals still judge against the entry's own prompt.
       ownerText: entry.body,
+      entryName: entryName(entry),
       ...(typeof trigger.payload === "string" ? { trigger: "webhook" as const } : {}),
       ...(opts?.resume && trigger.sessionFile ? { sessionFile: trigger.sessionFile } : {}),
       ...(opts?.onSessionFile ? { onSessionFile: opts.onSessionFile } : {}),
