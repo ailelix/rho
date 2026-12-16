@@ -43,6 +43,10 @@ export interface RunInfo {
   nonOwnerContext?: string[];
   /** A message from an external A2A agent that started this run; never the owner's words. */
   peerRequest?: PeerRequest;
+  /** Set on a cron task's run (and its subagents): prompts go to the entry's place and wait `cron_timeout_seconds`. */
+  cron?: { entry: string };
+  /** The run's `runs.max_minutes` clock; paused while a prompt waits for the owner. */
+  clock?: { pause(): void; resume(): void };
 }
 export type AnswerResult = "answered" | "nothing" | "not-offered";
 
@@ -56,6 +60,7 @@ export interface PendingApproval {
   reasons: string[];
   choices: ApprovalChoice[];
   escalated?: string;
+  from?: string;
 }
 export interface ApprovalControl {
   beginRun(place: string, run: RunInfo): void;
@@ -78,6 +83,8 @@ export interface ApprovalControl {
   confirm(key: string, out: ApprovalOut, view: { tool: string; detail: string; fullDetail?: string; reasons: string[] }, o?: { signal?: AbortSignal; runless?: boolean }): Promise<boolean>;
   /** Whether the place's current run is attended (true when no run is active). */
   attended?(place: string): boolean;
+  /** Of `keys` that currently have a prompt shown, the one shown first. */
+  oldestPending?(keys: readonly string[]): string | undefined;
 }
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
@@ -234,7 +241,15 @@ export class Approvals implements ApprovalControl {
       reasons: [...s.view.reasons],
       choices: [...s.view.choices],
       ...(s.view.escalated !== undefined ? { escalated: s.view.escalated } : {}),
+      ...(s.run?.info.cron ? { from: s.run.info.cron.entry } : {}),
     }));
+  }
+  oldestPending(keys: readonly string[]): string | undefined {
+    const wanted = new Set(keys);
+    for (const key of this.shown.keys()) {
+      if (wanted.has(key)) return key;
+    }
+    return undefined;
   }
   pendingTool(place: string): string | undefined { return this.shown.get(place)?.view.tool; }
   attended(place: string): boolean { const r = this.runs.get(place); return r === undefined ? true : r.info.attended; }
@@ -410,7 +425,8 @@ export class Approvals implements ApprovalControl {
     place: string, run: RunState | undefined, call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal },
     v: { reasons: string[]; onceOnly: boolean; alwaysRules: string[] },
   ): Promise<Outcome> {
-    const out = run?.info.attended ? run.info.out : undefined;
+    const asks = run?.info.attended || run?.info.cron !== undefined;
+    const out = asks ? run?.info.out : undefined;
     const desc = describeCallForApproval(call);
     const base = {
       tool: call.tool,
@@ -424,7 +440,7 @@ export class Approvals implements ApprovalControl {
     if (!run) return deny(NOBODY);
     // One timed-out prompt means the owner is away. In ask mode every approval is a prompt, so skip it; in
     // auto mode the decider still judges, and only an escalation it cannot settle is skipped.
-    if (run.info.attended && out && run.ownerAway && (this.o.config.mode === "ask" || v.onceOnly)) {
+    if (out && run.ownerAway && (this.o.config.mode === "ask" || v.onceOnly)) {
       return this.skip(run, call.tool, desc.detail);
     }
     if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
@@ -437,7 +453,7 @@ export class Approvals implements ApprovalControl {
     if (this.o.config.mode === "ask") return this.prompt(place, run, out as ApprovalOut, o, view);
 
     // auto mode
-    if (run.denials >= MAX_AUTO_DENIALS) return out ? this.prompt(place, run, out, o, view) : deny(NOBODY, undefined, true);
+    if (run.denials >= MAX_AUTO_DENIALS) return run.info.attended && out ? this.prompt(place, run, out, o, view) : deny(NOBODY, undefined, true);
     // In an unattended run every answer but APPROVE counts toward the stop, so a dead approval model cannot keep a run going.
     const refused = (why: string, log?: string): Outcome => {
       if (run.info.attended) return deny(why, log);
@@ -575,6 +591,7 @@ export class Approvals implements ApprovalControl {
   private wait(place: string, view: ApprovalView, signal: AbortSignal | undefined, handle: ApprovalHandle, run: RunState | undefined): Promise<Signal> {
     return new Promise<Signal>((resolve) => {
       let done = false;
+      let paused = false;
       let cancel = () => {};
       const onAbort = () => finish("abort");
       const finish = (s: Signal) => {
@@ -584,14 +601,21 @@ export class Approvals implements ApprovalControl {
         signal?.removeEventListener("abort", onAbort);
         this.shown.delete(place);
         this.byId.delete(view.id);
+        if (paused) {
+          paused = false;
+          run?.info.clock?.resume();
+        }
         this.o.onPromptChange?.();
         resolve(s);
       };
-      cancel = this.after(() => finish("timeout"), this.o.config.timeoutSeconds * 1000);
+      const waitSeconds = run?.info.cron ? this.o.config.cronTimeoutSeconds : this.o.config.timeoutSeconds;
+      cancel = this.after(() => finish("timeout"), waitSeconds * 1000);
       let settled!: (line: string) => void;
       const outcome = new Promise<string>((r) => { settled = r; });
       this.shown.set(place, { ...(run ? { run } : {}), view, resolve: finish, handle, outcome, settled });
       this.byId.set(view.id, place);
+      run?.info.clock?.pause();
+      paused = true;
       this.o.onPromptChange?.();
       if (signal?.aborted) finish("abort");
       else signal?.addEventListener("abort", onAbort, { once: true });

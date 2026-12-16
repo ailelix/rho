@@ -63,7 +63,7 @@ function setup(
   const out = recorder();
   const begin = (o: Partial<RunInfo> = {}) => svc.beginRun(P, { out, ownerText: "clean up", attended: true, ...o });
   begin();
-  return { svc, out, decider, timers, grants, rulesPath, lines, records, begin };
+  return { svc, out, decider, timers, grants, rulesPath, lines, records, begin, config };
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const live = (t: { cancelled: boolean }[]) => t.filter((x) => !x.cancelled).length;
@@ -1140,5 +1140,195 @@ describe("approval records", () => {
     svc.setConfigRules({ allow: [], ask: [], deny: ["Bash(echo ok)"] });
     const denied = await svc.check(P, bash("echo ok"), { sessionFile: SF });
     expect(denied).toMatchObject({ allow: false });
+  });
+});
+
+describe("a cron task asks the owner", () => {
+  const cronRun = { attended: false, cron: { entry: "nightly" } } as const;
+
+  test("auto: an escalation prompts the owner instead of being refused", async () => {
+    const { svc, out, decider, begin } = setup("auto");
+    begin(cronRun);
+    decider.next = { verdict: "ESCALATE", reason: "unclear intent" };
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1);
+    expect(out.approvals[0]!.escalated).toBe("unclear intent");
+    await svc.answer(P, "once");
+    expect(await p).toEqual({ allow: true });
+    expect(svc.skippedOf(P)).toEqual([]);
+  });
+
+  test("ask: a call needing approval prompts instead of being denied", async () => {
+    const { svc, out, begin } = setup("ask");
+    begin(cronRun);
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1);
+    expect(out.approvals[0]!.choices).toEqual(["once", "session", "always", "deny"]);
+    await svc.answer(P, "once");
+    expect(await p).toEqual({ allow: true });
+  });
+
+  test("an always-ask call prompts with once and deny", async () => {
+    const { svc, out, begin } = setup("auto");
+    begin(cronRun);
+    const p = svc.check(P, kill, { sessionFile: SF });
+    await tick();
+    expect(out.approvals).toHaveLength(1);
+    expect(out.approvals[0]!.choices).toEqual(["once", "deny"]);
+    await svc.answer(P, "once");
+    expect(await p).toEqual({ allow: true });
+  });
+
+  test("auto: a model denial and a decider failure still do not prompt", async () => {
+    const { svc, out, decider, begin } = setup("auto");
+    begin(cronRun);
+    decider.next = { verdict: "DENY", reason: "no" };
+    expect(await svc.check(P, rmrf, { sessionFile: SF })).toMatchObject({ allow: false });
+    decider.next = new Error("down");
+    expect(await svc.check(P, rmrf, { sessionFile: SF })).toMatchObject({ allow: false });
+    expect(out.approvals).toEqual([]);
+  });
+
+  test("three model denials still end the run", async () => {
+    const { svc, out, decider, begin } = setup("auto");
+    begin(cronRun);
+    decider.next = { verdict: "DENY", reason: "no" };
+    expect(await svc.check(P, rmrf, { sessionFile: SF })).toMatchObject({ allow: false, endRun: false });
+    expect(await svc.check(P, rmrf, { sessionFile: SF })).toMatchObject({ allow: false, endRun: false });
+    expect(await svc.check(P, rmrf, { sessionFile: SF })).toMatchObject({ allow: false, endRun: true });
+    expect(out.approvals).toEqual([]);
+  });
+
+  test("the owner's denials do not count toward the stop", async () => {
+    const { svc, out, begin } = setup("ask");
+    begin(cronRun);
+    for (let i = 0; i < 3; i++) {
+      const p = svc.check(P, rmrf, { sessionFile: SF });
+      await tick();
+      expect(out.approvals).toHaveLength(i + 1);
+      expect(await svc.answer(P, "deny")).toBe("answered");
+      expect(await p).toMatchObject({ allow: false, endRun: false });
+    }
+  });
+
+  test("a prompt waits cron_timeout_seconds; a timeout skips it and later prompts", async () => {
+    const { svc, out, timers, begin } = setup("ask");
+    begin(cronRun);
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    const active = timers.filter((t) => !t.cancelled);
+    expect(active).toHaveLength(1);
+    expect(active[0]!.ms).toBe(43_200_000);
+    active[0]!.fn();
+    expect(await p).toMatchObject({ allow: false, endRun: false, message: OWNER_AWAY_MESSAGE });
+    expect(out.settled).toEqual(["⌛ Timed out; skipped, waiting for the owner"]);
+
+    const second = await svc.check(P, kill, { sessionFile: SF });
+    expect(second).toMatchObject({ allow: false, endRun: false, message: OWNER_AWAY_MESSAGE });
+    expect(out.approvals).toHaveLength(1);
+    expect(svc.skippedOf(P)).toHaveLength(2);
+  });
+
+  test("a changed cron_timeout_seconds applies to the next prompt, not the waiting one", async () => {
+    const { svc, timers, begin, config } = setup("ask");
+    begin(cronRun);
+    const p1 = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(timers.filter((t) => !t.cancelled)[0]!.ms).toBe(43_200_000);
+    config.cronTimeoutSeconds = 60;
+    await svc.answer(P, "once");
+    await p1;
+
+    const p2 = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(timers.filter((t) => !t.cancelled)[0]!.ms).toBe(60_000);
+    await svc.answer(P, "once");
+    await p2;
+  });
+
+  test("an attended run still waits timeout_seconds", async () => {
+    const { svc, timers } = setup("ask");
+    const p = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    expect(timers.filter((t) => !t.cancelled)[0]!.ms).toBe(300_000);
+    await svc.answer(P, "once");
+    await p;
+  });
+
+  test("the clock pauses while a prompt waits and resumes when it settles", async () => {
+    for (const attended of [false, true]) {
+      const events: string[] = [];
+      const clock = { pause: () => events.push("pause"), resume: () => events.push("resume") };
+      const runInfo = attended ? { attended: true, clock } : { ...cronRun, clock };
+      const { svc, timers, begin } = setup("ask");
+
+      // Answer
+      begin(runInfo);
+      const p1 = svc.check(P, rmrf, { sessionFile: SF });
+      await tick();
+      expect(events).toEqual(["pause"]);
+      await svc.answer(P, "once");
+      await p1;
+      expect(events).toEqual(["pause", "resume"]);
+
+      // Timeout
+      events.length = 0;
+      begin(runInfo);
+      const p2 = svc.check(P, rmrf, { sessionFile: SF });
+      await tick();
+      timers.filter((t) => !t.cancelled)[0]!.fn();
+      await p2;
+      expect(events).toEqual(["pause", "resume"]);
+
+      // endRun while waiting
+      events.length = 0;
+      begin(runInfo);
+      const p3 = svc.check(P, rmrf, { sessionFile: SF });
+      await tick();
+      svc.endRun(P);
+      await p3;
+      expect(events).toEqual(["pause", "resume"]);
+    }
+  });
+
+  test("pendingAll names the cron entry", async () => {
+    const { svc, begin } = setup("ask");
+    begin(cronRun);
+    const p1 = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    const cronPending = svc.pendingAll();
+    expect(cronPending).toHaveLength(1);
+    expect(cronPending[0]!.from).toBe("nightly");
+    await svc.answer(P, "once");
+    await p1;
+
+    begin({ attended: true });
+    const p2 = svc.check(P, rmrf, { sessionFile: SF });
+    await tick();
+    const attPending = svc.pendingAll();
+    expect(attPending).toHaveLength(1);
+    expect("from" in attPending[0]!).toBe(false);
+    await svc.answer(P, "once");
+    await p2;
+  });
+
+  test("oldestPending picks, among the keys, the prompt shown first", async () => {
+    const { svc, out } = setup("ask");
+    svc.beginRun("k1", { out, ...cronRun, ownerText: "x" });
+    svc.beginRun("k2", { out, ...cronRun, ownerText: "x" });
+    const p1 = svc.check("k1", rmrf, { sessionFile: SF });
+    await tick();
+    const p2 = svc.check("k2", rmrf, { sessionFile: SF });
+    await tick();
+
+    expect(svc.oldestPending(["k2", "k1"])).toBe("k1");
+    await svc.answer("k1", "once");
+    await p1;
+    expect(svc.oldestPending(["k1", "k2"])).toBe("k2");
+    expect(svc.oldestPending(["none"])).toBeUndefined();
+    await svc.answer("k2", "once");
+    await p2;
   });
 });
