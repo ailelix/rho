@@ -420,7 +420,7 @@
           <div class="muted sub strong">{t("pinned.approvals")}</div>
           {#each pinned.waiting.approvals as prompt (prompt.id)}
             <div class="prompt">
-              <div class="mono sub"><strong>{prompt.tool}</strong> · {prompt.place}</div>
+              <div class="mono sub"><strong>{prompt.tool}</strong> · {prompt.from ? `⏰ ${prompt.from}` : prompt.place}</div>
               <div class="prompt-detail">{prompt.detail}</div>
               {#if prompt.escalated}<div class="muted sub">{prompt.escalated}</div>{/if}
               <div class="btn-row">

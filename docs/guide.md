@@ -72,6 +72,8 @@ Ask rho in chat, or use the command:
 /cron pause | resume | delete <id>
 ```
 
+A scheduled or webhook-triggered task can also pause to ask for your approval — see [Approval](#approval).
+
 ### Webhook triggers
 
 Any cron entry (`task`, `job`, or `watch`) can use `"webhook"` as its schedule instead of a time. Creating or switching an entry to `webhook` prints its URL path (`POST /hook/<id>`) and a one-time token; `/cron token <id>` (or **Reset token** in the WebUI) replaces it.
@@ -144,6 +146,8 @@ rho asks before the agent does something risky. In `ask` mode you get a prompt w
 - rho's own config, `~/.ssh`, and credential files always ask
 
 If you step away and a prompt times out, rho skips that step instead of retrying, skips later prompts in the same run, and lists what it skipped at the end of the reply. Your next message clears that state
+
+A cron task asks you as a conversation does. The prompt goes to the entry's place and to Activity's "Waiting for you", labelled with the entry's name. Answer with the buttons, Activity, or `/approval` / `/deny` in that place. It waits `cron_timeout_seconds` (12 hours by default); while it waits the task holds, and later timed triggers of that entry are skipped.
 
 ```text
 /approval [once|session|always] [id]   approve the pending call
