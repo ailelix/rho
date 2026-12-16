@@ -826,3 +826,38 @@ test("a cron parent's subagent asks like its parent", async () => {
   expect(subRun.cron).toEqual({ entry: "nightly" });
   expect(subRun.attended).toBe(false);
 });
+
+test("a cron parent's running subagent still refuses subagent_send", async () => {
+  const sub = new FakeAgent();
+  const held = sub.hold();
+  let parentState!: ParentState;
+  let subId = "";
+  let router!: Router;
+  const { router: r } = setup({
+    opts: {
+      open: async (open) => {
+        const parent = new FakeAgent();
+        parent.script(async (self) => {
+          parentState = router.sessionState(open.sessionId);
+          await router.runSubagent(parentState, "task text", "smol");
+          self.emit({ role: "assistant", content: [{ type: "text", text: "parent done" }], stopReason: "stop" });
+        });
+        return parent;
+      },
+      openSubagent: async (open) => {
+        subId = open.sessionId;
+        return sub;
+      },
+    },
+  });
+  router = r;
+  const run = router.unattended(place, "cron entry body", [], { primary, fallback: [] }, { entryName: "nightly" });
+  await waitFor(() => sub.isStreaming);
+
+  await expect(router.sendToSubagent(parentState, subId, "more")).rejects.toThrow(/is no longer available/);
+  expect(sub.steered).toEqual([]);
+  expect(sub.prompts).toEqual(["task text"]);
+
+  held.release("sub done");
+  expect(await run).toContain("parent done");
+});

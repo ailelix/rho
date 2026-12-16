@@ -212,6 +212,8 @@ export interface SessionState {
     background: boolean;
     bgStopped: boolean;
   };
+  /** The session whose run opened this subagent, set for every subagent (kept or not); only the run clock's pause walk reads it. */
+  openedBy?: SessionState;
   /** Usage attribution metadata for non-persisted / subagent / fallback runs. */
   upkeep?: boolean;
   cronEntryId?: string;

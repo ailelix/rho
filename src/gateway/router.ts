@@ -610,7 +610,7 @@ export class Router implements Gateway, RouterApi {
       if (words.length > 0) recentOwnerMessages = words.slice(-5);
     }
     const walkClock = (method: "pause" | "resume") => {
-      for (let cur: SessionState | undefined = s; cur; cur = cur.subagent?.parent) {
+      for (let cur: SessionState | undefined = s; cur; cur = cur.openedBy) {
         cur.clock?.[method]();
       }
     };
