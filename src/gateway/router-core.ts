@@ -494,8 +494,13 @@ export class RouterCore {
 
   /** The state of a session named by id (any length of prefix), or the error text. */
   byId(id: string, withSubagents = false): { id: string } | { error: string } {
-    const live = withSubagents ? [...this.sessions.values()].flatMap((s) => [...s.subagents].map((x) => x.id)) : [];
-    return resolveId(id, [...this.o.store.ids(), ...live]);
+    const live = withSubagents
+      ? [...this.sessions.values()].flatMap((s) => [
+          ...(s.cron ? [s.id] : []),
+          ...[...s.subagents].map((x) => x.id),
+        ])
+      : [];
+    return resolveId(id, [...new Set([...this.o.store.ids(), ...live])]);
   }
 
   /** Detaches the session's agent first, so a run meanwhile opens a fresh one, then closes it. */

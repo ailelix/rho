@@ -2480,6 +2480,149 @@ describe("an unattended run", () => {
   });
 });
 
+describe("answering a cron prompt from its place", () => {
+  test("/approval with no id answers it", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    gatedCall(h, svc, h.next());
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+
+    const cmdOut = recorder();
+    await h.router.message(place, cmdOut, "/approval");
+    expect(await run).toBe("ran it");
+    expect(cmdOut.replies).not.toContain("Nothing is waiting for approval.");
+    expect(placeOut.settled).toEqual(["✅ Allowed once."]);
+  });
+
+  test("/deny with no id denies it", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    gatedCall(h, svc, h.next());
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+
+    const cmdOut = recorder();
+    await h.router.message(place, cmdOut, "/deny");
+    expect(await run).toBe("not run");
+    expect(placeOut.settled).toEqual(["🚫 Denied."]);
+  });
+
+  test("the owner's attached session is answered first", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+
+    // Cron prompt waits first, then the owner's attached session also waits.
+    gatedCall(h, svc, h.next());
+    const cronRun = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+
+    gatedCall(h, svc, h.next());
+    const ownerOut = recorder();
+    await h.router.message(place, ownerOut, "clean up");
+    await waitFor(() => ownerOut.approvals.length === 1);
+
+    // First /approval answers the owner's attached session; the cron prompt still waits.
+    await h.router.message(place, recorder(), "/approval");
+    await h.router.whenIdle(place);
+    expect(ownerOut.replies).toEqual(["ran it"]);
+    expect(svc.pendingAll()).toHaveLength(1);
+    expect(svc.pendingAll()[0]!.from).toBe("nightly");
+
+    // Second /approval answers the cron prompt.
+    await h.router.message(place, recorder(), "/approval");
+    expect(await cronRun).toBe("ran it");
+    expect(svc.pendingAll()).toEqual([]);
+  });
+
+  test("two cron prompts: the oldest first", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+
+    gatedCall(h, svc, h.next());
+    const run1 = h.router.unattended(place, "first", [], cron, { entryName: "first-job" });
+    await waitFor(() => placeOut.approvals.length === 1);
+
+    gatedCall(h, svc, h.next());
+    const run2 = h.router.unattended(place, "second", [], cron, { entryName: "second-job" });
+    await waitFor(() => placeOut.approvals.length === 2);
+
+    await h.router.message(place, recorder(), "/approval");
+    expect(await run1).toBe("ran it");
+    expect(svc.pendingAll().map((p) => p.from)).toEqual(["second-job"]);
+
+    await h.router.message(place, recorder(), "/approval");
+    expect(await run2).toBe("ran it");
+    expect(svc.pendingAll()).toEqual([]);
+  });
+
+  test("/approval once <short> and /deny <short> use the id shown on the prompt", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+
+    gatedCall(h, svc, h.next());
+    const run1 = h.router.unattended(place, "first", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+    const short1 = placeOut.approvals[0]!.session!.short;
+
+    await h.router.message(place, recorder(), `/approval once ${short1}`);
+    expect(await run1).toBe("ran it");
+
+    gatedCall(h, svc, h.next());
+    const run2 = h.router.unattended(place, "second", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 2);
+    const short2 = placeOut.approvals[1]!.session!.short;
+
+    await h.router.message(place, recorder(), `/deny ${short2}`);
+    expect(await run2).toBe("not run");
+  });
+
+  test("/stop <short> stops a waiting cron run", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    gatedCall(h, svc, h.next());
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+    const short = placeOut.approvals[0]!.session!.short;
+
+    const cmdOut = recorder();
+    await h.router.message(place, cmdOut, `/stop ${short}`);
+    expect(cmdOut.replies).toEqual(["⏹️ Stopped."]);
+    await run;
+    expect(placeOut.settled).toEqual(["⏹️ Not run: the run was stopped."]);
+  });
+
+  test("another place sees nothing", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    gatedCall(h, svc, h.next());
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+
+    const otherOut = recorder();
+    await h.router.message(other, otherOut, "/approval");
+    expect(otherOut.replies).toEqual(["Nothing is waiting for approval."]);
+    expect(svc.pendingAll()).toHaveLength(1);
+
+    await h.router.message(place, recorder(), "/approval");
+    expect(await run).toBe("ran it");
+  });
+});
+
 describe("an unattended run under reflect", () => {
   test("is reviewed like any other run when the role is configured", async () => {
     let reviews = 0;

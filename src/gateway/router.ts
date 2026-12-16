@@ -1168,14 +1168,21 @@ export class Router implements Gateway, RouterApi {
       sid = r.id;
     } else {
       // The attached session's prompt, or a running subagent's: its subagents' prompts count as its own.
-      const rec = this.core.o.store.attached(placeId(place));
+      const here = placeId(place);
+      const rec = this.core.o.store.attached(here);
       // A command's install prompt or /btw prompt in a place is asked under its own key.
       const keys = [
         ...(rec ? [rec.id, ...[...(this.core.sessions.get(rec.id)?.subagents ?? [])].map((x) => x.id)] : []),
         btwApprovalKey(place),
         placeApprovalKey(place),
       ];
-      sid = keys.find((k) => this.core.o.approvals?.pending(k)) ?? rec?.id;
+      const cronKeys = [...this.core.sessions.values()]
+        .filter((s) => s.cron && s.place && placeId(s.place) === here)
+        .flatMap((s) => [s.id, ...[...s.subagents].map((x) => x.id)]);
+      const approvals = this.core.o.approvals;
+      sid = keys.find((k) => approvals?.pending(k))
+        ?? (approvals?.oldestPending ? approvals.oldestPending(cronKeys) : cronKeys.find((k) => approvals?.pending(k)))
+        ?? rec?.id;
     }
     return this.answered(sid ? ((await this.core.o.approvals?.answer(sid, choice)) ?? "nothing") : "nothing");
   }
