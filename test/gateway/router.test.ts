@@ -2409,6 +2409,75 @@ describe("an unattended run", () => {
     await expect(run).rejects.toBeInstanceOf(RunInterruptedError);
     expect(placeOut.settled).toEqual(["⏹️ Not run: the run was stopped."]);
   });
+
+  test("a waiting cron prompt stops the max_minutes clock", async () => {
+    const svc = realApprovals();
+    const h = setup({ opts: { approvals: svc } });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    let releaseAfter!: () => void;
+    const afterGate = new Promise<void>((r) => { releaseAfter = r; });
+    h.next().script(async (ag) => {
+      const key = h.requests[h.opened.indexOf(ag)]!.approvalKey;
+      const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl" });
+      await afterGate;
+      ag.emit({ role: "assistant", content: [{ type: "text", text: r.allow ? "ran it" : "not run" }], stopReason: "stop" });
+    });
+
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+    expect(h.timers).toEqual([]);
+
+    h.clock.t += 5 * 60 * 60_000;
+    expect(await svc.answerById(placeOut.approvals[0]!.id, "once")).toBe(true);
+    await waitFor(() => h.timers.length === 1);
+    expect(h.timers.map((t) => t.ms)).toEqual([20 * 60_000]);
+
+    releaseAfter();
+    const reply = await run;
+    expect(reply).toBe("ran it");
+    expect(reply).not.toContain("reached 20 minutes");
+  });
+
+  test("a subagent's prompt pauses its parent's clock too", async () => {
+    const svc = realApprovals();
+    let releaseSub!: () => void;
+    const subGate = new Promise<void>((r) => { releaseSub = r; });
+    const h = setup({
+      opts: {
+        approvals: svc,
+        roles: new Map([["default", cron], ["smol", cron]]),
+        openSubagent: async (req) => {
+          const sub = new FakeAgent();
+          sub.script(async (ag) => {
+            const r = await svc.check(req.approvalKey, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl" });
+            await subGate;
+            ag.emit({ role: "assistant", content: [{ type: "text", text: r.allow ? "sub ran" : "sub denied" }], stopReason: "stop" });
+          });
+          return sub;
+        },
+      },
+    });
+    const placeOut = recorder();
+    h.outs.set(storeKey(place), placeOut);
+    h.next().script(async () => {
+      const parent = h.router.sessionState(h.requests[0]!.sessionId);
+      const reply = await h.router.runSubagent(parent, "sub task", "smol");
+      h.opened[0]!.emit({ role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop" });
+    });
+
+    const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
+    await waitFor(() => placeOut.approvals.length === 1);
+    expect(h.timers).toEqual([]);
+
+    h.clock.t += 5 * 60 * 60_000;
+    expect(await svc.answerById(placeOut.approvals[0]!.id, "once")).toBe(true);
+    await waitFor(() => h.timers.length === 2);
+    expect(h.timers.map((t) => t.ms)).toEqual([20 * 60_000, 20 * 60_000]);
+
+    releaseSub();
+    expect(await run).toBe("sub ran");
+  });
 });
 
 describe("an unattended run under reflect", () => {

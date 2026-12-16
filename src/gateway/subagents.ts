@@ -183,7 +183,7 @@ export class RouterSubagents {
     if (parent.peerRequest) s.peerRequest = parent.peerRequest;
     s.cronEntryId = parent.cronEntryId;
     s.parentSessionId = this.core.ownerSessionId(parent);
-    if (keepable) {
+    if (!o?.install && !this.core.commandRuns.has(parent)) {
       const label = task.replace(/\s+/g, " ").trim();
       s.subagent = {
         parent,

@@ -50,6 +50,7 @@ import { RouterSessionOps } from "./session-ops.ts";
 import { RouterSubagents } from "./subagents.ts";
 import { formatElapsed, RouterViews } from "./views.ts";
 import { undoCommand } from "../undo/command.ts";
+import { pausableTimer } from "../utils/pausable-timer.ts";
 import { promptOnlyOut } from "./cron-prompts.ts";
 
 export type { BtwOpenRequest, OpenRequest, RouterOptions, SubagentOptions } from "./router-core.ts";
@@ -608,8 +609,14 @@ export class Router implements Gateway, RouterApi {
       const words = (await readSessionHistory(historyFile, false, undefined, this.core.o.skillsDir)).flatMap((e) => (e.kind === "you" ? [e.text] : []));
       if (words.length > 0) recentOwnerMessages = words.slice(-5);
     }
+    const walkClock = (method: "pause" | "resume") => {
+      for (let cur: SessionState | undefined = s; cur; cur = cur.subagent?.parent) {
+        cur.clock?.[method]();
+      }
+    };
     this.core.o.approvals?.beginRun(s.id, {
       out: sink, runId, ownerText: o.ownerText ?? o.text, attended: o.attended,
+      clock: { pause: () => walkClock("pause"), resume: () => walkClock("resume") },
       ...(o.cron ? { cron: o.cron } : {}),
       ...(o.preGrants?.length ? { preGrants: o.preGrants } : {}),
       ...(ownerSid ? { sessionId: ownerSid } : {}),
@@ -621,7 +628,8 @@ export class Router implements Gateway, RouterApi {
     });
     const { runs, store } = this.core.o;
     const sendFailed = (what: string) => (e: unknown) => this.core.log.warn(`${what} failed: ${errMsg(e)}`, ctx);
-    let cancelLimit: (() => void) | undefined;
+    s.clock = undefined;
+    const cancelLimit = () => s.clock?.cancel();
     let turns = 0;
     let outcome = "failed";
     try {
@@ -671,12 +679,16 @@ export class Router implements Gateway, RouterApi {
         return r;
       };
       if (runs.maxMinutes > 0) {
-        cancelLimit = this.core.after(() => {
-          limitNote ??= `⏹️ Stopped: reached ${runs.maxMinutes} minutes.`;
-          s.abortRequested = true;
-          s.reflectAbort?.abort();
-          void agent.abort();
-        }, runs.maxMinutes * 60_000);
+        s.clock = pausableTimer(
+          { after: (f, ms) => this.core.after(f, ms), now: () => this.core.now() },
+          runs.maxMinutes * 60_000,
+          () => {
+            limitNote ??= `⏹️ Stopped: reached ${runs.maxMinutes} minutes.`;
+            s.abortRequested = true;
+            s.reflectAbort?.abort();
+            void agent.abort();
+          },
+        );
       }
 
       let reply: Reply = { kind: "aborted" };
@@ -774,7 +786,8 @@ export class Router implements Gateway, RouterApi {
         ...(skippedNow.length > 0 ? { skipped: skippedNow } : {}),
       });
       this.core.o.approvals?.endRun(s.id);
-      cancelLimit?.();
+      cancelLimit();
+      s.clock = undefined;
       this.core.log.info(`run end: ${turns} turns, ${outcome}, ${this.core.now() - started} ms`, ctx);
     }
   }

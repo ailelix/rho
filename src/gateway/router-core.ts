@@ -23,6 +23,7 @@ import { placeId, type Outgoing, type Place, type StatusView } from "./platform.
 import { SessionSink, type SinkMode } from "./sink.ts";
 import type { Titler } from "./title.ts";
 import type { PeerRequest } from "../utils/peer.ts";
+import type { PausableTimer } from "../utils/pausable-timer.ts";
 
 /** How a subagent is opened beyond its role: an install run gets only confined readers, stage, and search tools. */
 export interface SubagentOptions {
@@ -177,6 +178,8 @@ export interface SessionState {
   abortRequested: boolean;
   /** Cancels an in-flight reflect review when `/stop` or a time limit lands between turn end and reply. */
   reflectAbort?: AbortController;
+  /** Pausable `runs.max_minutes` limit timer for the active run; paused while an approval prompt waits. */
+  clock?: PausableTimer;
   /** Turns taken by the current (or last) run, for /session list and info. */
   turns: number;
   /** Timestamp when the active run started (`undefined` when idle), for `/status`. */
