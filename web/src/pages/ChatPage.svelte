@@ -70,7 +70,8 @@
 
   let status = $state<StatusView | null>(null);
   const todoFold = $derived(foldPlan(status?.plan));
-  let todoExpanded = $state(false);
+  let todoCollapsed = $state(false);
+  let todoShowAll = $state(false);
   let sessions = $state<WebSessionItem[]>([]);
   let commands = $state<CommandInfo[]>([]);
   let transcript = $state<TranscriptItem[]>([]);
@@ -321,7 +322,8 @@
         switchState = resetSwitch();
         stopSwitchTimer();
         status = frame.status;
-        todoExpanded = false;
+        todoCollapsed = false;
+        todoShowAll = false;
         sessions = frame.sessions;
         commands = frame.commands;
         transcript = mapHistory(frame.history);
@@ -350,7 +352,8 @@
         if (switchState.target !== null) return;
         stopSwitchTimer();
         transcript = mapHistory(frame.history);
-        todoExpanded = false;
+        todoCollapsed = false;
+        todoShowAll = false;
         windowStart = windowOnFrame(windowStart, "history", transcript.length);
         runStart = activeProgress !== undefined || activeDetails.length > 0 ? transcript.length : undefined;
         pinned = true;
@@ -722,6 +725,8 @@
     completions.length;
     pendingImages.length;
     pendingFiles.length;
+    todoCollapsed;
+    todoShowAll;
     void tick().then(() => {
       if (disposed) return;
       updateDockHeight();
@@ -1151,47 +1156,68 @@
 
     <div class="composer-dock" bind:this={dockEl}>
       {#if todoFold && !todoFold.allDone}
-        <div class="todo-card card" class:expanded={todoExpanded}>
+        <div class="todo-card card" class:collapsed={todoCollapsed} class:show-all={todoShowAll}>
           <button
             type="button"
             class="todo-heading"
-            aria-expanded={todoExpanded}
+            aria-expanded={!todoCollapsed}
             aria-controls="chat-todo-steps"
-            onclick={() => (todoExpanded = !todoExpanded)}
+            aria-label={todoCollapsed ? `${i18n.t("app.chat.todo.title")} · ${todoFold.done}/${todoFold.total}` : undefined}
+            title={todoCollapsed ? `${i18n.t("app.chat.todo.title")} · ${todoFold.done}/${todoFold.total}` : undefined}
+            onclick={() => {
+              todoCollapsed = !todoCollapsed;
+              if (todoCollapsed) todoShowAll = false;
+            }}
           >
-            <span>{i18n.t("app.chat.todo.title")} · {todoFold.done}/{todoFold.total}</span>
+            <span class="todo-count">
+              {#if todoCollapsed}
+                {todoFold.done}/{todoFold.total}
+              {:else}
+                {i18n.t("app.chat.todo.title")} · {todoFold.done}/{todoFold.total}
+              {/if}
+            </span>
             <Icon name="expand" size={15} />
           </button>
-          <div class="todo-steps" id="chat-todo-steps">
-            {#if todoExpanded}
-              {#each status?.plan ?? [] as step, i (i)}
-                <div
-                  class="todo-step"
-                  class:todo-done={step.status === "done"}
-                  class:todo-active={step.status === "in_progress"}
-                  class:todo-pending={step.status === "pending"}
-                >
-                  <span class="todo-mark">{step.status === "done" ? "✓" : step.status === "in_progress" ? "■" : "□"}</span>
-                  <span>{step.text}</span>
-                </div>
-              {/each}
-            {:else}
-              {#each todoFold.lines as line, i (i)}
-                <div
-                  class="todo-step"
-                  class:todo-done={line.kind === "done"}
-                  class:todo-active={line.kind === "active"}
-                  class:todo-pending={line.kind === "pending"}
-                >
-                  <span class="todo-mark">{line.kind === "done" ? "✓" : line.kind === "active" ? "■" : "□"}</span>
-                  <span>{line.kind === "done" ? i18n.t("app.chat.todo.done", { n: line.count }) : line.text}</span>
-                </div>
-              {/each}
-              {#if todoFold.more > 0}
-                <div class="todo-more muted">{i18n.t("app.chat.todo.more", { n: todoFold.more })}</div>
+          {#if !todoCollapsed}
+            <div class="todo-steps" id="chat-todo-steps">
+              {#if todoShowAll}
+                {#each status?.plan ?? [] as step, i (i)}
+                  <div
+                    class="todo-step"
+                    class:todo-done={step.status === "done"}
+                    class:todo-active={step.status === "in_progress"}
+                    class:todo-pending={step.status === "pending"}
+                  >
+                    <span class="todo-mark">{step.status === "done" ? "✓" : step.status === "in_progress" ? "■" : "□"}</span>
+                    <span>{step.text}</span>
+                  </div>
+                {/each}
+              {:else}
+                {#each todoFold.lines as line, i (i)}
+                  {#if line.kind === "done"}
+                    <button type="button" class="todo-step todo-done todo-expand-row" onclick={() => (todoShowAll = true)}>
+                      <span class="todo-mark">✓</span>
+                      <span>{i18n.t("app.chat.todo.done", { n: line.count })}</span>
+                    </button>
+                  {:else}
+                    <div
+                      class="todo-step"
+                      class:todo-active={line.kind === "active"}
+                      class:todo-pending={line.kind === "pending"}
+                    >
+                      <span class="todo-mark">{line.kind === "active" ? "■" : "□"}</span>
+                      <span>{line.text}</span>
+                    </div>
+                  {/if}
+                {/each}
+                {#if todoFold.more > 0}
+                  <button type="button" class="todo-more todo-expand-row muted" onclick={() => (todoShowAll = true)}>
+                    {i18n.t("app.chat.todo.more", { n: todoFold.more })}
+                  </button>
+                {/if}
               {/if}
-            {/if}
-          </div>
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -1907,9 +1933,14 @@
   }
   .todo-card {
     align-self: flex-start;
-    width: 100%;
+    width: fit-content;
+    max-width: 100%;
+    padding: 0;
     overflow: hidden;
     box-shadow: var(--shadow);
+  }
+  .todo-card.collapsed {
+    border-radius: var(--radius-pill);
   }
   .todo-heading {
     width: 100%;
@@ -1919,10 +1950,19 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 7px 10px;
+    gap: 12px;
+    padding: 8px 12px;
     font-size: 12px;
     font-weight: 600;
     text-align: left;
+    white-space: nowrap;
+  }
+  .todo-card.collapsed .todo-heading {
+    gap: 3px;
+    padding: 4px 8px 4px 11px;
+  }
+  .todo-count {
+    font-variant-numeric: tabular-nums;
   }
   .todo-heading:hover {
     background: var(--surface-1);
@@ -1930,17 +1970,17 @@
   .todo-heading :global(svg) {
     transition: transform 0.15s;
   }
-  .todo-card.expanded .todo-heading :global(svg) {
+  .todo-card.collapsed .todo-heading :global(svg) {
     transform: rotate(180deg);
   }
   .todo-steps {
-    padding: 0 6px 6px;
+    padding: 0 8px 8px;
     display: flex;
     flex-direction: column;
     gap: 2px;
     font-size: 12px;
   }
-  .todo-card.expanded .todo-steps {
+  .todo-card.show-all .todo-steps {
     max-height: min(320px, 40vh);
     overflow-y: auto;
   }
@@ -1948,7 +1988,7 @@
     display: flex;
     align-items: flex-start;
     gap: 7px;
-    padding: 3px 5px;
+    padding: 4px 6px;
     border-radius: var(--radius-sm);
     overflow-wrap: anywhere;
   }
@@ -1957,11 +1997,8 @@
     width: 12px;
     text-align: center;
   }
-  .todo-card:not(.expanded) .todo-step > span:last-child {
+  .todo-step > span:last-child {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .todo-done,
   .todo-pending,
@@ -1973,7 +2010,19 @@
     color: var(--on-primary-container);
   }
   .todo-more {
-    padding: 3px 5px 3px 24px;
+    padding: 4px 6px 4px 25px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+  }
+  .todo-expand-row {
+    width: 100%;
+    border: none;
+    background: transparent;
+    text-align: left;
+  }
+  .todo-expand-row:hover {
+    background: var(--surface-1);
+    color: var(--text);
   }
   .goal-line {
     min-width: 0;
