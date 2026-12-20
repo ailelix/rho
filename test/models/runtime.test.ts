@@ -3,7 +3,15 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DISCOVERED_FILE } from "../../src/models/discovered.ts";
-import { createModelRuntime, findModel, providerKeyEnvNames, supportsImages, writeModelsJson } from "../../src/models/runtime.ts";
+import {
+  buildBuiltinModelIndex,
+  createModelRuntime,
+  findModel,
+  lookupBuiltinModel,
+  providerKeyEnvNames,
+  supportsImages,
+  writeModelsJson,
+} from "../../src/models/runtime.ts";
 import { parseModelRef } from "../../src/models/ref.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "rho-rt-"));
@@ -144,4 +152,76 @@ test("writeModelsJson writes mode 0600 and providerKeyEnvNames hides env secrets
   expect(hidden.includes("AWS_BEARER_TOKEN_BEDROCK")).toBe(true);
   expect(hidden.includes("SAFE_PUBLIC_VAR")).toBe(false);
   for (const name of hidden) expect(name).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/);
+});
+
+test("lookupBuiltinModel prefers first-party and major providers across exact, vendor/model, suffix, and case-insensitive matches", () => {
+  const mk = (provider: string, id: string, contextWindow: number, maxTokens = 16384) =>
+    ({ provider, id, name: id, api: "openai-completions", baseUrl: "http://x", reasoning: true, input: ["text", "image"], cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, contextWindow, maxTokens }) as any;
+
+  const index = buildBuiltinModelIndex([
+    mk("cloudflare-ai-gateway", "gpt-5", 128000, 128000),
+    mk("openai", "gpt-5", 400000, 128000),
+    mk("anthropic", "claude-sonnet-4-6", 1000000, 128000),
+    mk("github-copilot", "claude-sonnet-4.6", 1000000, 32000),
+    mk("openrouter", "anthropic/claude-sonnet-4.6", 1000000, 128000),
+    mk("openrouter", "~anthropic/claude-sonnet-4.6", 999, 999),
+    mk("openrouter", "z-ai/glm-4.5", 131072, 98304),
+    mk("huggingface", "deepseek-ai/DeepSeek-V3", 64000, 8192),
+    mk("anthropic", "zero-ctx", 0, 8192),
+    mk("openrouter", "zero-ctx", 64000, 8192),
+  ]);
+
+  expect(lookupBuiltinModel(index, "gpt-5")?.contextWindow).toBe(400000);
+  expect(lookupBuiltinModel(index, "anthropic/claude-sonnet-4-6")?.provider).toBe("anthropic");
+  expect(lookupBuiltinModel(index, "my-alias/claude-sonnet-4-6")?.provider).toBe("anthropic");
+  expect(lookupBuiltinModel(index, "anthropic/claude-sonnet-4.6")?.provider).toBe("openrouter");
+  expect(lookupBuiltinModel(index, "claude-sonnet-4.6")).toMatchObject({ provider: "openrouter", contextWindow: 1000000, maxTokens: 128000 });
+  expect(lookupBuiltinModel(index, "glm-4.5")).toMatchObject({ provider: "openrouter", contextWindow: 131072 });
+  expect(lookupBuiltinModel(index, "deepseek-ai/deepseek-v3")?.contextWindow).toBe(64000);
+  expect(lookupBuiltinModel(index, "zero-ctx")?.contextWindow).toBe(64000);
+  expect(lookupBuiltinModel(index, "no-such-model")).toBeUndefined();
+});
+
+test("custom provider models fill defaults from pi's built-in catalog with precedence [models] > discovered > pi catalog", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, DISCOVERED_FILE), JSON.stringify({
+    relay: {
+      fetchedAt: 1,
+      models: [
+        { id: "anthropic/claude-sonnet-4-6" },
+        { id: "openai/gpt-5", contextWindow: 200000, vision: false },
+        { id: "glm-4.5" },
+      ],
+    },
+  }));
+  await writeModelsJson(
+    dir,
+    { relay: { baseUrl: "http://relay/v1", api: "openai-completions" } },
+    { "relay/claude-sonnet-4-6": { contextWindow: 300000 } },
+  );
+
+  const rt = await createModelRuntime(dir);
+  const pinned = findModel(rt, parseModelRef("relay/claude-sonnet-4-6"));
+  expect(pinned.contextWindow).toBe(300000);
+  expect(pinned.maxTokens).toBe(128000);
+  expect(pinned.reasoning).toBe(true);
+  expect(supportsImages(pinned)).toBe(true);
+  expect(pinned.cost.input).toBeGreaterThan(0);
+
+  const discOnly = findModel(rt, parseModelRef("relay/anthropic/claude-sonnet-4-6"));
+  expect(discOnly.contextWindow).toBe(1000000);
+  expect(discOnly.maxTokens).toBe(128000);
+  expect(discOnly.reasoning).toBe(true);
+  expect(supportsImages(discOnly)).toBe(true);
+  expect(discOnly.thinkingLevelMap).toBeDefined();
+
+  const discOverride = findModel(rt, parseModelRef("relay/openai/gpt-5"));
+  expect(discOverride.contextWindow).toBe(200000);
+  expect(supportsImages(discOverride)).toBe(false);
+  expect(discOverride.maxTokens).toBe(128000);
+  expect(discOverride.reasoning).toBe(true);
+
+  const glm = findModel(rt, parseModelRef("relay/glm-4.5"));
+  expect(glm.contextWindow).toBe(131072);
+  expect(glm.reasoning).toBe(true);
 });
