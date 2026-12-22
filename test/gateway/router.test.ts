@@ -4036,6 +4036,43 @@ describe("/goal", () => {
     expect(out2.replies.at(-1)).toContain("Remaining: more work");
   });
 
+  test("a goal round that ends during a WebUI drain is judged and posted; the next round waits for the restart", async () => {
+    const goals = memGoals();
+    const verdicts: GoalVerdict[] = [{ kind: "continue", left: "step 2" }];
+    const h = setup({ opts: { goals, goal: { maxRounds: 5, maxHours: 4 }, goalJudge: { judge: async () => verdicts.shift()! } } });
+    const a = h.next();
+    const gate = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "/goal ship it");
+    await waitFor(() => a.isStreaming);
+
+    const draining = h.router.drain();
+    gate.release("R1");
+    await draining;
+    await h.router.whenIdle(place);
+
+    expect(out.replies.at(-1)).toBe("🎯 round 1/5: step 2");
+    expect(a.prompts).toHaveLength(1);
+    expect(goals.get(h.sid())).toMatchObject({ status: "active", round: 2 });
+  });
+
+  test("a goal reached during a WebUI drain is closed, not resumed on the next start", async () => {
+    const goals = memGoals();
+    const h = setup({ opts: { goals, goal: { maxRounds: 5, maxHours: 4 }, goalJudge: { judge: async () => ({ kind: "done" }) } } });
+    const a = h.next();
+    const gate = a.hold();
+    const out = recorder();
+    await h.router.message(place, out, "/goal ship it");
+    await waitFor(() => a.isStreaming);
+
+    const draining = h.router.drain();
+    gate.release("R1");
+    await draining;
+
+    expect(out.replies.at(-1)).toBe("R1\n\n🎯 goal reached");
+    expect(goals.get(h.sid())).toBeUndefined();
+  });
+
   test("status carries goal text capped at 500 characters", async () => {
     const goals = memGoals();
     const h = setup({

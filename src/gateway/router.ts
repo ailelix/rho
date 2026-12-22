@@ -503,10 +503,12 @@ export class Router implements Gateway, RouterApi {
       });
       // A run stopped by /stop (or /new) ends silently: the command itself replies.
       const stoppedByRequest = r.outcome === "aborted" && s.stopRequested;
-      const handledGoal = !this.core.shuttingDown && !stoppedByRequest
+      // A run cut off by shutdown says nothing here: it resumes on the next start. One that finishes during a
+      // drain is not resumed, so it still posts.
+      const handledGoal = !s.interruptedByShutdown && !stoppedByRequest
         ? await this.handleGoalAfterRun(s, sink, placeKey, out, r)
         : false;
-      if (!this.core.shuttingDown && !stoppedByRequest && !handledGoal) await sink.reply(r.rendered);
+      if (!s.interruptedByShutdown && !stoppedByRequest && !handledGoal) await sink.reply(r.rendered);
       await sink.finishProgress(r.ok).catch(sendFailed("progress finish"));
       const agent = s.agent;
       if (agent?.sessionFile) this.core.o.store.setFile(s.id, agent.sessionFile);
@@ -891,7 +893,7 @@ export class Router implements Gateway, RouterApi {
       if (s.reflectAbort === abortCtrl) s.reflectAbort = undefined;
     });
 
-    if (this.core.shuttingDown || s.stopRequested) return true;
+    if (s.interruptedByShutdown || s.stopRequested) return true;
     // Re-read in case `/goal clear` or `/stop` arrived while the judge was thinking.
     const current = goals.get(s.id);
     if (!current || current.status !== "active") {
@@ -997,7 +999,7 @@ export class Router implements Gateway, RouterApi {
     }
   }
 
-  /** Stops accepting new runs and waits for all in-flight runs to finish naturally before shutdown. */
+  /** Stops accepting new runs and waits for all in-flight runs to finish naturally, posting their replies, before shutdown. */
   async drain(): Promise<void> {
     this.core.shuttingDown = true;
     const states = [...this.core.sessions.values()];

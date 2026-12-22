@@ -273,7 +273,7 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     db.close();
   });
 
-  test("WebUI drain lets in-flight run finish naturally and clears running=0 (no resume on next start)", async () => {
+  test("WebUI drain lets in-flight run finish naturally, posts its reply and clears running=0 (no resume on next start)", async () => {
     const db = openDb(dbPath);
     const store = new SessionStore(db);
     const agent = new FakeAgent();
@@ -290,6 +290,7 @@ describe("v6 Part 2: resuming runs after a restart", () => {
     gate.release("finished cleanly");
     await draining;
 
+    expect(out.replies).toEqual(["finished cleanly"]);
     expect(store.get(sid)?.running).toBe(false);
     expect(store.runningSessions()).toEqual([]);
     db.close();
