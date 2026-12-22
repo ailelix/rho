@@ -1871,7 +1871,7 @@ function reach(path: string, target: string): { under: boolean; ancestor: boolea
     return { under: path === target || path.startsWith(`${target}/`), ancestor: path === "/" || target.startsWith(`${path}/`) };
   }
   // A glob is matched segment by segment, so one whose literal prefix sits above a root (`~/.agent?/…`,
-  // `…/share/*/data/agent/…`, `…/{agent,x}/…`) counts; `**`, or too many alternatives, could be anywhere.
+  // `…/share/*/data/agent/…`, `…/{agent,x}/…`) counts; a `**` segment, or too many alternatives, could be anywhere.
   const alts = expandBraces(path);
   if (alts === null) return { under: true, ancestor: true };
   const ts = target.split("/");
@@ -1886,7 +1886,8 @@ function reach(path: string, target: string): { under: boolean; ancestor: boolea
         else ancestor = true;
         break;
       }
-      if (g.includes("**")) return { under: true, ancestor: true };
+      // Only a whole `**` segment crosses directories; glued to text (`VARCHAR**`, Markdown bold) it is a plain `*`.
+      if (g === "**") return { under: true, ancestor: true };
       if (k === ts.length) { under = true; break; }
       const t = ts[k] as string;
       if (!(GLOB.test(g) ? globRe(g).test(t) : g === t)) break;

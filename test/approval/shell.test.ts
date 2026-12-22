@@ -868,6 +868,18 @@ describe("the agent-dir and credential rules (v3)", () => {
       }
     });
 
+    test("`**` inside a segment is a plain `*`: Markdown bold around a `/` in a heredoc names no credentials", () => {
+      const c: ShellEnv = { ...m, credentialFiles: [`${A}/auth.json`, `${A}/mcp-auth.json`] };
+      for (const line of ["- **CHAR/VARCHAR:** text", "- **CHAR/VARCHAR** text", "- **PK/FK**: keys"]) {
+        const cmd = `cat > /tmp/notes.md <<'EOF'\n${line}\nEOF`;
+        expect([cmd, analyzeCommand(cmd, c).alwaysAsk]).toEqual([cmd, []]);
+      }
+      // A whole `**` segment still reaches any depth, and a `**` glued to text still matches within its segment.
+      for (const cmd of [`cat /home/**/auth.json`, `cat ~/.local/**`, `cat ${A}/auth**`, `cat ${A}/**.json`, `cat /home/o/.local/sh**/rho/data/agent/auth.json`]) {
+        expect([cmd, analyzeCommand(cmd, c).alwaysAsk]).toEqual([cmd, expect.arrayContaining([CRED])]);
+      }
+    });
+
     test("cp -a and --archive of an ancestor of credential files read them", () => {
       asksAll([
         [`cp -a ~/.local/share/rho ${ws}/backup`, CRED], [`cp --archive ~/.local/share/rho/data ${ws}/b`, CRED], [`cp -av ${A} ${ws}/b`, CRED],
