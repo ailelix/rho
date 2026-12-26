@@ -18,6 +18,7 @@
     type SwitchState,
   } from "../lib/session-switch.ts";
   import { earlierWindowStart, isAtBottom, windowOnFrame } from "../lib/transcript-window.ts";
+  import { liveStatus } from "../lib/live-status.ts";
   import { SESSION_LIST_LIMIT, visibleSessions } from "../lib/session-list.ts";
   import { placeLabel } from "../lib/place-label.ts";
   import type {
@@ -204,6 +205,7 @@
   let runStart: number | undefined;
   /** Live tool lines shown while a run goes; older ones are counted above them. */
   const LIVE_DETAIL_LINES = 8;
+  const live = $derived(liveStatus(activeProgress, activeDetails, LIVE_DETAIL_LINES));
 
   function markRunStart(): void {
     if (runStart === undefined) runStart = transcript.length;
@@ -1015,14 +1017,14 @@
         <div class="live-status">
           <div class="live-head">
             <span class="pulse-dot"></span>
-            <span class="mono live-line" title={activeProgress}>{activeProgress || "…"}</span>
+            <span class="mono live-line" title={live.head}>{live.head}</span>
           </div>
-          {#if activeDetails.length > 0}
+          {#if live.lines.length > 0}
             <div class="live-details mono">
-              {#if activeDetails.length > LIVE_DETAIL_LINES}
-                <div class="live-line">{i18n.t("app.chat.earlierTools", { count: activeDetails.length - LIVE_DETAIL_LINES })}</div>
+              {#if live.hidden > 0}
+                <div class="live-line">{i18n.t("app.chat.earlierTools", { count: live.hidden })}</div>
               {/if}
-              {#each activeDetails.slice(-LIVE_DETAIL_LINES) as line, i (activeDetails.length - LIVE_DETAIL_LINES + i)}
+              {#each live.lines as line, i (live.hidden + i)}
                 <div class="live-line" title={line}>{line}</div>
               {/each}
             </div>
