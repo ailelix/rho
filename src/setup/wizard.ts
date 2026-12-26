@@ -62,7 +62,7 @@ const asString = (v: unknown): string | undefined => (typeof v === "string" ? v 
 const asStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** An error in a value the wizard itself asks about: the owner repairs it by answering, so it does not refuse the run. */
-const REPAIRABLE = /roles\.default is required|\[discord\] has moved to \[platforms\.discord\]|platforms\.\w+\.|search\.(provider|api_key_env|base_url)/;
+const REPAIRABLE = /roles\.default (is required|must name a model)|\[discord\] has moved to \[platforms\.discord\]|platforms\.\w+\.|search\.(provider|api_key_env|base_url)/;
 
 /** The document without the values the wizard asks about, with a stand-in default role: what is left must load. */
 function withoutAsked(doc: Table): Table {
@@ -165,7 +165,9 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
   };
 
   const docRoles = asTable(doc.roles);
-  const curDefault = roleModel(docRoles.default);
+  // A default that references a role is not a model: it is asked for again, like a missing one.
+  const rawDefault = roleModel(docRoles.default);
+  const curDefault = rawDefault?.startsWith("@") ? undefined : rawDefault;
   const curSmol = roleModel(docRoles.smol);
   const changedRoles: Record<string, string> = {};
   const docPlatforms: Table = { ...asTable(doc.platforms) };
@@ -451,7 +453,8 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
     if (model !== curDefault) secRoles.default = model;
 
     // Optional fallback model for `default` from configured providers (including this provider).
-    const curFallbacks = asStrings(asTable(docRoles.default).fallback);
+    const docFallbacks = asStrings(asTable(docRoles.default).fallback);
+    const curFallbacks = docFallbacks.filter((f) => !f.startsWith("@"));
     const curFallback = curFallbacks[0];
     const configuredProviders = new Set(providers.filter((p) => p.configured || p.id === id).map((p) => p.id));
     for (const pid of custom) configuredProviders.add(pid);
@@ -483,7 +486,8 @@ export async function collect(io: SetupIo, o: { interactive?: boolean; section?:
     }
     if (pickedFallback) {
       if (pickedFallback !== curFallback) secDefaultFallback = [pickedFallback];
-    } else if (curFallbacks.length > 0) {
+      else if (curFallbacks.length < docFallbacks.length) secDefaultFallback = curFallbacks;
+    } else if (docFallbacks.length > 0) {
       secDefaultFallback = [];
     }
 

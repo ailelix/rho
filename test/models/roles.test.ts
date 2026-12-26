@@ -28,13 +28,19 @@ test("@ references follow, fallbacks resolve too", () => {
 
 test("a cycle is a ConfigError naming the roles", () => {
   // "x" is not a known role, so the cycle is built from known names
-  const run = () => resolveRoles({ default: m("@smol"), smol: m("@default") });
+  const run = () => resolveRoles({ default: m("a/b"), smol: m("@plan"), plan: m("@smol") });
   expect(run).toThrow(ConfigError);
-  expect(run).toThrow(/cycle.*default.*smol|smol.*default/);
+  expect(run).toThrow(/cycle.*smol.*plan/);
+});
+
+test("default must name a model: a role reference is refused in its model and its fallback", () => {
+  const smol = m("c/d");
+  expect(() => resolveRoles({ default: m("@smol"), smol })).toThrow(/roles\.default must name a model.*@smol/);
+  expect(() => resolveRoles({ default: { model: "a/b", fallback: ["e/f", "@smol"] }, smol })).toThrow(/roles\.default must name a model.*@smol/);
 });
 
 test("unknown role reference is a ConfigError", () => {
-  expect(() => resolveRoles({ default: m("@nope") })).toThrow(/roles.default.*@nope/);
+  expect(() => resolveRoles({ default: m("a/b"), smol: m("@nope") })).toThrow(/roles.smol.*unknown role @nope/);
 });
 
 test("missing default is a ConfigError", () => {

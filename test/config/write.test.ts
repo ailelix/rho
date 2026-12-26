@@ -105,7 +105,7 @@ describe("validateConfig", () => {
     expect(parseConfig(renderConfig(undefined, answers), noToken, join(dir, "config.toml")).platforms.discord?.token).toBeUndefined();
   });
   test("rejects a role cycle and an unknown role", () => {
-    expect(() => validateConfig("[roles]\ndefault = \"@smol\"\nsmol = \"@default\"\n", env, join(dir, "c.toml")))
+    expect(() => validateConfig("[roles]\ndefault = \"a/b\"\nsmol = \"@plan\"\nplan = \"@smol\"\n", env, join(dir, "c.toml")))
       .toThrow(/cycle/);
     expect(() => validateConfig("[roles]\ndefault = \"a/b\"\nwizard = \"a/b\"\n", env, join(dir, "c.toml")))
       .toThrow(/unknown role/);

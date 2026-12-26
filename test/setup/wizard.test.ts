@@ -295,6 +295,18 @@ describe("step 1, with a runtime", () => {
     expect(parsed(c!.config).roles.smol?.model).toBe("@default");
   });
 
+  test("a default that is a role reference is repaired by answering, and --yes refuses it", async () => {
+    writeConfig(BASE('[roles]\ndefault = { model = "@smol", fallback = ["@smol", "acme/m2"] }\nsmol = "acme/m2"\n'));
+    expect(await setup(io(prompts().p), { interactive: false })).toBe(1);
+    expect(errors.join(" ")).toContain("no default model");
+    const { rt } = fakeRuntime(PROVIDERS());
+    const s = prompts([[/Which provider/, "acme"], [/default\?/, "acme/m1"]]);
+    const c = await collect(io(s.p, { runtime: rt }));
+    expect(s.asked.find((a) => /default\?/.test(a.message))!.options!.map((x) => x.value)).not.toContain("@smol");
+    expect(parsed(c!.config).roles.default).toEqual({ model: "acme/m1", fallback: ["acme/m2"] });
+    expect(parsed(c!.config).roles.smol?.model).toBe("acme/m2");
+  });
+
   test("I6: changing the default keeps another role's fallback list", async () => {
     writeConfig(BASE(ACME + '[roles.reflect]\nmodel = "acme/m1"\nfallback = ["acme/m2"]\n'));
     const { rt } = fakeRuntime(PROVIDERS());

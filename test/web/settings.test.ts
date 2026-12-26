@@ -257,10 +257,21 @@ describe("web settings I API", () => {
       method: "PUT",
       headers,
       body: JSON.stringify({
-        roles: { default: "@smol", smol: "@default" },
+        roles: { default: "openai/gpt-4o", smol: "@plan", plan: "@smol" },
       }),
     });
     expect(badRole.status).toBe(400);
+
+    // default names a model, never another role: neither as its model nor in its fallback
+    for (const def of ["@smol", { model: "openai/gpt-4o", fallback: ["@smol"] }]) {
+      const res = await fetch(`${h.server.url}/api/settings/roles`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ roles: { default: def, smol: "openai/gpt-4o-mini" } }),
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toContain("roles.default must name a model");
+    }
 
     const goodRole = await fetch(`${h.server.url}/api/settings/roles`, {
       method: "PUT",

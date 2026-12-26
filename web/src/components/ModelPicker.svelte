@@ -12,6 +12,7 @@
     value = $bindable(""),
     mode = "panel",
     extras = [],
+    roleRefs = true,
     current = "",
     placeholder = "",
     autofocus = false,
@@ -22,6 +23,8 @@
     mode?: "panel" | "combo";
     /** Values offered above the models, such as `@default`. */
     extras?: string[];
+    /** False where `@role` is not a valid value, so typed text like it is not offered. */
+    roleRefs?: boolean;
     /** The model in use, marked in the list. */
     current?: string;
     placeholder?: string;
@@ -74,7 +77,7 @@
   /** Typed text that looks like a ref (`provider/model` or `@role`) no row shows: offered last, as typed. */
   const typedRef = $derived.by(() => {
     const t = value.trim();
-    if (!t || /\s/.test(t) || !(t.includes("/") || t.startsWith("@")) || (mode === "combo" && !typed)) return "";
+    if (!t || /\s/.test(t) || !(t.includes("/") || (roleRefs && t.startsWith("@"))) || (mode === "combo" && !typed)) return "";
     return view.rows.some((r) => r.kind === "item" && r.ref === t) ? "" : t;
   });
   const total = $derived(view.count + (typedRef ? 1 : 0));

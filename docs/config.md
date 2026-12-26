@@ -17,6 +17,7 @@ The `[general]` section holds:
 - You can override model metadata within `[models."<provider>/<model>"]` (e.g. `context_window`, `vision`)
 - `[providers.<id>]` with a new id adds a custom provider; it needs `api` and `base_url`. List every model you want to use under `[models."<provider>/<model>"]` as well
 - You can also define a fallback chain for each role
+- `roles.default` must name models (`provider/model`), in its fallback chain too; other roles can reuse one with `"@name"`
 
 ## Web search
 

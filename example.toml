@@ -149,7 +149,7 @@ level       = "info"       # debug | info | warn | error
 max_size_mb = 10           # rotate rho.log at this size
 keep        = 5            # rotated files to keep
 
-[roles]                        # a model per job; "@name" reuses another role
+[roles]                        # a model per job; "@name" reuses another role (not in default, which must name a model)
 default  = "openai/gpt-6.1-sol"
 smol     = "openai/gpt-6-luna"
 plan     = "anthropic/claude-fable-5-2"

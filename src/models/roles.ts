@@ -13,6 +13,9 @@ export interface ResolveRolesOptions {
 
 export function resolveRoles(roles: Record<string, RoleSpec>, opts?: ResolveRolesOptions): Map<string, ResolvedRole | null> {
   if (!roles.default) throw new ConfigError("roles.default is required");
+  // Every unset role falls back to default, so it is where a model is actually named.
+  const defaultRef = [roles.default.model, ...roles.default.fallback].find((s) => s.startsWith("@"));
+  if (defaultRef) throw new ConfigError(`roles.default must name a model (provider/model), not reference another role (${defaultRef})`);
   for (const name of Object.keys(roles))
     if (!isKnown(name)) throw new ConfigError(`roles.${name}: unknown role (known: ${KNOWN_ROLES.join(", ")})`);
 

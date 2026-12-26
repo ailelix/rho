@@ -69,9 +69,9 @@ async function run(toml: string, extra: Partial<ServeIo> = {}): Promise<{ code: 
 }
 
 test("a role cycle exits 1 naming both roles", async () => {
-  const r = await run(`[platforms.discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "@smol"\nsmol = "@default"\n`);
+  const r = await run(`[platforms.discord]\ntoken_env = "RHO_TEST_TOKEN"\nowner_id = "1"\n[roles]\ndefault = "a/b"\nsmol = "@plan"\nplan = "@smol"\n`);
   expect(r.code).toBe(1);
-  expect(r.err.join("\n")).toMatch(/^rho: .*default.*smol/s);
+  expect(r.err.join("\n")).toMatch(/^rho: .*smol.*plan/s);
 });
 
 test("serve refuses to start Discord without its token, naming the variable, before taking the lock", async () => {

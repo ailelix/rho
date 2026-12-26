@@ -386,7 +386,8 @@
         "title": "Roles",
         "model": "Model",
         "fallback": "Fallback chain (comma-separated)",
-        "addRole": "Add custom role"
+        "addRole": "Add custom role",
+        "defaultNoRef": "The default role must name a model (provider/model); it cannot reference another role ({ref})"
       },
       "platforms": {
         "title": "Messaging platforms",

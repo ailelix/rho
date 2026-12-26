@@ -386,7 +386,8 @@
         "title": "角色",
         "model": "模型",
         "fallback": "回退链（逗号分隔）",
-        "addRole": "添加自定义角色"
+        "addRole": "添加自定义角色",
+        "defaultNoRef": "default 角色必须填写模型名（provider/model），不能引用其它角色（{ref}）"
       },
       "platforms": {
         "title": "消息平台",

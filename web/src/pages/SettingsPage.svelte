@@ -17,6 +17,7 @@
   import type { OAuthSessionState } from "../../../src/web/oauth.ts";
   import type { BuiltinProviderView, SettingsSnapshot } from "../../../src/web/settings.ts";
   import { liveNotes } from "../lib/live-notice.ts";
+  import { defaultRoleRef } from "../lib/role-refs.ts";
   import { addableProviders, catalogModel, configuredProviders, providerReferences } from "../lib/providers.ts";
 
   type TabId = "providers" | "roles" | "platforms" | "agents" | "general" | "web" | "mcp" | "skills" | "cron" | "approval" | "logs";
@@ -52,6 +53,11 @@
 
   // Roles draft
   let rolesDraft = $state<{ name: string; model: string; fallback: string }[]>([]);
+  /** Why the default role cannot be saved as typed: it references another role. */
+  const defaultRoleError = $derived.by(() => {
+    const ref = defaultRoleRef(rolesDraft);
+    return ref ? i18n.t("app.settings.roles.defaultNoRef", { ref }) : "";
+  });
 
   // General draft
   let genTimezone = $state("");
@@ -349,6 +355,11 @@
   }
 
   async function saveRoles(): Promise<void> {
+    if (defaultRoleError) {
+      notice = null;
+      error = defaultRoleError;
+      return;
+    }
     saving = true;
     error = null;
     try {
@@ -861,7 +872,8 @@
         <div class="roles-list">
           {#each rolesDraft as r (r.name)}
             {@const isDecisionApproval = Boolean(snapshot?.general.experimental.approvalDecision && r.name === "approval")}
-            {@const roleExtras = isDecisionApproval
+            {@const roleRefs = !isDecisionApproval && r.name !== "default"}
+            {@const roleExtras = !roleRefs
               ? []
               : rolesDraft
                   .filter((o) => o.name !== r.name && !(snapshot?.general.experimental.approvalDecision && o.name === "approval"))
@@ -873,6 +885,7 @@
                 bind:value={r.model}
                 lists={isDecisionApproval ? decisionModelLists : modelLists}
                 extras={roleExtras}
+                {roleRefs}
                 placeholder={i18n.t("app.settings.roles.model")}
               />
               <input
@@ -880,6 +893,9 @@
                 placeholder={i18n.t("app.settings.roles.fallback")}
                 bind:value={r.fallback}
               />
+              {#if r.name === "default" && defaultRoleError}
+                <div class="role-error" role="alert">{defaultRoleError}</div>
+              {/if}
             </div>
           {/each}
         </div>
@@ -1729,6 +1745,11 @@
     grid-template-columns: 110px 1fr 1fr;
     gap: var(--space-2);
     align-items: center;
+  }
+  .role-error {
+    grid-column: 1 / -1;
+    color: var(--danger);
+    font-size: 13px;
   }
   .role-name {
     font-weight: 600;
