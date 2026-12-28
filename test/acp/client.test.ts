@@ -126,9 +126,6 @@ describe("ACP agent", () => {
       decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,
       workspace,
       home: dir,
-      protectedFiles: [secret],
-      rhoPid: process.pid,
-      installPaths: { agentDir: join(dir, "agent") },
       scratchDirs: [],
     });
     approvals.beginRun("sub1", { out: undefined, ownerText: "hi", attended: false });
@@ -181,9 +178,6 @@ describe("ACP agent", () => {
       decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,
       workspace,
       home: dir,
-      protectedFiles: [],
-      rhoPid: process.pid,
-      installPaths: { agentDir: join(dir, "agent") },
       scratchDirs: [],
     });
     approvals.beginRun("sub1", { out: undefined, ownerText: "hi", attended: false });
@@ -356,9 +350,6 @@ test("an ACP write takes its undo record between the check and the write", async
     decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,
     workspace,
     home: dir,
-    protectedFiles: [],
-    rhoPid: process.pid,
-    installPaths: { agentDir: join(dir, "agent") },
     scratchDirs: [],
     undo,
   });

@@ -3,13 +3,12 @@
  * blocks it, asks the owner through the platform (one prompt at a time per place, with a timeout), or asks
  * the approval-role decider in auto mode. Any error blocks the call.
  */
-import { sep } from "node:path";
 import type { RhoConfig } from "../config/load.ts";
 import { log as defaultLog, type Logger } from "../log.ts";
 import type { GrantStore } from "../store/db.ts";
 import { describeCallForApproval, realish, resolveToolPath, type ToolCall } from "./call.ts";
 import type { ApprovalDecider, Decision } from "./decider.ts";
-import { evaluate, piCredentialFiles, type PolicyContext } from "./policy.ts";
+import { evaluate, type PolicyContext } from "./policy.ts";
 import { parseRule, preGrantProblem, type Rule } from "../config/rule-syntax.ts";
 import type { RuleFile } from "./rules.ts";
 import type { ApprovalChoice, ApprovalHandle, ApprovalOut, ApprovalView } from "./view.ts";
@@ -88,28 +87,11 @@ export interface ApprovalControl {
 }
 export interface ApprovalsOptions {
   config: RhoConfig["approval"]; ruleFile: RuleFile; grants: GrantStore; decider: ApprovalDecider;
-  workspace: string; home: string; protectedFiles: string[]; rhoPid: number;
-  /** The always-ask agent dir (for writes outside skills/, mcp.json, and memory files, plus credential reads) and portable data dir. */
-  installPaths: { agentDir: string; dataDir?: string };
-  /** Paths under agentDir exempt from the always-ask rule (e.g. MEMORY.md and USER.md). */
-  agentExempt?: string[];
-  /** Directories under agentDir whose direct unlinked `.md` files are exempt from the always-ask rule (memory notes). */
-  agentExemptDirs?: string[];
-  /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG` in rho's process, when set. */
-  ownerVars?: Readonly<Record<string, string>>;
+  workspace: string; home: string;
   /** Overrides the computed scratch directories (tests); defaults to `/tmp` plus `$TMPDIR` when set. */
   scratchDirs?: readonly string[];
   /** Overrides `$TMPDIR` (tests); defaults to the process's. */
   tmpDir?: string;
-  /** Whether a cron entry named by id/prefix currently has pre-grants (for `cron_edit` checks). */
-  cronHasPreGrants?: (idOrPrefix: string) => boolean;
-  /** Looks up an existing cron entry by id/prefix (for `cron_edit` job/pre-grant checks). */
-  cronEntry?: (idOrPrefix: string) => {
-    kind: "task" | "job" | "watch";
-    body: string;
-    preGrants?: readonly string[];
-    gate?: { type: "mcp"; server: string; tool: string; args: Record<string, unknown> } | { type: "script"; script: string };
-  } | undefined;
   after?(fn: () => void, ms: number): () => void; log?: Logger; newId?(): string;
   /** Undo records for file writes; absent when rho has no data dir. */
   undo?: UndoStore;
@@ -299,18 +281,10 @@ export class Approvals implements ApprovalControl {
       run = this.runs.get(place);
       const ruleFileRules = this.o.ruleFile.rules();
       const policy: PolicyContext = {
-        workspace: this.o.workspace, home: this.o.home, protectedFiles: this.o.protectedFiles, rhoPid: this.o.rhoPid,
-        ...(this.o.installPaths.dataDir ? { dataDir: this.o.installPaths.dataDir } : {}),
-        agentDir: this.o.installPaths.agentDir,
-        agentExempt: this.o.agentExempt ?? [],
-        agentExemptDirs: this.o.agentExemptDirs ?? [],
+        workspace: this.o.workspace,
+        home: this.o.home,
         scratchDirs: this.scratchDirs,
         ...(this.tmpDir ? { tmpDir: this.tmpDir } : {}),
-        canUndo: (p: string) => this.o.undo?.canSnapshot(p) ?? false,
-        credentialFiles: piCredentialFiles(this.o.installPaths.agentDir),
-        ...(this.o.ownerVars ? { ownerVars: this.o.ownerVars } : {}),
-        ...(this.o.cronHasPreGrants ? { cronHasPreGrants: this.o.cronHasPreGrants } : {}),
-        ...(this.o.cronEntry ? { cronEntry: this.o.cronEntry } : {}),
         rules: {
           allow: [...this.configRules.allow, ...ruleFileRules.allow],
           ask: [...this.configRules.ask, ...ruleFileRules.ask],
@@ -318,20 +292,10 @@ export class Approvals implements ApprovalControl {
         },
         grants: [...(o.sessionFile ? this.o.grants.list(o.sessionFile) : []).map(parseRule), ...this.preGrants(run, place)],
       };
-      let v = evaluate(call, policy);
+      const v = evaluate(call, policy);
       if (v.kind === "run") {
-        const allowed = this.withUndo(call, run, { allow: true });
-        if (!this.undoMissed(call, allowed)) {
-          ran = true;
-          return allowed;
-        }
-        // The policy let an outside-workspace write run because a snapshot seemed possible, but the store could
-        // not take one. Review it as it was before undo existed, even if a rule would still allow it separately.
-        v = evaluate(call, { ...policy, canUndo: () => false });
-        if (v.kind === "run") {
-          ran = true;
-          return { allow: true };
-        }
+        ran = true;
+        return this.withUndo(call, run, { allow: true });
       }
       outcome = v.kind === "block" ? deny(v.why, `denied (${v.why})`, false, "rule", v.why) : await this.approve(place, run, call, o, v);
     } catch (e) {
@@ -364,17 +328,6 @@ export class Approvals implements ApprovalControl {
   /** Fills a record's after-hash when the tool finished, or drops it when the tool failed. */
   completeUndo(id: string, succeeded: boolean): void {
     this.o.undo?.complete(id, succeeded);
-  }
-
-  /** Whether an allowed write got no record although it is outside the workspace and scratch. */
-  private undoMissed(call: ToolCall, result: CheckResult): boolean {
-    if (!result.allow || result.undoId !== undefined || this.o.undo === undefined) return false;
-    const path = this.undoPath(call);
-    if (path === undefined) return false;
-    const real = realish(path);
-    const within = (p: string, dir: string) => p === dir || p.startsWith(`${dir}${sep}`);
-    const covered = [...this.scratchDirs, realish(this.o.workspace)].some((d) => within(path, d) || within(real, d));
-    return !covered;
   }
 
   private undoPath(call: ToolCall): string | undefined {
@@ -423,7 +376,7 @@ export class Approvals implements ApprovalControl {
 
   private async approve(
     place: string, run: RunState | undefined, call: ToolCall, o: { sessionFile?: string; signal?: AbortSignal },
-    v: { reasons: string[]; onceOnly: boolean; alwaysRules: string[] },
+    v: { reasons: string[]; bypassRole: boolean; critical: boolean; alwaysRules: string[] },
   ): Promise<Outcome> {
     const asks = run?.info.attended || run?.info.cron !== undefined;
     const out = asks ? run?.info.out : undefined;
@@ -439,17 +392,19 @@ export class Approvals implements ApprovalControl {
     };
     if (!run) return deny(NOBODY);
     // One timed-out prompt means the owner is away. In ask mode every approval is a prompt, so skip it; in
-    // auto mode the decider still judges, and only an escalation it cannot settle is skipped.
-    if (out && run.ownerAway && (this.o.config.mode === "ask" || v.onceOnly)) {
+    // auto mode the decider still judges (unless an owner `ask` rule bypassed the role), and only an escalation
+    // it cannot settle is skipped.
+    if (out && run.ownerAway && (this.o.config.mode === "ask" || v.bypassRole)) {
       return this.skip(run, call.tool, desc.detail);
     }
-    if (!out && (v.onceOnly || this.o.config.mode === "ask")) return deny(NOBODY);
-    if (v.onceOnly) return this.prompt(place, run, out as ApprovalOut, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
-    // With no rule to save there is nothing to remember: a session grant stores the same rules as "always".
-    const choices: ApprovalChoice[] = v.alwaysRules.length === 0
+    if (!out && (v.bypassRole || this.o.config.mode === "ask")) return deny(NOBODY);
+    if (v.bypassRole) return this.prompt(place, run, out as ApprovalOut, o, { ...base, alwaysRules: [], choices: ["once", "deny"] });
+    // Critical guards and parts with no narrow rule offer once/deny only; session stores the same rules as "always".
+    const alwaysRules = v.critical ? [] : v.alwaysRules;
+    const choices: ApprovalChoice[] = alwaysRules.length === 0
       ? ["once", "deny"]
       : o.sessionFile ? ["once", "session", "always", "deny"] : ["once", "always", "deny"];
-    const view = { ...base, alwaysRules: v.alwaysRules, choices };
+    const view = { ...base, alwaysRules, choices };
     if (this.o.config.mode === "ask") return this.prompt(place, run, out as ApprovalOut, o, view);
 
     // auto mode

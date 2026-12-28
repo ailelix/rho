@@ -212,9 +212,6 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
       decider: new RoleDecider(runtime, roles.get("approval")!, roleComplete("APPROVE"), 5000, {}, sink),
       workspace,
       home: dir,
-      protectedFiles: [cfg.paths.configFile],
-      rhoPid: process.pid,
-      installPaths: { agentDir, dataDir },
       scratchDirs: [],
     });
 

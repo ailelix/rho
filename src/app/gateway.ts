@@ -622,8 +622,6 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
   webSessions.prune();
 
   const home = io.env.HOME ?? homedir();
-  const ownerVars: Record<string, string> = {};
-  for (const n of ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "RHO_CONFIG"]) if (io.env[n]) ownerVars[n] = io.env[n]!;
   const memPaths = memoryPaths(agentDir);
   const memLimits = { memoryBytes: cfg.memory.memoryBytes, userBytes: cfg.memory.userBytes };
   /** A watch's gate and triage, shared by the scheduler and by `cron_add`/`cron_edit`'s one-off check. */
@@ -657,17 +655,9 @@ async function buildGateway(io: ServeIo, cfg: ReturnType<typeof loadConfig>, rel
     grants: new GrantStore(db),
     decider: approvalDecider,
     workspace, home,
-    protectedFiles: [cfg.paths.configFile, envFile, rulesFile],
-    rhoPid: process.pid,
-    ownerVars,
     undo,
     onRecord: (record) => approvalRecords.add(record),
     onPromptChange: () => activityLive.pinned?.(),
-    cronHasPreGrants: (id) => (findEntry(cronStore, id)?.preGrants.length ?? 0) > 0,
-    cronEntry: (id) => findEntry(cronStore, id),
-    installPaths: { agentDir, dataDir },
-    agentExempt: Object.values(memPaths),
-    agentExemptDirs: [notesDir(agentDir)],
   });
   log.info(
     `approval mode ${cfg.approval.mode}${cfg.experimental.approvalDecision ? " (experimental decision model)" : ""}`,

@@ -214,11 +214,6 @@ describe("upkeep execution wiring", () => {
       decider: { decide: async () => { throw new Error("never"); } },
       workspace: ws,
       home: "/home/o",
-      protectedFiles: [],
-      rhoPid: 4242,
-      installPaths: { agentDir },
-      agentExempt: Object.values(memPaths),
-      agentExemptDirs: [notesDir(agentDir)],
       after: () => () => {},
       log: quiet,
     });

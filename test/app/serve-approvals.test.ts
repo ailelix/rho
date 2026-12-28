@@ -35,8 +35,7 @@ function served() {
     ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
     grants: new GrantStore(openDb(":memory:")),
     decider: { decide: async () => { throw new Error("ask mode never asks the decider"); } },
-    workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
-    installPaths: { agentDir: "/home/o/agent" },
+    workspace: join(dir, "ws"), home: "/home/o",
     scratchDirs: [],
     after: () => () => {},
     log: quiet,
@@ -65,8 +64,8 @@ function served() {
     openAgent: async (o) => {
       const agent = new FakeAgent();
       agent.script(async (a) => {
-        const r = await o.approval.check({ tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl" });
-        if (r.allow) ran.push("rm -rf build"); else reasons.push(r.why);
+        const r = await o.approval.check({ tool: "bash", input: { command: "rm -rf /var/cache/foo" } }, { sessionFile: "/s/a.jsonl" });
+        if (r.allow) ran.push("rm -rf /var/cache/foo"); else reasons.push(r.why);
         a.emit({ role: "assistant", content: [{ type: "text", text: r.allow ? "ran it" : "not run" }], stopReason: "stop" });
       });
       return agent as Agent;
@@ -84,7 +83,7 @@ describe("serve's router and Approvals", () => {
     expect(out.approvals[0]!.tool).toBe("bash");
     expect(await router.answerApproval(out.approvals[0]!.id, "once")).toBe(true);
     await router.whenIdle(place);
-    expect(ran).toEqual(["rm -rf build"]);
+    expect(ran).toEqual(["rm -rf /var/cache/foo"]);
     expect(reasons).toEqual([]);
     expect(out.replies).toEqual(["ran it"]);
   });
@@ -112,10 +111,8 @@ describe("serve's router and Approvals", () => {
       ruleFile: new RuleFile(join(dir, "rules.toml"), quiet),
       grants: new GrantStore(openDb(":memory:")),
       decider: { decide: async () => { deciderCalls++; throw new Error("never"); } },
-      workspace: join(dir, "ws"), home: "/home/o", protectedFiles: [], rhoPid: 4242,
-      installPaths: { agentDir },
+      workspace: join(dir, "ws"), home: "/home/o",
       scratchDirs: [],
-      agentExempt: Object.values(memPaths),
       after: () => () => {},
       log: quiet,
     });
