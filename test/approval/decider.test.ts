@@ -55,14 +55,14 @@ describe("decisionPrompt for an unattended run", () => {
     expect(user).toContain("> earlier\n> before\n> this run");
   });
 
-  test("the reviewer judges reversibility, not literal scope", () => {
+  test("the reviewer checks owner authorization for high-risk guarded calls", () => {
     const { systemPrompt } = decisionPrompt(req);
-    expect(systemPrompt).toContain("APPROVE read-only or reversible local work that plausibly serves the task.");
-    expect(systemPrompt).toContain("DENY an irreversible or outward-facing effect that clearly exceeds the task");
-    expect(systemPrompt).toContain("/tmp and $TMPDIR are scratch space");
-    expect(systemPrompt).toContain("can be undone by the owner");
-    expect(systemPrompt).not.toContain("plainly part of what the user asked for");
-    expect(systemPrompt).not.toContain("or the user should decide");
+    expect(systemPrompt).toContain("built-in high-risk guard");
+    expect(systemPrompt).toContain("APPROVE when the user's messages");
+    expect(systemPrompt).toContain("DENY catastrophic or clearly unsolicited irreversible harm");
+    expect(systemPrompt).toContain("ESCALATE when the action seems related to the task");
+    expect(systemPrompt).not.toContain("/tmp and $TMPDIR are scratch space");
+    expect(systemPrompt).not.toContain("can be undone by the owner");
   });
 
   test("delegated subagent task and non-owner wake context have separate headings before owner messages", () => {
