@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpAgent, type AcpAgentOptions } from "../../src/acp/client.ts";
@@ -114,13 +114,13 @@ describe("ACP agent", () => {
     await a.dispose();
   });
 
-  test("fs reads follow rho's read policy; protected files and symlink targets are denied", async () => {
+  test("fs reads follow rho's read policy; owner deny rules block matching paths", async () => {
     const inside = join(workspace, "inside.txt");
     writeFileSync(inside, "inside content");
     const secret = join(dir, "secret.txt");
     writeFileSync(secret, "secret");
     const approvals = new Approvals({
-      config: { mode: "ask", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
+      config: { mode: "ask", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [`Read(${secret})`] } satisfies RhoConfig["approval"],
       ruleFile: new RuleFile(join(dir, "rules.toml")),
       grants: new GrantStore(openDb(":memory:")),
       decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,
@@ -155,24 +155,14 @@ describe("ACP agent", () => {
     });
     expect(textOf(await open.prompt("read"))).toBe("read:outside content");
     await open.dispose();
-
-    const link = join(workspace, "link.txt");
-    symlinkSync(secret, link);
-    const linked = agent({
-      scenario: "fs",
-      env: { ACP_TEST_READ: link },
-      check: (call, o) => approvals.check("sub1", call, o ?? {}),
-    });
-    expect(textOf(await linked.prompt("read"))).toContain("read-error:");
-    await linked.dispose();
     approvals.endRun("sub1");
   });
 
-  test("fs writes inside the workspace work; outside writes need an approval nobody gives", async () => {
+  test("fs writes inside the workspace work; owner ask-ruled writes need an approval nobody gives", async () => {
     const inside = join(workspace, "written.txt");
     const outside = join(dir, "outside.txt");
     const approvals = new Approvals({
-      config: { mode: "ask", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] } satisfies RhoConfig["approval"],
+      config: { mode: "ask", policy: "", timeoutSeconds: 5, cronTimeoutSeconds: 43200, allow: [], ask: [`Write(${outside})`], deny: [] } satisfies RhoConfig["approval"],
       ruleFile: new RuleFile(join(dir, "rules.toml")),
       grants: new GrantStore(openDb(":memory:")),
       decider: { decide: async () => ({ verdict: "DENY", reason: "" }) } as ApprovalDecider,

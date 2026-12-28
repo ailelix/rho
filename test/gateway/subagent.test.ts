@@ -198,7 +198,7 @@ function withApprovals(o: { calls?: number; preGrants?: string[] } = {}) {
   let router!: Router;
   const gated = async (key: string, n: number) => {
     for (let i = 0; i < n; i++) {
-      const r = await approvals.check(key, { tool: "bash", input: { command: `rm -rf build${i}` } }, { sessionFile: "/s/a.jsonl" });
+      const r = await approvals.check(key, { tool: "bash", input: { command: `rm -rf /var/cache/build${i}` } }, { sessionFile: "/s/a.jsonl" });
       if (r.allow) ran.push(`build${i}`); else denied.push(r.why);
     }
   };

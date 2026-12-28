@@ -113,10 +113,10 @@ describe("v5 Plan 1 end-to-end usage recording with faux models and real rho.db"
         return fauxAssistantMessage("now attached in c2");
       }
       if (s.includes("describe and run")) {
-        if (s.includes("rm -rf nope\\n") || s.includes('"toolCall"') || s.includes("toolResult")) return fauxAssistantMessage("A".repeat(250));
+        if (s.includes("rm -rf /var/cache/nope\\n") || s.includes('"toolCall"') || s.includes("toolResult")) return fauxAssistantMessage("A".repeat(250));
         firstAttachCalls++;
         if (firstAttachCalls === 1) return fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 transient" });
-        if (firstAttachCalls === 2) return fauxAssistantMessage(fauxToolCall("bash", { command: "rm -rf nope" }));
+        if (firstAttachCalls === 2) return fauxAssistantMessage(fauxToolCall("bash", { command: "rm -rf /var/cache/nope" }));
         return fauxAssistantMessage("A".repeat(250));
       }
       if (s.includes("spawn subagents")) {

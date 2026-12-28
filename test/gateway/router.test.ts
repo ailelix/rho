@@ -143,7 +143,7 @@ function realApprovals(): Approvals {
 function gatedCall(h: ReturnType<typeof setup>, svc: Approvals, a: FakeAgent): void {
   a.script(async (ag, _text, _events, signal) => {
     const key = h.requests[h.opened.indexOf(ag)]!.approvalKey;
-    const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl", ...(signal ? { signal } : {}) });
+    const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf /var/cache/foo" } }, { sessionFile: "/s/a.jsonl", ...(signal ? { signal } : {}) });
     ag.emit(signal?.aborted
       ? { role: "assistant", content: [], stopReason: "aborted" }
       : { role: "assistant", content: [{ type: "text", text: r.allow ? "ran it" : "not run" }], stopReason: "stop" });
@@ -2362,7 +2362,7 @@ describe("an unattended run", () => {
     h.outs.set(storeKey(place), placeOut);
     const run = h.router.unattended(place, "cron work", [], cron, { entryName: "nightly" });
     await waitFor(() => placeOut.approvals.length === 1);
-    expect(placeOut.approvals[0]).toMatchObject({ tool: "bash", detail: "rm -rf build", attached: false, session: { title: "nightly" } });
+    expect(placeOut.approvals[0]).toMatchObject({ tool: "bash", detail: "rm -rf /var/cache/foo", attached: false, session: { title: "nightly" } });
     expect(svc.pendingAll()[0]!.from).toBe("nightly");
     expect(await svc.answerById(placeOut.approvals[0]!.id, "once")).toBe(true);
     expect(await run).toBe("ran it");
@@ -2418,7 +2418,7 @@ describe("an unattended run", () => {
     const afterGate = new Promise<void>((r) => { releaseAfter = r; });
     h.next().script(async (ag) => {
       const key = h.requests[h.opened.indexOf(ag)]!.approvalKey;
-      const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl" });
+      const r = await svc.check(key, { tool: "bash", input: { command: "rm -rf /var/cache/foo" } }, { sessionFile: "/s/a.jsonl" });
       await afterGate;
       ag.emit({ role: "assistant", content: [{ type: "text", text: r.allow ? "ran it" : "not run" }], stopReason: "stop" });
     });
@@ -2449,7 +2449,7 @@ describe("an unattended run", () => {
         openSubagent: async (req) => {
           const sub = new FakeAgent();
           sub.script(async (ag) => {
-            const r = await svc.check(req.approvalKey, { tool: "bash", input: { command: "rm -rf build" } }, { sessionFile: "/s/a.jsonl" });
+            const r = await svc.check(req.approvalKey, { tool: "bash", input: { command: "rm -rf /var/cache/foo" } }, { sessionFile: "/s/a.jsonl" });
             await subGate;
             ag.emit({ role: "assistant", content: [{ type: "text", text: r.allow ? "sub ran" : "sub denied" }], stopReason: "stop" });
           });
