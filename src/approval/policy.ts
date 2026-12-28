@@ -1,73 +1,63 @@
 /**
- * The approval policy: one tool call in, a verdict out (run, block, or needs
- * approval). Pure apart from realpath and lstat lookups.
+ * The rho v15 four-layer approval policy:
+ *   Layer 0  Owner explicit overrides (`deny` blocks; `ask` bypasses the approval role)
+ *   Layer 1A Critical guards (catastrophic; bypass Layer 2 Allowlist, never save alwaysRules)
+ *   Layer 1B Normal guards (5 high-risk categories + write/edit to /etc or ~/.ssh)
+ *   Layer 2  Allowlist (built-in safe exemptions + owner `allow` rules + grants)
+ * Pure apart from realpath and lstat lookups.
  */
 import { lstatSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { callPath, realish, type ToolCall } from "./call.ts";
 import type { Rule, RuleSet } from "../config/rule-syntax.ts";
 import { matchesCall, matchesPart, matchesPartStrict } from "./rules.ts";
-import { analyzeCommand, normalizeCommand, stripWrappers, type CommandAnalysis } from "./shell.ts";
+import { analyzeCommand, type CommandAnalysis, type GuardedPart } from "./shell.ts";
 
 export type Tier = "read" | "write" | "exec";
 
 export interface PolicyContext {
   workspace: string;
-  /** rho's data dir: a working tree like the workspace, never "rho's config" even inside the config dir. */
-  dataDir?: string;
   home: string;
-  protectedFiles: readonly string[];
-  rhoPid: number;
-  /** The agent dir (writes under it outside skills/, mcp.json, and valid memory files ask once-only). */
-  agentDir?: string;
-  /** Scratch directories (`/tmp` and `$TMPDIR` when set): work there is not a risk reason by itself. */
+  /** Scratch directories (`/tmp` and `$TMPDIR` when set): recursive deletes and local DBs there are allowlisted. */
   scratchDirs?: readonly string[];
   /** `$TMPDIR`'s value, for shell operands written as `$TMPDIR/…`. */
   tmpDir?: string;
-  /** Whether an undo record can be taken for a path: a file within the snapshot limit, or one that does not exist. */
-  canUndo?: (path: string) => boolean;
-  /** Files under the agent dir that keep their ordinary treatment (the memory files). */
-  agentExempt?: readonly string[];
-  /** Directories under the agent dir whose direct unlinked `.md` files keep their ordinary treatment (memory notes). */
-  agentExemptDirs?: readonly string[];
-  /** pi's credential stores (piCredentialFiles): any read asks once-only. Never protectedFiles, whose directory is a config directory. */
-  credentialFiles?: readonly string[];
-  /** The owner's own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `RHO_CONFIG`, when set in rho's process. */
-  ownerVars?: Readonly<Record<string, string>>;
   rules: RuleSet;
   /** Session grants and pre-grants: extra allow rules. */
   grants: readonly Rule[];
-  /** Whether a cron entry named by id/prefix currently holds pre-grants (for `cron_edit` checks). */
-  cronHasPreGrants?: (idOrPrefix: string) => boolean;
-  /** Looks up an existing cron entry by id/prefix (for `cron_edit` job/pre-grant checks). */
-  cronEntry?: (idOrPrefix: string) => {
-    kind: "task" | "job" | "watch";
-    body: string;
-    preGrants?: readonly string[];
-    gate?: { type: "mcp"; server: string; tool: string; args: Record<string, unknown> } | { type: "script"; script: string };
-  } | undefined;
 }
 
 export type Verdict =
   | { kind: "run" }
   | { kind: "block"; why: string }
-  | { kind: "approve"; reasons: string[]; onceOnly: boolean; alwaysRules: string[] };
+  | {
+      kind: "review";
+      reasons: string[];
+      /** True for owner `ask` rules: skip Layer 3 role and prompt the owner directly. */
+      bypassRole: boolean;
+      /** True for Layer 1A Critical guards: bypassed Layer 2 allowlist, never saves alwaysRules. */
+      critical: boolean;
+      alwaysRules: string[];
+    };
 
-/**
- * The files pi keeps credentials in, under its agent dir: `auth.json` (provider keys and OAuth logins),
- * `mcp-auth.json` (pi-mcp's OAuth tokens for MCP servers: pi-coding-agent's McpOAuthCredentialStore, a
- * FileAuthStorageBackend on `<agentDir>/mcp-auth.json`), and `models.json` (custom provider headers).
- */
-export function piCredentialFiles(agentDir: string): string[] {
-  return [join(agentDir, "auth.json"), join(agentDir, "mcp-auth.json"), join(agentDir, "models.json")];
-}
-
-const READ_TOOLS = new Set(["read", "ls", "grep", "find", "send_file", "speak", "transcribe", "web_search", "web_fetch", "a2a_send", "install", "cron_history", "cron_list", "watch_history", "skill_list", "mcp_list", "memory_search", "memory_status", "codemode", "tool_search", "subagent", "subagent_send", "update_plan"]);
-
-/** The cron tools that create or change an entry: write tier, because pre-grants make an entry a way to mint standing allows. */
+const READ_TOOLS = new Set([
+  "read", "ls", "grep", "find", "send_file", "speak", "transcribe", "web_search", "web_fetch",
+  "a2a_send", "install", "cron_history", "cron_list", "watch_history", "skill_list", "mcp_list",
+  "memory_search", "memory_status", "codemode", "tool_search", "subagent", "subagent_send", "update_plan",
+]);
 const CRON_WRITE_TOOLS = new Set(["cron_add", "cron_control", "cron_edit"]);
 
 const atFile = (p: string) => join(realish(dirname(p)), basename(p));
+
+/** Whether a path is a symbolic link (dangling or not), or a file that shares its content with another name. */
+function linked(path: string): boolean {
+  try {
+    const st = lstatSync(path);
+    return st.isSymbolicLink() || (!st.isDirectory() && st.nlink > 1);
+  } catch {
+    return false;
+  }
+}
 
 /** Whether `path` (whose realish is `real`) directly names an unlinked file in `exempt` (memory files) or a direct unlinked `.md` child in `exemptDirs` (memory notes). */
 export function isUnlinkedMemoryFile(
@@ -104,231 +94,348 @@ export function tierOf(call: ToolCall): Tier | "unknown" {
   return "unknown";
 }
 
-/** Whether a path is a symbolic link (dangling or not), or a file that shares its content with another name. */
-function linked(path: string): boolean {
-  try {
-    const st = lstatSync(path);
-    return st.isSymbolicLink() || (!st.isDirectory() && st.nlink > 1);
-  } catch {
-    return false;
-  }
-}
-
-/** Whether `path` is `dir` or under it (both already resolved). */
 function within(path: string, dir: string): boolean {
   return path === dir || path.startsWith(`${dir}${sep}`);
 }
 
-function outsideWorkspace(path: string, workspace: string): boolean {
-  const rel = relative(realish(workspace), realish(path));
-  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+function protectedWriteTarget(path: string, home: string): "/etc" | "~/.ssh" | undefined {
+  const real = realish(path);
+  const etcReal = realish("/etc");
+  if (within(path, "/etc") || within(real, etcReal)) return "/etc";
+  const ssh = resolve(home, ".ssh");
+  const sshReal = realish(join(home, ".ssh"));
+  if (within(path, ssh) || within(real, sshReal)) return "~/.ssh";
+  return undefined;
 }
 
-/**
- * The saved rule for a part: its first two words. A part whose first two words hold a glob character
- * (`*`, `?`, `[`) saves no rule at all: a rule cut before the glob (`Bash(find*)`) is as broad as `Bash(find **)`.
- */
-function firstTwoWords(part: string): string | undefined {
-  const words = part.split(/\s+/).filter(Boolean).slice(0, 2);
-  if (words.length === 0 || words.some((w) => /[*?[]/.test(w))) return undefined;
-  return `${words.join(" ")}*`;
-}
+// --- Narrow verb-aware alwaysRules generation ---
 
-/** Whether a search of `searched` could return a protected file's content, unless `glob` provably excludes it. */
-function searchReaches(searched: string, file: string, glob: string | undefined): boolean {
-  const rel = relative(realish(searched), realish(file));
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
-  // Only a plain positive glob (no braces, classes, negation or slashes) can provably exclude a file.
-  if (glob !== undefined && /^[^/!{}[\]]+$/.test(glob)) {
-    const re = new RegExp(`^${[...glob].map((ch) => (ch === "*" ? ".*" : ch === "?" ? "." : ch.replace(/[.+^${}()|\\]/g, "\\$&"))).join("")}$`);
-    if (!re.test(basename(file))) return false;
+const DB_VERBS = new Set(["sqlite3", "psql", "mysql", "mariadb", "duckdb", "clickhouse-client", "sqlcmd"]);
+const CONTAINER_VERBS = new Set(["docker", "podman", "nerdctl"]);
+const CONTAINER_GROUPS = new Set(["container", "image", "volume", "network", "system", "builder", "buildx", "compose"]);
+const POWER_VERBS = new Set(["shutdown", "reboot", "poweroff", "halt"]);
+
+const isConcreteToken = (t: string): boolean =>
+  t.length > 0 && !/[*?[$`]/.test(t) && t !== "&&" && t !== "||" && t !== ";";
+
+const isGlobOrDynamic = (tokens: readonly string[]): boolean =>
+  tokens.some((t) => /[*?[$`]/.test(t));
+
+const WRAPPER_PREFIX_VALUE_FLAGS: Record<string, Set<string>> = {
+  sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-R", "-r", "-t", "-T", "-U", "-D"]),
+  doas: new Set(["-u", "-C"]),
+  command: new Set([]),
+  exec: new Set(["-a"]),
+  builtin: new Set([]),
+};
+
+/** Find index of the effective verb token inside `tokens` (skipping leading `sudo`/`doas`/`command`/`exec`/`builtin`). */
+function verbTokenIndex(tokens: string[]): number {
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i]!;
+    const base = basename(t.replace(/^\\/, ""));
+    const flags = WRAPPER_PREFIX_VALUE_FLAGS[base];
+    if (!flags) break;
+    i++;
+    while (i < tokens.length) {
+      const a = tokens[i]!;
+      if (a === "--") { i++; break; }
+      if (a.startsWith("-") && a.length > 1) {
+        i++;
+        if (!a.includes("=") && flags.has(a) && i < tokens.length) i++;
+        continue;
+      }
+      break;
+    }
   }
-  return true;
+  return i;
 }
 
+function narrowBashRule(part: GuardedPart): string | undefined {
+  if (part.substitution) return undefined;
+  const tokens = part.text.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return undefined;
+  const vi = verbTokenIndex(tokens);
+  if (vi >= tokens.length) return undefined;
+  const prefix = tokens.slice(0, vi + 1); // includes wrappers like `sudo` plus the verb token
+  const rest = tokens.slice(vi + 1);
+  const verb = part.verb;
+
+  let keep: string[] | undefined;
+
+  if (verb === "systemctl") {
+    // Include flags before subcommand, subcommand, and concrete unit name.
+    const picked: string[] = [...prefix];
+    let sub: string | undefined;
+    let unit: string | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (a.startsWith("-") && a.length > 1 && !sub) {
+        picked.push(a);
+        if (!a.includes("=") && (a === "-H" || a === "--host" || a === "-M" || a === "--machine") && i + 1 < rest.length) {
+          picked.push(rest[++i]!);
+        }
+        continue;
+      }
+      if (!sub) { sub = a; picked.push(a); continue; }
+      if (!unit) { unit = a; picked.push(a); break; }
+    }
+    if (sub && unit && isConcreteToken(unit)) keep = picked;
+  } else if (verb === "service") {
+    if (rest.length >= 2 && isConcreteToken(rest[0]!) && isConcreteToken(rest[1]!)) {
+      keep = [...prefix, rest[0]!, rest[1]!];
+    }
+  } else if (CONTAINER_VERBS.has(verb)) {
+    const picked: string[] = [...prefix];
+    let sub: string | undefined;
+    let nested: string | undefined;
+    let target: string | undefined;
+    const valueFlags = new Set(["-H", "--host", "-c", "--context", "--config", "-f", "--file", "-p", "--project-name"]);
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (a.startsWith("-") && a.length > 1) {
+        if (!sub) {
+          picked.push(a);
+          if (!a.includes("=") && valueFlags.has(a) && i + 1 < rest.length) picked.push(rest[++i]!);
+          continue;
+        }
+        break;
+      }
+      if (!sub) { sub = a; picked.push(a); continue; }
+      if (CONTAINER_GROUPS.has(sub) && !nested) { nested = a; picked.push(a); continue; }
+      target = a;
+      picked.push(a);
+      break;
+    }
+    if (sub === "prune" || nested === "prune") {
+      keep = picked;
+    } else if (sub && (!CONTAINER_GROUPS.has(sub) || nested)) {
+      if (!target || isConcreteToken(target)) keep = picked;
+    }
+  } else if (verb === "git") {
+    const picked: string[] = [...prefix];
+    const valueFlags = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
+    let sub: string | undefined;
+    let extra = 0;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (!sub && a.startsWith("-") && a.length > 1) {
+        picked.push(a);
+        if (!a.includes("=") && valueFlags.has(a) && i + 1 < rest.length) picked.push(rest[++i]!);
+        continue;
+      }
+      if (!sub) { sub = a; picked.push(a); continue; }
+      if (sub === "push") {
+        // Keep flags + remote + branch (never truncate `git push --force ...` to `git push*`).
+        picked.push(a);
+        extra++;
+        if (extra >= 3) break;
+      } else if (sub === "reset") {
+        picked.push(a);
+        if (a === "--hard") break;
+      } else if (sub === "clean") {
+        picked.push(a);
+        if (a.startsWith("-") && (a.includes("f") || a === "--force")) break;
+      } else {
+        picked.push(a);
+        extra++;
+        if (extra >= 2) break;
+      }
+    }
+    if (sub && picked.length > prefix.length) keep = picked;
+  } else if (verb === "rm") {
+    const picked: string[] = [...prefix];
+    let hasTarget = false;
+    for (const a of rest) {
+      picked.push(a);
+      if (a.startsWith("-") && a.length > 1) continue;
+      hasTarget = true;
+      break;
+    }
+    if (hasTarget && isConcreteToken(picked[picked.length - 1]!)) keep = picked;
+  } else if (verb === "find") {
+    // Require a concrete root path before flags; keep through `-delete` or first `-exec`.
+    const first = rest[0];
+    if (first && !first.startsWith("-") && isConcreteToken(first)) {
+      const picked: string[] = [...prefix, first];
+      for (let i = 1; i < rest.length && picked.length < prefix.length + 4; i++) {
+        picked.push(rest[i]!);
+        if (rest[i] === "-delete") break;
+      }
+      keep = picked;
+    }
+  } else if (verb === "xargs") {
+    // xargs receives dynamic targets from stdin; never offer a broad rule.
+    return undefined;
+  } else if (verb === "kill") {
+    // PIDs are ephemeral; never save an "Always allow" rule for `kill <pid>`.
+    return undefined;
+  } else if (verb === "pkill" || verb === "killall") {
+    const picked: string[] = [...prefix];
+    let hasTarget = false;
+    for (const a of rest) {
+      picked.push(a);
+      if (a.startsWith("-") && a.length > 1) continue;
+      hasTarget = true;
+      break;
+    }
+    if (hasTarget && isConcreteToken(picked[picked.length - 1]!)) keep = picked;
+  } else if (DB_VERBS.has(verb)) {
+    const sqlFlags = new Set(["-c", "-e", "-Q", "-cmd", "--command", "--execute", "--query"]);
+    const dbFlags = new Set(["-d", "-D", "--dbname", "--database"]);
+    const otherValueFlags = new Set(["-U", "-u", "-h", "-p", "-P", "-f", "-F", "-S", "-w", "--user", "--username", "--host", "--port", "--file"]);
+    const picked: string[] = [...prefix];
+    let hasDb = false;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      const eq = a.indexOf("=");
+      const key = eq > 0 ? a.slice(0, eq) : a;
+      if (sqlFlags.has(key)) break;
+      if (dbFlags.has(key)) {
+        if (eq > 0) {
+          picked.push(a);
+          hasDb = isConcreteToken(a.slice(eq + 1));
+          break;
+        }
+        if (i + 1 < rest.length) {
+          picked.push(a, rest[i + 1]!);
+          hasDb = isConcreteToken(rest[i + 1]!);
+          break;
+        }
+      }
+      if (a.startsWith("-") && a.length > 1) {
+        picked.push(a);
+        if (eq < 0 && otherValueFlags.has(a) && i + 1 < rest.length) picked.push(rest[++i]!);
+        continue;
+      }
+      picked.push(a);
+      hasDb = isConcreteToken(a);
+      break;
+    }
+    if (hasDb) keep = picked;
+  } else if (POWER_VERBS.has(verb)) {
+    keep = [...prefix];
+  } else if (verb === "init" && (rest[0] === "0" || rest[0] === "6")) {
+    keep = [...prefix, rest[0]!];
+  } else if (verb === "chmod") {
+    const picked: string[] = [...prefix];
+    let pos = 0;
+    for (const a of rest) {
+      picked.push(a);
+      if (a.startsWith("-") && a.length > 1) continue;
+      pos++;
+      if (pos >= 2) break;
+    }
+    if (pos >= 2 && isConcreteToken(picked[picked.length - 1]!)) keep = picked;
+  }
+
+  if (!keep || keep.length === 0 || isGlobOrDynamic(keep)) return undefined;
+  return `Bash(${keep.join(" ")}*)`;
+}
+
+/** Build narrow verb-aware `alwaysRules` for unwaived Layer 1B guarded parts or write/edit calls. */
+export function suggestAlwaysRules(parts: GuardedPart[], call: ToolCall, path?: string): string[] {
+  const server = mcpServer(call);
+  if (server === undefined && call.tool === "bash") {
+    return [
+      ...new Set(
+        parts
+          .filter((p) => p.reasons.length > 0 && !p.builtInAllowed && !p.substitution)
+          .flatMap((p) => {
+            const rule = narrowBashRule(p);
+            return rule === undefined ? [] : [rule];
+          }),
+      ),
+    ];
+  }
+  if (server === undefined && (call.tool === "write" || call.tool === "edit") && path !== undefined) {
+    return [`${call.tool === "write" ? "Write" : "Edit"}(${path})`];
+  }
+  return [];
+}
+
+/** Evaluate a single tool call through Layer 0 → Layer 1A → Layer 1B → Layer 2. */
 export function evaluate(call: ToolCall, ctx: PolicyContext): Verdict {
   const env = { workspace: ctx.workspace, home: ctx.home };
   const server = mcpServer(call);
   const isBash = server === undefined && call.tool === "bash";
   const isWrite = server === undefined && (call.tool === "write" || call.tool === "edit");
   const path = server === undefined ? callPath(call, env) : undefined;
+
   let analysis: CommandAnalysis | undefined;
   if (isBash) {
     const command = typeof call.input.command === "string" ? call.input.command : "";
-    analysis = analyzeCommand(command, { home: ctx.home, protectedFiles: ctx.protectedFiles, rhoPid: ctx.rhoPid, workspace: ctx.workspace, ...(ctx.dataDir ? { dataDir: ctx.dataDir } : {}), ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}), ...(ctx.agentExempt ? { agentExempt: ctx.agentExempt } : {}), ...(ctx.credentialFiles ? { credentialFiles: ctx.credentialFiles } : {}), ...(ctx.ownerVars ? { ownerVars: ctx.ownerVars } : {}), ...(ctx.scratchDirs ? { scratchDirs: ctx.scratchDirs } : {}), ...(ctx.tmpDir ? { tmpDir: ctx.tmpDir } : {}), resolvePath: realish });
+    analysis = analyzeCommand(command, {
+      home: ctx.home,
+      workspace: ctx.workspace,
+      ...(ctx.scratchDirs ? { scratchDirs: ctx.scratchDirs } : {}),
+      ...(ctx.tmpDir ? { tmpDir: ctx.tmpDir } : {}),
+      resolvePath: realish,
+    });
   }
   const parts = analysis?.parts ?? [];
-  // Allow rules (and grants) keep Call 3: an argument rule never matches a part with a substitution.
-  const hits = (rules: readonly Rule[]): Rule | undefined =>
-    rules.find((r) => (isBash ? parts.some((p) => matchesPart(r, p.text, p.substitution)) : matchesCall(r, call, env)));
-  // Deny and ask rules match every part whatever it holds, and the commands nested in substitutions and
-  // `sh -c` bodies as extra parts. On a syntax parse error, include the raw command text too so malformed syntax
-  // cannot evade deny rules.
-  const rawCommand = isBash && typeof call.input.command === "string" ? call.input.command : "";
-  const strictTexts = [
-    ...parts.map((p) => p.text),
-    ...(analysis?.nested ?? []),
-    ...(analysis?.parseError && rawCommand ? [stripWrappers(rawCommand), normalizeCommand(rawCommand)] : []),
-  ];
+  const strictTexts = [...parts.map((p) => p.text), ...(analysis?.nested ?? [])];
   const strictHits = (rules: readonly Rule[]): Rule | undefined =>
     rules.find((r) => (isBash ? strictTexts.some((t) => matchesPartStrict(r, t)) : matchesCall(r, call, env)));
 
-  // 1. Never run.
-  if (analysis && analysis.never.length > 0) return { kind: "block", why: `${analysis.never[0]} is never allowed` };
+  // Layer 0: Owner explicit overrides (`deny` blocks; `ask` skips Layer 3 role).
   const denied = strictHits(ctx.rules.deny);
   if (denied) return { kind: "block", why: `it matches the deny rule ${denied.source}` };
-
-  // 2. Always ask.
-  const always: string[] = [...(analysis?.alwaysAsk ?? [])];
-  if (analysis?.parseError) always.push("shell command has a syntax parse error");
-  // Reading rho's own config or .env hands the agent every secret in it. The spec's hard limit is about
-  // writing, but a read is the same exposure with none of the noise, so it asks too — for a read tool, not
-  // for a write, whose reason is already the stronger one.
-  if (!isBash && !isWrite && path !== undefined) {
-    const real = realish(path);
-    const secret = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
-    if (secret !== undefined) always.push(`reads rho's config (${basename(secret)})`);
-  }
-  // Credentials always ask to be read; writes under the agent dir outside skills/, mcp.json, and unlinked memory
-  // files ask once-only (skills/ and mcp.json writes are ordinary outside-workspace writes).
-  const unlinkedMemory = isWrite && path !== undefined && isUnlinkedMemoryFile(path, realish(path), ctx.agentExempt ?? [], ctx.agentExemptDirs);
-  if (!isBash && path !== undefined) {
-    const real = realish(path);
-    // pi's credentials: every tool that can show the file's content (a plain write only replaces it, and asks anyway).
-    if (call.tool !== "write" && (ctx.credentialFiles ?? []).some((f) => f === path || realish(f) === real)) always.push("reads pi's credentials");
-    if (isWrite && ctx.agentDir !== undefined) {
-      const skillsDir = join(ctx.agentDir, "skills");
-      const mcpJson = join(ctx.agentDir, "mcp.json");
-      const inside = (root: string) => within(path, resolve(root)) || within(real, realish(root));
-      // mcp.json is matched by where its directory really is, never through a link escaping there.
-      const inSkills = within(real, realish(skillsDir))
-        && (!within(path, resolve(ctx.agentDir)) || within(path, resolve(skillsDir)))
-        && !linked(resolve(skillsDir));
-      const unlinkedMcp = atFile(mcpJson) === atFile(path) && real === atFile(path) && !linked(atFile(path));
-      if (inside(ctx.agentDir) && !unlinkedMemory && !inSkills && !unlinkedMcp) always.push("writes rho's agent directory");
-    }
-  }
-  // A process's environment holds every variable rho was started with, provider keys included.
-  if (!isBash && !isWrite && path !== undefined) {
-    const environ = /^\/proc\/[^/]+(?:\/task\/[^/]+)?\/environ$/;
-    const procDir = /^\/proc(?:\/[^/]+(?:\/task(?:\/[^/]+)?)?)?$/;
-    const spellings = [path, realish(path)];
-    if (spellings.some((p) => environ.test(p)) || (call.tool === "grep" && spellings.some((p) => procDir.test(p)))) {
-      always.push("reads a process environment");
-    }
-  }
-  // grep, find and ls over a directory that holds a protected file would hand its content (or its name) over
-  // as a search result, unless a glob provably leaves it out.
-  if (!isBash && path !== undefined && (call.tool === "grep" || call.tool === "find" || call.tool === "ls")) {
-    const glob = call.tool === "grep" ? call.input.glob : call.tool === "find" ? call.input.pattern : undefined;
-    for (const f of ctx.protectedFiles) {
-      if (searchReaches(path, f, typeof glob === "string" ? glob : undefined)) {
-        const reason = `reads rho's config (${basename(f)})`;
-        if (!always.includes(reason)) always.push(reason);
-      }
-    }
-    if ((ctx.credentialFiles ?? []).some((f) => searchReaches(path, f, typeof glob === "string" ? glob : undefined)) && !always.includes("reads pi's credentials")) {
-      always.push("reads pi's credentials");
-    }
-  }
-  // A cron entry outlives the run that makes it. One with pre-grants is a standing allow, so it is once-only
-  // (an "always" or session grant would approve later calls with other pre-grants) and the prompt lists them.
-  // A cron job — and a watch with a script gate — runs a script on a schedule, so creating or editing one is
-  // always once-only and names the script.
-  const scriptGate = (gate: unknown): string | undefined => {
-    if (typeof gate !== "object" || gate === null) return undefined;
-    const g = gate as Record<string, unknown>;
-    if (g.type === "script") return typeof g.script === "string" && g.script ? g.script : "(no script)";
-    return undefined;
-  };
-  if (server === undefined && call.tool === "cron_add") {
-    if (call.input.kind === "job") {
-      const script = typeof call.input.body === "string" && call.input.body ? call.input.body : "(no script)";
-      always.push(`runs a script on a schedule: ${script}`);
-    } else if (call.input.kind === "watch") {
-      const script = scriptGate(call.input.gate);
-      if (script !== undefined) always.push(`runs a script on a schedule: ${script}`);
-    }
-    const grants = call.input.pre_grants;
-    if (Array.isArray(grants) && grants.length > 0) {
-      const list = grants.map((g) => (typeof g === "string" ? g : JSON.stringify(g))).join(", ");
-      always.push(`creates a cron entry with pre-grants: ${list.length > 300 ? `${list.slice(0, 299)}…` : list}`);
-    }
-  }
-  if (server === undefined && call.tool === "cron_edit") {
-    const id = typeof call.input.id === "string" ? call.input.id : undefined;
-    const existing = id !== undefined ? ctx.cronEntry?.(id) : undefined;
-    if (existing?.kind === "job") {
-      const script = typeof call.input.body === "string" && call.input.body ? call.input.body : existing.body;
-      always.push(`runs a script on a schedule: ${script || "(no script)"}`);
-    } else if (existing?.kind === "watch") {
-      const script = scriptGate(call.input.gate) ?? (existing.gate?.type === "script" ? existing.gate.script : undefined);
-      if (script !== undefined) always.push(`runs a script on a schedule: ${script}`);
-    }
-    const grants = call.input.pre_grants;
-    const hasPreGrants = (existing?.preGrants?.length ?? 0) > 0 || (id !== undefined && Boolean(ctx.cronHasPreGrants?.(id)));
-    if (Array.isArray(grants) && grants.length > 0) {
-      const list = grants.map((g) => (typeof g === "string" ? g : JSON.stringify(g))).join(", ");
-      always.push(`changes a cron entry with pre-grants: ${list.length > 300 ? `${list.slice(0, 299)}…` : list}`);
-    } else if (hasPreGrants) {
-      always.push("changes a cron entry that has pre-grants");
-    }
-  }
-  // A write or edit with no path cannot be placed, so it can be neither allowed by rule nor proven harmless.
-  if (isWrite && path === undefined) always.push("a write or edit with no path");
-  if (isWrite && path !== undefined) {
-    const real = realish(path);
-    const config = ctx.protectedFiles.find((f) => f === path || realish(f) === real);
-    const ssh = [resolve(ctx.home, ".ssh"), realish(join(ctx.home, ".ssh"))];
-    if (config !== undefined) always.push(`writes rho's config (${basename(config)})`);
-    else if (ssh.some((d) => path === d || path.startsWith(`${d}/`) || real === d || real.startsWith(`${d}/`))) always.push("writes ~/.ssh");
-  }
-  if (always.length > 0) return { kind: "approve", reasons: always, onceOnly: true, alwaysRules: [] };
-
-  // 3. The owner's ask rules.
   const asked = strictHits(ctx.rules.ask);
-  if (asked) return { kind: "approve", reasons: [`it matches the ask rule ${asked.source}`], onceOnly: true, alwaysRules: [] };
-
-  // 4. Built-in reasons.
-  const reasons: string[] = [];
-  if (isWrite && path !== undefined && !unlinkedMemory) {
-    // A write or edit is undoable, and a scratch file is disposable; neither is a reason by itself.
-    const real = realish(path);
-    const scratch = (ctx.scratchDirs ?? []).some((d) => within(path, realish(d)) || within(real, realish(d)));
-    if (!scratch && !ctx.canUndo?.(path) && outsideWorkspace(path, ctx.workspace)) reasons.push(`write outside the workspace: ${path}`);
+  if (asked) {
+    return {
+      kind: "review",
+      reasons: [`it matches the ask rule ${asked.source}`],
+      bypassRole: true,
+      critical: false,
+      alwaysRules: [],
+    };
   }
-  if (isBash) for (const p of parts) reasons.push(...p.reasons);
-  if (server === undefined && CRON_WRITE_TOOLS.has(call.tool)) reasons.push("creates or changes a cron entry");
-  if (tierOf(call) === "unknown") reasons.push(`unknown tool ${call.tool}`);
-  if (reasons.length === 0) return { kind: "run" };
 
-  // 5. Allow rules and grants.
+  // Layer 1A: Critical guards (bypass Layer 2 Allowlist completely; never save alwaysRules).
+  if (analysis && analysis.critical.length > 0) {
+    return {
+      kind: "review",
+      reasons: analysis.critical,
+      bypassRole: false,
+      critical: true,
+      alwaysRules: [],
+    };
+  }
+
+  // Layer 1B: Normal guards + Layer 2: Allowlist (built-in exemptions + owner allow rules + grants).
   const allows = [...ctx.rules.allow, ...ctx.grants];
-  const matched = (p: { text: string; substitution: boolean }) => allows.some((r) => matchesPart(r, p.text, p.substitution));
   if (isBash) {
-    if (parts.filter((p) => p.reasons.length > 0).every(matched)) return { kind: "run" };
-  } else if (hits(allows)) return { kind: "run" };
+    const guarded = parts.filter((p) => p.reasons.length > 0);
+    if (guarded.length === 0) return { kind: "run" };
+    const unwaived = guarded.filter(
+      (p) => !p.builtInAllowed && !allows.some((r) => matchesPart(r, p.text, p.substitution)),
+    );
+    if (unwaived.length === 0) return { kind: "run" };
+    const reasons = [...new Set(unwaived.flatMap((p) => p.reasons))];
+    return {
+      kind: "review",
+      reasons,
+      bypassRole: false,
+      critical: false,
+      alwaysRules: suggestAlwaysRules(unwaived, call),
+    };
+  }
 
-  // 6. Otherwise approve.
-  let alwaysRules: string[];
-  if (isBash) {
-    // A part with a substitution saves no rule (an argument rule never matches one); a part whose first two
-    // words hold a glob character has none to offer. With no rule left, neither "always" nor "session" is offered.
-    alwaysRules = [
-      ...new Set(
-        parts
-          .filter((p) => p.reasons.length > 0 && !matched(p) && !p.substitution)
-          .flatMap((p) => {
-            const words = firstTwoWords(p.text);
-            return words === undefined ? [] : [`Bash(${words})`];
-          }),
-      ),
-    ];
-  } else if (isWrite && path !== undefined) {
-    alwaysRules = [`${call.tool === "write" ? "Write" : "Edit"}(${path})`];
-  } else if (server !== undefined) {
-    // The namespaced name, never the bare one: a bare `bash` would be an allow-all Bash rule.
-    alwaysRules = [call.tool.startsWith("mcp__") ? call.tool : `mcp__${server}__${call.tool}`];
-  } else alwaysRules = [call.tool];
-  return { kind: "approve", reasons, onceOnly: false, alwaysRules };
+  if (isWrite && path !== undefined) {
+    const prot = protectedWriteTarget(path, ctx.home);
+    if (prot === undefined) return { kind: "run" };
+    if (allows.some((r) => matchesCall(r, call, env))) return { kind: "run" };
+    return {
+      kind: "review",
+      reasons: [`writes into ${prot}`],
+      bypassRole: false,
+      critical: false,
+      alwaysRules: suggestAlwaysRules([], call, path),
+    };
+  }
+
+  // Default allow: everything else runs immediately.
+  return { kind: "run" };
 }
