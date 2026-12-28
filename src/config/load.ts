@@ -572,7 +572,7 @@ function parseApproval(raw: unknown): RhoConfig["approval"] {
   if (a.trusted_mcp !== undefined) {
     throw new ConfigError("approval.trusted_mcp was removed in v3; delete the trusted_mcp line under [approval] in config.toml");
   }
-  const mode = a.mode ?? "ask";
+  const mode = a.mode ?? "auto";
   if (mode !== "ask" && mode !== "auto") throw new ConfigError('approval.mode must be "ask" or "auto"');
   if (a.policy !== undefined && typeof a.policy !== "string") throw new ConfigError("approval.policy must be a string");
   const timeout = a.timeout_seconds ?? 300;

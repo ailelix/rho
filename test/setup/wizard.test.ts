@@ -250,12 +250,12 @@ describe("the interactive interview, without a runtime", () => {
     expect(cfg.timezone).toBe("Asia/Tokyo");
     expect(cfg.approval.mode).toBe("auto");
     expect(cfg.approval.policy).toBe("keep");
-    // Fresh config without timezone or approval.mode loads with system timezone and "ask".
+    // Fresh config without timezone or approval.mode loads with system timezone and "auto".
     rmSync(configFile);
     const fresh = prompts([[/Which provider/, "acme"], [/default\?/, "acme/m1"], [/small jobs/, "acme/m2"], [/Discord user ID/, OWNER]]);
     expect(await setup(io(fresh.p, { runtime: rt }))).toBe(0);
     const freshCfg = parsed(readFileSync(configFile, "utf8"));
-    expect(freshCfg.approval.mode).toBe("ask");
+    expect(freshCfg.approval.mode).toBe("auto");
     expect(freshCfg.timezone).toBeTruthy();
   });
 });

@@ -340,7 +340,7 @@ describe("config", () => {
     expect(() => loadConfig(join(mkdtempSync(join(tmpdir(), "rho-cfg-")), "config.toml"))).toThrow(/config\.toml/);
   });
   test("[approval] defaults, validation and round trip", () => {
-    expect(parse(base).approval).toEqual({ mode: "ask", policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] });
+    expect(parse(base).approval).toEqual({ mode: "auto", policy: "", timeoutSeconds: 300, cronTimeoutSeconds: 43200, allow: [], ask: [], deny: [] });
     expect(parse(`${base}[approval]\ncron_timeout_seconds = 3600\n`).approval.cronTimeoutSeconds).toBe(3600);
     expect(() => parse(`${base}[approval]\nmode = "yolo"\n`)).toThrow(/approval\.mode must be "ask" or "auto"/);
     expect(() => parse(`${base}[approval]\ntimeout_seconds = 0\n`)).toThrow(/approval\.timeout_seconds must be a positive integer/);
@@ -351,8 +351,8 @@ describe("config", () => {
     expect(() => parse(`${base}[approval]\nallow = ["Read", "Foo(x)"]\n`)).toThrow(
       "approval.allow[1]: Foo(x): only Bash, Read, Write, Edit, Ls, Grep and Find take an argument",
     );
-    const c = parse(`${base}[approval]\nmode = "auto"\npolicy = "be careful"\ndeny = ["Bash(rm*)"]\n`);
-    expect(c.approval).toMatchObject({ mode: "auto", policy: "be careful", deny: ["Bash(rm*)"] });
+    const c = parse(`${base}[approval]\nmode = "ask"\npolicy = "be careful"\ndeny = ["Bash(rm*)"]\n`);
+    expect(c.approval).toMatchObject({ mode: "ask", policy: "be careful", deny: ["Bash(rm*)"] });
   });
 
   test("[search] defaults to off, resolves key env vars, and validates provider and searxng base_url", () => {

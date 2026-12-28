@@ -114,11 +114,11 @@ idle_dispose_minutes = 30     # unload idle sessions from memory
 compact_at           = 0.7    # compact once the context passes this fraction of the window; 0 = off
 
 [approval]
-mode            = "ask"        # ask | auto
+mode            = "auto"       # auto | ask
 policy          = ""           # guidance for the approval role in auto mode
 timeout_seconds = 300
 cron_timeout_seconds = 43200  # how long a cron task waits for your answer
-allow = []                     # e.g. "Bash(git push*)"
+allow = []                     # e.g. "Bash(systemctl restart nginx*)"
 ask   = []
 deny  = []
 

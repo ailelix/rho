@@ -228,34 +228,42 @@ generic_share        = 0.1
 
 ## Approval
 
-rho asks before the agent does something risky, such as changing rho's own config, reading credentials, or running a destructive shell command. A `write` or `edit` is undoable, so an ordinary write outside the workspace does not ask; MCP tool calls never ask
+rho is **default-allow** with a four-layer priority pipeline: **Owner overrides → Built-in Guards → Allowlist → `approval` role → Owner**. Routine reads, edits, searches, MCP calls, inline scripts, and reading config/credential files (`config.toml`, `.env`, `auth.json`, `/proc/*/environ`) run immediately without prompting.
 
-`[approval] mode` sets who decides:
+### Priority layers
 
-- `ask` (default): rho asks you
-- `auto`: the `approval` role decides. It approves read-only or reversible local work, denies irreversible or outward-facing effects that clearly exceed the task, and asks you only when such a call's intent is unclear; `policy` is extra guidance for it
+1. **Owner overrides (`deny` / `ask`)**: `deny` rules block unconditionally; `ask` rules skip the `approval` role and prompt you directly (once/deny only).
+2. **Critical guards**: catastrophic commands — recursive deletion of `/`, `~`, or an ancestor (including `--no-preserve-root`), fork bombs, and wiping/writing block devices (`mkfs*`, `shred`, `wipefs`, `blkdiscard`, `dd of=/dev/<disk>`, redirects/`tee` to `/dev/<disk>`) — **bypass the Allowlist** and go straight to the `approval` role (or you in `ask` mode), never offering "Always allow".
+3. **Normal guards** (5 AST verb-aware categories):
+   - Recursive / bulk deletion (`rm -r`, `find -delete`/`-exec rm`, `xargs rm`)
+   - Destructive git (`git push -f`/`--force`/`--force-with-lease`, `git reset --hard`, `git clean -f` without `-n`)
+   - System-level mutations (`shutdown`/`reboot`/`poweroff`/`halt`/`init 0|6`, `systemctl` stop/disable/mask/kill/restart/isolate/poweroff/reboot/halt, `service <name> stop|restart`, world-writable `chmod`, writes into `/etc/**` or `~/.ssh/**` via `write`/`edit` or bash)
+   - Destructive database queries (`DROP`, `TRUNCATE`, or `DELETE FROM` without `WHERE` on `sqlite3`, `psql`, `mysql`, `mariadb`, `duckdb`, `clickhouse-client`, `sqlcmd`)
+   - Process & container disruption (`kill`/`pkill`/`killall` except `kill -0`/`-l`, and `docker`/`podman`/`nerdctl` stop/kill/restart/rm/rmi/prune)
+4. **Allowlist**: waives normal guards without calling a model:
+   - Built-in safe exemptions: recursive deletes strictly inside `/tmp`, `$TMPDIR`, or `workspace` (with symlink-escape and dynamic-var checks); deleting concrete rebuildable directories (`node_modules`, `dist`, `build`, `.next`, `.cache`, `target`, `__pycache__`, `.venv`, `coverage`, etc.) outside system roots; destructive queries on `:memory:` or scratch/workspace `sqlite3`/`duckdb` databases; harmless probes (`kill -0`, `kill -l`, `git clean -n`).
+   - Owner `allow` rules (`config.toml` + `rules.toml`), session grants, and cron `pre_grants`.
 
-You answer with the buttons on the prompt, or with `/approval` and `/deny`. A cron task asks you the way a conversation does: its prompt goes to the entry's place and to Activity, and it waits `cron_timeout_seconds` (12 hours by default)
+`[approval] mode` sets who decides guarded calls not waived by the allowlist:
+
+- `auto` (default): the `approval` role decides (`roles.approval` falls back to `roles.default`). It approves when your messages (or cron prompt) authorize the action and target scope, denies catastrophic or unsolicited irreversible harm, and escalates to you when uncertain; `policy` is extra guidance for it
+- `ask`: rho skips the `approval` role and asks you directly
+
+You answer with the buttons on the prompt, or with `/approval` and `/deny`. "Always allow" saves narrow verb-aware rules (e.g. `Bash(systemctl restart nginx*)`, `Bash(rm -rf /var/cache/foo*)`) to `rules.toml` next to `config.toml`; ephemeral PIDs (`kill <pid>`), dynamic paths (`rm -rf $DIR`), and critical guards never offer "Always allow". A cron task asks you the way a conversation does: its prompt goes to the entry's place and to Activity, and it waits `cron_timeout_seconds` (12 hours by default).
 
 ```toml
 [approval]
-mode                 = "ask"
+mode                 = "auto"
 policy               = ""
 timeout_seconds      = 300
 cron_timeout_seconds = 43200
-allow                = ["Bash(git push*)"]   # never ask
-ask                  = []                    # always ask
-deny                 = ["Bash(rm -rf ~*)"]   # never run
+allow                = ["Bash(systemctl restart nginx*)"]  # waive normal guard
+ask                  = []                                  # always ask owner directly
+deny                 = ["Bash(rm -rf ~*)"]                 # never run
 ```
 
-"Always allow" saves the rule to `rules.toml` next to `config.toml`
+Before a `write` or `edit` changes a file, rho still silently keeps the previous bytes as an undo record under `<data_dir>/undo/`. Records are kept for 7 days, 200 MB in total, and none is taken for a file over 10 MB. The owner reverts a write with `/undo` (this session's latest), `/undo list` (recent records across sessions), `/undo <id>`, or `/undo <id> force` when the file changed since that write. The agent has no undo tool, and an A2A peer cannot use the command. Shell writes (`>`, `cp`, `sed -i`, …) are not covered by undo.
 
-Work in `/tmp` and, when it is set, `$TMPDIR` is never a reason to ask: those are scratch directories. `/var/tmp` is not scratch. A recursive deletion there is still a reason unless every target resolves inside scratch; a variable, a substitution, or a link out of it keeps the reason
-
-Before a `write` or `edit` changes a file, rho keeps the previous bytes as an undo record under `<data_dir>/undo/`. Records are kept for 7 days, 200 MB in total, and none is taken for a file over 10 MB. Because a file write is undoable, writing outside the workspace no longer asks by itself; `[approval] mode = "auto"`'s reviewer approves read-only or reversible local work that plausibly serves the task, and denies irreversible or outward-facing effects that clearly exceed it. rho's own config, `~/.ssh`, the agent directory, and a write with no path still ask
-
-The owner reverts a write with `/undo` (this session's latest), `/undo list` (recent records across sessions), `/undo <id>`, or `/undo <id> force` when the file changed since that write. The agent has no undo tool, and an A2A peer cannot use the command. Shell writes (`>`, `cp`, `sed -i`, …) are not covered by undo and keep their approval rules
-
-If an approval prompt times out in an attended run, rho treats the owner as away: the step is skipped rather than retried, later escalations in the same run are skipped without waiting, and the reply ends with a "Skipped, waiting for you" list. The next owner message ends that state
+If an approval prompt times out in an attended run, rho treats the owner as away: the step is skipped rather than retried, later escalations in the same run are skipped without waiting, and the reply ends with a "Skipped, waiting for you" list. The next owner message ends that state.
 
 > Approval catches common mistakes. It is not a sandbox
